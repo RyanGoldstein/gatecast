@@ -1,0 +1,25 @@
+scripts/gen-oidc-fixtures.mjs
+  s_c839e404d51af9::t_3b45ff8e15eaca 1-82
+crates/gatecast-core/src/oidc.rs
+  s_c839e404d51af9::t_eb8117fd5ceded 645
+crates/gatecast-core/tests/fixtures/oidc.json
+  s_c839e404d51af9::t_316c7a42a81586 2,6,8,10,14-15,17,19,22-35,37-39,43,45,47
+packages/gatecast/test/conformance/oidc.conformance.test.ts
+  s_c839e404d51af9::t_238796407e6db6 121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9cf5a7d0b3e60aca92e75aa198c99c1b383e3fa7",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
