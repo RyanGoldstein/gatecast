@@ -1,0 +1,947 @@
+.gitignore
+  s_c839e404d51af9::t_a0b0ac792f4526 1-10
+CLAUDE.md
+  s_c839e404d51af9::t_e30ab4477da130 1-55
+Cargo.lock
+  s_c839e404d51af9::t_33b307a4f1ccec 1-5146
+Cargo.toml
+  s_c839e404d51af9::t_8a0ffa9e343df2 1-39
+LICENSE-APACHE
+  s_c839e404d51af9::t_49a3f8340e9555 1-176
+LICENSE-MIT
+  s_c839e404d51af9::t_a0365feaedd8fa 1-27
+PARITY.md
+  s_c839e404d51af9::t_1f1784aabc5ada 1-122
+README.md
+  s_c839e404d51af9::t_748ef8baedfa06 1-19
+crates/gatecast-codec/Cargo.toml
+  s_c839e404d51af9::t_5423217a0dc688 1-14
+crates/gatecast-codec/src/grpc.rs
+  s_c839e404d51af9::t_2b69115163ec33 1-136
+crates/gatecast-codec/src/grpc_web.rs
+  s_c839e404d51af9::t_c54734428adf8b 1-223
+crates/gatecast-codec/src/lib.rs
+  s_c839e404d51af9::t_215fdbfcee2f58 1-319
+crates/gatecast-codec/src/openapi.rs
+  s_c839e404d51af9::t_0654904d07fee3 1-801
+crates/gatecast-codec/src/ordered.rs
+  s_c839e404d51af9::t_8f7503b9c7add9 1-206
+crates/gatecast-codec/src/streaming.rs
+  s_c839e404d51af9::t_b5f981ed787a3b 1-254
+crates/gatecast-codec/src/transcode.rs
+  s_c839e404d51af9::t_c11643563d226a 1-310
+crates/gatecast-codec/src/uri.rs
+  s_c839e404d51af9::t_e76822082a6484 1-105
+crates/gatecast-core/Cargo.toml
+  s_c839e404d51af9::t_adb125c9fd80a3 1-37
+crates/gatecast-core/src/altsvc.rs
+  s_c839e404d51af9::t_60737851d3ade7 1-219
+crates/gatecast-core/src/auth.rs
+  s_c839e404d51af9::t_a4152a94e17182 1-446
+crates/gatecast-core/src/base64.rs
+  s_c839e404d51af9::t_a941c9dece7da9 1-38
+crates/gatecast-core/src/broadcast.rs
+  s_c839e404d51af9::t_72e1e848914122 1-400
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_1df3178d255a85 1-463
+crates/gatecast-core/src/connections.rs
+  s_c839e404d51af9::t_2688d79cf309e9 1-495
+crates/gatecast-core/src/fanout.rs
+  s_c839e404d51af9::t_0e78913d2a7a9c 1-321
+crates/gatecast-core/src/forwarded.rs
+  s_c839e404d51af9::t_8dca3f955cbaa0 1-161
+crates/gatecast-core/src/glob.rs
+  s_c839e404d51af9::t_ae3d58d81e862f 1-266
+crates/gatecast-core/src/h3eligible.rs
+  s_c839e404d51af9::t_b34c94a7b13103 1-116
+crates/gatecast-core/src/host.rs
+  s_c839e404d51af9::t_96e207e8101cc2 1-175
+crates/gatecast-core/src/json.rs
+  s_c839e404d51af9::t_7a4333c7914d33 1-218
+crates/gatecast-core/src/jwks.rs
+  s_c839e404d51af9::t_8395d67f051c4c 1-540
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_2ea3414c82004e 1-53
+crates/gatecast-core/src/log.rs
+  s_c839e404d51af9::t_c915ce44a3072c 1-86
+crates/gatecast-core/src/messaging.rs
+  s_c839e404d51af9::t_d14ef4f87e855c 1-347
+crates/gatecast-core/src/messaging_rules.rs
+  s_c839e404d51af9::t_d8183ccc62099a 1-282
+crates/gatecast-core/src/mtls.rs
+  s_c839e404d51af9::t_5adc17c3dbb7b0 1-334
+crates/gatecast-core/src/net.rs
+  s_c839e404d51af9::t_0ee842f58f5c96 1-420
+crates/gatecast-core/src/oidc.rs
+  s_c839e404d51af9::t_803c4840abceb1 1-763
+crates/gatecast-core/src/origins.rs
+  s_c839e404d51af9::t_5130d4fc2c00aa 1-106
+crates/gatecast-core/src/paths.rs
+  s_c839e404d51af9::t_27070f9ae4c991 1-310
+crates/gatecast-core/src/peer_mesh.rs
+  s_c839e404d51af9::t_ac8ba5bdc13b35 1-147
+crates/gatecast-core/src/pipeline.rs
+  s_c839e404d51af9::t_84c1e483324ea1 1-447
+crates/gatecast-core/src/reconfigure.rs
+  s_c839e404d51af9::t_7597018c2a3aa1 1-140
+crates/gatecast-core/src/retry.rs
+  s_c839e404d51af9::t_ff0b251bad0de9 1-117
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_cf9104f5bc95f0 1-434
+crates/gatecast-core/src/rpc.rs
+  s_c839e404d51af9::t_8a3efe02577d48 1-336
+crates/gatecast-core/src/stun.rs
+  s_c839e404d51af9::t_efeca84c44d1a8 1-170
+crates/gatecast-core/src/surfaces.rs
+  s_c839e404d51af9::t_7639e3907aabed 1-689
+crates/gatecast-core/src/telemetry.rs
+  s_c839e404d51af9::t_b48445a951e1da 1-392
+crates/gatecast-core/src/token.rs
+  s_c839e404d51af9::t_5db7a1e37c467e 1-372
+crates/gatecast-core/src/ws.rs
+  s_c839e404d51af9::t_f29ac5e6de4de1 1-888
+crates/gatecast-core/tests/altsvc_conformance.rs
+  s_c839e404d51af9::t_5980ee4ad83df6 1-148
+crates/gatecast-core/tests/fixtures/oidc.json
+  s_c839e404d51af9::t_3701ed37dcf31a 1-47
+crates/gatecast-core/tests/forwarded_conformance.rs
+  s_c839e404d51af9::t_86caff4077d09b 1-133
+crates/gatecast-core/tests/h3eligible_conformance.rs
+  s_c839e404d51af9::t_63a13775238f30 1-112
+crates/gatecast-http3/Cargo.toml
+  s_c839e404d51af9::t_06e028b67d1c4a 1-19
+crates/gatecast-http3/examples/h3-probe.rs
+  s_c839e404d51af9::t_9522ee6e4a356f 1-116
+crates/gatecast-http3/src/client.rs
+  s_c839e404d51af9::t_1c301754fc6e5b 1-353
+crates/gatecast-http3/src/lib.rs
+  s_c839e404d51af9::t_6bf38b139699d5 1-414
+crates/gatecast-http3/tests/client.rs
+  s_c839e404d51af9::t_febd9b2d455747 1-227
+crates/gatecast-http3/tests/common/mod.rs
+  s_c839e404d51af9::t_6dee72fe7312f8 1-96
+crates/gatecast-http3/tests/drain.rs
+  s_c839e404d51af9::t_7cc7aebbd622a5 1-145
+crates/gatecast-http3/tests/roundtrip.rs
+  s_c839e404d51af9::t_df5fd1e477233c 1-249
+crates/gatecast-napi/Cargo.toml
+  s_c839e404d51af9::t_b312b879a58c14 1-37
+crates/gatecast-napi/build.rs
+  s_c839e404d51af9::t_0fd2342d01b9b6 1-3
+crates/gatecast-napi/src/bridge.rs
+  s_c839e404d51af9::t_395a5773e69a37 1-142
+crates/gatecast-napi/src/chunks.rs
+  s_c839e404d51af9::t_c183fe171f9d31 1-166
+crates/gatecast-napi/src/forwarder.rs
+  s_c839e404d51af9::t_240e23d1ec65c2 1-436
+crates/gatecast-napi/src/h3client.rs
+  s_c839e404d51af9::t_1bb116a22a2e74 1-159
+crates/gatecast-napi/src/http3.rs
+  s_c839e404d51af9::t_f4b4c988d4163a 1-244
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_7d7e03d1dbe7b3 1-1033
+crates/gatecast-napi/src/listener.rs
+  s_c839e404d51af9::t_56ea851b8eea5e 1-193
+crates/gatecast-napi/src/transcoding.rs
+  s_c839e404d51af9::t_8bd8fc546f00e6 1-307
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_b7e65880ee47e8 1-94
+crates/gatecast-proxy/benches/pipeline.rs
+  s_c839e404d51af9::t_203dce37985438 1-128
+crates/gatecast-proxy/src/auth.rs
+  s_c839e404d51af9::t_b0ddd862679223 1-613
+crates/gatecast-proxy/src/chunks.rs
+  s_c839e404d51af9::t_a381a3fcc68004 1-197
+crates/gatecast-proxy/src/client_message.rs
+  s_c839e404d51af9::t_1e00e5bd4c5b55 1-527
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_83f8a694605172 1-1990
+crates/gatecast-proxy/src/h3_bridge.rs
+  s_c839e404d51af9::t_85c181ff373510 1-391
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_05903c2ae442ae 1-586
+crates/gatecast-proxy/src/jwks.rs
+  s_c839e404d51af9::t_c362f28d5e353b 1-530
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_f7e33a7c6df914 1-2743
+crates/gatecast-proxy/src/log.rs
+  s_c839e404d51af9::t_ae3ccadf5a6014 1-89
+crates/gatecast-proxy/src/module.rs
+  s_c839e404d51af9::t_6bf5eca05ad121 1-504
+crates/gatecast-proxy/src/mtls.rs
+  s_c839e404d51af9::t_acf12b7b22ce49 1-145
+crates/gatecast-proxy/src/pubsub/amqp.rs
+  s_c839e404d51af9::t_d7009ed15ec256 1-112
+crates/gatecast-proxy/src/pubsub/elasticsearch.rs
+  s_c839e404d51af9::t_b8c0c58626480f 1-718
+crates/gatecast-proxy/src/pubsub/gcp.rs
+  s_c839e404d51af9::t_00267d62719a90 1-175
+crates/gatecast-proxy/src/pubsub/kafka.rs
+  s_c839e404d51af9::t_3715731788ef0f 1-206
+crates/gatecast-proxy/src/pubsub/kinesis.rs
+  s_c839e404d51af9::t_dd78d3fe90102a 1-133
+crates/gatecast-proxy/src/pubsub/mod.rs
+  s_c839e404d51af9::t_bbe5ec9e8f8981 1-559
+crates/gatecast-proxy/src/pubsub/mqtt.rs
+  s_c839e404d51af9::t_f5d13c9733d831 1-127
+crates/gatecast-proxy/src/pubsub/multicast.rs
+  s_c839e404d51af9::t_b99fb2c1914a19 1-157
+crates/gatecast-proxy/src/pubsub/nats.rs
+  s_c839e404d51af9::t_f656f007b558f3 1-87
+crates/gatecast-proxy/src/pubsub/postgres.rs
+  s_c839e404d51af9::t_6bf798b0ee71f0 1-113
+crates/gatecast-proxy/src/pubsub/redis.rs
+  s_c839e404d51af9::t_3cbbb88ad90581 1-548
+crates/gatecast-proxy/src/pubsub/rest.rs
+  s_c839e404d51af9::t_462d83442773c4 1-50
+crates/gatecast-proxy/src/pubsub/sns.rs
+  s_c839e404d51af9::t_81bb6f8dd914ea 1-264
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_e20339ff92935e 1-446
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_ea07df75efbecd 1-369
+crates/gatecast-proxy/src/tls.rs
+  s_c839e404d51af9::t_5995c6e4ab4983 1-344
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_e7a311d9ccd715 1-551
+crates/gatecast-proxy/tests/authenticated.rs
+  s_c839e404d51af9::t_32b7fe3271c8b4 1-539
+crates/gatecast-proxy/tests/body_limits.rs
+  s_c839e404d51af9::t_e4f1416100e9cb 1-65
+crates/gatecast-proxy/tests/chunks.rs
+  s_c839e404d51af9::t_4627bb5e918b54 1-221
+crates/gatecast-proxy/tests/client_messages.rs
+  s_c839e404d51af9::t_8de7b39336407c 1-325
+crates/gatecast-proxy/tests/common/mod.rs
+  s_c839e404d51af9::t_c0ee2c060f5320 1-108
+crates/gatecast-proxy/tests/connection_metadata.rs
+  s_c839e404d51af9::t_5d6590feadaf6d 1-87
+crates/gatecast-proxy/tests/control_surface.rs
+  s_c839e404d51af9::t_03484145aabf40 1-378
+crates/gatecast-proxy/tests/delegation.rs
+  s_c839e404d51af9::t_2e861542fe2e26 1-327
+crates/gatecast-proxy/tests/drain.rs
+  s_c839e404d51af9::t_54e3adff227f9e 1-201
+crates/gatecast-proxy/tests/forwarding.rs
+  s_c839e404d51af9::t_f4fe22c07f3840 1-520
+crates/gatecast-proxy/tests/http3_forwarding.rs
+  s_c839e404d51af9::t_82b8f4acb952bf 1-487
+crates/gatecast-proxy/tests/inbound_tls.rs
+  s_c839e404d51af9::t_14b247de2b9154 1-170
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_a2d59613b27510 1-320
+crates/gatecast-proxy/tests/module.rs
+  s_c839e404d51af9::t_e940d1c4058c0b 1-588
+crates/gatecast-proxy/tests/mtls.rs
+  s_c839e404d51af9::t_e9543b549cc483 1-285
+crates/gatecast-proxy/tests/not_found.rs
+  s_c839e404d51af9::t_3ed0bfcaf92427 1-50
+crates/gatecast-proxy/tests/policy.rs
+  s_c839e404d51af9::t_ae39ac3007c176 1-443
+crates/gatecast-proxy/tests/pubsub_hooks.rs
+  s_c839e404d51af9::t_9ba26236650eb5 1-197
+crates/gatecast-proxy/tests/redis_transport.rs
+  s_c839e404d51af9::t_0a631e333724a2 1-184
+crates/gatecast-proxy/tests/rust_handlers.rs
+  s_c839e404d51af9::t_b3cdfa03bc6e3b 1-350
+crates/gatecast-proxy/tests/rust_pipeline.rs
+  s_c839e404d51af9::t_e89a9bd751da62 1-291
+crates/gatecast-proxy/tests/server_hooks.rs
+  s_c839e404d51af9::t_626c424da3e8cd 1-126
+crates/gatecast-proxy/tests/sns.rs
+  s_c839e404d51af9::t_a76ea94ed1b2c4 1-266
+crates/gatecast-proxy/tests/telemetry.rs
+  s_c839e404d51af9::t_e9a6a28bb407e5 1-305
+crates/gatecast-proxy/tests/tls_reload.rs
+  s_c839e404d51af9::t_28e31196bc377d 1-123
+crates/gatecast-proxy/tests/transports.rs
+  s_c839e404d51af9::t_2e9475afce7454 1-553
+crates/gatecast-proxy/tests/upstream_discovery.rs
+  s_c839e404d51af9::t_1ac28d38124067 1-256
+crates/gatecast-proxy/tests/upstream_tls.rs
+  s_c839e404d51af9::t_5c319c66bb35ed 1-292
+crates/gatecast-proxy/tests/websocket.rs
+  s_c839e404d51af9::t_17f1c507aad974 1-574
+crates/gatecast-server/Cargo.toml
+  s_c839e404d51af9::t_24b0baf571e9e0 1-26
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_394be8b04746d1 1-743
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_203f96e78bdf40 1-1109
+crates/gatecast-wasm/Cargo.toml
+  s_c839e404d51af9::t_7e10cf3cd5622d 1-16
+crates/gatecast-wasm/src/lib.rs
+  s_c839e404d51af9::t_f29dc72cdb2b22 1-170
+docs/dynamic-plugins.md
+  s_c839e404d51af9::t_92b50b8680ae96 1-47
+package-lock.json
+  s_c839e404d51af9::t_225f920639727a 1-3045
+package.json
+  s_c839e404d51af9::t_c50f6e13265a41 1-16
+packages/gatecast/.gitignore
+  s_c839e404d51af9::t_1da20da99120f3 1-8
+packages/gatecast/LICENSE-APACHE
+  s_c839e404d51af9::t_d72e6d804cc352 1-176
+packages/gatecast/LICENSE-MIT
+  s_c839e404d51af9::t_5f5fd6d78eb7b5 1-27
+packages/gatecast/README.md
+  s_c839e404d51af9::t_171a62aafd0cd0 1-2454
+packages/gatecast/bench/codec.bench.ts
+  s_c839e404d51af9::t_1be2af6604ed01 1-102
+packages/gatecast/bench/fanout.bench.ts
+  s_c839e404d51af9::t_0c420afb7882cd 1-86
+packages/gatecast/bench/glob.bench.ts
+  s_c839e404d51af9::t_f4b5169a2b495a 1-64
+packages/gatecast/bench/pipeline.bench.ts
+  s_c839e404d51af9::t_74865f08d88b64 1-64
+packages/gatecast/bench/support/scenarios.ts
+  s_c839e404d51af9::t_f01e24e373dd47 1-76
+packages/gatecast/hook-async.mjs
+  s_c839e404d51af9::t_789a8a30c33583 1-31
+packages/gatecast/load/Dockerfile
+  s_c839e404d51af9::t_7094569e3a282f 1-44
+packages/gatecast/load/driver.ts
+  s_c839e404d51af9::t_58bc590a6e7dd1 1-493
+packages/gatecast/load/echo-backend.ts
+  s_c839e404d51af9::t_7a149e032dbd46 1-316
+packages/gatecast/load/latency.ts
+  s_c839e404d51af9::t_29d8beed608e31 1-279
+packages/gatecast/load/local-stack.ts
+  s_c839e404d51af9::t_6517580c0ad5de 1-117
+packages/gatecast/load/metrics.ts
+  s_c839e404d51af9::t_225a59e4aa4f60 1-181
+packages/gatecast/package.json
+  s_c839e404d51af9::t_e6260aea4b27dc 1-135
+packages/gatecast/scripts/publish-if-new.mjs
+  s_c839e404d51af9::t_7338efe81c4e23 1-32
+packages/gatecast/scripts/release-npm
+  s_c839e404d51af9::t_45609b21884124 1-182
+packages/gatecast/src/alt-svc.ts
+  s_c839e404d51af9::t_c37b3a0eeb926f 1-213
+packages/gatecast/src/auth/connection.ts
+  s_c839e404d51af9::t_e0f4026fdba137 1-39
+packages/gatecast/src/auth/gate.ts
+  s_c839e404d51af9::t_189847c203908b 1-118
+packages/gatecast/src/auth/memo.ts
+  s_c839e404d51af9::t_eeaae5999642a2 1-73
+packages/gatecast/src/auth/net.ts
+  s_c839e404d51af9::t_023343ba284a82 1-98
+packages/gatecast/src/auth/plugins/internal.ts
+  s_c839e404d51af9::t_14336618a7b291 1-134
+packages/gatecast/src/auth/plugins/mtls.ts
+  s_c839e404d51af9::t_cd39524f9540ba 1-222
+packages/gatecast/src/auth/plugins/oidc.ts
+  s_c839e404d51af9::t_0ebde578219e17 1-189
+packages/gatecast/src/auth/principal.ts
+  s_c839e404d51af9::t_8c607a9a76cb05 1-28
+packages/gatecast/src/auth/registry.ts
+  s_c839e404d51af9::t_b66bf7b1b22d8a 1-352
+packages/gatecast/src/auth/token-sources.ts
+  s_c839e404d51af9::t_69bb597b7bbd9e 1-257
+packages/gatecast/src/auth/types.ts
+  s_c839e404d51af9::t_c7f76b502f7155 1-139
+packages/gatecast/src/browser-bundle.ts
+  s_c839e404d51af9::t_e1e578d738bdb7 1-95
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_21ec22d6b22f0b 1-1756
+packages/gatecast/src/browser/peer-mesh.ts
+  s_c839e404d51af9::t_a78f7df3fce26b 1-419
+packages/gatecast/src/browser/tsconfig.json
+  s_c839e404d51af9::t_d475bde99e97f9 1-12
+packages/gatecast/src/browser/worker.ts
+  s_c839e404d51af9::t_638b37a7f7490c 1-398
+packages/gatecast/src/config.ts
+  s_c839e404d51af9::t_248b0bbcf07afe 1-174
+packages/gatecast/src/connections.ts
+  s_c839e404d51af9::t_54f841365f2902 1-319
+packages/gatecast/src/debug.ts
+  s_c839e404d51af9::t_14583ea2c07301 1-5
+packages/gatecast/src/drain.ts
+  s_c839e404d51af9::t_654fbfce5963fe 1-120
+packages/gatecast/src/engine.ts
+  s_c839e404d51af9::t_2559a7d4dd16a5 1-291
+packages/gatecast/src/env.ts
+  s_c839e404d51af9::t_28c97e2a9ce193 1-58
+packages/gatecast/src/fallback.ts
+  s_c839e404d51af9::t_2a0629b82d84ab 1-49
+packages/gatecast/src/forwarded.ts
+  s_c839e404d51af9::t_0754a2f4951c18 1-142
+packages/gatecast/src/glob.ts
+  s_c839e404d51af9::t_3831731b8db2d4 1-91
+packages/gatecast/src/h3-socket.ts
+  s_c839e404d51af9::t_06565220863ff0 1-92
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_2c825f454dc90c 1-537
+packages/gatecast/src/host.ts
+  s_c839e404d51af9::t_16bde58618cc90 1-94
+packages/gatecast/src/http.ts
+  s_c839e404d51af9::t_269868b9a16600 1-9
+packages/gatecast/src/http3-eligible.ts
+  s_c839e404d51af9::t_dc9776bb315aa8 1-125
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_e217eba3affa30 1-309
+packages/gatecast/src/log.ts
+  s_c839e404d51af9::t_267a240adad1c3 1-9
+packages/gatecast/src/match-context.ts
+  s_c839e404d51af9::t_189fe658df6a97 1-96
+packages/gatecast/src/message-handler.ts
+  s_c839e404d51af9::t_bb1d5af0ae1f60 1-153
+packages/gatecast/src/messaging-rules.ts
+  s_c839e404d51af9::t_860c61d6ab59f6 1-128
+packages/gatecast/src/module.ts
+  s_c839e404d51af9::t_540fd8d0d6181e 1-405
+packages/gatecast/src/native-forwarder.ts
+  s_c839e404d51af9::t_bd0617629559cd 1-183
+packages/gatecast/src/native.ts
+  s_c839e404d51af9::t_9fddc55946a1c9 1-312
+packages/gatecast/src/origins.ts
+  s_c839e404d51af9::t_8bbc3092f850b6 1-142
+packages/gatecast/src/paths.ts
+  s_c839e404d51af9::t_2825725d6c86c7 1-355
+packages/gatecast/src/peer-mesh.ts
+  s_c839e404d51af9::t_18c0fb36169738 1-228
+packages/gatecast/src/pipeline-plan.ts
+  s_c839e404d51af9::t_2e63b2fe7bd9a6 1-798
+packages/gatecast/src/plugins/loader.ts
+  s_c839e404d51af9::t_7b069714eb0bd7 1-159
+packages/gatecast/src/plugins/types.ts
+  s_c839e404d51af9::t_3cb041a2afa27b 1-6
+packages/gatecast/src/policy-summary.ts
+  s_c839e404d51af9::t_b0c99118694b99 1-273
+packages/gatecast/src/principal-header.ts
+  s_c839e404d51af9::t_5d347863f65af5 1-86
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_87058a3b254dc7 1-178
+packages/gatecast/src/publish.ts
+  s_c839e404d51af9::t_7b0e00e9265d75 1-33
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_2979d68b376d74 1-609
+packages/gatecast/src/pubsub-message.ts
+  s_c839e404d51af9::t_4edaaaea0c649f 1-72
+packages/gatecast/src/pubsub/plugins/_broadcast.ts
+  s_c839e404d51af9::t_7d03700656cad0 1-90
+packages/gatecast/src/pubsub/plugins/_optional.ts
+  s_c839e404d51af9::t_37af931f6b539b 1-20
+packages/gatecast/src/pubsub/plugins/_sns-signature.ts
+  s_c839e404d51af9::t_4e27363770e803 1-172
+packages/gatecast/src/pubsub/plugins/amqp.ts
+  s_c839e404d51af9::t_459b581ace36de 1-131
+packages/gatecast/src/pubsub/plugins/elasticsearch.ts
+  s_c839e404d51af9::t_d483e59745997d 1-425
+packages/gatecast/src/pubsub/plugins/gcp-pubsub.ts
+  s_c839e404d51af9::t_43c435c926996c 1-136
+packages/gatecast/src/pubsub/plugins/kafka.ts
+  s_c839e404d51af9::t_a88eedcb94fad1 1-163
+packages/gatecast/src/pubsub/plugins/kinesis.ts
+  s_c839e404d51af9::t_657390ed1e5bbc 1-188
+packages/gatecast/src/pubsub/plugins/mqtt.ts
+  s_c839e404d51af9::t_c2d5729152221c 1-118
+packages/gatecast/src/pubsub/plugins/multicast.ts
+  s_c839e404d51af9::t_8b6b2538fe418f 1-226
+packages/gatecast/src/pubsub/plugins/nats.ts
+  s_c839e404d51af9::t_c18ec40ac4a025 1-123
+packages/gatecast/src/pubsub/plugins/postgres.ts
+  s_c839e404d51af9::t_6ef390a737b8a6 1-127
+packages/gatecast/src/pubsub/plugins/redis.ts
+  s_c839e404d51af9::t_2180bb5a426c37 1-147
+packages/gatecast/src/pubsub/plugins/sns.ts
+  s_c839e404d51af9::t_ca0c36a3dcb8dd 1-204
+packages/gatecast/src/pubsub/registry.ts
+  s_c839e404d51af9::t_ab0752eb5622f1 1-346
+packages/gatecast/src/pubsub/types.ts
+  s_c839e404d51af9::t_ec495d9c923a44 1-203
+packages/gatecast/src/react/MessageClientProvider.tsx
+  s_c839e404d51af9::t_69f80eb4d4ad16 1-139
+packages/gatecast/src/react/context.ts
+  s_c839e404d51af9::t_d4c9d0c255bd46 1-20
+packages/gatecast/src/react/global.d.ts
+  s_c839e404d51af9::t_a48ae3fcd3bac7 1-7
+packages/gatecast/src/react/hooks/useChannel.ts
+  s_c839e404d51af9::t_a17f5250634b6e 1-54
+packages/gatecast/src/react/hooks/useMessageClient.ts
+  s_c839e404d51af9::t_092b03dfa1889a 1-91
+packages/gatecast/src/react/hooks/useMessageClientInstance.ts
+  s_c839e404d51af9::t_a317439b75193c 1-82
+packages/gatecast/src/react/index.ts
+  s_c839e404d51af9::t_0ee3918e3042c9 1-18
+packages/gatecast/src/react/tsconfig.json
+  s_c839e404d51af9::t_24a3d49cf4c798 1-16
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_b7e66425d0f2ec 1-149
+packages/gatecast/src/reconfigure.ts
+  s_c839e404d51af9::t_cd92760456f415 1-139
+packages/gatecast/src/response-headers.ts
+  s_c839e404d51af9::t_7f468635423382 1-71
+packages/gatecast/src/retry.ts
+  s_c839e404d51af9::t_4f5dd912c17a4d 1-96
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_1ebc1ed4468f2b 1-274
+packages/gatecast/src/rpc.ts
+  s_c839e404d51af9::t_381d0322bfca9e 1-163
+packages/gatecast/src/schema/codec.ts
+  s_c839e404d51af9::t_bf76b47452f87b 1-417
+packages/gatecast/src/schema/grpc-web.ts
+  s_c839e404d51af9::t_d5a6237679180c 1-168
+packages/gatecast/src/schema/openapi.ts
+  s_c839e404d51af9::t_fef0dec9be94f2 1-714
+packages/gatecast/src/schema/streaming.ts
+  s_c839e404d51af9::t_4bea0be9c2679a 1-162
+packages/gatecast/src/schema/transcode.ts
+  s_c839e404d51af9::t_364d8aa33352e3 1-334
+packages/gatecast/src/schema/types.ts
+  s_c839e404d51af9::t_77b5c0ecf65f7f 1-80
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_1a839bce251a6d 1-2323
+packages/gatecast/src/server/index.ts
+  s_c839e404d51af9::t_395dfa4cbda972 1-81
+packages/gatecast/src/sse.ts
+  s_c839e404d51af9::t_24518c4c722e53 1-79
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_0e55a6f81f696b 1-564
+packages/gatecast/src/stun.ts
+  s_c839e404d51af9::t_1b9d3141b58236 1-160
+packages/gatecast/src/surfaces.ts
+  s_c839e404d51af9::t_c74ca51cb87f75 1-453
+packages/gatecast/src/telemetry.ts
+  s_c839e404d51af9::t_12b6da13bb24c6 1-601
+packages/gatecast/src/tls.ts
+  s_c839e404d51af9::t_c4982907dc0de8 1-364
+packages/gatecast/src/topic-handlers.ts
+  s_c839e404d51af9::t_4ddf0b1533835f 1-46
+packages/gatecast/src/topics.ts
+  s_c839e404d51af9::t_74000b585c1213 1-324
+packages/gatecast/src/upstream-tls.ts
+  s_c839e404d51af9::t_4784ae9d774483 1-126
+packages/gatecast/src/upstream.ts
+  s_c839e404d51af9::t_f724398d61d06b 1-302
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_33eb0aea47ce3d 1-274
+packages/gatecast/test/alt-svc-upstream.test.ts
+  s_c839e404d51af9::t_dedc6090b6321b 1-236
+packages/gatecast/test/alt-svc.test.ts
+  s_c839e404d51af9::t_364144f3744e0e 1-161
+packages/gatecast/test/auth-internal.test.ts
+  s_c839e404d51af9::t_93962b7ec468ed 1-174
+packages/gatecast/test/auth-mtls.test.ts
+  s_c839e404d51af9::t_d4fcf2b9745e2a 1-136
+packages/gatecast/test/auth-oidc.test.ts
+  s_c839e404d51af9::t_1f1819ee6586ce 1-324
+packages/gatecast/test/auth-paths.test.ts
+  s_c839e404d51af9::t_c20eecaba9c482 1-239
+packages/gatecast/test/auth-registry.test.ts
+  s_c839e404d51af9::t_4812a3b79f51de 1-481
+packages/gatecast/test/auth-selector.test.ts
+  s_c839e404d51af9::t_87e109a9844209 1-70
+packages/gatecast/test/browser-peer-mesh.test.ts
+  s_c839e404d51af9::t_328b0beea27e4d 1-255
+packages/gatecast/test/client-cert.test.ts
+  s_c839e404d51af9::t_affb520f323092 1-298
+packages/gatecast/test/client-mesh-wiring.test.ts
+  s_c839e404d51af9::t_743d010808e3be 1-143
+packages/gatecast/test/client-message-principal.test.ts
+  s_c839e404d51af9::t_5bd8c9ce598e18 1-66
+packages/gatecast/test/client.test.ts
+  s_c839e404d51af9::t_ce71ca91d2a1a8 1-465
+packages/gatecast/test/codec-canonical.test.ts
+  s_c839e404d51af9::t_ad7696b8f1cc6a 1-85
+packages/gatecast/test/codec.test.ts
+  s_c839e404d51af9::t_a6804ad9c577c6 1-227
+packages/gatecast/test/config.test.ts
+  s_c839e404d51af9::t_6e4b831a99dc02 1-151
+packages/gatecast/test/conformance/auth.conformance.test.ts
+  s_c839e404d51af9::t_1f993b53f02d44 1-221
+packages/gatecast/test/conformance/codec.conformance.test.ts
+  s_c839e404d51af9::t_29a93a7ba8b97d 1-167
+packages/gatecast/test/conformance/connections.conformance.test.ts
+  s_c839e404d51af9::t_efc31272b0ac9f 1-140
+packages/gatecast/test/conformance/constants.conformance.test.ts
+  s_c839e404d51af9::t_0b35d3980ea6cb 1-83
+packages/gatecast/test/conformance/fanout.conformance.test.ts
+  s_c839e404d51af9::t_12cb894af56c34 1-156
+packages/gatecast/test/conformance/glob.conformance.test.ts
+  s_c839e404d51af9::t_7417e764e027c9 1-207
+packages/gatecast/test/conformance/host.conformance.test.ts
+  s_c839e404d51af9::t_f10222cdcd9b17 1-150
+packages/gatecast/test/conformance/internal-auth.conformance.test.ts
+  s_c839e404d51af9::t_6e670e09f13718 1-68
+packages/gatecast/test/conformance/messaging-rules.conformance.test.ts
+  s_c839e404d51af9::t_12e5c1cfff9598 1-117
+packages/gatecast/test/conformance/messaging.conformance.test.ts
+  s_c839e404d51af9::t_550731633ca20b 1-166
+packages/gatecast/test/conformance/module.conformance.test.ts
+  s_c839e404d51af9::t_7c0c095364cc85 1-33
+packages/gatecast/test/conformance/mtls-identity.conformance.test.ts
+  s_c839e404d51af9::t_5aea000ed006f2 1-49
+packages/gatecast/test/conformance/mtls.conformance.test.ts
+  s_c839e404d51af9::t_6367c650b32dc5 1-208
+packages/gatecast/test/conformance/net.conformance.test.ts
+  s_c839e404d51af9::t_e2364da0047a38 1-112
+packages/gatecast/test/conformance/oidc.conformance.test.ts
+  s_c839e404d51af9::t_13b5cca6af1022 1-171
+packages/gatecast/test/conformance/origins.conformance.test.ts
+  s_c839e404d51af9::t_8ca64b8a2cb603 1-40
+packages/gatecast/test/conformance/paths.conformance.test.ts
+  s_c839e404d51af9::t_61d4218137817b 1-147
+packages/gatecast/test/conformance/peer-mesh.conformance.test.ts
+  s_c839e404d51af9::t_44c73dae517bd6 1-79
+packages/gatecast/test/conformance/pubsub-wire.conformance.test.ts
+  s_c839e404d51af9::t_9771123bd36026 1-114
+packages/gatecast/test/conformance/reconfigure.conformance.test.ts
+  s_c839e404d51af9::t_312a538d6f24ed 1-35
+packages/gatecast/test/conformance/rpc-frames.conformance.test.ts
+  s_c839e404d51af9::t_81655f9a18e664 1-62
+packages/gatecast/test/conformance/rpc.conformance.test.ts
+  s_c839e404d51af9::t_cddeb3500b3082 1-234
+packages/gatecast/test/conformance/stun.conformance.test.ts
+  s_c839e404d51af9::t_f653e1fa972f0c 1-79
+packages/gatecast/test/conformance/surfaces.conformance.test.ts
+  s_c839e404d51af9::t_bad195de4574f1 1-203
+packages/gatecast/test/conformance/telemetry.conformance.test.ts
+  s_c839e404d51af9::t_61a8912f2bf44d 1-68
+packages/gatecast/test/conformance/token.conformance.test.ts
+  s_c839e404d51af9::t_6448bf35087788 1-195
+packages/gatecast/test/conformance/transcoding.conformance.test.ts
+  s_c839e404d51af9::t_473a7ab2211c3e 1-414
+packages/gatecast/test/connections.test.ts
+  s_c839e404d51af9::t_40ddc09be980fe 1-371
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_78d50455651f80 1-248
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_b47205f6f5288f 1-346
+packages/gatecast/test/debug.test.ts
+  s_c839e404d51af9::t_867859d669629a 1-12
+packages/gatecast/test/elasticsearch.test.ts
+  s_c839e404d51af9::t_775cf0ec6f85ff 1-309
+packages/gatecast/test/engine-dispatch.test.ts
+  s_c839e404d51af9::t_a6b00d6df091d1 1-158
+packages/gatecast/test/engine.test.ts
+  s_c839e404d51af9::t_d40c04025c9ec7 1-207
+packages/gatecast/test/env.test.ts
+  s_c839e404d51af9::t_195533bfae243c 1-111
+packages/gatecast/test/fallback.test.ts
+  s_c839e404d51af9::t_017085e6a4b80d 1-125
+packages/gatecast/test/fixtures/mtls/.gitignore
+  s_c839e404d51af9::t_98337fbbabe917 1
+packages/gatecast/test/fixtures/mtls/alice.pem
+  s_c839e404d51af9::t_1be7be48e9092e 1-19
+packages/gatecast/test/fixtures/mtls/ca.pem
+  s_c839e404d51af9::t_a4c4da510cc345 1-20
+packages/gatecast/test/fixtures/mtls/comma.pem
+  s_c839e404d51af9::t_3e8a62c48c4c0f 1-20
+packages/gatecast/test/fixtures/mtls/device.pem
+  s_c839e404d51af9::t_b19cdf2a177346 1-23
+packages/gatecast/test/fixtures/mtls/gen.sh
+  s_c839e404d51af9::t_e2174356f6d544 1-18
+packages/gatecast/test/fixtures/mtls/nocn.pem
+  s_c839e404d51af9::t_8434ef170e8ec4 1-20
+packages/gatecast/test/fixtures/mtls/stranger.pem
+  s_c839e404d51af9::t_3096573ba99c12 1-19
+packages/gatecast/test/forward-stage.test.ts
+  s_c839e404d51af9::t_c1d14b7ad3d590 1-116
+packages/gatecast/test/forwarded.test.ts
+  s_c839e404d51af9::t_69f1c88ccd0c6e 1-152
+packages/gatecast/test/forwarder-engine.test.ts
+  s_c839e404d51af9::t_5cf1cba1819c09 1-98
+packages/gatecast/test/grpc-web.test.ts
+  s_c839e404d51af9::t_a650c23dcb1ed7 1-147
+packages/gatecast/test/hook-bridge.test.ts
+  s_c839e404d51af9::t_c6004bfe518f2a 1-117
+packages/gatecast/test/http3-eligible.test.ts
+  s_c839e404d51af9::t_bc843d9e65d4ef 1-102
+packages/gatecast/test/http3-pipe.test.ts
+  s_c839e404d51af9::t_defc36e25255d0 1-146
+packages/gatecast/test/http3-upgrade.test.ts
+  s_c839e404d51af9::t_7d7e7aec290837 1-204
+packages/gatecast/test/lockdown.test.ts
+  s_c839e404d51af9::t_144b0c0ac23411 1-268
+packages/gatecast/test/match-principal.test.ts
+  s_c839e404d51af9::t_045bf3fcba3751 1-214
+packages/gatecast/test/mock-backend.ts
+  s_c839e404d51af9::t_34f6b7935f180c 1-45
+packages/gatecast/test/module.test.ts
+  s_c839e404d51af9::t_97253b00d7204e 1-352
+packages/gatecast/test/multicast.test.ts
+  s_c839e404d51af9::t_371eae084961cf 1-268
+packages/gatecast/test/native-forwarder.test.ts
+  s_c839e404d51af9::t_403ac5c7f8e039 1-470
+packages/gatecast/test/native.test.ts
+  s_c839e404d51af9::t_25a33282540703 1-188
+packages/gatecast/test/on-message.test.ts
+  s_c839e404d51af9::t_80d2169f42bdcd 1-520
+packages/gatecast/test/openapi-compile.test.ts
+  s_c839e404d51af9::t_4088b4189286c0 1-303
+packages/gatecast/test/origin-integration.test.ts
+  s_c839e404d51af9::t_3bcdc4e7968df9 1-156
+packages/gatecast/test/origins.test.ts
+  s_c839e404d51af9::t_dab0b6a497ae41 1-160
+packages/gatecast/test/path-filter-integration.test.ts
+  s_c839e404d51af9::t_a3436194333aaa 1-178
+packages/gatecast/test/path-rule-merge.test.ts
+  s_c839e404d51af9::t_26fb4017dae269 1-73
+packages/gatecast/test/path-scoping.test.ts
+  s_c839e404d51af9::t_292d641c418c90 1-218
+packages/gatecast/test/paths.test.ts
+  s_c839e404d51af9::t_b2b19587defc66 1-179
+packages/gatecast/test/peer-mesh-server.test.ts
+  s_c839e404d51af9::t_b9cc681c7f342e 1-59
+packages/gatecast/test/peer-mesh.test.ts
+  s_c839e404d51af9::t_e4046828303c3a 1-194
+packages/gatecast/test/performance-guards.test.ts
+  s_c839e404d51af9::t_1cca0da035d9b9 1-99
+packages/gatecast/test/pipeline-plan.test.ts
+  s_c839e404d51af9::t_a78c257a21e3df 1-528
+packages/gatecast/test/plugin-integration.test.ts
+  s_c839e404d51af9::t_fe86e5d159236c 1-357
+packages/gatecast/test/plugin-loader.test.ts
+  s_c839e404d51af9::t_8857cfdd49228d 1-162
+packages/gatecast/test/policy-summary.test.ts
+  s_c839e404d51af9::t_7eb6318717a7f3 1-257
+packages/gatecast/test/principal-header.test.ts
+  s_c839e404d51af9::t_2da19cf1dc8580 1-130
+packages/gatecast/test/proxy.test.ts
+  s_c839e404d51af9::t_f164a9b1b24dda 1-646
+packages/gatecast/test/publish.test.ts
+  s_c839e404d51af9::t_3ba42e31ca7ca3 1-103
+packages/gatecast/test/pubsub-handler.test.ts
+  s_c839e404d51af9::t_dbc6be4d1b6caa 1-392
+packages/gatecast/test/pubsub-message.test.ts
+  s_c839e404d51af9::t_dfebc6b8891ca8 1-165
+packages/gatecast/test/pubsub-plugins.test.ts
+  s_c839e404d51af9::t_a99d9c1ab13f4e 1-441
+packages/gatecast/test/pubsub-registry.test.ts
+  s_c839e404d51af9::t_3e51b6d6d616d5 1-270
+packages/gatecast/test/pubsub-revocation.test.ts
+  s_c839e404d51af9::t_da0fdca703ee43 1-65
+packages/gatecast/test/reconfigure.test.ts
+  s_c839e404d51af9::t_2e0fcaa351bdff 1-145
+packages/gatecast/test/response-headers.test.ts
+  s_c839e404d51af9::t_0f0db700bfc724 1-75
+packages/gatecast/test/retry.test.ts
+  s_c839e404d51af9::t_9df0a1bb994f4a 1-141
+packages/gatecast/test/route-engine-dispatch.test.ts
+  s_c839e404d51af9::t_38b95319044581 1-153
+packages/gatecast/test/router-integration.test.ts
+  s_c839e404d51af9::t_eb748c1fe9c1b4 1-328
+packages/gatecast/test/router.test.ts
+  s_c839e404d51af9::t_71e371cd1b9f0c 1-360
+packages/gatecast/test/rpc.test.ts
+  s_c839e404d51af9::t_8d55c395c4f8ac 1-356
+packages/gatecast/test/server-messaging.test.ts
+  s_c839e404d51af9::t_e7530415e81d06 1-231
+packages/gatecast/test/sns-signature.test.ts
+  s_c839e404d51af9::t_0c499bcb10a03f 1-200
+packages/gatecast/test/sse.test.ts
+  s_c839e404d51af9::t_c28ac53c9fa18b 1-669
+packages/gatecast/test/streaming.test.ts
+  s_c839e404d51af9::t_484dec45aa1e60 1-201
+packages/gatecast/test/stun.test.ts
+  s_c839e404d51af9::t_169051b21389a7 1-80
+packages/gatecast/test/subscribe-decode.test.ts
+  s_c839e404d51af9::t_ccbf3cc4813282 1-400
+packages/gatecast/test/support/engines.ts
+  s_c839e404d51af9::t_aa0f7a457ad64e 1-87
+packages/gatecast/test/support/rust-sources.ts
+  s_c839e404d51af9::t_9cca31ad770fee 1-23
+packages/gatecast/test/surface-routing.test.ts
+  s_c839e404d51af9::t_8e1792633a15da 1-803
+packages/gatecast/test/surfaces.test.ts
+  s_c839e404d51af9::t_a398b55d990bd8 1-324
+packages/gatecast/test/telemetry-exposure.test.ts
+  s_c839e404d51af9::t_4dacdc8d9ff9b9 1-114
+packages/gatecast/test/telemetry.test.ts
+  s_c839e404d51af9::t_c0353b1ae7d267 1-378
+packages/gatecast/test/tls.test.ts
+  s_c839e404d51af9::t_de599aeba0f33e 1-383
+packages/gatecast/test/token-sources.test.ts
+  s_c839e404d51af9::t_74fffa4c810327 1-237
+packages/gatecast/test/topic-auth-decisions.test.ts
+  s_c839e404d51af9::t_e3e20fb4899282 1-256
+packages/gatecast/test/topic-handlers.test.ts
+  s_c839e404d51af9::t_7be158bf66acb8 1-157
+packages/gatecast/test/topic-index.test.ts
+  s_c839e404d51af9::t_c41087b4475e20 1-190
+packages/gatecast/test/topics.test.ts
+  s_c839e404d51af9::t_1539aca9a83f1f 1-231
+packages/gatecast/test/transcode.test.ts
+  s_c839e404d51af9::t_ba7eebc4f07f67 1-227
+packages/gatecast/test/worker.test.ts
+  s_c839e404d51af9::t_4f166986fa6faf 1-164
+packages/gatecast/test/ws-credentials.test.ts
+  s_c839e404d51af9::t_b8047f2426387b 1-118
+packages/gatecast/test/ws.test.ts
+  s_c839e404d51af9::t_359401c11c2e38 1-664
+packages/gatecast/tsconfig.json
+  s_c839e404d51af9::t_e20a030c26552b 1-16
+packages/gatecast/tsconfig.tools.json
+  s_c839e404d51af9::t_c3977c43a66d32 1-16
+packages/native/LICENSE-APACHE
+  s_c839e404d51af9::t_66a95de2b5803b 1-176
+packages/native/LICENSE-MIT
+  s_c839e404d51af9::t_f2883daecbf38c 1-27
+packages/native/README.md
+  s_c839e404d51af9::t_3c2f59ab4b8631 1-80
+packages/native/bridgebench.mjs
+  s_c839e404d51af9::t_de27fac7365533 1-31
+packages/native/npm/darwin-arm64/README.md
+  s_c839e404d51af9::t_57dad99a0fa150 1-3
+packages/native/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_221f96f5a674a9 1-28
+packages/native/npm/darwin-x64/README.md
+  s_c839e404d51af9::t_014a63eeffad57 1-3
+packages/native/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_ef5c5b7a83eadb 1-28
+packages/native/npm/linux-arm64-gnu/README.md
+  s_c839e404d51af9::t_a189924848219a 1-3
+packages/native/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_0db4047adf02f1 1-31
+packages/native/npm/linux-arm64-musl/README.md
+  s_c839e404d51af9::t_bc7894ce4706a3 1-3
+packages/native/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_fce133eb3788d0 1-31
+packages/native/npm/linux-x64-gnu/README.md
+  s_c839e404d51af9::t_af04ff8372d882 1-3
+packages/native/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_de236f0f74e547 1-31
+packages/native/npm/linux-x64-musl/README.md
+  s_c839e404d51af9::t_f1f3774a7f04e2 1-3
+packages/native/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_0837dc06a3dbc0 1-31
+packages/native/package.json
+  s_c839e404d51af9::t_2fd1b79661368b 1-58
+packages/native/scripts/build-all
+  s_c839e404d51af9::t_3e20ffaf80b70f 1-73
+packages/native/scripts/publish-if-new.mjs
+  s_c839e404d51af9::t_b283d5cf1e0ce7 1-64
+vendor/h3/.cargo-ok
+  s_c839e404d51af9::t_fca25460bc73d3 1
+vendor/h3/.cargo_vcs_info.json
+  s_c839e404d51af9::t_c6c0c50e8e22d5 1-6
+vendor/h3/Cargo.toml
+  s_c839e404d51af9::t_d9b731ef86703b 1-141
+vendor/h3/Cargo.toml.orig
+  s_c839e404d51af9::t_5ba7c77d29d385 1-57
+vendor/h3/LICENSE
+  s_c839e404d51af9::t_7335e561053e8f 1-25
+vendor/h3/PATCHED.md
+  s_c839e404d51af9::t_c6265066d8f652 1-19
+vendor/h3/README.md
+  s_c839e404d51af9::t_c4e5b5abf865ca 1-81
+vendor/h3/src/buf.rs
+  s_c839e404d51af9::t_0a657de991ca31 1-182
+vendor/h3/src/client/builder.rs
+  s_c839e404d51af9::t_95cdcbea71dca6 1-148
+vendor/h3/src/client/connection.rs
+  s_c839e404d51af9::t_e07745b42dc60b 1-487
+vendor/h3/src/client/mod.rs
+  s_c839e404d51af9::t_6b353e3c8feeb2 1-12
+vendor/h3/src/client/stream.rs
+  s_c839e404d51af9::t_b63e6cd11aa131 1-295
+vendor/h3/src/config.rs
+  s_c839e404d51af9::t_179bcf838e55da 1-179
+vendor/h3/src/connection.rs
+  s_c839e404d51af9::t_e3ed7b677d5757 1-1153
+vendor/h3/src/error/codes.rs
+  s_c839e404d51af9::t_9d6d468f327fe7 1-159
+vendor/h3/src/error/connection_error_creators.rs
+  s_c839e404d51af9::t_e1467d5ec067f5 1-209
+vendor/h3/src/error/error.rs
+  s_c839e404d51af9::t_c646ed92ed7768 1-196
+vendor/h3/src/error/internal_error.rs
+  s_c839e404d51af9::t_9eb1bb84b84be9 1-98
+vendor/h3/src/error/mod.rs
+  s_c839e404d51af9::t_63c98dcd56adfc 1-18
+vendor/h3/src/ext.rs
+  s_c839e404d51af9::t_ab59bede362a04 1-51
+vendor/h3/src/frame.rs
+  s_c839e404d51af9::t_43b93b37efafab 1-621
+vendor/h3/src/lib.rs
+  s_c839e404d51af9::t_635ef45d3d547f 1-57
+vendor/h3/src/proto/coding.rs
+  s_c839e404d51af9::t_029b1dd9eeda82 1-66
+vendor/h3/src/proto/frame.rs
+  s_c839e404d51af9::t_85450fa635c9e8 1-762
+vendor/h3/src/proto/headers.rs
+  s_c839e404d51af9::t_35244205b48a0f 1-637
+vendor/h3/src/proto/mod.rs
+  s_c839e404d51af9::t_45c6474a2736de 1-8
+vendor/h3/src/proto/push.rs
+  s_c839e404d51af9::t_f2a690848b95bd 1-44
+vendor/h3/src/proto/stream.rs
+  s_c839e404d51af9::t_bb1b3ee715143f 1-219
+vendor/h3/src/proto/varint.rs
+  s_c839e404d51af9::t_5b93ecdf6b9313 1-203
+vendor/h3/src/qpack/block.rs
+  s_c839e404d51af9::t_2ea1cea5e413da 1-499
+vendor/h3/src/qpack/decoder.rs
+  s_c839e404d51af9::t_db2a1b095d9912 1-761
+vendor/h3/src/qpack/dynamic.rs
+  s_c839e404d51af9::t_47d891777032b6 1-1439
+vendor/h3/src/qpack/encoder.rs
+  s_c839e404d51af9::t_19adac9f95443a 1-655
+vendor/h3/src/qpack/field.rs
+  s_c839e404d51af9::t_1e2165692cc70b 1-126
+vendor/h3/src/qpack/mod.rs
+  s_c839e404d51af9::t_969947ac1f566e 1-39
+vendor/h3/src/qpack/parse_error.rs
+  s_c839e404d51af9::t_4ec74dea1217ef 1-21
+vendor/h3/src/qpack/prefix_int.rs
+  s_c839e404d51af9::t_93a833e019aac2 1-174
+vendor/h3/src/qpack/prefix_string/bitwin.rs
+  s_c839e404d51af9::t_258420ccc4779c 1-29
+vendor/h3/src/qpack/prefix_string/decode.rs
+  s_c839e404d51af9::t_ab3c73583101fb 1-1725
+vendor/h3/src/qpack/prefix_string/encode.rs
+  s_c839e404d51af9::t_87663e29503e28 1-1829
+vendor/h3/src/qpack/prefix_string/mod.rs
+  s_c839e404d51af9::t_52a1e958bd83e1 1-164
+vendor/h3/src/qpack/static_.rs
+  s_c839e404d51af9::t_3f8deb9313ff78 1-360
+vendor/h3/src/qpack/stream.rs
+  s_c839e404d51af9::t_d1dcf01401f658 1-405
+vendor/h3/src/qpack/tests.rs
+  s_c839e404d51af9::t_31f76c0ee515f7 1-163
+vendor/h3/src/qpack/vas.rs
+  s_c839e404d51af9::t_9ee48882e0247c 1-290
+vendor/h3/src/quic.rs
+  s_c839e404d51af9::t_9d9ff4b24d2b92 1-232
+vendor/h3/src/server/builder.rs
+  s_c839e404d51af9::t_52513abd32e575 1-145
+vendor/h3/src/server/connection.rs
+  s_c839e404d51af9::t_48581ad76b49b3 1-331
+vendor/h3/src/server/mod.rs
+  s_c839e404d51af9::t_93d1dcbc8da6c5 1-59
+vendor/h3/src/server/request.rs
+  s_c839e404d51af9::t_bd9c3308c51635 1-259
+vendor/h3/src/server/stream.rs
+  s_c839e404d51af9::t_03b72526468294 1-236
+vendor/h3/src/shared_state.rs
+  s_c839e404d51af9::t_87fe72d1bff266 1-103
+vendor/h3/src/stream.rs
+  s_c839e404d51af9::t_446d6a87f72194 1-781
+vendor/h3/src/tests/connection.rs
+  s_c839e404d51af9::t_f2f8ad1baa5c60 1-984
+vendor/h3/src/tests/mod.rs
+  s_c839e404d51af9::t_ae0509e8e03fcd 1-160
+vendor/h3/src/tests/request.rs
+  s_c839e404d51af9::t_71d09e0dfea1ad 1-1588
+vendor/h3/src/webtransport/mod.rs
+  s_c839e404d51af9::t_4c7dc05a5c5ae4 1-2
+vendor/h3/src/webtransport/session_id.rs
+  s_c839e404d51af9::t_3c07d773f4c949 1-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f0f4a80a383ec58936c59f075549a08417642496",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
