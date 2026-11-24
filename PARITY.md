@@ -111,10 +111,14 @@ worth knowing:
 | Optional transports | optional npm peer dependencies, loaded on demand | cargo features `transport-*`, OFF by default and never in the napi addon | a native addon cannot grow by a broker client |
 | `mtls` field split | `field()` splits an ESCAPED comma (`CN=Smith\, John` → `Smith\`) | the same | shared quirk, kept identical rather than fixed in one |
 
-**Compiled and wire-pinned, but not exercised against a real service here**
-— Kafka, AMQP and Postgres (live tests behind `KAFKA_TEST_BROKERS`,
-`AMQP_TEST_URL`, `POSTGRES_TEST_URL`), and SNS's own AWS calls (subscribe,
-publish). Run those before relying on them.
+**Exercised against real services (2026-11-24):** Kafka 3.9, RabbitMQ 3.13 and
+Postgres 16 — each runtime on its own (`tests/transports.rs` `*_LIVE_*`) and as a
+MIXED fleet, a TypeScript pod and a Rust pod on one broker
+(`test/cross-runtime/pubsub.parity.test.ts`, live cases). Behind
+`KAFKA_TEST_BROKERS`, `AMQP_TEST_URL`, `POSTGRES_TEST_URL`; see CLAUDE.md. Kafka:
+both runtimes create a missing topic with the broker's defaults (the first live
+run found Rust dropped every message on a fresh broker). **Still not exercised:**
+SNS's own AWS calls (subscribe, publish).
 
 **Rules learned the hard way** — a conformance matrix must assert its VALID
 cases are accepted (the first transcoding run had both engines refusing

@@ -523,7 +523,7 @@ mod kinesis {
 async fn kafka_LIVE_two_pods() {
     let Ok(brokers) = std::env::var("KAFKA_TEST_BROKERS") else { return eprintln!("skipped: set KAFKA_TEST_BROKERS") };
     use gatecast_proxy::pubsub::{kafka::KafkaTransport, KafkaConfig};
-    let config = || KafkaConfig { brokers: Some(brokers.clone()), topic: Some("dp-test".into()), ..Default::default() };
+    let config = || KafkaConfig { brokers: Some(brokers.clone()), topic: Some("gatecast-test".into()), ..Default::default() };
     let a = pod(Arc::new(KafkaTransport::new(config()).unwrap())).await;
     let b = pod(Arc::new(KafkaTransport::new(config()).unwrap())).await;
     tokio::time::sleep(Duration::from_secs(2)).await;

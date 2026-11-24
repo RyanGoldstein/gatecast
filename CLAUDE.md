@@ -32,6 +32,29 @@ npm run checks                            # + clippy (warnings are errors via [w
 
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
 
+## Live broker tests
+
+Kafka, AMQP and Postgres have live suites in both runtimes, skipped unless their URL is set:
+
+```bash
+podman run -d --name gatecast-live-kafka -p 19092:9092 -e JAVA_TOOL_OPTIONS=-XX:UseSVE=0 \
+  -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+  -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:19092 \
+  -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+  -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+  -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false docker.io/apache/kafka:3.9.0
+podman run -d --name gatecast-live-rabbit -p 15672:5672 docker.io/library/rabbitmq:3.13
+podman run -d --name gatecast-live-pg -p 15432:5432 -e POSTGRES_PASSWORD=gatecast-test -e POSTGRES_DB=gatecast docker.io/library/postgres:16
+npm install --no-save kafkajs amqplib pg
+export KAFKA_TEST_BROKERS=127.0.0.1:19092 AMQP_TEST_URL=amqp://guest:guest@127.0.0.1:15672/%2f \
+  POSTGRES_TEST_URL=postgres://postgres:gatecast-test@127.0.0.1:15432/gatecast
+cargo test -p gatecast-proxy --features transports-all --test transports LIVE
+cargo build -p gatecast-server --features transports-all
+npx -w gatecast vitest run test/cross-runtime/pubsub.parity.test.ts test/kafka-live.test.ts
+```
+
+`JAVA_TOOL_OPTIONS=-XX:UseSVE=0` works around the JVM crashing (SIGILL) on Apple M4 inside a Linux VM. Auto-creation is off on purpose: it is the case the topic-creation code exists for.
+
 ## Releasing
 
 1. `scripts/version <x.y.z>` — every package.json, the npm pins between them, the Cargo workspace and internal crate versions, both lockfiles. The forks in `vendor/` keep their upstream versions.
