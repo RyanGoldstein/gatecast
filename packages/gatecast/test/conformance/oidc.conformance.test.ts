@@ -118,7 +118,7 @@ describe.skipIf(!rustSourcesPresent)('OIDC verification — jose vs Rust', () =>
   });
 
   it.skipIf(!available)('agrees when an AUDIENCE is required', async () => {
-    const options = { audience: 'fd-web' };
+    const options = { audience: 'app' };
     for (const name of NAMES) {
       const token = FIXTURES.tokens[name];
       expect(rustVerdict(token, options), name).toBe(await joseVerdict(token, options));

@@ -642,7 +642,7 @@ mod tests {
     fn AUDIENCE_matches_both_the_string_and_the_ARRAY_form() {
         // ⚠ RFC 7519 §4.1.3 allows either. Handling only one shape rejects
         // every token from a provider that uses the other.
-        let policy = OidcPolicy { audience: Some("fd-web".into()), ..OidcPolicy::default() };
+        let policy = OidcPolicy { audience: Some("app".into()), ..OidcPolicy::default() };
         assert!(verify(&token("audience_string"), &rsa(), &policy, now()).is_ok());
         assert!(verify(&token("audience_array"), &rsa(), &policy, now()).is_ok());
         assert_eq!(

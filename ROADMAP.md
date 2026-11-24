@@ -49,7 +49,6 @@ Kafka, AMQP and Postgres (and SNS's own AWS calls) are compiled and wire-pinned 
 
 ### Documentation
 - `packages/gatecast/README.md` predates peer mesh, surfaces and the transport set — refresh it.
-- Regenerate the OIDC test fixtures with a neutral audience (they are JWTs signed with a discarded throwaway key).
 
 ## Decisions
 
