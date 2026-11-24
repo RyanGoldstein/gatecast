@@ -1,0 +1,47 @@
+packages/gatecast/test/auth-status.test.ts
+  s_c839e404d51af9::t_6349ec02dd62b9 1-63
+CHANGELOG.md
+  s_c839e404d51af9::t_8a3cb12766a270 7-8
+PARITY.md
+  s_c839e404d51af9::t_6a4bc69c6a9bf8 107
+packages/gatecast/src/auth/gate.ts
+  s_c839e404d51af9::t_13fc867e3147d9 7,14-16,90-93
+packages/gatecast/src/auth/plugins/oidc.ts
+  s_c839e404d51af9::t_4e98ecb65aff73 143-149,180-190
+packages/gatecast/src/auth/principal.ts
+  s_c839e404d51af9::t_951751add9eded 25-41
+packages/gatecast/src/auth/registry.ts
+  s_c839e404d51af9::t_b0a76a0e0f7157 135,137-142,298,317-321,330-331,336
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_36902c2ac98228 46,117-128
+packages/gatecast/test/auth-oidc.test.ts
+  s_c839e404d51af9::t_b7d00242815e6f 237,247-253,256
+packages/gatecast/test/auth-paths.test.ts
+  s_c839e404d51af9::t_e742c90bf7d37f 127,132,142,192
+packages/gatecast/test/auth-registry.test.ts
+  s_c839e404d51af9::t_01a538ffd1d7e5 127,140-142
+packages/gatecast/test/http3-pipe.test.ts
+  s_c839e404d51af9::t_d4795c3641d903 115
+packages/gatecast/test/path-scoping.test.ts
+  s_c839e404d51af9::t_032aaf3eb9162c 209
+packages/gatecast/test/plugin-integration.test.ts
+  s_c839e404d51af9::t_b35844e0902674 253,258
+packages/gatecast/test/signed-auth.test.ts
+  s_c839e404d51af9::t_6dc09c0ea1eb50 79-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a41afd2e299f809377061c3a3c404d29ecada527",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
