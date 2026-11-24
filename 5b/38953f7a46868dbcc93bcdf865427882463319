@@ -1,0 +1,44 @@
+packages/gatecast/src/schema/annotate.ts
+  s_c839e404d51af9::t_e5618f87cbd166 1-190
+crates/gatecast-codec/src/annotate.rs
+  s_c839e404d51af9::t_c32e2dd47ff046 1-305
+  s_c839e404d51af9::t_b62a11c5176fc5 306-308
+CHANGELOG.md
+  s_c839e404d51af9::t_02a773de6ae6f8 7-8
+CLAUDE.md
+  s_c839e404d51af9::t_9c59413acd993e 33-34
+PARITY.md
+  s_c839e404d51af9::t_af347df17b1f87 112
+crates/gatecast-codec/examples/gen_google_api.rs
+  s_c839e404d51af9::t_c0bf34a99452de 1-113
+crates/gatecast-codec/src/lib.rs
+  s_c839e404d51af9::t_de5891c11aa5cb 15
+crates/gatecast-codec/src/openapi.rs
+  s_c839e404d51af9::t_134b01c4c07436 616-618
+crates/gatecast-napi/src/transcoding.rs
+  s_c839e404d51af9::t_a7119a986df9d7 34-41
+packages/gatecast/src/schema/google-api-descriptors.ts
+  s_c839e404d51af9::t_d4ecd8a7a90f95 1-7
+packages/gatecast/src/schema/openapi.ts
+  s_c839e404d51af9::t_1cc05e6a832c16 3,525-527,529
+packages/gatecast/test/codec-canonical.test.ts
+  s_c839e404d51af9::t_c81dc9255b014c 40,50
+packages/gatecast/test/conformance/annotate.conformance.test.ts
+  s_c839e404d51af9::t_df1d4aa6c72706 1-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5b38953f7a46868dbcc93bcdf865427882463319",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
