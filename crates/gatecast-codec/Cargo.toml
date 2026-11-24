@@ -15,7 +15,9 @@ prost = "0.13"
 prost-reflect = { version = "0.14", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
-serde_json = "1"
+# preserve_order: JSON keeps the field order the codec writes, as JSON.stringify
+# does — a REST body the gateway sends is byte for byte the TypeScript one.
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [lints]
 workspace = true

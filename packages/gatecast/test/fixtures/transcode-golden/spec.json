@@ -1,0 +1,59 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Golden", "version": "1" },
+  "paths": {
+    "/v1/items/{itemId}": {
+      "get": {
+        "operationId": "getItem",
+        "parameters": [
+          { "name": "itemId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "verbose", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "format": "int32" } },
+          { "name": "tags", "in": "query", "schema": { "type": "array", "items": { "type": "string" } } }
+        ],
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } } }
+      },
+      "put": {
+        "operationId": "putItem",
+        "parameters": [ { "name": "itemId", "in": "path", "required": true, "schema": { "type": "string" } } ],
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+        "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } } }
+      },
+      "delete": {
+        "operationId": "deleteItem",
+        "parameters": [ { "name": "itemId", "in": "path", "required": true, "schema": { "type": "string" } } ],
+        "responses": { "204": { "description": "gone" } }
+      }
+    },
+    "/v1/items": {
+      "post": {
+        "operationId": "createItem",
+        "requestBody": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } },
+        "responses": { "201": { "description": "made", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Item" } } } } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Item": {
+        "type": "object",
+        "properties": {
+          "itemId": { "type": "string" },
+          "count": { "type": "integer", "format": "int64" },
+          "rank": { "type": "integer", "format": "int32" },
+          "price": { "type": "number", "format": "double" },
+          "ratio": { "type": "number", "format": "float" },
+          "active": { "type": "boolean" },
+          "kind": { "type": "string", "enum": ["BOOK", "FILM", "SCRIPT"] },
+          "labels": { "type": "array", "items": { "type": "string" } },
+          "owner": { "$ref": "#/components/schemas/Owner" },
+          "history": { "type": "array", "items": { "$ref": "#/components/schemas/Owner" } }
+        }
+      },
+      "Owner": {
+        "type": "object",
+        "properties": { "name": { "type": "string" }, "since": { "type": "integer", "format": "int64" } }
+      }
+    }
+  }
+}

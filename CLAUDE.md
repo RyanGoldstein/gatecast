@@ -32,6 +32,8 @@ npm run checks                            # + clippy (warnings are errors via [w
 
 `node scripts/bench-gateways.mjs` measures each engine setup's overhead (see `docs/PERFORMANCE.md`).
 
+`node scripts/gen-transcode-golden.mjs` (after `npm run build -w gatecast`) regenerates the transcoding golden corpus — only for an intended wire change; review the diff.
+
 `cargo run -p gatecast-codec --example gen_google_api` regenerates the vendored `google.api.http` descriptors (`crates/gatecast-codec/data/google-api.binpb` and its TypeScript twin) — never edit those by hand.
 
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).

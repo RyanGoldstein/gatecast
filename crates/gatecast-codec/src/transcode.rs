@@ -168,6 +168,26 @@ impl Transcoder {
 
     /// Assemble a gRPC request from a REST one: body, then query, then path
     /// parameters into ONE message (gRPC-Gateway's `body: "*"`) — the URL wins.
+    /// A query value — text, or several texts for a repeated key — shaped for
+    /// the field it names, as gRPC-Gateway does: `true`/`false` become
+    /// booleans, and a repeated field takes one value or several. Numbers,
+    /// enums and strings pass as text; the codec judges them. (⇄ TypeScript
+    /// `Transcoder.queryValue`.)
+    fn query_value(&self, type_name: &str, name: &str, raw: &Value) -> Value {
+        let Some((bool_field, repeated)) = self.codec.field_shape(type_name, name) else { return raw.clone() };
+        let one = |v: &Value| match (bool_field, v.as_str()) {
+            (true, Some("true")) => Value::Bool(true),
+            (true, Some("false")) => Value::Bool(false),
+            _ => v.clone(),
+        };
+        match (repeated, raw) {
+            (true, Value::Array(items)) => Value::Array(items.iter().map(one).collect()),
+            (true, single) => Value::Array(vec![one(single)]),
+            (false, Value::Array(_)) => raw.clone(),
+            (false, single) => one(single),
+        }
+    }
+
     pub fn rest_to_grpc(
         &self,
         matched: &MatchedRoute,
@@ -187,7 +207,7 @@ impl Transcoder {
         }
         for name in &rule.query_params {
             if let Some(value) = query.get(name) {
-                message.insert(name.clone(), value.clone());
+                message.insert(name.clone(), self.query_value(&rule.request_type, name, value));
             }
         }
         for (name, value) in &matched.path_params {
@@ -233,10 +253,10 @@ impl Transcoder {
         let mut query: Vec<(String, String)> = Vec::new();
         for name in &rule.query_params {
             if let Some(value) = body.remove(name) {
-                let value = js_string(&value);
-                match query.iter_mut().find(|(n, _)| n == name) {
-                    Some(slot) => slot.1 = value,
-                    None => query.push((name.clone(), value)),
+                // A repeated field is one parameter per element: `tags=a&tags=b`.
+                match value {
+                    Value::Array(items) => query.extend(items.iter().map(|one| (name.clone(), js_string(one)))),
+                    one => query.push((name.clone(), js_string(&one))),
                 }
             }
         }

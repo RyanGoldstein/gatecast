@@ -214,6 +214,21 @@ export class Transcoder {
   // ── REST → gRPC ─────────────────────────────────────────────────────
 
   /**
+   * A query value — text, or several texts for a repeated key — shaped for the
+   * field it names, as gRPC-Gateway does: `true`/`false` become booleans (proto3
+   * JSON accepts nothing else for a bool, and a query string has no other way to
+   * say it), and a repeated field takes one value or several. Numbers, enums and
+   * strings pass as text; the codec judges them. (⇄ Rust `Transcoder::query_value`.)
+   */
+  private queryValue(typeName: string, name: string, raw: unknown): unknown {
+    const shape = this.codec.fieldShape(typeName, name);
+    if (!shape) return raw;
+    const one = (v: unknown): unknown => (shape.bool && v === 'true' ? true : shape.bool && v === 'false' ? false : v);
+    if (shape.repeated) return (Array.isArray(raw) ? raw : [raw]).map(one);
+    return Array.isArray(raw) ? raw : one(raw);
+  }
+
+  /**
    * Assemble a gRPC request from a REST one.
    *
    * Path parameters, query parameters and the body merge into ONE message,
@@ -237,7 +252,7 @@ export class Transcoder {
       message[rule.body] = body;
     }
     for (const name of rule.queryParams) {
-      if (name in query) message[name] = query[name];
+      if (name in query) message[name] = this.queryValue(rule.requestType, name, query[name]);
     }
     Object.assign(message, pathParams);
 
@@ -311,8 +326,10 @@ export class Transcoder {
 
     const query = new URLSearchParams();
     for (const name of rule.queryParams) {
-      if (body[name] !== undefined) {
-        query.set(name, String(body[name]));
+      const value = body[name];
+      if (value !== undefined) {
+        // A repeated field is one parameter per element: `tags=a&tags=b`.
+        for (const one of Array.isArray(value) ? value : [value]) query.append(name, String(one));
         delete body[name];
       }
     }
