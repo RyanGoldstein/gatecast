@@ -1,0 +1,32 @@
+packages/gatecast/src/tls.ts
+  s_c839e404d51af9::t_d2ccb3196c0952 87-92,206,210-221,358
+CLAUDE.md
+  s_c839e404d51af9::t_0a1e1eda25c058 35-38
+PARITY.md
+  s_c839e404d51af9::t_924347ba2a1d6f 112
+scripts/h3-browser-check.mjs
+  s_c839e404d51af9::t_19ccafd4f39073 1-152
+CHANGELOG.md
+  s_c839e404d51af9::t_68d2b385d8f8c1 7-8
+ROADMAP.md
+  s_c839e404d51af9::t_7915512b8ca65e 27-28
+  s_c839e404d51af9::t_41e82ac1c6934d 24-26
+packages/gatecast/test/tls.test.ts
+  s_c839e404d51af9::t_b1cd75da004ffa 384-417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9222eeae853845956b76db77629220b530900657",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
