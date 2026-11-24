@@ -1,0 +1,35 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_15dc87210c1fc1 7-8
+PARITY.md
+  s_c839e404d51af9::t_bf37fd02e99340 74
+crates/gatecast-core/src/broadcast.rs
+  s_c839e404d51af9::t_434d995be8df99 110-126,417-429
+crates/gatecast-napi/src/transcoding.rs
+  s_c839e404d51af9::t_6c4f28db1261d1 287
+crates/gatecast-proxy/src/pubsub/redis.rs
+  s_c839e404d51af9::t_4deff765d10292 28,317,321-323
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_c73e3ad597627b 243
+packages/gatecast/src/pubsub/plugins/redis.ts
+  s_c839e404d51af9::t_8ba4725572c4b6 54-68,72,104
+packages/gatecast/test/conformance/pubsub-wire.conformance.test.ts
+  s_c839e404d51af9::t_3b6dc1124a9d75 17,68,85
+packages/gatecast/test/pubsub-plugins.test.ts
+  s_c839e404d51af9::t_d42af3dfead121 334-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "76b39e9fa6ad34512f856f2834c726606c4f6fe9",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
