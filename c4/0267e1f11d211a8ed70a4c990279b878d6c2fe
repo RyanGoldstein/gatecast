@@ -1,0 +1,45 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_ab51921b5558c8 19-20
+Cargo.lock
+  s_c839e404d51af9::t_c6b44ddd97ffc8 1696,1778
+PARITY.md
+  s_c839e404d51af9::t_b690da3945d5a2 116
+ROADMAP.md
+  s_c839e404d51af9::t_8fe5f649c02789 31
+crates/gatecast-http3/Cargo.toml
+  s_c839e404d51af9::t_8d8a5746ec3be3 19
+crates/gatecast-http3/src/lib.rs
+  s_c839e404d51af9::t_1a92773acf6611 134-140,142-161,168-213
+crates/gatecast-http3/tests/common/mod.rs
+  s_c839e404d51af9::t_f27c4eafddfe5c 22,51-57
+crates/gatecast-http3/tests/dual_stack.rs
+  s_c839e404d51af9::t_7f20d095c6fca7 1-56
+crates/gatecast-napi/src/http3.rs
+  s_c839e404d51af9::t_45397fa983da5b 188-190
+crates/gatecast-server/Cargo.toml
+  s_c839e404d51af9::t_b6aa8ec3b41079 35-37
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_04f69c9dcbb745 66-70,140-141,540-565,583,945,979
+crates/gatecast-server/tests/env_tls.rs
+  s_c839e404d51af9::t_b63e7c2b3b446f 1-166
+docs/TRANSCODING.md
+  s_c839e404d51af9::t_d2e98a7e4bb12a 8
+packages/gatecast/src/route-transcode.ts
+  s_c839e404d51af9::t_185ace13f800dc 13-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c40267e1f11d211a8ed70a4c990279b878d6c2fe",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
