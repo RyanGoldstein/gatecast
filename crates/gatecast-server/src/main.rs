@@ -1,0 +1,1109 @@
+//! `gatecast-server` — the standalone Rust proxy.
+//!
+//! Serves HTTP/1.1 and HTTP/2 over TCP, and HTTP/3 over QUIC when TLS material
+//! is supplied. No Node, no N-API, no JavaScript hooks: this is the Rust path
+//! runnable on its own, so it can be measured as a whole rather than inferred
+//! from microbenchmarks of its parts.
+//!
+//! Configuration is environment-only, matching how the host application is configured:
+//!
+//!   BACKEND          required — `host:port`, the fallback for a route naming none
+//!   PORT             TCP listener port for HTTP/1.1 + HTTP/2 (default 3000)
+//!
+//! Policy (all optional; with none of them set this is a plain forwarder):
+//!
+//!   ROUTES               JSON array — see `gatecast_core::config::parse_routes`
+//!   BACKENDS             JSON object, name → `host:port`
+//!   ALLOW_PATHS          comma-separated; a COMPLETE inventory once non-empty
+//!   DENY_PATHS           comma-separated; beats ALLOW_PATHS
+//!   DISABLED_PATH_STATUS status for a refused path (default 404)
+//!   AUTH_PATHS           paths that must authenticate
+//!   PUBLIC_PATHS         paths exempt from the default scheme
+//!   DEFAULT_AUTH         server-wide scheme for routes naming none
+//!   CONTROL_PREFIX       default `/_proxy`
+//!   CONTROL_ENDPOINTS    comma-separated; which this listener hosts
+//!   INTERNAL_CIDRS       peer networks treated as internal; `private` expands
+//!                        to loopback + RFC1918. Empty trusts nothing.
+//!   CONTROL_AUTH         comma-separated methods (`internal`, `oidc`) the
+//!                        control endpoints require — a surface's `auth`
+//!   SURFACE_TRUSTED      `true` if this listener is unreachable from the
+//!                        public internet. ⚠ A whole-surface statement — set it
+//!                        only for a listener the outside world cannot reach.
+//! Authentication (oidc). ⚠ Without JWKS_URI, a route declaring `auth` is
+//! REFUSED with 501 rather than served unchecked — the capability exists only
+//! when it is configured.
+//!
+//!   JWKS_URI             JWKS endpoint. ⚠ **Activates authentication.** HTTPS,
+//!                        or loopback for local development; keys fetched over
+//!                        plain HTTP can be substituted by anyone on the path.
+//!   JWT_ISSUER           required `iss`. ⚠ Unset accepts ANY issuer whose key
+//!                        is in this JWKS — warned about at startup.
+//!   JWT_AUDIENCE         required `aud`; unset is unchecked
+//!   JWT_USER_CLAIM       claim holding the principal id (default `uid`)
+//!   JWT_LEEWAY_SECS      clock skew allowance (default 60)
+//!   JWT_TOKEN_SOURCES    comma-separated; default excludes `query`, because a
+//!                        token in a URL reaches access logs and Referer headers
+//!   JWT_COOKIE           cookie name        (default `access_token`)
+//!   JWT_QUERY_PARAM      query parameter    (default `access_token`)
+//!   JWT_HEADER           custom header      (default `x-access-token`)
+//!   JWT_SUBPROTOCOL_PREFIX  WebSocket subprotocol (default `bearer.`, as TypeScript)
+//!   JWKS_CACHE_MAX_AGE_SECS  how long a fetched key set is fresh (600)
+//!   JWKS_COOLDOWN_SECS   ⚠ shortest interval between fetches triggered by an
+//!                        unknown `kid`. Bounds the amplifier: unknown kids are
+//!                        free for an attacker to generate (30)
+//!
+//!   WS_MAX_FRAME_BYTES   per-frame cap for WebSocket connections (1 MiB)
+//!   WS_MAX_MESSAGE_BYTES cap on a reassembled message (8 MiB). ⚠ Both are far
+//!                        stricter than the TypeScript pipeline, whose `ws`
+//!                        default is 100 MiB — a route that genuinely sends
+//!                        larger messages must raise these or its clients are
+//!                        closed with 1009.
+//!
+//! ⚠ Malformed policy configuration REFUSES TO START. A proxy that silently
+//! dropped an unparseable `DENY_PATHS` would come up green with the rule gone,
+//! and that rule is the kill switch.
+//!   H3_PORT          UDP listener port for HTTP/3. Requires TLS_CERT/TLS_KEY.
+//!   TLS_CERT         PEM certificate chain
+//!   TLS_KEY          PEM private key (PKCS#8)
+//!   ALT_SVC_MAX_AGE  seconds clients may cache the H3 advertisement (86400)
+
+mod config;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use std::collections::HashMap;
+
+use gatecast_core::config::{build_policy, parse_backends, RawConfig};
+use gatecast_proxy::{Backend, H3Proxy, Http3Server, HttpServer, ProxyConfig};
+
+fn env(name: &str) -> Option<String> {
+    // Empty must mean unset. A rendered config Secret carries a key for every
+    // declared knob, so an unconfigured one arrives as "" — and treating that as
+    // a value is how `PUBSUB_PLUGIN=""` once silently disabled every transport.
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+fn env_u16(name: &str, default: u16) -> u16 {
+    env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+type TlsMaterial = (
+    Vec<rustls::pki_types::CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+);
+
+/// Parse PEM material, whatever supplied it.
+///
+/// ⚠ Shared by the env path and the `--config` path deliberately. When only the
+/// env path could load TLS, a config file's `tls` block parsed, validated, and
+/// was then silently ignored — the JSON path served plaintext while its
+/// configuration said otherwise, which is the worst way to be wrong about TLS.
+fn parse_tls(cert_pem: &str, key_pem: &str, source: &str) -> Option<TlsMaterial> {
+    let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let key = rustls_pemfile::private_key(&mut key_pem.as_bytes()).ok()??;
+
+    if certs.is_empty() {
+        gatecast_core::dp_error!("gatecast-server: {source} contained no certificates");
+        return None;
+    }
+    Some((certs, key))
+}
+
+fn load_tls() -> Option<TlsMaterial> {
+    parse_tls(&env("TLS_CERT")?, &env("TLS_KEY")?, "TLS_CERT")
+}
+
+/// The control plane, built ONE way for both startup paths.
+///
+/// ⚠ The `--config` path used to build none at all: its `control.endpoints`
+/// parsed and were then served by nothing. A peer mesh needs a control plane,
+/// so the gap would have repeated for `peerMesh` — configured, validated, and
+/// silently ignored.
+fn control_plane(
+    endpoints: &[String],
+    prefix: &str,
+    mesh: Option<gatecast_proxy::control::PeerMeshConfig>,
+    bundles: (Option<String>, Option<String>),
+) -> std::sync::Arc<gatecast_proxy::control::ControlPlane> {
+    // The signing secret is PER PROCESS and never leaves it. A callback URL is
+    // therefore only valid on the pod that issued it — which is also true of
+    // the connection state it names, so a load-balanced callback address would
+    // be wrong for two independent reasons.
+    // 32 bytes from the OS CSPRNG — it was the hex of the start-up time, which
+    // an attacker can bracket closely enough to forge callbacks.
+    let secret = gatecast_core::messaging::random_secret();
+    gatecast_core::dp_info!("gatecast-server:   control endpoints: {}", endpoints.join(", "));
+    let mut plane = gatecast_proxy::control::ControlPlane::new(secret, prefix.to_string());
+    if let Some(mesh) = mesh {
+        gatecast_core::dp_info!(
+            "gatecast-server:   peer mesh: on (candidates={}, {} ICE server(s))",
+            mesh.candidates,
+            match &mesh.ice_servers {
+                gatecast_core::json::Value::Array(servers) => servers.len(),
+                _ => 0,
+            }
+        );
+        plane = plane.with_peer_mesh(mesh);
+    }
+    // The browser bundles, read once at start-up. Both or neither: a client
+    // without its worker fails in the browser in a way that looks unrelated.
+    match bundles {
+        (Some(client), Some(worker)) => match (std::fs::read(&client), std::fs::read(&worker)) {
+            (Ok(client_js), Ok(worker_js)) => {
+                gatecast_core::dp_info!("gatecast-server:   browser bundles: {client}, {worker}");
+                plane = plane.with_browser_bundles(client_js, worker_js);
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — browser bundle unreadable: {err}");
+                std::process::exit(2);
+            }
+        },
+        (None, None) => {}
+        _ => {
+            gatecast_core::dp_error!(
+                "gatecast-server: invalid configuration — clientBundle and workerBundle go together"
+            );
+            std::process::exit(2);
+        }
+    }
+    std::sync::Arc::new(plane)
+}
+
+/// Validate peer-mesh settings from either startup path. `Ok(None)` is "off".
+fn peer_mesh_config(
+    enabled: bool,
+    candidates: Option<String>,
+    ice_servers: Vec<serde_json::Value>,
+    max_signal_bytes: Option<usize>,
+) -> Result<Option<gatecast_proxy::control::PeerMeshConfig>, String> {
+    if !enabled {
+        return Ok(None);
+    }
+    let candidates = candidates.unwrap_or_else(|| "all".to_string());
+    if candidates != "all" && candidates != "lan" {
+        return Err(format!(
+            "peerMesh.candidates must be \"all\" or \"lan\", not \"{candidates}\""
+        ));
+    }
+    let ice_json = serde_json::Value::Array(ice_servers).to_string();
+    let ice_servers =
+        gatecast_core::json::parse(&ice_json).ok_or("peerMesh.iceServers is not valid JSON")?;
+    Ok(Some(gatecast_proxy::control::PeerMeshConfig {
+        ice_servers,
+        candidates,
+        max_signal_bytes: max_signal_bytes.unwrap_or(gatecast_core::peer_mesh::DEFAULT_MAX_SIGNAL_BYTES),
+    }))
+}
+
+/// Serve STUN (RFC 5389 Binding) on UDP. Exits on a bind failure: the config
+/// ASKED for it, and clients given a dead `stun:` URL fail quietly.
+async fn start_stun(port: u16, host: &str) {
+    let addr = format!("{host}:{port}");
+    let socket = match tokio::net::UdpSocket::bind(&addr).await {
+        Ok(socket) => socket,
+        Err(err) => {
+            gatecast_core::dp_error!("gatecast-server: STUN failed to bind udp {addr}: {err}");
+            std::process::exit(2);
+        }
+    };
+    let bound = socket.local_addr().map(|a| a.port()).unwrap_or(port);
+    gatecast_core::dp_info!("gatecast-server: STUN listening on udp/{bound}");
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1500];
+        loop {
+            let Ok((len, from)) = socket.recv_from(&mut buf).await else {
+                continue;
+            };
+            let outcome = match gatecast_core::stun::binding_response(&buf[..len], from.ip(), from.port()) {
+                Some(response) => {
+                    // One datagram's failure (an ICMP-driven error) concerns that
+                    // datagram only.
+                    let _ = socket.send_to(&response, from).await;
+                    "answered"
+                }
+                None => "ignored",
+            };
+            gatecast_proxy::telemetry::instruments()
+                .stun_requests
+                .add(1, &[gatecast_proxy::telemetry::Attribute::new("outcome", outcome)]);
+        }
+    });
+}
+
+#[tokio::main]
+async fn main() {
+    // rustls 0.23 refuses to build a config until a provider is installed, and
+    // the failure surfaces at first use rather than at startup.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // ── `--config file.json`, the supported way ───────────────────────
+    //
+    // ⚠ Environment variables still work, and are deprecated. Keeping both
+    // during the migration is deliberate: a deployment mid-rollout has pods of
+    // each vintage, and a server that refused the old shape would fail exactly
+    // the pods that had not been reconfigured yet.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--config" || arg == "-c") {
+        let Some(path) = args.get(index + 1) else {
+            gatecast_core::dp_error!("gatecast-server: --config needs a file path");
+            std::process::exit(2);
+        };
+        match config::ServerConfig::load(path) {
+            Ok(loaded) => return serve_from_config(loaded).await,
+            Err(why) => {
+                // Names the file and the field — an operator should never have
+                // to diff JSON by eye to find out what this meant.
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let Some(backend_authority) = env("BACKEND") else {
+        gatecast_core::dp_warn!(
+            "gatecast-server: no --config and no BACKEND.\n  \
+             Preferred:  gatecast-server --config /etc/gatecast-server/proxy.json\n  \
+             Deprecated: BACKEND=127.0.0.1:8080 (and 20 other variables)"
+        );
+        std::process::exit(2);
+    };
+
+    gatecast_core::dp_warn!(
+        "gatecast-server: ⚠ configured from the ENVIRONMENT, which is deprecated. \
+         Use --config <file.json>: one typed document, parsed at startup, with \
+         unknown fields refused rather than ignored."
+    );
+
+    let port = env_u16("PORT", 3000);
+    let h3_port = env("H3_PORT").and_then(|v| v.parse::<u16>().ok());
+
+    let mut config = ProxyConfig::new(Backend::parse(&backend_authority.clone()));
+    // The fallback is TypeScript's `backends.default` — the name a route (or a
+    // client message) naming no backend resolves to.
+    config.backends.insert("default".into(), Backend::parse(&backend_authority.clone()));
+
+    // ── Policy ────────────────────────────────────────────────────────
+    //
+    // Read into owned strings first: `RawConfig` borrows, and the values come
+    // from `std::env::var` which returns owned ones.
+    let raw_values: HashMap<&str, Option<String>> = [
+        "ROUTES",
+        "BACKENDS",
+        "ALLOW_PATHS",
+        "DENY_PATHS",
+        "DISABLED_PATH_STATUS",
+        "AUTH_PATHS",
+        "PUBLIC_PATHS",
+        "DEFAULT_AUTH",
+        "CONTROL_PREFIX",
+        "CONTROL_ENDPOINTS",
+    ]
+    .into_iter()
+    .map(|name| (name, env(name)))
+    .collect();
+    let get = |name: &str| raw_values.get(name).and_then(|v| v.as_deref());
+
+    let configured = raw_values.values().any(|v| v.is_some());
+    if configured {
+        let raw = RawConfig {
+            routes: get("ROUTES"),
+            allow_paths: get("ALLOW_PATHS"),
+            deny_paths: get("DENY_PATHS"),
+            disabled_path_status: get("DISABLED_PATH_STATUS"),
+            auth_paths: get("AUTH_PATHS"),
+            public_paths: get("PUBLIC_PATHS"),
+            control_prefix: get("CONTROL_PREFIX"),
+            control_endpoints: get("CONTROL_ENDPOINTS"),
+            default_auth: get("DEFAULT_AUTH"),
+        };
+
+        // ⚠ REFUSE TO START. A proxy that dropped an unparseable rule would come
+        // up green with the rule gone — and these rules are the kill switch.
+        let mut policy = match build_policy(&raw) {
+            Ok(policy) => policy,
+            Err(err) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {err}");
+                std::process::exit(2);
+            }
+        };
+
+        if let Some(text) = get("BACKENDS") {
+            match parse_backends(text) {
+                Ok(pairs) => {
+                    for (name, authority) in pairs {
+                        config.backends.insert(name, Backend::parse(&authority));
+                    }
+                }
+                Err(err) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid BACKENDS — {err}");
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        // Said out loud, because "no routes" and "routes I could not parse" look
+        // identical from outside and only one of them started on purpose.
+        gatecast_core::dp_info!(
+            "gatecast-server: policy — {} route(s), {} backend(s), control prefix {}",
+            policy.router.routes().len(),
+            config.backends.len(),
+            policy.surfaces[0].prefix,
+        );
+        for route in policy.router.routes() {
+            gatecast_core::dp_info!(
+                "gatecast-server:   route {} backend={} auth={} js_only={}",
+                route.name,
+                route.backend.as_deref().unwrap_or("<default>"),
+                route.auth.as_deref().unwrap_or("NONE"),
+                route.js_only,
+            );
+        }
+        if policy.router.routes().is_empty() {
+            gatecast_core::dp_info!("gatecast-server:   WARNING: no routes — every request answers 404");
+        }
+
+        // A control plane only when this listener hosts control endpoints.
+        // Creating one unconditionally would mean a proxy with no control
+        // endpoints still held a registry and a signing key for nothing.
+        if !policy.surfaces[0].endpoints.is_empty() {
+            let mesh = match peer_mesh_config(
+                env("PEER_MESH").as_deref() == Some("true"),
+                env("PEER_MESH_CANDIDATES"),
+                env("PEER_MESH_ICE_URLS")
+                    .map(|urls| {
+                        gatecast_core::config::split_list(Some(&urls))
+                            .into_iter()
+                            .map(|url| serde_json::json!({ "urls": url }))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None,
+            ) {
+                Ok(mesh) => mesh,
+                Err(why) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                    std::process::exit(2);
+                }
+            };
+            config.control = Some(control_plane(
+                &policy.surfaces[0].endpoints,
+                &policy.surfaces[0].prefix,
+                mesh,
+                (env("CLIENT_BUNDLE"), env("WORKER_BUNDLE")),
+            ));
+
+            // ⚠ Provenance. Nothing is internal until a deployment says so, and
+            // what it says is read from the SOCKET at request time — never from
+            // a header, which is client-supplied unless something strips it.
+            config.origin_policy = gatecast_core::origins::OriginPolicy::new(
+                &gatecast_core::config::split_list(env("ALLOWED_ORIGINS").as_deref()),
+                env("ORIGIN_REQUIRED").as_deref() == Some("true"),
+            );
+            gatecast_core::dp_info!(
+                "gatecast-server:   origin allowlist: {}",
+                config.origin_policy.describe()
+            );
+            config.internal_cidrs = gatecast_core::net::expand_rules(&gatecast_core::config::split_list(
+                env("INTERNAL_CIDRS").as_deref(),
+            ));
+            // One listener, one surface: trust covers its control endpoints
+            // and its proxied routes alike.
+            config.surface_trusted = env("SURFACE_TRUSTED").as_deref() == Some("true");
+            policy.surfaces[0].trusted = config.surface_trusted;
+            policy.surfaces[0].auth =
+                control_selector(gatecast_core::config::split_list(env("CONTROL_AUTH").as_deref()));
+
+            if config.surface_trusted {
+                gatecast_core::dp_info!(
+                    "gatecast-server:   WARNING: SURFACE_TRUSTED — every caller reaching this \
+                     listener may publish to any topic. Bind it somewhere the public cannot."
+                );
+            } else if config.internal_cidrs.is_empty() {
+                gatecast_core::dp_info!(
+                    "gatecast-server:   no internal provenance configured — connectionless publish \
+                     is refused"
+                );
+            } else {
+                gatecast_core::dp_info!(
+                    "gatecast-server:   internal networks: {}",
+                    config.internal_cidrs.join(", ")
+                );
+            }
+
+            // A frame cap is the only thing between one connection and the
+            // process's memory, so the defaults are deliberately tight and a
+            // deployment that needs more says so out loud.
+            if let Some(bytes) = env("WS_MAX_FRAME_BYTES").and_then(|v| v.parse().ok()) {
+                config.ws_limits.max_frame = bytes;
+            }
+            if let Some(bytes) = env("WS_MAX_MESSAGE_BYTES").and_then(|v| v.parse().ok()) {
+                config.ws_limits.max_message = bytes;
+            }
+            gatecast_core::dp_info!(
+                "gatecast-server:   websocket caps: {} bytes/frame, {} bytes/message",
+                config.ws_limits.max_frame, config.ws_limits.max_message
+            );
+        }
+
+        config.policy = Some(std::sync::Arc::new(policy));
+    } else {
+        gatecast_core::dp_info!("gatecast-server: no policy configured — forwarding everything to {backend_authority}");
+    }
+
+    // ── Authentication ────────────────────────────────────────────────
+    let cache_policy = gatecast_core::jwks::CachePolicy {
+        cache_max_age_secs: env("JWKS_CACHE_MAX_AGE_SECS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(gatecast_core::jwks::CachePolicy::default().cache_max_age_secs),
+        cooldown_secs: env("JWKS_COOLDOWN_SECS")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(gatecast_core::jwks::CachePolicy::default().cooldown_secs),
+    };
+    config.jwks = std::sync::Arc::new(gatecast_proxy::jwks::JwksCache::new(cache_policy));
+
+    // Unknown names are dropped by the mapping; say which, so the drop is seen.
+    if let Some(raw) = env("JWT_TOKEN_SOURCES") {
+        let names = gatecast_core::config::split_list(Some(&raw));
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let unknown = gatecast_core::token::unknown_token_sources(&refs);
+        if !unknown.is_empty() {
+            gatecast_core::dp_info!(
+                "gatecast-server:   WARNING: ignoring unknown JWT_TOKEN_SOURCES: {}",
+                unknown.join(", ")
+            );
+        }
+    }
+    let oidc_config = gatecast_proxy::auth::OidcConfig {
+        jwks_uri: env("JWKS_URI"),
+        issuer: env("JWT_ISSUER"),
+        audience: env("JWT_AUDIENCE"),
+        user_claim: env("JWT_USER_CLAIM"),
+        token_sources: env("JWT_TOKEN_SOURCES").map(|raw| gatecast_core::config::split_list(Some(&raw))),
+        cookie_name: env("JWT_COOKIE"),
+        query_param: env("JWT_QUERY_PARAM"),
+        header_name: env("JWT_HEADER"),
+        subprotocol_prefix: env("JWT_SUBPROTOCOL_PREFIX"),
+        leeway_secs: env("JWT_LEEWAY_SECS").and_then(|v| v.parse().ok()),
+    };
+    match gatecast_proxy::auth::OidcSettings::from_config(&oidc_config) {
+        Ok(Some(settings)) => {
+            gatecast_core::dp_info!(
+                "gatecast-server: authentication — oidc against {}",
+                settings.jwks_uri
+            );
+            for warning in gatecast_proxy::auth::oidc_warnings(&settings) {
+                gatecast_core::dp_info!("gatecast-server:   {warning}");
+            }
+            config.oidc = Some(settings);
+        }
+        Ok(None) => gatecast_core::dp_info!(
+            "gatecast-server: no JWKS_URI — a route declaring `auth` is REFUSED, never served unchecked"
+        ),
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    }
+
+    config.alt_svc_max_age = env("ALT_SVC_MAX_AGE")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(86_400);
+
+    // ── HTTP/3, when TLS material is present ──────────────────────────
+    //
+    // H3 MANDATES TLS — there is no plaintext mode to fall back to. That is why
+    // adopting it moves TLS termination into the proxy rather than leaving it at
+    // the ingress, and why this is a capability decision rather than a flag.
+    let mut h3_started = None;
+    let mut pending_h3: Option<Http3Server> = None;
+    if let Some(h3_port) = h3_port {
+        match load_tls() {
+            Some((certs, key)) => {
+                let addr: SocketAddr = format!("0.0.0.0:{h3_port}").parse().expect("h3 addr");
+                match Http3Server::bind(addr, certs, key) {
+                    Ok(server) => {
+                        let bound = server.local_addr();
+                        // Shares a ProxyConfig with the TCP listener, so a
+                        // deployment cannot advertise HTTP/3 that reaches
+                        // somewhere else. See H3Proxy for its known gaps —
+                        // buffered responses and no request bodies.
+                        // Served once the TCP listener's configuration is
+                        // final, and with THAT configuration (see below).
+                        pending_h3 = Some(server);
+                        h3_started = Some(bound.port());
+                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}", bound.port());
+                    }
+                    Err(err) => gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind: {err}"),
+                }
+            }
+            None => gatecast_core::dp_error!(
+                "gatecast-server: H3_PORT is set but TLS_CERT/TLS_KEY are not — HTTP/3 requires TLS, \
+                 so the QUIC listener was not started"
+            ),
+        }
+    }
+
+    // Only advertise what is actually listening. Advertising an H3 endpoint that
+    // is not there makes clients attempt QUIC, fail, and fall back — slower than
+    // never having claimed it.
+    config.advertise_h3_port = h3_started;
+
+    let stun_port = env_u16("STUN_PORT", 0);
+    if stun_port > 0 {
+        start_stun(stun_port, "0.0.0.0").await;
+    }
+
+    config.callback_base_url = env("CALLBACK_BASE_URL");
+    config.internal_auth = gatecast_proxy::auth::InternalAuthConfig {
+        principal_header: env("INTERNAL_PRINCIPAL_HEADER"),
+        claims_header: env("INTERNAL_CLAIMS_HEADER"),
+    };
+    let transport = attach_transport(config.control.as_ref(), env_pubsub_config().and_then(|c| gatecast_proxy::pubsub::build(&c)));
+    let addr: SocketAddr = format!("0.0.0.0:{port}").parse().expect("tcp addr");
+    // ONE configuration for TCP and HTTP/3: the same routes, path policy and
+    // auth on both — HTTP/3 used to forward everything to the default backend.
+    let shared = Arc::new(config);
+    if let Some(h3) = pending_h3 {
+        tokio::spawn(h3.serve(Arc::new(H3Proxy::shared(Arc::clone(&shared)))));
+    }
+    let server = match HttpServer::bind_shared(addr, shared).await {
+        Ok(server) => server,
+        Err(err) => {
+            gatecast_core::dp_error!("gatecast-server: could not bind tcp/{port}: {err}");
+            std::process::exit(1);
+        }
+    };
+    start_transport(&transport).await;
+
+    gatecast_core::dp_info!(
+        "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
+        server.local_addr().port(),
+        backend_authority
+    );
+
+    tokio::select! {
+        _ = server.serve() => {}
+        _ = tokio::signal::ctrl_c() => gatecast_core::dp_info!("gatecast-server: shutting down"),
+    }
+    if let Some((transport, ctx)) = &transport {
+        transport.stop(ctx).await;
+    }
+}
+
+/// Serve from a parsed config document.
+///
+/// ⚠ The whole point of the migration: every value arrives typed and validated,
+/// and nothing here reads the environment. What this function does NOT do is as
+/// important as what it does — there is no fallback, no "if unset then look at
+/// $FOO", and no default invented on the spot. The defaults live in
+/// `config.rs`, once, where they are tested.
+async fn serve_from_config(config: config::ServerConfig) -> () {
+    use std::sync::Arc;
+
+    let mut proxy = gatecast_proxy::ProxyConfig::new(gatecast_proxy::Backend::parse(&config.backend.clone()));
+    // `backend` is TypeScript's `backends.default`; an explicit `default` wins.
+    proxy.backends.insert("default".into(), gatecast_proxy::Backend::parse(&config.backend.clone()));
+    for (name, authority) in &config.backends {
+        proxy
+            .backends
+            .insert(name.clone(), gatecast_proxy::Backend::parse(&authority.clone()));
+    }
+
+    if !config.routes.is_empty() {
+        let routes_json = serde_json::Value::Array(config.routes.clone()).to_string();
+        let routes = match gatecast_core::config::parse_routes(&routes_json) {
+            Ok(routes) => routes,
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — routes: {why}");
+                std::process::exit(2);
+            }
+        };
+
+        fn borrow(values: &[String]) -> Vec<&str> {
+            values.iter().map(String::as_str).collect()
+        }
+        let allow = borrow(&config.paths.allow);
+        let deny = borrow(&config.paths.deny);
+        let require = borrow(&config.paths.require_auth);
+        let public = borrow(&config.paths.public);
+
+        gatecast_core::dp_info!(
+            "gatecast-server: policy — {} route(s), {} backend(s), control prefix {}",
+            routes.len(),
+            config.backends.len(),
+            config.control.prefix
+        );
+
+        proxy.policy = Some(Arc::new(gatecast_core::pipeline::PolicySet {
+            filter: gatecast_core::paths::PathFilter::new(&allow, &deny, config.paths.disabled_status),
+            auth_paths: gatecast_core::paths::AuthPathPolicy::new(&require, &public),
+            router: gatecast_core::route::Router::new(routes),
+            // One listener, one surface: trust covers its control endpoints
+            // and its proxied routes alike.
+            surfaces: vec![gatecast_core::surfaces::ResolvedSurface {
+                trusted: config.provenance.surface_trusted,
+                auth: control_selector(config.control.auth.clone()),
+                ..gatecast_core::surfaces::ResolvedSurface::main(&config.control.prefix, config.control.endpoints.clone())
+            }],
+            default_method: config.control.default_auth.clone(),
+        }));
+    }
+
+    // A control plane when this listener hosts control endpoints — the env
+    // path always did this; this path did not (see `control_plane`).
+    if !config.control.endpoints.is_empty() {
+        let mesh = match config.peer_mesh.as_ref().map(|m| {
+            peer_mesh_config(
+                true,
+                m.candidates.clone(),
+                m.ice_servers.clone(),
+                m.max_signal_bytes,
+            )
+        }) {
+            Some(Ok(mesh)) => mesh,
+            Some(Err(why)) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+            None => None,
+        };
+        proxy.control = Some(control_plane(
+            &config.control.endpoints,
+            &config.control.prefix,
+            mesh,
+            (
+                config.control.client_bundle.clone(),
+                config.control.worker_bundle.clone(),
+            ),
+        ));
+    } else if config.peer_mesh.is_some() {
+        gatecast_core::dp_error!(
+            "gatecast-server: invalid configuration — `peerMesh` needs control endpoints \
+             (control.endpoints), which carry its signaling"
+        );
+        std::process::exit(2);
+    }
+
+    proxy.internal_cidrs = gatecast_core::net::expand_rules(&config.provenance.internal_cidrs);
+    proxy.origin_policy =
+        gatecast_core::origins::OriginPolicy::new(&config.allowed_origins, config.origin_required);
+    gatecast_core::dp_info!(
+        "gatecast-server:   origin allowlist: {}",
+        proxy.origin_policy.describe()
+    );
+    proxy.surface_trusted = config.provenance.surface_trusted;
+    proxy.internal_auth = gatecast_proxy::auth::InternalAuthConfig {
+        principal_header: config.provenance.principal_header.clone(),
+        claims_header: config.provenance.claims_header.clone(),
+    };
+    if let Some(gate) = control_selector(config.control.auth.clone()) {
+        gatecast_core::dp_info!(
+            "gatecast-server:   control endpoints require: {}",
+            gate.methods.join(" | ")
+        );
+    }
+    proxy.ws_limits = gatecast_core::ws::WsLimits {
+        max_frame: config.websocket.max_frame_bytes,
+        max_message: config.websocket.max_message_bytes,
+    };
+
+    if let Some(oidc) = &config.oidc {
+        if !gatecast_proxy::jwks::is_trustworthy_uri(&oidc.jwks_uri) {
+            gatecast_core::dp_error!(
+                "gatecast-server: invalid configuration — oidc.jwksUri must be https (or loopback): {}\n  \
+                 Keys fetched over plain HTTP can be substituted by anyone on the path, and \
+                 substituted keys mean forged tokens verify.",
+                oidc.jwks_uri
+            );
+            std::process::exit(2);
+        }
+
+        let mut settings = gatecast_proxy::auth::OidcSettings::new(oidc.jwks_uri.clone());
+        settings.policy.issuer = oidc.issuer.clone();
+        settings.policy.audience = oidc.audience.clone();
+        settings.policy.user_claim = oidc.user_claim.clone();
+        settings.policy.leeway_secs = oidc.leeway_secs;
+        if !oidc.token_sources.is_empty() {
+            let names: Vec<&str> = oidc.token_sources.iter().map(String::as_str).collect();
+            let unknown = gatecast_core::token::unknown_token_sources(&names);
+            if !unknown.is_empty() {
+                gatecast_core::dp_info!(
+                    "gatecast-server:   WARNING: ignoring unknown oidc.tokenSources: {}",
+                    unknown.join(", ")
+                );
+            }
+            let parsed = gatecast_core::token::parse_token_sources(&names);
+            if parsed.is_empty() {
+                gatecast_core::dp_error!(
+                    "gatecast-server: invalid configuration — oidc.tokenSources names no usable \
+                     transport, so no credential could ever be found"
+                );
+                std::process::exit(2);
+            }
+            settings.token_sources = parsed;
+        }
+        if let Some(name) = &oidc.cookie_name {
+            settings.cookie_name = name.clone();
+        }
+        if let Some(name) = &oidc.query_param {
+            settings.query_param = name.clone();
+        }
+        if let Some(name) = &oidc.header_name {
+            settings.header_name = name.clone();
+        }
+        if let Some(prefix) = &oidc.subprotocol_prefix {
+            settings.subprotocol_prefix = prefix.clone();
+        }
+
+        gatecast_core::dp_info!("gatecast-server: authentication — oidc against {}", oidc.jwks_uri);
+        if let Err(why) = gatecast_core::oidc::assert_issuer_configured(&settings.policy) {
+            gatecast_core::dp_info!("gatecast-server:   WARNING: {why}");
+        }
+        if settings.policy.audience.is_none() {
+            gatecast_core::dp_info!(
+                "gatecast-server:   WARNING: no audience configured — a token minted for a \
+                 different service by the same issuer will be accepted here"
+            );
+        }
+        proxy.oidc = Some(settings);
+    } else {
+        gatecast_core::dp_info!(
+            "gatecast-server: no oidc configured — a route declaring `auth` is REFUSED, never served unchecked"
+        );
+    }
+
+    proxy.jwks = Arc::new(gatecast_proxy::jwks::JwksCache::new(gatecast_core::jwks::CachePolicy {
+        cache_max_age_secs: config
+            .oidc
+            .as_ref()
+            .map(|o| o.jwks.cache_max_age_secs)
+            .unwrap_or(600),
+        cooldown_secs: config
+            .oidc
+            .as_ref()
+            .map(|o| o.jwks.cooldown_secs)
+            .unwrap_or(30),
+    }));
+
+    // ── HTTP/3, when the config carries TLS material ──────────────────
+    //
+    // H3 MANDATES TLS; there is no plaintext fallback. Started BEFORE the TCP
+    // listener so a failure here is reported before the server claims to be up.
+    // One signal, both listeners: a grace period sized for the process has to
+    // cover everything in it, and two shutdown paths drift.
+    let h3_stop = Arc::new(tokio::sync::Notify::new());
+
+    proxy.mtls = gatecast_proxy::auth::MtlsSettings {
+        header: config.mtls.header.clone(),
+        accept: gatecast_core::mtls::MtlsConfig {
+            principal_from: gatecast_core::mtls::PrincipalFrom::parse(config.mtls.principal_from.as_deref()),
+            allowed_subjects: config.mtls.allowed_subjects.clone(),
+            allowed_issuers: config.mtls.allowed_issuers.clone(),
+        },
+    };
+    if let Some(tls) = &config.tls {
+        // TLS on the TCP listener — TypeScript's `tls` option, client
+        // certificates included.
+        use gatecast_proxy::tls::ClientCertMode;
+        let client_cert = match tls.client_cert.as_deref() {
+            None => None,
+            Some("none") => Some(ClientCertMode::None),
+            Some("optional") => Some(ClientCertMode::Optional),
+            Some("required") => Some(ClientCertMode::Required),
+            Some(other) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.clientCert {other:?} (none | optional | required)");
+                std::process::exit(2);
+            }
+        };
+        let options = gatecast_proxy::tls::TlsOptions {
+            cert: tls.cert.clone(),
+            key: tls.key.clone(),
+            client_ca: tls.client_ca.clone(),
+            client_cert,
+            alpn: None,
+        };
+        match gatecast_proxy::tls::ReloadingTls::new(options) {
+            Ok(reloading) => {
+                // Rotated certificates are picked up without a restart.
+                let built = reloading.current();
+                reloading.watch(gatecast_proxy::tls::RELOAD_INTERVAL);
+                proxy.tls_reload = Some(reloading);
+                proxy.tls = Some(built.config);
+                proxy.client_certs = built.client_certs;
+                gatecast_core::dp_info!("gatecast-server:   TLS on tcp/{} (client certificates: {:?})", config.port, proxy.client_certs);
+            }
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — tls: {why}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let mut pending_h3 = None;
+    if let Some(tls) = config.tls.as_ref().filter(|t| t.http3_port.is_some()) {
+        match parse_tls(&gatecast_proxy::tls::read_pem(&tls.cert).unwrap_or_default(), &gatecast_proxy::tls::read_pem(&tls.key).unwrap_or_default(), "tls.cert") {
+            Some((certs, key)) => {
+                let h3_port = tls.http3_port.expect("filtered above");
+                let h3_addr: SocketAddr = match format!("0.0.0.0:{h3_port}").parse() {
+                    Ok(addr) => addr,
+                    Err(err) => {
+                        gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.http3Port: {err}");
+                        std::process::exit(2);
+                    }
+                };
+                match Http3Server::bind(h3_addr, certs, key) {
+                    Ok(h3) => {
+                        let bound = h3.local_addr();
+                        // Shares a ProxyConfig with the TCP listener so a
+                        // deployment cannot advertise HTTP/3 that reaches
+                        // somewhere else.
+                        // ⚠ Draining, not `serve()`. The QUIC listener was
+                        // spawned with no shutdown at all, so SIGTERM drained
+                        // the TCP server while severing every HTTP/3
+                        // connection beside it — carefully graceful on one
+                        // protocol and abrupt on the other.
+                        let h3_shutdown = Arc::clone(&h3_stop);
+                        let h3_drain = gatecast_http3::DrainOptions {
+                            pre_stop: std::time::Duration::from_millis(config.drain.pre_stop_ms),
+                            drain_timeout: std::time::Duration::from_millis(
+                                config.drain.timeout_ms,
+                            ),
+                        };
+                        // Served once `proxy` is final, with that configuration.
+                        pending_h3 = Some((h3, h3_shutdown, h3_drain));
+                        // ⚠ Without these the QUIC listener runs and NO CLIENT
+                        // EVER USES IT: HTTP/3 is discovered through the
+                        // `Alt-Svc` header on an HTTP/1.1 or /2 response, so a
+                        // listener that is never advertised is a listener that
+                        // is never found. The env path set both; the config
+                        // path silently did not.
+                        proxy.advertise_h3_port = Some(bound.port());
+                        proxy.alt_svc_max_age = tls.alt_svc_max_age;
+                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}", bound.port());
+                    }
+                    Err(err) => {
+                        // ⚠ Fatal, not a warning. The config ASKED for HTTP/3;
+                        // carrying on would advertise Alt-Svc for a listener
+                        // that is not there, sending clients somewhere dead.
+                        gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind {h3_addr}: {err}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            None => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.cert/tls.key are not valid PEM");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    if let Some(stun) = &config.stun {
+        start_stun(stun.port, stun.host.as_deref().unwrap_or("0.0.0.0")).await;
+    }
+
+    let addr: SocketAddr = match format!("0.0.0.0:{}", config.port).parse() {
+        Ok(addr) => addr,
+        Err(err) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — port: {err}");
+            std::process::exit(2);
+        }
+    };
+    proxy.callback_base_url = config.callback_base_url.clone();
+    proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
+    let transport = attach_transport(
+        proxy.control.as_ref(),
+        gatecast_proxy::pubsub::build(&config.pubsub.unwrap_or_default().into_config()),
+    );
+    let shared = Arc::new(proxy);
+    if let Some((h3, h3_shutdown, h3_drain)) = pending_h3 {
+        tokio::spawn(h3.serve_with_shutdown(
+            Arc::new(H3Proxy::shared(Arc::clone(&shared))),
+            async move { h3_shutdown.notified().await },
+            h3_drain,
+        ));
+    }
+    let server = match gatecast_proxy::HttpServer::bind_shared(addr, shared).await {
+        Ok(server) => server,
+        Err(err) => {
+            gatecast_core::dp_error!("gatecast-server: cannot bind {addr}: {err}");
+            std::process::exit(2);
+        }
+    };
+    start_transport(&transport).await;
+    gatecast_core::dp_info!(
+        "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
+        config.port, config.backend
+    );
+
+    // ⚠ SIGTERM drains rather than exiting. Kubernetes removes the pod from its
+    // Service endpoints and signals CONCURRENTLY, so the pre-stop window keeps
+    // serving traffic that was routed here before the orchestrator caught up.
+    let drain = gatecast_proxy::DrainOptions {
+        pre_stop: std::time::Duration::from_millis(config.drain.pre_stop_ms),
+        drain_timeout: std::time::Duration::from_millis(config.drain.timeout_ms),
+    };
+    server
+        .serve_with_drain(
+            async {
+                let mut term =
+                    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    {
+                        Ok(signal) => signal,
+                        // Cannot install a handler: serve forever rather than
+                        // exiting, which is the safer failure for a proxy.
+                        Err(_) => return std::future::pending::<()>().await,
+                    };
+                term.recv().await;
+                gatecast_core::dp_info!("gatecast-server: SIGTERM — draining");
+                // ⚠ Wake the QUIC listener too. Without this the TCP drain
+                // below runs while HTTP/3 keeps accepting, and the process
+                // exits underneath it — the connections this whole mechanism
+                // exists to protect, severed on a different socket.
+                h3_stop.notify_waiters();
+            },
+            drain,
+        )
+        .await;
+    if let Some((transport, ctx)) = &transport {
+        transport.stop(ctx).await;
+    }
+    gatecast_core::dp_info!("gatecast-server: stopped");
+}
+
+/// A surface's control-endpoint selector: the listed methods, required.
+fn control_selector(methods: Vec<String>) -> Option<gatecast_core::auth::AuthSelector> {
+    (!methods.is_empty()).then_some(gatecast_core::auth::AuthSelector {
+        methods,
+        required: true,
+    })
+}
+
+type Started = Option<(std::sync::Arc<dyn gatecast_proxy::pubsub::PubSubTransport>, gatecast_proxy::pubsub::TransportContext)>;
+
+/// Attach the selected transport to the control plane — refusing to start on
+/// a selection this pipeline cannot honour, as the host application does.
+fn attach_transport(
+    control: Option<&std::sync::Arc<gatecast_proxy::control::ControlPlane>>,
+    selected: Result<Option<std::sync::Arc<dyn gatecast_proxy::pubsub::PubSubTransport>>, String>,
+) -> Started {
+    let transport = match selected {
+        Ok(transport) => transport?,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    };
+    let Some(control) = control else {
+        gatecast_core::dp_info!("gatecast-server:   pub-sub transport {} ignored — no control endpoints", transport.name());
+        return None;
+    };
+    gatecast_core::dp_info!("gatecast-server:   pub-sub transport: {}", transport.name());
+    let ctx = control.attach_transport(std::sync::Arc::clone(&transport));
+    Some((transport, ctx))
+}
+
+/// Start it once listening. Loud, not fatal: this pod still serves its own subscribers.
+async fn start_transport(started: &Started) {
+    if let Some((transport, ctx)) = started {
+        if let Err(why) = transport.start(ctx).await {
+            gatecast_core::dp_error!("gatecast-server: pub-sub transport {} failed to start: {why}", transport.name());
+        }
+    }
+}
+
+/// The pub-sub section from the environment — the same names the host application reads.
+fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
+    use gatecast_proxy::pubsub::{
+        AmqpConfig, GcpPubSubConfig, KafkaConfig, KinesisConfig, MqttConfig, MulticastConfig, NatsConfig, PostgresConfig,
+        PubSubConfig, RedisConfig, Selection, SnsConfig,
+    };
+    let number = |name: &str| env(name).map(|v| v.trim().parse::<u64>().map_err(|_| format!("{name} must be a whole number"))).transpose();
+    let flag = |name: &str| env(name).map(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+    let callback_headers = match env("ES_PUBSUB_CALLBACK_HEADERS") {
+        None => Vec::new(),
+        Some(raw) => match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
+            Ok(map) => map.into_iter().collect(),
+            Err(_) => return Err("ES_PUBSUB_CALLBACK_HEADERS must be a JSON object of strings".into()),
+        },
+    };
+    Ok(PubSubConfig {
+        select: match env("PUBSUB_PLUGIN") {
+            None => Selection::Automatic,
+            Some(v) if v.trim() == "false" => Selection::Disabled,
+            Some(name) => Selection::Named(name.trim().to_string()),
+        },
+        redis: RedisConfig { url: env("REDIS_URL"), key_prefix: env("REDIS_KEY_PREFIX") },
+        elasticsearch: gatecast_proxy::pubsub::elasticsearch::ElasticsearchConfig {
+            url: env("ES_PUBSUB_URL"),
+            index: env("ES_PUBSUB_INDEX"),
+            api_key: env("ES_PUBSUB_API_KEY"),
+            username: env("ES_PUBSUB_USERNAME"),
+            password: env("ES_PUBSUB_PASSWORD"),
+            ttl_seconds: number("ES_PUBSUB_TTL_SECONDS")?,
+            max_subscribers: number("ES_PUBSUB_MAX_SUBSCRIBERS")?,
+            callback_headers,
+        },
+        sns: SnsConfig {
+            topic_arn: env("SNS_TOPIC_ARN"),
+            endpoint_url: env("SNS_ENDPOINT_URL"),
+            verify_signatures: flag("SNS_VERIFY_SIGNATURES"),
+            // The AWS SDK resolves region and endpoint itself (AWS_REGION,
+            // AWS_ENDPOINT_URL), as TypeScript's does.
+            region: None,
+            aws_endpoint: None,
+        },
+        multicast: MulticastConfig {
+            address: env("MULTICAST_ADDRESS"),
+            enabled: flag("MULTICAST_ENABLED"),
+            port: number("MULTICAST_PORT")?.map(|p| p as u16),
+            interface_address: env("MULTICAST_INTERFACE"),
+            ttl: number("MULTICAST_TTL")?.map(|t| t as u32),
+            loopback: flag("MULTICAST_LOOPBACK"),
+            max_bytes: number("MULTICAST_MAX_BYTES")?.map(|m| m as usize),
+            secret: env("MULTICAST_SECRET"),
+        },
+        nats: NatsConfig {
+            servers: env("NATS_SERVERS"),
+            token: env("NATS_TOKEN"),
+            user: env("NATS_USER"),
+            pass: env("NATS_PASS"),
+            subject_prefix: env("PUBSUB_SUBJECT_PREFIX"),
+        },
+        kafka: KafkaConfig {
+            brokers: env("KAFKA_BROKERS"),
+            topic: env("KAFKA_TOPIC"),
+            ssl: flag("KAFKA_SSL"),
+            sasl_mechanism: env("KAFKA_SASL_MECHANISM"),
+            sasl_username: env("KAFKA_SASL_USERNAME"),
+            sasl_password: env("KAFKA_SASL_PASSWORD"),
+            group_prefix: env("KAFKA_GROUP_PREFIX"),
+        },
+        mqtt: MqttConfig {
+            url: env("MQTT_URL"),
+            username: env("MQTT_USERNAME"),
+            password: env("MQTT_PASSWORD"),
+            qos: number("MQTT_QOS")?.map(|q| q.min(255) as u8),
+            subject_prefix: env("PUBSUB_SUBJECT_PREFIX"),
+        },
+        amqp: AmqpConfig { url: env("AMQP_URL"), exchange: env("AMQP_EXCHANGE"), subject_prefix: env("PUBSUB_SUBJECT_PREFIX") },
+        gcp_pubsub: GcpPubSubConfig {
+            topic: env("GCP_PUBSUB_TOPIC"),
+            project_id: env("GCP_PROJECT_ID"),
+            subscription_prefix: env("GCP_PUBSUB_SUBSCRIPTION_PREFIX"),
+            emulator_host: env("PUBSUB_EMULATOR_HOST"),
+        },
+        kinesis: KinesisConfig {
+            stream_name: env("KINESIS_STREAM_NAME"),
+            poll_interval_ms: number("KINESIS_POLL_INTERVAL_MS")?,
+            shard_refresh_ms: number("KINESIS_SHARD_REFRESH_MS")?,
+            region: None,
+            aws_endpoint: None,
+        },
+        postgres: PostgresConfig { url: env("POSTGRES_PUBSUB_URL"), channel: env("POSTGRES_PUBSUB_CHANNEL") },
+    })
+}

@@ -1,0 +1,16 @@
+{
+  "name": "gatecast-workspace",
+  "private": true,
+  "workspaces": [
+    "packages/native",
+    "packages/gatecast"
+  ],
+  "scripts": {
+    "build": "npm run build:debug -w @gatecast/native && npm run build -w gatecast",
+    "test": "cargo test --workspace && npm test -w gatecast",
+    "checks": "cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && npm run build:debug -w @gatecast/native && npm run checks -w gatecast"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

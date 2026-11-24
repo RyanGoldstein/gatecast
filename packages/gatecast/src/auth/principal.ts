@@ -1,0 +1,28 @@
+import type { IncomingMessage } from 'node:http';
+import type { Principal } from './types.js';
+
+/**
+ * Request-scoped principal storage.
+ *
+ * Authentication happens against the raw `IncomingMessage`, but the principal is
+ * needed much later — in the request context, in `onConnected`, and (via the
+ * connection entry) in `onDisconnected` long after the request object is gone.
+ *
+ * A `WeakMap` keyed on the request carries it across that gap without adding a
+ * field to Node's request type and without a cleanup path to forget: entries
+ * disappear when the request is collected. The alternative that consumers reached
+ * for otherwise — a module-level `Map` keyed by the credential itself, cleared in
+ * `onConnected` — leaks one entry for every authenticated request that never opens
+ * a connection, which is most of them.
+ */
+const principals = new WeakMap<IncomingMessage, Principal>();
+
+/** Record the verified principal for a request. */
+export function setPrincipal(req: IncomingMessage, principal: Principal): void {
+  principals.set(req, principal);
+}
+
+/** Read the verified principal for a request, if it was authenticated. */
+export function getPrincipal(req: IncomingMessage): Principal | undefined {
+  return principals.get(req);
+}

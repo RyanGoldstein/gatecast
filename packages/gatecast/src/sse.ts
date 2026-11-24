@@ -1,0 +1,79 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Context, ConnectionInfo } from './hooks.js';
+import { ResolvedRoute } from './proxy.js';
+import { createConnection, removeConnection, buildCallbackUrl, buildMessageUrl, scheduleDisconnect } from './connections.js';
+import type { ControlUrlOptions } from './connections.js';
+import { addSubscription, removeSubscription } from './topics.js';
+import { logPrefix } from './log.js';
+import { debug } from './debug.js';
+import { getTracer } from './telemetry.js';
+
+/**
+ * Detect whether an incoming request is an SSE connection request.
+ */
+export function isSSERequest(req: IncomingMessage): boolean {
+  const accept = req.headers.accept ?? '';
+  return accept.includes('text/event-stream');
+}
+
+/**
+ * Establish an SSE connection.
+ * Called after route matching and authorization have already succeeded.
+ */
+export function establishSSE(
+  req: IncomingMessage,
+  res: ServerResponse,
+  route: ResolvedRoute,
+  reqCtx: Context,
+  controlUrls?: { callback?: ControlUrlOptions; message?: ControlUrlOptions },
+): void {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.flushHeaders();
+
+  const push = (data: string) => {
+    if (!res.destroyed) {
+      res.write(`data: ${data}\n\n`);
+    }
+  };
+
+  const entry = createConnection(route, reqCtx, push, 'sse');
+  const callbackUrl = buildCallbackUrl(req.headers, entry.connectionId, controlUrls?.callback);
+  const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
+  entry.callbackUrl = callbackUrl;
+
+  // Start a long-lived span for the SSE connection
+  const sseSpan = getTracer().startSpan('proxy.sse.connection');
+  sseSpan.setAttribute('connection.id', entry.connectionId);
+  sseSpan.setAttribute('connection.type', 'sse');
+  debug('[sse] established connectionId=%s', entry.connectionId);
+
+  // Send the connectionId, callbackUrl, and messageUrl as the first SSE event
+  push(JSON.stringify({ connectionId: entry.connectionId, callbackUrl, messageUrl }));
+
+  // Fire-and-forget onConnected
+  const info: ConnectionInfo = {
+    connectionId: entry.connectionId,
+    callbackUrl,
+    subscribe: (pattern) => addSubscription(entry.connectionId, pattern),
+    unsubscribe: (pattern) => removeSubscription(entry.connectionId, pattern),
+    principal: entry.principal,
+  };
+  if (route.onConnected) {
+    Promise.resolve(route.onConnected(info, reqCtx)).catch((err) => {
+      console.error(`${logPrefix()}: onConnected error (ignored):`, err);
+    });
+  }
+
+  // Cleanup on disconnect
+  req.on('close', () => {
+    debug('[sse] closed connectionId=%s', entry.connectionId);
+    sseSpan.end();
+    removeConnection(entry.connectionId);
+    scheduleDisconnect(entry);
+  });
+}

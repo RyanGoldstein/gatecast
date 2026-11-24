@@ -1,0 +1,122 @@
+# Realtime messaging parity — TypeScript (gatecast) ↔ Rust (this repo)
+
+**Status 2026-10-02.** Inventory of every messaging behaviour, with where each
+runtime stands. The TypeScript pipeline is the reference; Rust matches it or
+the gap is listed here. Update the row when a gap closes — this file is the
+checklist, not a design doc.
+
+Legend: ✅ parity · 🔶 partial · ❌ absent in Rust · 🔒 security-relevant
+
+## Phase 1 — Rust-only security defects
+
+| Behaviour | Rust before | Now |
+|---|---|---|
+| 🔒 HMAC secret for callback URLs | hex of start-time nanos (guessable) | ✅ 32 bytes from the OS CSPRNG |
+| 🔒 Connection ids | time-seeded xorshift (predictable) | ✅ RFC 4122 v4 UUIDs, as `randomUUID()` |
+| 🔒 `{action:'auth'}` frame with a `topic` | treated as a PUBLISH — the token fans out | ✅ handled before the topic check, never published |
+| SSE connection close | never removed from the registry (leak; mesh never told) | ✅ removed when the stream ends |
+
+## Phase 2 — Identity at connect (route admission) — ✅ done
+
+| Behaviour | TS | Rust now |
+|---|---|---|
+| Where a client connects | the route's own path: SSE (`Accept: text/event-stream`) or WebSocket upgrade | ✅ same (`lib.rs::admit`); SSE is never proxied upstream |
+| 🔒 `messaging` gate | 404 before auth | ✅ 404 before auth |
+| 🔒 Connect-time authentication | route's auth scheme; 403 on failure | ✅ route's selector via `auth::authenticate` (OIDC); 403; optional auth admits anonymously |
+| Connection record | route, principal (claims incl. `exp`), transport | ✅ `Admission`: route, handler, principal, selector |
+| Connection details | `{connectionId, callbackUrl, messageUrl}`, absolute URLs | ✅ absolute (`X-Forwarded-Proto`/TLS + `Host`) |
+| `{prefix}/client`, `/worker` | serve the browser bundles | ✅ serve them when configured (`clientBundle`/`workerBundle`), else 404 — never a connection |
+| Credential subprotocol | `bearer.` echoed (`selectSubprotocol`) | ✅ echoed; Rust default prefix is now `bearer.` |
+| `POST {prefix}/message/{id}` (SSE clients' pub-sub actions) | handled; reply returned and pushed | ✅ pub-sub actions; 405 for non-POST. Forwarding non-pub-sub bodies to a backend: 501 (roadmap) |
+
+## Phase 3 — Topic authorization and lifecycle — ✅ done
+
+Pure rules shared by name: `src/messaging-rules.ts` ↔ `gatecast_core::messaging_rules`,
+pinned by `test/conformance/messaging-rules.conformance.test.ts` (200 random
+cache scripts replayed through both, plus grids).
+
+| Behaviour | TS | Rust now |
+|---|---|---|
+| 🔒 `onTopicAuth` on subscribe / unsubscribe / publish / mesh hello | yes | ✅ `on_topic_auth`, with `transport` and `message` in the context |
+| Decision cache | key, `ttlMs`, `unavailable` never cached, single-flight, 10 000 | ✅ `TopicDecisionCache` (same eviction order) + `OnceCell` single-flight |
+| Refusal envelopes | `Forbidden`, `Unavailable` + `retryAfterMs`, `Connection not found` | ✅ same fields |
+| 🔒 Sender stamping | `sender` = verified principal | ✅ `stamp_publish` |
+| 🔒 Credential expiry downgrade | timer at `exp`; push `expired` | ✅ generation-guarded task; a negative `exp` is now "already expired" in BOTH (was "never" in Rust) |
+| Re-auth `{action:'auth', token}` | same-subject → `authenticated {id, expiresAt?}` | ✅ against the route's selector with the pipeline's own OIDC/JWKS |
+| 🔒 Revocation | `revoke(...)` → `revoked`, forget decisions, mesh `bye` | ✅ `ControlPlane::revoke` |
+| Mesh hello | writer / reader / refused | ✅ |
+| `on_connected` / `on_disconnected` (+ disconnect delay) | yes | ✅ (`disconnect_delay_ms`) |
+| Unsubscribe from an unknown connection | error | ✅ error |
+| Publish endpoint body | JSON object required (400 `Invalid JSON`), `{...parsed, topic}` | ✅ |
+| Frames handled concurrently | per-message async handlers | ✅ each frame on its own task |
+| Server-side topic handlers `server.on('topic', [pattern], handler)` | after client and backend publishes, in order, never signals | ✅ `ControlPlane::on_topic` / `off_topic` |
+| `startServer` options for realtime | control endpoints, OIDC, internal CIDRs | ✅ `ServerOptions.control`, `control_endpoints`, `oidc`, `internal_cidrs`; `auth::oidc_settings_from` maps the shared `JWKS_URI`/`JWT_*` names |
+| Principal `token` / `internal` | yes | ✅ |
+
+## Cross-runtime
+
+`gatecast/test/cross-runtime/messaging.parity.test.ts` runs one scripted
+client session against `startServer` and `gatecast-server` and requires identical
+transcripts.
+
+
+## Later phases — beyond authorization (roadmap)
+
+| Behaviour | TS | Rust |
+|---|---|---|
+| Forwarding non-pub-sub client messages (WS frames, `POST /message`) to the backend | yes | ✅ `gatecast_proxy::client_message` — bare reply via `rpc::format_for_push`; `Unknown backend: <name>` when unresolved; route's `on_response` over the reply |
+| RPC over WebSocket (`_ref` + `request`) | yes | ✅ in-flight cap (429), timeout on the response head (504), correlated frames (`rpc::response_frame` / `error_frame`, pinned by `rpc-frames.conformance.test.ts`) |
+| `onMessage` hook (before pub-sub; body/headers/backend/path/method; SSE connection remap) | yes | ✅ `RouteHandler::on_message` |
+| 🔒 `POST /message` passes the route's auth itself | yes | ✅ (was: any holder of a connection id acted as it) |
+| 🔒 A client message cannot set the principal header | ❌ → ✅ fixed in BOTH | SSE POST headers and RPC `request.headers` (any casing) used to reach the backend; RPC now carries the verified principal only (`client-message-principal.test.ts`, `tests/client_messages.rs`) |
+| Cross-runtime transcript covers RPC / bare / unknown backend | — | ✅ `messaging.parity.test.ts` |
+| Pub-sub transport plugins (cross-pod) | all eleven | ✅ all eleven behind `gatecast_proxy::pubsub::PubSubTransport` — `redis` + `elasticsearch` always; sns, multicast, nats, kafka, mqtt, amqp, gcp-pubsub, kinesis, postgres each behind a cargo feature OFF by default (never in the napi addon). Same wire format (`gatecast_core::broadcast`, pinned by `pubsub-wire.conformance.test.ts`); mixed TS/Rust fleets proven for redis, elasticsearch and multicast (`test/cross-runtime/pubsub.parity.test.ts`). See "Beyond messaging" below |
+| Transport hooks: client publish, mesh signals + byes, client subscribe/unsubscribe, close, inbound `deliver` | yes | ✅ fire-and-forget, as TS (`tests/pubsub_hooks.rs`) |
+| 🔒 Revocation unsubscribes from the transport | ❌ → ✅ fixed in BOTH | a directed registry kept revoked subscriptions, so other pods kept delivering through the callback (`test/pubsub-revocation.test.ts`) |
+| `callbackBaseUrl` (POD_IP) / dedicated callback port in callback URLs | yes | ✅ `ProxyConfig.callback_base_url` / `callback_port`; an application can derive it from `POD_IP` |
+| Internal-auth header names (`InternalAuthConfig`) | yes | ✅ `gatecast_proxy::auth::InternalAuthConfig` (an application maps its own header settings) |
+| ⚠ Configuration is TYPED; the library reads no environment | yes (`src/config.ts`) | ✅ `OidcConfig`, `InternalAuthConfig`, `PubSubConfig` — the embedding application maps its environment to them; gatecast-server keeps its own mapping |
+| Server hooks `onClientSubscribe/Unsubscribe/Publish`, `onPublish` | yes | ✅ `handler::ServerHooks` via `ControlPlane::set_server_hooks`; `on_publish` wraps the transport (`PublishNext`); mesh signals bypass it, as in TS |
+| Connection-metadata header allowlist | yes | ✅ `ServerOptions.connection_headers` → `ConnectionInfo.headers`; gatecast-server `connectionMetadata.headers` |
+| 🔒 Origin allowlist on connections | yes | ✅ `gatecast_core::origins::OriginPolicy` on SSE, WebSocket and `POST /message` (403 before auth); `ALLOWED_ORIGINS` / `ORIGIN_REQUIRED`; pinned by `origins.conformance.test.ts` |
+| 🔒 `ALLOW_PATHS` / `DENY_PATHS` / `AUTH_PATHS` / `PUBLIC_PATHS` / `DISABLED_PATH_STATUS` | yes | ✅ `ServerOptions.paths` (`PathPolicyConfig`), mapped by the embedding application; kill switch tested through the binary (`tests/kill_switch.rs`) |
+| 🔒 Control-surface auth (`surfaceAllows`, `publishAuth`) | yes | ✅ each surface's `auth` (`ResolvedSurface.auth`) ahead of its control endpoints (405 before it, 403 on a required miss); gatecast-server `control.auth` / `CONTROL_AUTH` |
+| 🔒 `internal` auth method (provenance; `x-internal-principal` / `x-internal-claims`) | yes | ✅ `gatecast_core::net::internal_principal`, on routes, connections and surfaces; pinned by `internal-auth.conformance.test.ts` |
+| Trusted second surface (`surfaces.internal`, e.g. an `INTERNAL_PORT` setting) | yes | ✅ `ServerOptions.surfaces` — any number now, see "Beyond messaging" below |
+| Connectionless publish with NO surface auth | served, startup warning | ⚠ refused without provenance — deliberate, fail-closed |
+| Callback hooks + content-type wrapping, `delivered:false` | yes | ✅ `serve_callback`: `on_request`, signature (403 `Invalid signature`), `on_message` remap, 404, signal eligibility (202 `delivered:false`), `on_response`, `format_for_push` |
+| Publish endpoint per-subscriber `onResponse` + content-type wrapping | yes | ✅ `ControlPlane::publish_endpoint`. The `decodePublishMessage` decoder is n/a (only SNS decodes; not ported) |
+| Byte-level JSON key order inside a WRAPPED (base64) push | insertion order | ⚠ sorted (`gatecast_core::json::Value`); decodes to the same JSON |
+| Telemetry (whole proxy) | 37 instruments + spans | ✅ same names/kinds/units (`telemetry.conformance.test.ts`) and attributes, recorded via the OpenTelemetry API (`gatecast_proxy::telemetry`, `tests/telemetry.rs`); the embedding application's binary installs the SDK + OTLP (`tests/telemetry_export.rs`). `transcode*` via `TranscodeTelemetry` (a `Transcoder` observer), `reconfigurations` by the `config` endpoint, HTTP/3 server requests through the pipeline (see "Beyond messaging" below) |
+
+## Beyond messaging — whole-proxy parity (closed 2026-10-04)
+
+The whole-proxy tracker (`PARITY.md`) is retired: mTLS, runtime
+reconfiguration, HTTP/3 through the pipeline (streamed, RFC 9220 WebSockets),
+the not-found route, TLS reload, any number of surfaces, transcoding, all eleven
+pub-sub transports and console → OpenTelemetry logs are in both runtimes, each
+pinned by a `test/conformance/*` or `test/cross-runtime/*` suite. What remains
+worth knowing:
+
+**Deliberate differences**
+
+| Where | TypeScript | Rust | Why |
+|---|---|---|---|
+| Kafka consumption | a consumer group per pod | every partition read directly from LATEST | same delivery; no disposable group left behind per pod |
+| SNS with verification OFF | delivery published, startup warning | still needs internal provenance | fail-closed: an unverified envelope proves nothing |
+| SNS verified delivery | publish endpoint ungated | the verified signature counts as provenance | SNS posts from AWS's public address space |
+| Connectionless publish, no surface auth | served, startup warning | refused without provenance | fail-closed |
+| Console → OpenTelemetry | `initTelemetry({ overrideConsole })` patches `console.*` on the global provider | `gatecast_proxy::log::override_console(&provider, …)` — the Rust API has no global logger provider, so the host passes one; lines go through `gatecast_core::dp_info!/dp_warn!/dp_error!` | API-only library; the host picks the SDK and exporter |
+| Optional transports | optional npm peer dependencies, loaded on demand | cargo features `transport-*`, OFF by default and never in the napi addon | a native addon cannot grow by a broker client |
+| `mtls` field split | `field()` splits an ESCAPED comma (`CN=Smith\, John` → `Smith\`) | the same | shared quirk, kept identical rather than fixed in one |
+
+**Compiled and wire-pinned, but not exercised against a real service here**
+— Kafka, AMQP and Postgres (live tests behind `KAFKA_TEST_BROKERS`,
+`AMQP_TEST_URL`, `POSTGRES_TEST_URL`), and SNS's own AWS calls (subscribe,
+publish). Run those before relying on them.
+
+**Rules learned the hard way** — a conformance matrix must assert its VALID
+cases are accepted (the first transcoding run had both engines refusing
+everything); any build linking the AWS SDK carries two rustls providers, so
+`gatecast_proxy::ensure_crypto_provider()` runs before TLS.
+

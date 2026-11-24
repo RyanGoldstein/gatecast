@@ -1,0 +1,28 @@
+{
+  "name": "@gatecast/native-darwin-arm64",
+  "version": "0.1.0",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "gatecast-native.darwin-arm64.node",
+  "files": [
+    "gatecast-native.darwin-arm64.node"
+  ],
+  "description": "Optional native (Rust) accelerators for gatecast. Never required — gatecast runs every stage in JavaScript when this package is absent.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native"
+  }
+}

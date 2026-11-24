@@ -1,0 +1,182 @@
+#!/bin/bash
+#
+# release-npm — publish this package from a developer machine, with guards.
+#
+# CI publishes `main` automatically (scripts/publish-if-new.mjs);
+# this is the manual path for a deliberate release from a checkout, and it keeps
+# every guard the pipeline cannot (a clean tree, the git tag).
+#
+# It exists because gatecast@2.0.0 was published by hand from an
+# UNCOMMITTED working tree: there is no commit and no tag recording what that
+# version was, so it cannot be reproduced, diffed or rolled back to. Every guard
+# below is one step of that failure.
+#
+#   1. the package subtree is committed      — a version must name a commit
+#   2. the version is not already published   — npm refuses the second publish
+#                                               anyway, but AFTER the build
+#   3. `npm run checks` passes                — tests, typecheck, build
+#   4. the tarball is inspected               — dist/ present, no stray secrets
+#   5. publish
+#   6. tag `<name>@<version>` on HEAD         — the record that was missing
+#
+# The clean-tree check is scoped to the package directory, NOT the whole repo:
+# infrastructure code always has unrelated work in flight, and a repo-wide check would
+# be ignored within a week.
+#
+# Authentication is `npm-login`, the same credential push-proxy uses:
+#
+#   source npm-login dev --check
+#
+# Usage:
+#   scripts/release-npm [version] [options]
+#
+#     version:     a semver, or major|minor|patch to bump. Omit to publish the
+#                  version package.json already carries.
+#
+#   --dry-run      do everything except `npm publish` and the tag
+#   --tag <name>   npm dist-tag (default: latest). Use `next` for a prerelease
+#   --no-tag       skip the git tag
+#   --yes          don't prompt before publishing
+#
+# Examples:
+#   scripts/release-npm --dry-run        # rehearse the current version
+#   scripts/release-npm minor            # bump, commit, publish, tag
+#   scripts/release-npm 3.1.0 --tag next
+
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//;$d' >&2 ; exit "${1:-1}" ; }
+
+case ${1:-} in -h|--help) usage 0 ;; esac
+
+DIR=""
+BUMP=""
+DRY=0
+NPM_TAG=latest
+GIT_TAG=1
+ASSUME_YES=0
+
+while [[ $# -gt 0 ]] ; do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    --tag)     shift ; NPM_TAG=${1:-} ;;
+    --no-tag)  GIT_TAG=0 ;;
+    --yes|-y)  ASSUME_YES=1 ;;
+    -*)        echo "unknown flag: $1" >&2 ; usage ;;
+    *)         BUMP=$1 ;;
+  esac
+  shift
+done
+
+REPO=$(git rev-parse --show-toplevel)
+DIR=.
+[[ -f "$REPO/package.json" ]] || { echo "no package.json at the repo root" >&2 ; exit 1 ; }
+cd "$REPO"
+
+NAME=$(npm pkg get name    | tr -d '"')
+say() { printf '→ %s\n' "$*" >&2 ; }
+die() { printf '✗ %s\n' "$*" >&2 ; exit 1 ; }
+
+# ── 1. the subtree must be committed ────────────────────────────────────────
+# Scoped to this directory. `--` makes the pathspec unambiguous; untracked files
+# count, because a new source file missing from the commit is exactly the drift
+# this is here to catch.
+if [[ -n "$(git status --porcelain -- "$REPO/$DIR")" ]] ; then
+  echo "✗ $DIR has uncommitted changes — a published version must name a commit:" >&2
+  git status --short -- "$REPO/$DIR" >&2
+  exit 1
+fi
+
+# ── 2. bump, if asked ───────────────────────────────────────────────────────
+# --no-git-tag-version because npm would tag `v<version>`, which is ambiguous in
+# a repo holding several packages. We commit and tag `<name>@<version>` below.
+if [[ -n "$BUMP" ]] ; then
+  say "npm version $BUMP"
+  npm version "$BUMP" --no-git-tag-version --allow-same-version >/dev/null
+fi
+VERSION=$(npm pkg get version | tr -d '"')
+say "$NAME@$VERSION  (dist-tag: $NPM_TAG)"
+
+# ── 3. refuse a version that already exists ─────────────────────────────────
+# npm would refuse it too, but only after the build — and after `npm version`
+# has already dirtied the tree.
+if npm view "$NAME@$VERSION" version >/dev/null 2>&1 ; then
+  die "$NAME@$VERSION is already published. Bump first: scripts/release-npm patch"
+fi
+
+# ── 4. the gate ─────────────────────────────────────────────────────────────
+if npm run | grep -qE '^  checks$' ; then
+  say "npm run checks"
+  npm run checks
+else
+  say "npm test && npm run build   (no 'checks' script in $DIR)"
+  npm test
+  npm run build
+fi
+
+# ── 5. inspect the tarball ──────────────────────────────────────────────────
+# `npm pack --dry-run` reports what `files` actually resolves to. Two things go
+# wrong here and both are silent: a build output that was never generated (the
+# package publishes empty and fails on first import), and a stray .env or .npmrc
+# swept in by a too-broad `files` entry.
+say "npm pack --dry-run"
+PACKED=$(npm pack --dry-run --json)
+FILE_COUNT=$(printf '%s' "$PACKED" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8"))[0].files.length')
+printf '%s' "$PACKED" | node -e '
+  const p = JSON.parse(require("fs").readFileSync(0, "utf8"))[0];
+  const paths = p.files.map((f) => f.path);
+  const kb = (p.unpackedSize / 1024).toFixed(0);
+  console.error(`   ${paths.length} files, ${kb} KB unpacked`);
+  // A package whose entry point is not in the tarball installs fine and throws
+  // on the consumer first import — the the host application `link: true` failure mode.
+  const main = p.name && (require("./package.json").main || "dist/index.js");
+  if (main && !paths.includes(main.replace(/^\.\//, ""))) {
+    console.error(`✗ main "${main}" is not in the tarball`);
+    process.exit(1);
+  }
+  const leaked = paths.filter((f) => /(^|\/)(\.env|\.npmrc|.*\.pem|.*\.key)$/.test(f));
+  if (leaked.length) {
+    console.error("✗ credential-shaped files in the tarball: " + leaked.join(", "));
+    process.exit(1);
+  }
+'
+[[ "$FILE_COUNT" -gt 0 ]] || die "the tarball is empty"
+
+# ── 6. publish ──────────────────────────────────────────────────────────────
+if [[ $DRY -eq 1 ]] ; then
+  say "dry run — stopping before publish"
+  [[ -n "$BUMP" ]] && say "NOTE: package.json is now $VERSION and uncommitted. Revert with: git checkout -- $DIR/package.json"
+  exit 0
+fi
+
+if ! npm whoami >/dev/null 2>&1 ; then
+  die "not authenticated to the registry (npm whoami failed) — set NPM_TOKEN in ~/.npmrc"
+fi
+
+if [[ $ASSUME_YES -eq 0 ]] ; then
+  printf 'Publish %s@%s to registry.npmjs.org as "%s"? [y/N] ' "$NAME" "$VERSION" "$NPM_TAG" >&2
+  read -r reply
+  [[ "$reply" =~ ^[Yy] ]] || { echo "aborted" >&2 ; exit 1 ; }
+fi
+
+# Commit the bump BEFORE publishing: if the publish succeeds and the commit does
+# not, the registry holds a version the repo cannot name — the exact state this
+# script exists to prevent. A failed publish leaves a harmless extra commit.
+if [[ -n "$BUMP" ]] ; then
+  say "commit $NAME@$VERSION"
+  git add "$REPO/package.json" "$REPO/package-lock.json" 2>/dev/null || true
+  git commit -m "release: $NAME@$VERSION" >/dev/null
+fi
+
+say "npm publish --tag $NPM_TAG"
+npm publish --tag "$NPM_TAG"
+
+if [[ $GIT_TAG -eq 1 ]] ; then
+  say "git tag $NAME@$VERSION"
+  git tag -a "$NAME@$VERSION" -m "$NAME@$VERSION"
+  echo "   push it:  git push origin $NAME@$VERSION" >&2
+fi
+
+echo >&2
+echo "✓ $NAME@$VERSION published" >&2
+exit 0

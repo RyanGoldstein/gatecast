@@ -1,0 +1,2323 @@
+import { IncomingMessage, ServerResponse, Server } from 'node:http';
+import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
+import { startStunServer, type StunOptions, type StunServer } from './stun.js';
+import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem } from './tls.js';
+import { compileResponseHeaders, stampResponseHeaders } from './response-headers.js';
+import type { TlsOptions } from './tls.js';
+import { HttpHeaders } from './http.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadConfig, ConfigOverrides } from './config.js';
+import type { BackendEntry } from './config.js';
+import { createProxyHandler, HooksInput, ResolvedRoute, collectBody, parseBackendUrls } from './proxy.js';
+import { defaultHooks, ProxyHooks, type RouteHandler, Context, ProxyResponseContext, ConnectionInfo } from './hooks.js';
+import { lazyBody, assertFlow } from './module.js';
+import type { ClientMessageContext } from './hooks.js';
+import { hookMaskOf, HookMask } from './hooks.js';
+import { loadHandlerEntries, createRouter, resolveRoute } from './router.js';
+import { resolveFallback, notFoundRoute } from './fallback.js';
+import type { PrincipalResolver } from './match-context.js';
+import { authKey, rememberAuth } from './auth/memo.js';
+import type { LoadedHandler } from './router.js';
+import { logPolicy } from './policy-summary.js';
+import { resolveEngine, setActiveEngine, warnAboutEngineCost } from './engine.js';
+import { resolveRpcLimits } from './rpc.js';
+import { nativeBindings } from './native.js';
+import type { PrincipalHeaderOptions } from './principal-header.js';
+import { forwarderFor, planPipeline, planRoutePipelines } from './pipeline-plan.js';
+import { onSubscriptionsRevoked, revokeSubscriptions, type RevokeOptions } from './topics.js';
+import { configureConnectionInfo, forgetTopicDecisions } from './pubsub-handler.js';
+import { UpstreamAltSvc } from './alt-svc.js';
+import type { NativeForwarder } from './native.js';
+import { Overrides, reconfigure } from './reconfigure.js';
+import type { UpstreamTlsOptions } from './upstream-tls.js';
+import type { ForwardedMode } from './forwarded.js';
+import type { RoutePlan } from './pipeline-plan.js';
+import { drainServer, DEFAULT_PRE_STOP_DELAY_MS, DEFAULT_DRAIN_TIMEOUT_MS } from './drain.js';
+import type { DrainOptions } from './drain.js';
+import { readIntEnv } from './env.js';
+import { nativeAvailable } from './native.js';
+import type { RpcLimits } from './rpc.js';
+import type { EngineResolution } from './engine.js';
+import {
+  assertStagesImplemented,
+  describeRoutePipelines,
+  toRuntimeEngine,
+  STAGE_IMPLEMENTED,
+} from './pipeline-plan.js';
+import type {
+  ListenerConfig,
+  EngineConfig,
+  EngineName as PipelineEngineName,
+} from './pipeline-plan.js';
+import { parseProxyPath, parsePublishPath, getConnection, verifySignature, formatResponseForPush, onConnectionClosed } from './connections.js';
+import type { ControlUrlOptions } from './connections.js';
+import { findSubscribers } from './topics.js';
+import type { TopicMessage } from './topics.js';
+import { addTopicHandler, removeTopicHandler, dispatchToTopicHandlers } from './topic-handlers.js';
+import type { TopicHandler } from './topic-handlers.js';
+import { isSSERequest, establishSSE } from './sse.js';
+import {
+  createOriginPolicy,
+  withOriginCheck,
+  type OriginPolicy,
+} from './origins.js';
+import { handleUpgrade, rejectUpgrade } from './ws.js';
+import { handleClientMessage } from './message-handler.js';
+import { tryHandlePubSub } from './pubsub-handler.js';
+import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
+import type { PubSubMessage } from './pubsub-message.js';
+import { buildBrowserBundles } from './browser-bundle.js';
+import { setLogPrefix, logPrefix } from './log.js';
+import { debug } from './debug.js';
+import { randomUUID } from 'node:crypto';
+import { serveHttp3Pipe, type Http3Pipe } from './h3-socket.js';
+import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
+import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
+import { createAuthRuntime, type AuthRuntime, type AuthSelector } from './auth/registry.js';
+import {
+  assertAuthPathsResolvable,
+  createAuthorizer,
+  defaultAuthorizer,
+  type RequestAuthorizer,
+} from './auth/gate.js';
+import { getPrincipal, setPrincipal } from './auth/principal.js';
+import { connectionMetadata } from './auth/connection.js';
+import type { RequestKind, SurfaceName } from './auth/types.js';
+import {
+  dedicatedPorts,
+  resolveSurfaces,
+  surfaceFor,
+  surfacesOn,
+  isControlPathElsewhere,
+  warnAboutSurfaces,
+  DEFAULT_PREFIX,
+  type ControlEndpoint,
+  type ResolvedSurface,
+  type SurfaceConfig,
+} from './surfaces.js';
+import { setDefaultTokenSources, setSubprotocolPrefix } from './auth/token-sources.js';
+import {
+  createAuthPathPolicy,
+  createPathFilter,
+  mergeRules,
+  warnIfControlPathsExcluded,
+  type AuthPathPolicy,
+  type PathFilter,
+} from './paths.js';
+import {
+  initTelemetry,
+  getInstruments,
+  getTracer,
+  extractTraceContext,
+  SpanStatusCode,
+  type TelemetryOptions,
+  type TelemetryClient,
+  recordBytes,
+} from './telemetry.js';
+import { SpanKind, context } from '@opentelemetry/api';
+
+/**
+ * Default `Alt-Svc` cache lifetime, in seconds (24h).
+ *
+ * ⚠ Matches the Rust listener's default deliberately: the two implementations
+ * advertise the same thing, so a client's behaviour does not depend on which
+ * engine happened to serve the response that carried the header.
+ */
+
+const DEFAULT_ALT_SVC_MAX_AGE = 86_400;
+
+/**
+ * The port an HTTPS client reaches a public service on, and therefore the
+ * default advertised for HTTP/3.
+ *
+ * ⚠ Not `config.port`. See where this is used: the two are different numbers
+ * whenever anything sits in front, which here is always.
+ */
+const DEFAULT_HTTPS_PORT = 443;
+
+
+// ── Options ──────────────────────────────────────────────────────────
+
+export interface ServerOptions {
+  /**
+   * Backends needing resolution — see `ConfigOverrides.rawBackends`. Whatever
+   * the host application read from its own configuration (historically the
+   * `BACKENDS` variable) goes here; `backends` takes already-resolved URLs.
+   */
+  rawBackends?: string | Record<string, string | import('./config.js').BackendEntry>;
+
+  /**
+   * Per-plugin pub-sub configuration, keyed by plugin name — e.g.
+   * `{ elasticsearch: { url, index, apiKey } }`. Import the config interface a
+   * plugin exports to have the compiler check the literal.
+   *
+   * This library reads no environment; a plugin with no entry gets `{}` and, if
+   * it needs configuration to run, is simply never activated.
+   */
+  pubsubConfig?: Readonly<Record<string, object>>;
+
+  /** Per-plugin auth configuration, keyed by plugin name. */
+  authConfig?: Readonly<Record<string, object>>;
+
+  /** Port to listen on. Overrides the PORT env var. Default: 3000. */
+  port?: number;
+
+  /**
+   * Path to the directory containing route handler .js modules.
+   * If not specified, auto-discovers by checking (relative to process.cwd()):
+   *   1. ./handlers
+   *   2. ./src/handlers
+   *   3. ./lib/handlers
+   * Set to `false` to disable handler loading entirely.
+   */
+  handlersDir?: string | false;
+
+  /**
+   * Programmatic hooks — when provided, handler directory loading is skipped.
+   * These hooks are merged with defaultHooks.
+   */
+  hooks?: Partial<ResolvedRoute>;
+
+
+  /**
+   * Route for a request no handler matched. Default: a built-in that answers
+   * **404**.
+   *
+   * Before 3.0.0 there was none, so an unmatched request inherited no `backend`
+   * and the proxy resolved the one literally named `default` — silently
+   * forwarding everything unmatched to it, or answering 502 "Unknown backend:
+   * default" when no such backend existed. Set `false` to restore that, which is
+   * what a deployment using this as a catch-all in front of a single upstream
+   * wants; pass a handler to answer unmatched traffic some other way.
+   */
+  fallback?: RouteHandler | false;
+
+  /**
+   * Override backend configuration. When provided, skips BACKENDS env var parsing.
+   * Keys are backend names, values are URL strings.
+   */
+  backends?: Record<string, string>;
+
+  /**
+   * Path prefix to strip before forwarding. Overrides STRIP_PREFIX env var.
+   */
+  stripPrefix?: string;
+
+  /**
+   * Log prefix used in console.log/console.error messages.
+   * Default: "gatecast"
+   */
+  logPrefix?: string;
+
+  /**
+   * OpenTelemetry configuration.
+   * When provided, initializes meter, tracer, and metric instruments.
+   * The consuming application should set up the OTel SDK before calling startServer().
+   */
+  telemetry?: TelemetryOptions;
+
+  /**
+   * Called once the server is listening, with the publish endpoint path
+   * (e.g. `/_proxy/publish`). Topics append as path segments.
+   *
+   * An **observer** — it runs alongside the active transport's `start()`, it
+   * does not replace it. Renamed from `onSubscribe` in 3.0.0, which collided
+   * confusingly with `PubSubPlugin.onSubscribe(topic, subscriber, ctx)` and
+   * described subscribing to a topic, which is not what it does.
+   */
+  onListening?: (publishPath: string) => void | Promise<void>;
+
+  /**
+   * Called when the server is shutting down (`server.close()`).
+   *
+   * An **observer** — it runs alongside the active transport's `stop()`.
+   */
+  onShutdown?: () => void | Promise<void>;
+
+  /**
+   * Custom decoder for publish endpoint POST bodies — typically unwrapping a
+   * broker envelope. Receives the raw body, the request headers, the topic from
+   * the URL, and `next`: the active transport's own decoder.
+   *
+   * Return `{ topic, message }` to fan out, `null` to acknowledge without fanning
+   * out, or `undefined` to fall through to plain JSON parsing. When this option
+   * is not set the transport's decoder runs directly.
+   *
+   * **Call `next()` unless you mean to replace the transport's decoding.**
+   * Before 3.0.0 this option displaced it silently, which meant setting it on an
+   * `sns` deployment quietly disabled SNS signature verification.
+   *
+   * @example
+   *   async decodePublishMessage(body, headers, urlTopic, next) {
+   *     const decoded = await next();            // transport unwraps + verifies
+   *     if (!decoded) return decoded;
+   *     return { ...decoded, topic: rewrite(decoded.topic) };
+   *   }
+   */
+  decodePublishMessage?: (
+    body: Buffer,
+    headers: HttpHeaders,
+    urlTopic: string,
+    next: () => Promise<DecodedPublish | null | undefined>,
+  ) => Promise<DecodedPublish | null | undefined> | DecodedPublish | null | undefined;
+
+  /**
+   * Limits for request/response messages (`{ _ref, request }`) over a persistent
+   * connection — see `rpc.ts`. Falls back to `RPC_MAX_IN_FLIGHT` /
+   * `RPC_TIMEOUT_MS`, then to 32 in flight and a 30s timeout.
+   */
+  rpc?: Partial<RpcLimits>;
+
+  /**
+   * Terminate TLS in the proxy rather than upstream — see `tls.ts`.
+   *
+   * Omitted (the default) keeps today's behaviour exactly: the load balancer
+   * holds the certificate and the pod serves plaintext. Setting it buys the two
+   * things an NLB cannot do — **mTLS**, and **HTTP/3 sharing port 443 with
+   * HTTPS** — at the cost of owning a certificate lifecycle.
+   *
+   * Falls back to `TLS_CERT` / `TLS_KEY` / `TLS_CLIENT_CA` from the environment.
+   */
+  tls?: TlsOptions;
+
+  /**
+   * Which implementation runs each pipeline stage — see `engine.ts`.
+   *
+   * Every stage defaults to `js`, so supplying nothing changes nothing. A stage
+   * set to `rust` on a host without `@gatecast/native` degrades
+   * to `js` with one startup warning rather than failing to boot.
+   *
+   * @example
+   *   engine: { default: 'js', topics: 'native', codec: 'native' }
+   */
+  engine?: EngineConfig;
+
+  /**
+   * What owns the socket, and what matches routes.
+   *
+   * ⚠ Separate from `engine` because neither can be overridden per route: the
+   * listener owns the socket before anything is matched, and the router *is*
+   * the matching. Requesting a capability here selects the engine that provides
+   * it — `{ http3: true }` implies a native listener without being told twice.
+   *
+   * Additive: omitting it leaves `engine` behaving exactly as before.
+   */
+  listener?: ListenerConfig;
+
+  /**
+   * Named ways into the proxy — see `surfaces.ts`.
+   *
+   * Each surface groups control endpoints on an address, with its own trust
+   * level and authentication. Requests are tagged with the surface they arrived
+   * through, which is what lets a plugin authenticate by provenance.
+   *
+   * Replaces the 2.x `controlPath`, which could only express a fixed
+   * backend/frontend pair and welded `publish` to `callback` — so SNS could not
+   * reach `publish` publicly while `callback` stayed internal.
+   *
+   * @example
+   *   surfaces: {
+   *     public:   { endpoints: ['client', 'worker', 'message'], proxy: true },
+   *     internal: { port: 3001, endpoints: ['publish', 'callback'],
+   *                 auth: 'internal', trusted: true },
+   *   }
+   */
+  surfaces?: Record<string, SurfaceConfig>;
+
+  /**
+   * Base URL for callback URLs (e.g. "http://10.0.1.42:3000").
+   * When set, callback URLs use this instead of the request's Host header.
+   * On EKS, set this to `http://${POD_IP}:${PORT}` so callbacks route directly
+   * to the pod that owns the connection, bypassing the load balancer.
+   */
+  callbackBaseUrl?: string;
+
+  /**
+   * Minify the browser client and worker bundles.
+   * Reduces whitespace and syntax but never mangles identifiers.
+   * Default: false.
+   */
+  minifyBrowser?: boolean;
+
+  /**
+   * Headers set on EVERY response, replacing any same-named header a backend
+   * or route sends — e.g. `{ 'fd-build-version': '3.1.0-42' }`. Validated at
+   * start: an invalid name or value fails `startServer`. Mirrors
+   * gatecast-native's `ServerOptions::response_headers`; see
+   * `response-headers.ts`. Default: none.
+   */
+  responseHeaders?: Readonly<Record<string, string>>;
+
+  /** Default connection path baked into the browser client bundle (e.g. '/events'). Default: '/'. */
+  connectionPath?: string;
+
+  /** Called after a client successfully subscribes to a topic via pub-sub message. */
+  onClientSubscribe?: (topic: string, info: ConnectionInfo) => void | Promise<void>;
+
+  /** Called after a client successfully unsubscribes from a topic via pub-sub message. */
+  onClientUnsubscribe?: (topic: string, info: ConnectionInfo) => void | Promise<void>;
+
+  /**
+   * Called when a client publishes a message via pub-sub.
+   * Use this to forward the message to an external pub-sub system.
+   */
+  onClientPublish?: (message: PubSubMessage, info: ConnectionInfo) => void | Promise<void>;
+
+  /**
+   * Called when a message is published locally, to carry it to other instances.
+   * Local fan-out has already happened. `next` is the active transport's own
+   * `publish`.
+   *
+   * **Call `next()` unless you mean to replace cross-instance delivery.**
+   * Before 3.0.0 this option displaced the transport silently — the configured
+   * broker simply stopped being written to, with no error and no log line.
+   *
+   * @example
+   *   async onPublish(topic, message, next) {
+   *     metrics.published.add(1, { topic });
+   *     await next();                            // transport still delivers
+   *   }
+   */
+  onPublish?: (
+    topic: string,
+    message: Record<string, unknown>,
+    next: () => Promise<void>,
+  ) => void | Promise<void>;
+
+  // ── Plugins ────────────────────────────────────────────────────────
+  // The callbacks above are per-server hooks: five observers
+  // (`onListening`, `onShutdown`, `onClientSubscribe`, `onClientUnsubscribe`,
+  // `onClientPublish`) and two that wrap the active transport (`onPublish`,
+  // `decodePublishMessage`). For anything that amounts to "talk to a broker" or
+  // "verify a credential", prefer a plugin: it is the same contract, named,
+  // discoverable and testable on its own.
+
+  /**
+   * Cross-instance pub-sub transport.
+   * - a plugin name (e.g. `'sns'`) or list of names: activate exactly those
+   * - `false`: no external transport; the proxy fans out locally only
+   * - omitted: activate the first plugin, in priority order, whose configuration
+   *   is present — `sns` (priority 10) ahead of `redis` (20)
+   *
+   * `onPublish` and `decodePublishMessage` wrap the selected plugin's `publish`
+   * and `decode` rather than replacing them — each receives the plugin's own
+   * implementation as `next`.
+   */
+  pubsub?: string | string[] | false;
+
+  /**
+   * Extra directories to load pub-sub plugins from, in addition to the built-ins.
+   * Later directories win by name, so a consumer can override a built-in.
+   */
+  pubsubPluginsDir?: string | string[];
+
+  /**
+   * Authentication plugin applied to routes that do not name one themselves.
+   * Omit (or `false`) to leave routes unauthenticated by default. A route opts out
+   * of this default with `auth: false`.
+   */
+  auth?: string | false;
+
+  /** Extra directories to load auth plugins from, in addition to the built-ins. */
+  authPluginsDir?: string | string[];
+
+  /**
+   * Auth plugins supplied in code. Merged after the directories, so they win by
+   * name. Use this for authentication the package cannot ship — provenance rules
+   * that depend on how a deployment is wired, most often. The plugin receives the
+   * same `ctx.connection` (listener, peer address, TLS) as any other.
+   */
+  authPlugins?: readonly import('./auth/types.js').AuthPlugin[];
+
+  /** Pub-sub plugins supplied in code. Merged after the directories. */
+  pubsubPlugins?: readonly import('./pubsub/types.js').PubSubPlugin[];
+
+  /**
+   * Auth plugin gating the backend publish endpoint (`{prefix}/publish/{topic}`).
+   *
+   * That endpoint publishes to any topic without holding a connection, which is
+   * correct for an in-cluster backend and unacceptable from the internet. Name a
+   * plugin (`'internal'` gates it by listener and peer network) to require one.
+   * `false` or omitted leaves it open, which is the existing behaviour — note
+   * that AWS SNS delivers from public addresses, so a deployment using the `sns`
+   * transport cannot simply close it.
+   */
+  publishAuth?: string | false;
+
+  /**
+   * Server-wide default for `RouteHandler.onTopicAuth` — applied to routes that
+   * define none. Returning `false` rejects the pub-sub action.
+   */
+  onTopicAuth?: ProxyHooks['onTopicAuth'];
+
+  /**
+   * Permitted credential transports, e.g. `['bearer', 'cookie']`. Overrides the
+   * `JWT_TOKEN_SOURCES` env var. Default: everything except `query`.
+   */
+  tokenSources?: readonly import('./auth/token-sources.js').TokenSourceName[];
+
+  /** Prefix identifying the credential-bearing WebSocket subprotocol. Default: `bearer.`. */
+  subprotocolPrefix?: string;
+
+  /**
+   * Paths the proxy will serve, as prefixes or globs. When set this is a complete
+   * inventory — anything not matching is refused, **including the proxy's own
+   * control endpoints**, so include the surface prefix (`/_proxy/**` by default,
+   * or whatever `surfaces[].prefix` sets) if you use them.
+   *
+   * ⚠ This said `${controlPath}/**`, naming an option REMOVED in 3.0.0 — an
+   * instruction that could not be followed, in the one setting where getting it
+   * wrong refuses the proxy's own endpoints.
+   *
+   * Overrides the `ALLOW_PATHS` env var.
+   */
+  /**
+   * How the verified principal is reported to backends.
+   *
+   * Absent means `proxy-principal-id` with claims omitted. The header is
+   * stripped from inbound requests and set from the verified principal either
+   * way — this only chooses the names.
+   */
+  principalHeader?: PrincipalHeaderOptions;
+
+  /** How the proxy presents itself to backends over TLS — see `upstream-tls.ts`. */
+  upstreamTls?: UpstreamTlsOptions;
+
+  /**
+   * Which forwarding headers to emit.
+   *
+   * - `both` (default) — `Forwarded` AND the `X-Forwarded-*` trio
+   * - `standard` — RFC 7239 `Forwarded` only
+   * - `legacy` — `X-Forwarded-*` only
+   * - `none` — neither
+   *
+   * ⚠ Narrow it only when you know what every backend behind this proxy reads.
+   * `standard` is the correct answer and the one most likely to break something.
+   */
+  forwarded?: ForwardedMode;
+
+  /**
+   * Backends that must never be upgraded to HTTP/3, whatever they advertise.
+   *
+   * ⚠ A starting point, not the final word: `runtime()` reports the live list
+   * and an operator can add to it without a restart. A deployment-time list
+   * that could not be changed would be useless in the situation it exists for.
+   */
+  http3UpstreamOptOut?: readonly string[];
+
+  /**
+   * What a persistent connection remembers from its handshake.
+   *
+   * `headers`: an ALLOWLIST of request headers copied onto `ConnectionInfo`,
+   * for backends that authorize on more than the bearer token. Nothing is
+   * kept unless named here.
+   */
+  connectionMetadata?: { readonly headers?: readonly string[] };
+
+  /**
+   * Upgrade backends that ADVERTISE HTTP/3 (via `Alt-Svc` on their responses)
+   * to QUIC upstream. `ca` is the PEM bundle (or a path to one) that signs
+   * their certificates — required, because QUIC is TLS and the public PKI does
+   * not sign in-cluster names.
+   *
+   * ⚠ Needs the native addon: the QUIC client is Rust. Absent the addon, this
+   * is logged and ignored; discovery still records what backends advertise.
+   */
+  http3Upstream?: { readonly ca: string };
+
+  /**
+   * Let browsers on the same topic talk DIRECTLY (WebRTC data channels), with
+   * this proxy as signaling channel and fallback relay — see peer-mesh.ts and
+   * the browser client's `mesh(topic)`. Off unless given.
+   *
+   * ⚠ With `candidates: 'all'` members learn each other's public IP address
+   * (that is what STUN discovers). `'lan'` keeps connections inside a network.
+   */
+  peerMesh?: PeerMeshOptions;
+
+  /**
+   * Serve STUN (RFC 5389 Binding) on a UDP port, so `peerMesh.iceServers` can
+   * point at this deployment rather than a third party. Needs the load balancer
+   * to forward UDP with the client's source address intact.
+   */
+  stun?: StunOptions;
+
+  allowPaths?: string | readonly string[];
+
+  /**
+   * Paths the proxy refuses, as prefixes or globs. Evaluated after `allowPaths`
+   * and wins over it, so this is the reliable way to take a path out of service.
+   * Combined with the `DENY_PATHS` env var, so a baseline set here cannot be
+   * loosened at runtime — configuration can only add to it.
+   */
+  denyPaths?: string | readonly string[];
+
+  /**
+   * Status returned for a refused path. Default: 404 — a disabled path should
+   * look absent rather than advertise that it exists and is being withheld.
+   * A single value, so this takes precedence over `DISABLED_PATH_STATUS`.
+   */
+  disabledPathStatus?: number;
+
+  /**
+   * Paths that must authenticate, as prefixes or globs.
+   *
+   * Overrides a route's own `auth: false`, and applies the server-wide `auth`
+   * plugin to routes that name none. Use it for a rule that belongs to the
+   * deployment rather than to the handler — and that you may need to change
+   * without a release. Combined with the `AUTH_PATHS` env var, so a baseline set
+   * here cannot be loosened at runtime.
+   *
+   * Startup fails if this is set with no auth plugin available to satisfy it.
+   */
+  authPaths?: string | readonly string[];
+
+  /**
+   * Paths exempt from the server-wide `auth` default, as prefixes or globs.
+   * Does **not** override `authPaths`. Combined with the `PUBLIC_PATHS` env var.
+   */
+  publicPaths?: string | readonly string[];
+
+
+  /**
+   * Origins permitted to open this proxy's own credential-bearing endpoints —
+   * the SSE stream, the WebSocket upgrade and `/message`. Exact
+   * (`https://app.example.com`) or glob (`https://*.example.com`); `*` permits
+   * any. Combined with the `ALLOWED_ORIGINS` env var.
+   *
+   * Unset by default, which disables the check. Proxied traffic is never
+   * affected — an upstream's CORS is the upstream's to enforce.
+   *
+   * This backstops `SameSite` on the session cookie. A WebSocket handshake is not
+   * subject to CORS, so if cookies ever authenticate connections cross-site, any
+   * page can open a socket as the logged-in user. Set this and that stops being
+   * true regardless of what the cookie says.
+   */
+  allowedOrigins?: string | readonly string[];
+
+  /**
+   * Reject requests to those endpoints that carry no `Origin` header at all.
+   * Default: false. Combined with the `ORIGIN_REQUIRED` env var.
+   *
+   * Leave it off unless every client is a browser. An absent `Origin` means a
+   * non-browser caller, and a non-browser caller can send any origin it likes —
+   * so requiring the header turns away honest clients without stopping anyone.
+   */
+  originRequired?: boolean;
+
+  /**
+   * Print a summary of the effective auth and path policy at startup.
+   * Default: true. The answer is otherwise assembled from the server option, each
+   * handler's own `auth`, and environment variables, with no single place showing
+   * the outcome.
+   */
+  logPolicySummary?: boolean;
+
+  /**
+   * Skip the built-in plugin directories, loading only from the `*PluginsDir`
+   * options. Default: false.
+   */
+  builtinPlugins?: boolean;
+
+  /**
+   * Identifier for this proxy process, used by transports to recognise the echo of
+   * their own publishes. Defaults to a per-process UUID; set it only when a stable
+   * identity across restarts is required.
+   */
+  instanceId?: string;
+}
+
+// ── Result ───────────────────────────────────────────────────────────
+
+export interface StartServerResult {
+  server: Server;
+  /** The resolved surfaces, with every default filled in. */
+  surfaces: readonly ResolvedSurface[];
+  /** Servers created for surfaces bound to their own ports, keyed by port. */
+  surfaceServers: ReadonlyMap<number, Server>;
+  /** Which implementation each pipeline stage resolved to. */
+  engine: EngineResolution;
+  telemetry: TelemetryClient;
+  /** The pub-sub plugin layer — which transports were discovered and activated. */
+  pubsub: PubSubRuntime;
+  /** The auth plugin layer — which schemes were discovered and are in use. */
+  auth: AuthRuntime;
+  on(event: 'topic', handler: TopicHandler): () => void;
+  on(event: 'topic', pattern: string | RegExp, handler: TopicHandler): () => void;
+  off(event: 'topic', handler: TopicHandler): void;
+  /**
+   * Remove live subscriptions NOW — a revocation event's hook. Matching
+   * clients are told (`{ action: 'revoked', topic }`), and the principal's
+   * cached authorization decisions are dropped so the next subscribe re-asks.
+   * Returns how many subscriptions were removed.
+   */
+  revoke(options: RevokeOptions): number;
+  /** Drop cached `onTopicAuth` decisions — all, or one principal's. */
+  forgetTopicDecisions(principalId?: string): number;
+  /**
+   * Shut down without severing anything, then flush this server's telemetry.
+   *
+   * ⚠ Here rather than in the consumer because everything it needs to know is
+   * OURS: which listeners exist (the main server plus one per surface bound to
+   * its own port), that draining must precede the telemetry flush, and the
+   * default timings. A consumer reimplementing this has to reach into
+   * `surfaceServers` and get an ordering right whose failure mode is silent —
+   * a rollout that looks clean while cutting every in-flight request.
+   *
+   * Idempotent, so a second signal during a drain does not start a second one.
+   * Callers own anything THEY created (the host application flushes its own telemetry
+   * after this resolves).
+   */
+  stop(options?: Partial<DrainOptions>): Promise<void>;
+  /**
+   * The QUIC listener, when HTTP/3 is on and could start.
+   *
+   * `port` is the UDP port actually BOUND — useful when `0` was requested, and
+   * not necessarily the port advertised in `Alt-Svc`.
+   */
+  http3?: { readonly port: number };
+  /** The STUN listener, when `stun` was given: the UDP port actually bound. */
+  stun?: { readonly port: number };
+  /**
+   * Each route's resolved pipeline, as data.
+   *
+   * ⚠ Exposed so a host application can EMIT it. The library records what
+   * happened; only the host knows where metrics go, so the question "which
+   * routes pay a crossing, on which pods" was previously answerable by reading
+   * one startup log by eye. `the host application` turns this into a gauge.
+   */
+  routePlans: readonly RoutePlan[];
+  /**
+   * Live runtime state the startup summary cannot know, because it changes.
+   *
+   * ⚠ A FUNCTION, not a snapshot. A value captured at startup would be a
+   * confident lie the moment a backend advertised HTTP/3 or an operator opted
+   * one out — and the whole point of these numbers is that they move.
+   */
+  runtime(): RuntimeState;
+}
+
+/** What the proxy has learned or been told since it started. */
+export interface RuntimeState {
+  /** Backends currently known to speak HTTP/3. */
+  http3Backends: readonly string[];
+  /** Backends explicitly excluded from the HTTP/3 upgrade. */
+  http3OptedOut: readonly string[];
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Resolve hooks for an incoming request.
+ * Returns the ResolvedRoute for use in SSE/WS connection establishment.
+ */
+async function resolveHooks(
+  hooksInput: HooksInput,
+  req: IncomingMessage,
+): Promise<ResolvedRoute> {
+  return typeof hooksInput === 'function' ? hooksInput(req) : hooksInput;
+}
+
+/**
+ * Build a Context from an incoming request (for SSE/WS connection establishment).
+ */
+function buildRequestContext(
+  req: IncomingMessage,
+  backend: string | BackendEntry,
+  stripPrefix: string,
+): Context {
+  let path = req.url ?? '/';
+  if (stripPrefix && path.startsWith(stripPrefix)) {
+    path = path.slice(stripPrefix.length) || '/';
+  }
+
+  return {
+    method: req.method ?? 'GET',
+    path,
+    headers: { ...req.headers },
+    backend,
+    principal: getPrincipal(req),
+    // An upgrade carries no body. Empty rather than absent, so a hook that
+    // defensively reads one gets bytes instead of a surprise.
+    ...lazyBody(async () => Buffer.alloc(0)),
+  };
+}
+
+/**
+ * Auto-discover a handlers directory relative to process.cwd().
+ * Returns the first existing directory, or null if none found.
+ */
+function resolveHandlersDir(explicit: string | false | undefined): string | null {
+  if (explicit === false) return null;
+  if (typeof explicit === 'string') return explicit;
+
+  const candidates = [
+    join(process.cwd(), 'handlers'),
+    join(process.cwd(), 'src', 'handlers'),
+    join(process.cwd(), 'lib', 'handlers'),
+  ];
+
+  for (const dir of candidates) {
+    if (existsSync(dir)) return dir;
+  }
+
+  return null;
+}
+
+/**
+ * Derive ControlUrlOptions for callback and message URLs from a request's headers.
+ * When control endpoints live on separate ports, the base URL is rewritten to point there.
+ */
+function deriveControlUrls(
+  headers: HttpHeaders,
+  surfaces: readonly ResolvedSurface[],
+  callbackBaseUrl?: string,
+): { callback: ControlUrlOptions; message: ControlUrlOptions } {
+  const callbackSurface = surfaceFor(surfaces, 'callback');
+  const messageSurface = surfaceFor(surfaces, 'message');
+
+  const host = (headers.host ?? 'localhost').replace(/:\d+$/, '');
+  const scheme = (headers['x-forwarded-proto'] as string) ?? 'http';
+
+  /**
+   * Build the base URL for a surface.
+   *
+   * An explicit override is used verbatim — that is the point of it, and a
+   * deployment may legitimately front the proxy on a different port than it
+   * binds. The one exception is a surface with its own port: the override cannot
+   * possibly name it, because the two are configured independently, so taking
+   * the override's port would hand out a URL nothing answers on. There the host
+   * comes from the override and the port from the surface.
+   */
+  const baseFor = (surface: ResolvedSurface | undefined, override?: string): string | undefined => {
+    if (!surface) return undefined;
+    if (override) {
+      const trimmed = override.replace(/\/$/, '');
+      if (!surface.dedicated) return trimmed;
+      const parsed = new URL(trimmed);
+      parsed.port = String(surface.port);
+      return parsed.origin;
+    }
+    return surface.dedicated ? `${scheme}://${host}:${surface.port}` : undefined;
+  };
+
+  const callback: ControlUrlOptions = { controlPrefix: callbackSurface?.prefix ?? DEFAULT_PREFIX };
+  const message: ControlUrlOptions = { controlPrefix: messageSurface?.prefix ?? DEFAULT_PREFIX };
+
+  const callbackBase = baseFor(callbackSurface, callbackBaseUrl);
+  if (callbackBase) callback.baseUrl = callbackBase;
+  const messageBase = baseFor(messageSurface);
+  if (messageBase) message.baseUrl = messageBase;
+
+  return { callback, message };
+}
+
+/**
+ * Classify the route type for metrics attributes.
+ */
+export function classifyRoute(
+  url: string,
+  isSSE: boolean,
+  surfaces: readonly ResolvedSurface[],
+): string {
+  for (const surface of surfaces) {
+    const { prefix } = surface;
+    if (surface.endpoints.has('client') && (url === prefix + '/client' || url === prefix + '/client.js')) return 'client';
+    if (surface.endpoints.has('worker') && (url === prefix + '/worker' || url === prefix + '/worker.js')) return 'worker';
+    if (surface.endpoints.has('message') && url.startsWith(prefix + '/message/')) return 'message';
+    if (surface.endpoints.has('publish') && url.startsWith(prefix + '/publish/')) return 'publish';
+    if (surface.endpoints.has('callback') && url.startsWith(prefix + '/callback/')) return 'callback';
+  }
+  if (isSSE) return 'sse';
+  return 'proxy';
+}
+
+// ── Main entry point ─────────────────────────────────────────────────
+
+export async function startServer(options: ServerOptions = {}): Promise<StartServerResult> {
+  const pfx = options.logPrefix ?? 'gatecast';
+  setLogPrefix(pfx);
+  const responseHeaders = compileResponseHeaders(options.responseHeaders);
+
+  // Initialize telemetry
+  const telemetryOptions: TelemetryOptions = {
+    serviceName: pfx,
+    ...options.telemetry,
+  };
+  const { client: telemetryClient } = initTelemetry(telemetryOptions);
+
+  // Request/response limits for messages carrying an RPC envelope.
+  const rpcLimits = resolveRpcLimits(options.rpc);
+
+  // Resolve the engine selection before anything is built. Throws only on a
+  // combination that cannot work; an unavailable native addon degrades to "js".
+  // Resolved before anything binds: a missing half of a certificate pair should
+  // fail at startup, not at the first connection.
+  const tls = resolveTls(options.tls);
+
+  // ⚠ Derived from the two current configs rather than taken directly: the
+  // legacy shape's `default` filled every unset stage, which under the current
+  // model would turn every boundary into a crossing. `toRuntimeEngine` applies
+  // stickiness instead.
+  const engine = resolveEngine(toRuntimeEngine(options.listener, options.engine), {
+    nativeAvailable: nativeAvailable(),
+  });
+  // Publish it process-wide so the stages that dispatch on it — router matching
+  // and topic matching — can see it without every caller threading it through.
+  setActiveEngine(engine);
+
+  const declaredSurfaces: Record<string, SurfaceConfig> | undefined = options.surfaces;
+  const callbackBaseUrl = options.callbackBaseUrl;
+
+  // Build browser bundles with the frontend prefix (cached after first call)
+  const frontendPfx = DEFAULT_PREFIX.slice(1); // replaced below once surfaces resolve
+  const { clientJs, workerJs } = buildBrowserBundles({ minify: options.minifyBrowser, controlPrefix: frontendPfx, connectionPath: options.connectionPath });
+
+  const configOverrides: ConfigOverrides = {};
+  if (options.port !== undefined) configOverrides.port = options.port;
+  if (options.backends !== undefined) configOverrides.backends = options.backends;
+  if (options.stripPrefix !== undefined) configOverrides.stripPrefix = options.stripPrefix;
+  if (options.rawBackends !== undefined) configOverrides.rawBackends = options.rawBackends;
+
+  const config = await loadConfig(configOverrides);
+  if (options.principalHeader !== undefined) config.principalHeader = options.principalHeader;
+  configureConnectionInfo({ headers: options.connectionMetadata?.headers });
+  if (options.upstreamTls !== undefined) config.upstreamTls = options.upstreamTls;
+  if (options.forwarded !== undefined) config.forwarded = options.forwarded;
+
+  // ⚠ Discovery is ON, and was previously unreachable: `proxy.ts` consulted
+  // `config.upstreamAltSvc` and nothing ever set it, so the whole learning path
+  // was inert. Recording costs one header read per response and makes "which
+  // backends WOULD upgrade" answerable before anything acts on the answer.
+  //
+  // The UPGRADE still needs `http3Client` as well, so recording alone changes
+  // no traffic.
+  const upstreamAltSvc = new UpstreamAltSvc(options.http3UpstreamOptOut ?? []);
+  config.upstreamAltSvc = upstreamAltSvc;
+
+  // ── The HTTP/3 upstream client, for the JavaScript forwarder ──────
+  //
+  // ⚠ This was never wired: `proxy.ts` consulted `config.http3Client` and only
+  // tests ever set it, so `http3UpstreamOptOut` governed an upgrade that could
+  // not happen. The native forwarder builds its own from the same option.
+  if (options.http3Upstream !== undefined) {
+    const bindings = nativeBindings();
+    if (bindings?.Http3Client === undefined) {
+      console.warn(`${logPrefix()}: http3Upstream configured but the native addon provides no QUIC client — staying on HTTP/1.1 upstream`);
+    } else {
+      config.http3Client = bindings.Http3Client.create({ caPem: readPem(options.http3Upstream.ca) });
+    }
+  }
+
+  // ⚠ Advertised ONLY when HTTP/3 is on AND the native QUIC listener can
+  // actually run. `engine.usesNative` is false when the addon is missing, and
+  // there is no JavaScript QUIC — so advertising on that host would send every
+  // client to a socket nothing is listening on, costing them a failed
+  // connection attempt per request until the `ma` window expires.
+  // ── The QUIC listener ─────────────────────────────────────────────
+  //
+  // ⚠ A SEPARATE socket, started beside the TCP server rather than instead of
+  // it. HTTP/3 is discovered, not negotiated: a client arrives over TCP, reads
+  // `Alt-Svc`, and only then tries UDP — so both listeners serve for as long as
+  // HTTP/3 is on, and the TCP one is never optional.
+  let http3Listener: { readonly port: number; stop(): void } | undefined;
+  // The server HTTP/3 connections are served by (assigned once created, below).
+  let mainServer: Server | undefined;
+  if (options.listener?.http3 === true) {
+    const bindings = nativeBindings();
+    const tlsMaterial = tls;
+    if (bindings?.Http3Listener === undefined) {
+      // Already warned about by the planner; not repeated as an error, because
+      // the TCP listener is unaffected and the server is still correct.
+      debug('[server] http3 requested but the native QUIC listener is unavailable');
+    } else if (tlsMaterial === undefined) {
+      // ⚠ Fatal, unlike a missing addon. H3 MANDATES TLS — there is no
+      // plaintext QUIC — so this is a configuration that cannot be satisfied,
+      // and starting without saying so would leave HTTP/3 advertised and dead.
+      throw new Error(
+        'listener.http3 requires TLS material (cert and key): HTTP/3 mandates TLS and '
+          + 'there is no plaintext QUIC to fall back to.',
+      );
+    } else {
+      // ⚠ Every HTTP/3 request runs THIS pipeline. The QUIC listener is Rust
+      // and knows none of this server's routes, path policy, auth or hooks, so
+      // each request (and each RFC 9220 WebSocket) arrives here as a private
+      // in-memory connection carrying the QUIC client's address, and Node's own
+      // HTTP stack serves it — see h3-socket.ts. It used to forward everything
+      // straight to the first backend, bypassing all of them.
+      http3Listener = bindings.Http3Listener.start(
+        {
+          // The BIND port. Distinct from the advertised port below, which is what
+          // a client can reach — behind a load balancer they differ.
+          port: options.listener.http3BindPort ?? config.port,
+          cert: readPem(tlsMaterial.cert),
+          key: readPem(tlsMaterial.key),
+          // Same schedule as the TCP drain: a grace period sized for the pod
+          // has to cover every listener in it.
+          preStopMs: readIntEnv('DRAIN_PRE_STOP_MS', DEFAULT_PRE_STOP_DELAY_MS),
+          drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
+        },
+        (pipe: Http3Pipe, remoteAddress: string, remotePort: number) => {
+          if (mainServer) serveHttp3Pipe(mainServer, pipe, remoteAddress, remotePort);
+          else void pipe.end();
+        },
+      );
+      console.log(`${logPrefix()}: HTTP/3 listening on udp/${http3Listener?.port ?? 0}`);
+    }
+  }
+
+  if (options.listener?.http3 === true && nativeAvailable()) {
+    // ⚠ The ADVERTISED port, which is NOT the port this process binds.
+    //
+    // `Alt-Svc` tells a CLIENT where to connect, so it must carry the port the
+    // client can reach — the load balancer's, not the container's. This
+    // defaulted to `config.port` and was wrong for every real deployment here:
+    // the pod binds 3000 and the Service publishes 443, so clients were about
+    // to be told `h3=":3000"` and sent to a socket nothing serves.
+    //
+    // RFC 7838 makes the port mandatory in an alt-authority, so there is no
+    // "same port" shorthand to fall back on — something must be chosen, and 443
+    // is what an HTTPS client already reached us on.
+    const h3Port = options.listener.http3Port ?? DEFAULT_HTTPS_PORT;
+    const maxAge = options.listener.altSvcMaxAge ?? DEFAULT_ALT_SVC_MAX_AGE;
+    config.altSvc = `h3=":${h3Port}"; ma=${maxAge}`;
+
+    // ⚠ Warn when the default was GUESSED and the evidence says it may be wrong.
+    // A bound port other than 443 means something in front is remapping, which
+    // is exactly the case where 443 may not be what the client sees.
+    if (options.listener.http3Port === undefined && config.port !== DEFAULT_HTTPS_PORT) {
+      console.warn(
+        `${logPrefix()}: advertising HTTP/3 on :${DEFAULT_HTTPS_PORT} (the default) while `
+          + `listening on :${config.port}. Alt-Svc carries the port CLIENTS connect to, not the `
+          + 'one this process binds, so this is right behind a load balancer publishing 443 and '
+          + 'WRONG otherwise — set listener.http3Port (PROXY_HTTP3_PORT) to silence this.',
+      );
+    }
+  }
+
+  const backends = parseBackendUrls(config);
+
+  /**
+   * Authenticates a candidate route's caller, for routes that condition on
+   * claims. Side-effect free: the principal is NOT recorded here, so a
+   * speculative attempt against a candidate that loses leaves nothing behind
+   * for the winner to inherit — the normal auth gate runs later for whichever
+   * route is actually chosen.
+   *
+   * Late-bound through a mutable reference because the two ends genuinely form a
+   * cycle: the auth runtime is built from the `auth` names the loaded routes
+   * declare, so routes must load first — but the router those routes go into
+   * needs a resolver only the auth runtime can provide. Harmless in practice,
+   * since nothing is routed until the server is listening.
+   */
+  let authRuntime: AuthRuntime | undefined;
+  const resolvePrincipal: PrincipalResolver = async (req, selector, authConfig) => {
+    // The SAME connection metadata the gate will build for proxied traffic, so
+    // the memo key matches and the gate reuses this answer instead of asking
+    // again. A different surface or request kind produces a different key, and
+    // then both authenticate — correct, because a provenance plugin would give
+    // a different answer.
+    const connection = connectionMetadata(req, 'main', 'http');
+    if (!authRuntime || selector === false) return { principal: undefined, connection };
+    const outcome = await rememberAuth(
+      req,
+      authKey(selector, authConfig, connection),
+      () => authRuntime!.authenticate(req, selector, connection, authConfig),
+    );
+    return { principal: outcome.ok ? outcome.principal : undefined, connection };
+  };
+
+  let hooksInput: HooksInput;
+  /** `auth` selectors declared by loaded route handlers, for eager validation. */
+  let routeAuthNames: AuthSelector[] = [];
+  /** Transports named by loaded route handlers — the union is what gets started. */
+  let routePubSub: string[] = [];
+  /** Loaded handlers with their filenames, for the startup policy summary. */
+  let routeEntries: LoadedHandler[] = [];
+  let routePlans: readonly RoutePlan[] = [];
+
+  if (options.hooks) {
+    // Programmatic usage — caller provides hooks directly
+    hooksInput = { ...defaultHooks, ...options.hooks };
+  } else {
+    // Standalone usage — load route handlers from directory
+    const fallbackRoute = resolveFallback(options.fallback);
+    const handlersDir = resolveHandlersDir(options.handlersDir);
+    routeEntries = handlersDir ? await loadHandlerEntries(handlersDir, pfx) : [];
+    routeAuthNames = routeEntries.map((entry) => entry.handler.auth);
+    routePubSub = routeEntries
+      .map((entry) => entry.handler.pubsub)
+      .filter((name): name is string => typeof name === 'string');
+
+    if (routeEntries.length > 0) {
+      console.log(`${pfx}: ${routeEntries.length} handler(s) loaded`);
+      hooksInput = createRouter(routeEntries.map((entry) => entry.handler), fallbackRoute, resolvePrincipal);
+    } else {
+      hooksInput = fallbackRoute ? resolveRoute(fallbackRoute) : defaultHooks;
+    }
+  }
+
+  // What the loaded routes can do decides which control endpoints exist at all.
+  // An endpoint nothing needs is not served — the smallest attack surface the
+  // configuration actually justifies.
+  const capabilities = {
+    messaging: routeEntries.some((entry) => entry.handler.messaging === true)
+      || options.hooks?.messaging === true,
+    pubsub: routePubSub.length > 0
+      || Boolean(options.pubsub)
+      || (typeof options.hooks?.pubsub === 'string' && options.hooks.pubsub.length > 0),
+  };
+
+  const surfaces = resolveSurfaces({
+    capabilities,
+    surfaces: declaredSurfaces
+      ? Object.fromEntries(
+          Object.entries(declaredSurfaces).map(([name, surface]) => [
+            name,
+            // A legacy `controlPath` was desugared before the port was known.
+            surface.port === 0 ? { ...surface, port: undefined } : surface,
+          ]),
+        )
+      : undefined,
+    proxyPort: config.port,
+  });
+
+  // `publishAuth` was a special case for one endpoint; a surface says how it
+  // authenticates. Applied to whichever surface hosts `publish` so existing
+  // configuration keeps working while the option is deprecated.
+  if (options.publishAuth) {
+    const publishSurface = surfaceFor(surfaces, 'publish');
+    if (publishSurface && publishSurface.auth === undefined) {
+      publishSurface.auth = options.publishAuth;
+    }
+  }
+
+
+  // ── Path filtering ──────────────────────────────────────────────────
+  // Built before anything is served so a disabled path is refused at the very
+  // front of the pipeline — ahead of control endpoints, ahead of auth, ahead of
+  // any handler. A path that is off is off for every entry point.
+  // Options only. Combining a code baseline with an environment variable used to
+  // happen here; the host application now does that merge (it is the one reading
+  // the environment) and passes the result, so `mergeRules` is exported for it.
+  const pathFilter: PathFilter = createPathFilter({
+    allow: options.allowPaths,
+    deny: options.denyPaths,
+    status: options.disabledPathStatus,
+  });
+  const originPolicy: OriginPolicy = createOriginPolicy({
+    allow: options.allowedOrigins,
+    required: options.originRequired,
+  });
+
+  const authPaths: AuthPathPolicy = createAuthPathPolicy({
+    require: options.authPaths,
+    public: options.publicPaths,
+  });
+
+
+  // ── Plugin layers ───────────────────────────────────────────────────
+  const instanceId = options.instanceId ?? randomUUID();
+
+  // Set before the server accepts an upgrade: the WebSocket handshake reads this
+  // to decide which offered subprotocol to echo, and getting no echo makes a
+  // browser drop the connection.
+  if (options.subprotocolPrefix) setSubprotocolPrefix(options.subprotocolPrefix);
+  if (options.tokenSources) setDefaultTokenSources(options.tokenSources);
+
+  // The publish path is fixed by the control configuration, so it is known before
+  // the server listens and a transport can be selected (and mis-selection can
+  // fail) at startup rather than on the first message.
+  const publishPath = `${surfaceFor(surfaces, 'publish')?.prefix ?? DEFAULT_PREFIX}/publish`;
+
+  const pubsub = await createPubSubRuntime({
+    config: options.pubsubConfig,
+    // `createPubSubRuntime` normalises an empty string to "not configured".
+    // Routes name the transport they publish through; the server-wide `pubsub`
+    // is the default for routes that name none. The union is started, so one
+    // instance exists per named transport however many routes reference it.
+    select: routePubSub.length > 0
+      ? [...new Set([...routePubSub, ...(typeof options.pubsub === 'string' && options.pubsub ? [options.pubsub] : [])])]
+      : options.pubsub,
+    dirs: options.pubsubPluginsDir,
+    inline: options.pubsubPlugins,
+    builtins: options.builtinPlugins,
+    instanceId,
+    publishPath,
+    publishUrl: callbackBaseUrl ? `${callbackBaseUrl.replace(/\/$/, '')}${publishPath}` : undefined,
+  });
+
+  // Signals cross pods through the transport directly — not through a
+  // consumer's `onPublish`, which is for content, and may store or index it.
+  configurePeerMesh(options.peerMesh, (topic, message) => {
+    void Promise.resolve(pubsub.publish(topic, { ...message })).catch((err) => {
+      console.error(`${logPrefix()}: peer signal forward error:`, err);
+    });
+  });
+  if (options.peerMesh) {
+    const ice = options.peerMesh.iceServers?.length ?? 0;
+    console.log(`${logPrefix()}: peer mesh: on (candidates=${options.peerMesh.candidates ?? 'all'}, ${ice} ICE server${ice === 1 ? '' : 's'})`);
+  }
+
+  let stunServer: StunServer | undefined;
+  if (options.stun) {
+    stunServer = await startStunServer(options.stun);
+    console.log(`${logPrefix()}: STUN listening on udp/${stunServer.port}`);
+  }
+
+  const publishAuth = options.publishAuth === false || options.publishAuth === '' ? undefined : options.publishAuth;
+
+  const auth: AuthRuntime = await createAuthRuntime({
+    config: options.authConfig,
+    defaultPlugin: options.auth,
+    names: [...routeAuthNames, publishAuth],
+    dirs: options.authPluginsDir,
+    inline: options.authPlugins,
+    builtins: options.builtinPlugins,
+  });
+
+  authRuntime = auth;
+
+  // Fail at startup rather than at the first matching request: an AUTH_PATHS rule
+  // with nothing to satisfy it is a configuration error, and the alternatives are
+  // silently ignoring it or 403-ing production.
+  if (authPaths.active) assertAuthPathsResolvable(auth, authPaths);
+
+  // Skip the plugin gate entirely when nothing is configured, so an unauthenticated
+  // deployment keeps exactly its previous call path.
+  // Origin is checked independently of the auth layer. A deployment with no auth
+  // plugin still proxies to an upstream that authenticates by cookie, so it has
+  // exactly the same cross-site exposure and needs the same guard.
+  const authorize: RequestAuthorizer = withOriginCheck(
+    auth.inUse.length > 0 || authPaths.active
+      ? createAuthorizer(auth, authPaths)
+      : defaultAuthorizer,
+    originPolicy,
+    (origin, kind) => debug('[server] origin rejected kind=%s origin=%s', kind, origin ?? '(none)'),
+  );
+
+  /** Describe a subscriber for the transports that keep a registry. */
+  const subscriberRef = (info: ConnectionInfo): SubscriberRef => ({
+    connectionId: info.connectionId,
+    callbackUrl: info.callbackUrl,
+    principalId: info.principal?.id,
+    instanceId,
+  });
+
+  const pubsubHooks: PubSubServerHooks = {
+    // A live connection re-presenting a token: the same plugins that judged
+    // the handshake judge it again, from a request that carries only that
+    // token. The route's own selector applies, so a route that authenticates
+    // by mTLS is not suddenly re-authenticable by bearer.
+    reauthenticate: async (token, entry) => {
+      if (!authRuntime) return null;
+      const selector = entry.route.auth;
+      if (selector === false || selector === undefined) return null;
+      const synthetic = { headers: { authorization: `Bearer ${token}` }, socket: {} } as unknown as IncomingMessage;
+      const outcome = await authRuntime.authenticate(synthetic, selector, connectionMetadata(synthetic, 'main', entry.type), entry.route.authConfig);
+      return outcome.ok && outcome.principal ? outcome.principal : null;
+    },
+    // The consumer's callback and the transport both run: one is a notification,
+    // the other is registry bookkeeping a directed transport cannot skip.
+    onClientSubscribe: (topic, info) => {
+      options.onClientSubscribe?.(topic, info);
+      return pubsub.subscribed(topic, subscriberRef(info));
+    },
+    onClientUnsubscribe: (topic, info) => {
+      options.onClientUnsubscribe?.(topic, info);
+      return pubsub.unsubscribed(topic, subscriberRef(info));
+    },
+    onClientPublish: options.onClientPublish,
+    // An explicit callback wins; otherwise the active transport carries it.
+    // `onPublish` WRAPS the transport: it is handed the plugin's publish as
+    // `next` and decides whether to call it. Unset, the transport runs directly.
+    onPublish: options.onPublish
+      ? (topic, message) =>
+          options.onPublish!(topic, message, () => pubsub.publish(topic, message))
+      : (topic, message) => pubsub.publish(topic, message),
+  };
+
+  // ⚠ A revoked subscription must leave the transport's registry too. A
+  // directed transport (elasticsearch) otherwise keeps it, and publishes on
+  // OTHER pods keep reaching the connection through its callback — the
+  // revocation would hold on this pod only.
+  const stopWatchingRevocations = onSubscriptionsRevoked((entry, patterns) => {
+    for (const pattern of patterns) {
+      void pubsub.unsubscribed(pattern, {
+        connectionId: entry.connectionId,
+        callbackUrl: entry.callbackUrl,
+        principalId: entry.principal?.id,
+        instanceId,
+      });
+    }
+  });
+
+  // A directed transport must forget a connection when it closes, or it keeps
+  // delivering to a dead pod address.
+  const stopWatchingConnections = onConnectionClosed((entry) => {
+    void pubsub.connectionClosed({
+      connectionId: entry.connectionId,
+      callbackUrl: entry.callbackUrl,
+      principalId: entry.principal?.id,
+      instanceId,
+    });
+  });
+
+  /**
+   * Decode an inbound publish body. `undefined` means nothing claimed it and the
+   * caller should fall back to parsing plain JSON.
+   */
+  const decodePublish = async (
+    body: Buffer,
+    headers: HttpHeaders,
+    urlTopic: string,
+  ): Promise<DecodedPublish | null | undefined> =>
+    options.decodePublishMessage
+      ? options.decodePublishMessage(body, headers, urlTopic, () =>
+          Promise.resolve(pubsub.decode(body, headers, urlTopic)),
+        )
+      : pubsub.decode(body, headers, urlTopic);
+
+  // A server-wide onTopicAuth has to cover the fall-through route too, so it is
+  // applied at resolution time rather than copied onto each handler.
+  if (options.onTopicAuth) {
+    const fallback = options.onTopicAuth;
+    const inner = hooksInput;
+    const withTopicAuth = (route: ResolvedRoute): ResolvedRoute =>
+      route.onTopicAuth ? route : { ...route, onTopicAuth: fallback };
+    hooksInput =
+      typeof inner === 'function'
+        ? async (req: IncomingMessage) => withTopicAuth(await inner(req))
+        : withTopicAuth(inner);
+  }
+
+  // ── The native forwarder ──────────────────────────────────────────
+  //
+  // Built when the server-wide `forwarder` stage is native OR any route asks
+  // for it, and handed to the handler, which selects it PER ROUTE. One
+  // instance: it owns a connection pool and its own HTTP/3 discovery state,
+  // and both are things one wants exactly one of.
+  const wantsNativeForwarder = options.engine?.forwarder === 'native'
+    || routeEntries.some((entry) => entry.handler.engine?.forwarder === 'native')
+    // Under a native listener an unset forwarder INHERITS native (the plan's
+    // stickiness), and a delegated route may then forward natively from here.
+    || engine.engine.listener === 'native';
+  let nativeForwarder: NativeForwarder | undefined;
+  if (wantsNativeForwarder) {
+    const bindings = nativeBindings();
+    if (bindings?.NativeForwarder === undefined) {
+      console.warn(`${logPrefix()}: forwarder: "native" requested but the addon provides no forwarder — forwarding from JavaScript`);
+    } else {
+      const clientCert = config.upstreamTls?.clientCert;
+      const ca = clientCert?.ca;
+      nativeForwarder = bindings.NativeForwarder.create({
+        backends: JSON.stringify(config.backends),
+        upstreamCaPem: ca === undefined ? undefined : (Array.isArray(ca) ? ca : [ca]).map(readPem).join('\n'),
+        // ⚠ The SAME material the JavaScript forwarder presents
+        // (`upstreamSecureContext`), so a backend requiring mTLS is reachable
+        // from either engine — a certificate wired into one forwarder and not
+        // the other would look like an intermittent backend fault.
+        upstreamClientCertPem: clientCert === undefined ? undefined : readPem(clientCert.cert),
+        upstreamClientKeyPem: clientCert === undefined ? undefined : readPem(clientCert.key),
+        forwarded: config.forwarded,
+        principalHeader: config.principalHeader?.name,
+        claimsHeader: config.principalHeader?.claimsName,
+        http3CaPem: options.http3Upstream === undefined ? undefined : readPem(options.http3Upstream.ca),
+        http3OptOut: [...(options.http3UpstreamOptOut ?? [])],
+      });
+    }
+  }
+
+  // ⚠ Filled in once the routes are PLANNED, below; the handler serves nothing
+  // until the listener is up, which is after that. The selector is a lookup
+  // into the same plans the startup summary prints.
+  let selectForwarder: (route: ResolvedRoute) => NativeForwarder | undefined = () => undefined;
+  const proxyHandler = createProxyHandler(config, hooksInput, authorize, pathFilter, (route) => selectForwarder(route));
+
+  const overrides = new Overrides();
+  const controlCtx: ControlContext = {
+    upstreamAltSvc,
+    nativeForwarder,
+    overrides,
+    hooksInput,
+    config,
+    backends,
+    pubsubHooks,
+    authorize,
+    auth,
+    decodePublish,
+    clientJs,
+    workerJs,
+  };
+
+  /** Refuse a path that belongs to a surface bound to some other port. */
+  const refuseRelocated = (res: ServerResponse): void => {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  };
+
+  const mainSurfaces = surfacesOn(surfaces, config.port);
+  const proxySurface = surfaces.find((surface) => surface.proxy);
+
+  const server: Server = createListener(async (req: IncomingMessage, res: ServerResponse) => {
+    stampResponseHeaders(res, responseHeaders);
+    const requestStart = performance.now();
+    const url = req.url ?? '/';
+    const method = req.method ?? 'GET';
+    const isSSE = isSSERequest(req);
+    const routeType = classifyRoute(url, isSSE, mainSurfaces);
+    // Saturation, not volume: this is what separates "the proxy is queueing"
+    // from "the backend is slow". Raised as early as `route_type` is known and
+    // released in the same `finally` that records the duration, so an early
+    // return or a thrown handler cannot leak the count — a leaked gauge reads
+    // as permanent load, which is worse than no gauge at all.
+    getInstruments().httpInFlight.add(1, { route_type: routeType });
+    recordBytes('in', 'http', Number(req.headers['content-length']) || undefined);
+    let statusCode = 200;
+
+    // Extract trace context from incoming request
+    const parentCtx = extractTraceContext(req.headers as Record<string, string | string[] | undefined>);
+
+    await getTracer().startActiveSpan(
+      'proxy.http.request',
+      { kind: SpanKind.SERVER },
+      parentCtx,
+      async (span) => {
+        span.setAttribute('http.method', method);
+        span.setAttribute('http.url', url);
+        span.setAttribute('http.route_type', routeType);
+        debug('[server] %s %s route_type=%s', method, url, routeType);
+
+        try {
+          // 0. Path filter — first, so a disabled path is never routed,
+          //    authenticated, or forwarded.
+          if (!pathFilter.allows(url)) {
+            debug('[server] path disabled %s', url);
+            res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Not found' }));
+            statusCode = pathFilter.status;
+            span.end();
+            return;
+          }
+
+          // 1. Control endpoints hosted on this port.
+          for (const surface of mainSurfaces) {
+            if (await tryControlSurface(req, res, surface, controlCtx)) {
+              statusCode = res.statusCode;
+              span.end();
+              return;
+            }
+          }
+
+          // 2. A control path belonging to a surface bound elsewhere is refused
+          //    rather than proxied — forwarding it would hand control-plane
+          //    traffic to an upstream backend.
+          if (isControlPathElsewhere(url, surfaces, config.port)) {
+            debug('[server] control path bound to another surface %s', url);
+            refuseRelocated(res);
+            statusCode = 404;
+            span.end();
+            return;
+          }
+
+          // 3. This port may not serve proxied traffic at all.
+          if (!proxySurface || proxySurface.port !== config.port) {
+            refuseRelocated(res);
+            statusCode = 404;
+            span.end();
+            return;
+          }
+
+          // 4. SSE
+          if (isSSE) {
+            const route = await resolveHooks(hooksInput, req);
+            const surfaceName = proxySurface.name;
+
+            // Same gate as the WebSocket upgrade, and for the same reason: SSE
+            // calls the identical `createConnection` and returns the same
+            // connection id and signed callback token. Checked BEFORE
+            // authentication, and 404 so a route that does not offer messaging is
+            // indistinguishable from one that does not exist.
+            if (route.messaging !== true) {
+              debug('[server] messaging not enabled for this route %s', url);
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Not found' }));
+              statusCode = 404;
+              span.end();
+              return;
+            }
+
+            const authorized = await authorize(req, route, 'sse', surfaceName, proxySurface.trusted);
+            if (!authorized) {
+              getInstruments().httpUnauthorized.add(1);
+              debug('[server] SSE unauthorized %s', url);
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Forbidden' }));
+              statusCode = 403;
+              span.end();
+              return;
+            }
+            getInstruments().httpAuthorized.add(1);
+            debug('[server] SSE authorized %s', url);
+
+            const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
+            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl));
+            statusCode = 200;
+            span.end();
+            return;
+          }
+
+          // 5. Normal proxy handling
+          await context.with(parentCtx, async () => {
+            await proxyHandler(req, res);
+          });
+          statusCode = res.statusCode;
+          span.end();
+        } catch (err) {
+          getInstruments().errors.add(1, { source: 'server' });
+          console.error(`${logPrefix()}: unhandled error:`, err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Internal server error' }));
+          }
+          statusCode = 500;
+          span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
+          span.end();
+        } finally {
+          const elapsed = performance.now() - requestStart;
+          getInstruments().httpInFlight.add(-1, { route_type: routeType });
+          recordBytes('out', 'http', Number(res.getHeader('content-length')) || undefined);
+          getInstruments().httpRequests.add(1, { route_type: routeType, method, status_code: statusCode });
+          getInstruments().httpRequestDuration.record(elapsed, { route_type: routeType, method });
+          debug('[server] completed %s %s status=%d elapsed=%sms', method, url, statusCode, elapsed.toFixed(2));
+        }
+      },
+    );
+  }, tls);
+
+  // 6. WebSocket upgrade handling
+  // HTTP/3 connections are served here (see the QUIC listener above).
+  mainServer = server;
+
+  server.on('upgrade', async (req: IncomingMessage, socket, head) => {
+    try {
+      debug('[server] WS upgrade %s', req.url);
+
+      // A disabled path must not accept an upgrade either — otherwise turning a
+      // path off would still leave a live socket reachable on it.
+      if (!pathFilter.allows(req.url ?? '/')) {
+        debug('[server] WS path disabled %s', req.url);
+        rejectUpgrade(socket, pathFilter.status);
+        return;
+      }
+
+      if (!proxySurface || proxySurface.port !== config.port) {
+        rejectUpgrade(socket, 404);
+        return;
+      }
+
+      const route = await resolveHooks(hooksInput, req);
+
+      // Default-deny, and checked BEFORE authentication: a route that may not
+      // broker has no business authenticating a would-be subscriber. 404 rather
+      // than 403 so the realtime surface is indistinguishable from absent on a
+      // route that does not offer it — 403 would confirm it exists.
+      //
+      // `=== true` rather than a truthiness test: an undefined `websocket` on a
+      // route assembled from config must land on deny, never on "probably fine".
+      if (route.messaging !== true) {
+        debug('[server] messaging not enabled for this route %s', req.url);
+        rejectUpgrade(socket, 404);
+        return;
+      }
+
+      const authorized = await authorize(
+        req, route, 'ws', proxySurface.name, proxySurface.trusted,
+      );
+      if (!authorized) {
+        getInstruments().httpUnauthorized.add(1);
+        debug('[server] WS unauthorized %s', req.url);
+        rejectUpgrade(socket);
+        return;
+      }
+      getInstruments().httpAuthorized.add(1);
+
+      const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
+      handleUpgrade(
+        req, socket, head, route, reqCtx, config, backends, pubsubHooks,
+        deriveControlUrls(req.headers, surfaces, callbackBaseUrl),
+        // A route's own limits win: they are enforced per connection, and this
+        // connection belongs to this route.
+        route.rpc ? resolveRpcLimits(route.rpc) : rpcLimits,
+      );
+    } catch (err) {
+      getInstruments().errors.add(1, { source: 'server' });
+      console.error(`${logPrefix()}: upgrade error:`, err);
+      rejectUpgrade(socket);
+    }
+  });
+
+  // Certificates outlive no process by accident: cert-manager renews into the
+  // mounted Secret and ops-ca republishes its trust bundle, both of which change
+  // files that Node has already read. Without this the pod serves whatever it
+  // started with until something restarts it.
+  if (tls) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
+
+  server.listen(config.port, () => {
+    const backendNames = Object.keys(config.backends).join(', ');
+    console.log(`${logPrefix()} listening on :${config.port} -> [${backendNames}]`);
+
+    if (options.logPolicySummary !== false) {
+      logPolicy({
+        routes: routeEntries,
+        programmaticHooks: Boolean(options.hooks),
+        defaultAuth: auth.defaultPlugin,
+        availableAuth: auth.discovered.map((entry) => entry.name),
+        authPaths,
+        originPolicy,
+        pathFilter,
+        transportHooks: {
+          onPublish: Boolean(options.onPublish),
+          decodePublishMessage: Boolean(options.decodePublishMessage),
+        },
+        surfaces,
+        engine,
+        tls,
+        proxyPort: config.port,
+      });
+    }
+
+    // ⚠ The crossing count, per route. A configuration that reads as fast
+    // because it says "native" everywhere can still be slower than plain
+    // JavaScript if it crosses four times to get there — this is where that
+    // becomes visible at startup rather than in a latency graph next week.
+    const available: PipelineEngineName[] = nativeAvailable() ? ['js', 'native'] : ['js'];
+
+    // ⚠ Refuse a per-route setting nothing has been built to honour, BEFORE
+    // reporting a plan that would claim otherwise. An operator who sets an
+    // unimplemented stage must find out here, not by measuring no change.
+    assertStagesImplemented(options.engine);
+    for (const entry of routeEntries) {
+      try {
+        assertStagesImplemented(entry.handler.engine);
+      } catch (err) {
+        throw new Error(
+          `route ${entry.handler.name ?? entry.file}: ${(err as Error).message}`,
+        );
+      }
+    }
+    // ⚠ Planned ONCE and used twice — printed here, and returned on the result
+    // for a host application to emit. Planning it a second time for the metric
+    // would let the number a dashboard shows drift from the one in the log,
+    // which is the pair somebody reaches for when they disagree.
+    const planInputs = routeEntries.map((entry) => ({
+      name: entry.handler.name ?? entry.file,
+      hasHooks: hookMaskOf(entry.handler) !== HookMask.NONE,
+      messaging: entry.handler.messaging === true,
+      engine: entry.handler.engine,
+    }));
+    const planOptions = {
+      listener: options.listener,
+      engine: options.engine,
+      available,
+      // ⚠ The real table, so the summary cannot claim an engine that is not
+      // built. `planPipeline` defaults to what is POSSIBLE; production needs
+      // what EXISTS.
+      implemented: STAGE_IMPLEMENTED,
+    };
+    routePlans = planRoutePipelines(planInputs, planOptions);
+    selectForwarder = forwarderFor(
+      routePlans,
+      planPipeline({ ...planOptions, hasHooks: false, messaging: false }),
+      nativeForwarder,
+    );
+    for (const line of describeRoutePipelines(planInputs, planOptions)) {
+      console.log(line);
+    }
+
+    for (const warning of engine.warnings) console.warn(`${logPrefix()}: ${warning}`);
+    // The cost warning needs the loaded handlers, not just the config: a Rust
+    // listener is only expensive in proportion to how many hooks the matched
+    // routes actually declare.
+    for (const warning of warnAboutEngineCost(engine, routeEntries)) {
+      console.warn(`${logPrefix()}: ${warning}`);
+    }
+    for (const warning of warnAboutSurfaces(surfaces)) console.warn(warning);
+    warnIfControlPathsExcluded(pathFilter, surfaces.map((surface) => surface.prefix));
+
+    if (options.onListening) {
+      Promise.resolve(options.onListening(publishPath)).catch((err) => {
+        console.error(`${logPrefix()}: onListening error:`, err);
+      });
+    }
+
+    pubsub.start().catch((err) => {
+      console.error(`${logPrefix()}: pub-sub start error:`, err);
+    });
+  });
+
+  // ── Servers for surfaces bound to their own ports ───────────────────
+  const extraServers = new Map<number, Server>();
+  for (const port of dedicatedPorts(surfaces)) {
+    const bound = surfacesOn(surfaces, port);
+    // A surface may opt out — an internal, ClusterIP-only port gains little from
+    // TLS and would need a certificate naming an in-cluster host.
+    const surfaceTls = bound.some((surface) => surface.tls === false) ? undefined : tls;
+    const extra = createListener(async (req, res) => {
+      stampResponseHeaders(res, responseHeaders);
+      try {
+        if (!pathFilter.allows(req.url ?? '/')) {
+          res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Not found' }));
+          return;
+        }
+        for (const surface of bound) {
+          if (await tryControlSurface(req, res, surface, controlCtx)) return;
+        }
+        refuseRelocated(res);
+      } catch (err) {
+        console.error(`${logPrefix()}: surface server on :${port} error:`, err);
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Internal server error' }));
+        }
+      }
+    }, surfaceTls);
+    if (surfaceTls) {
+      watchTlsMaterial(extra, surfaceTls, {
+        log: (message) => console.log(`${logPrefix()}: :${port} ${message}`),
+      });
+    }
+
+    extra.listen(port, () => {
+      debug('[server] surface server listening on :%d for %s', port,
+        bound.map((surface) => surface.name).join(', '));
+    });
+    extraServers.set(port, extra);
+  }
+
+  server.on('close', () => {
+    for (const extra of extraServers.values()) extra.close();
+    if (options.onShutdown) {
+      Promise.resolve(options.onShutdown()).catch((err) => {
+        console.error(`${logPrefix()}: onShutdown error:`, err);
+      });
+    }
+
+    stopWatchingConnections();
+    stopWatchingRevocations();
+    pubsub.stop().catch((err) => {
+      console.error(`${logPrefix()}: pub-sub stop error:`, err);
+    });
+    auth.stop().catch((err) => {
+      console.error(`${logPrefix()}: auth stop error:`, err);
+    });
+  });
+
+  await auth.start();
+
+  let stopping: Promise<void> | undefined;
+
+  return {
+    server,
+    surfaces,
+    surfaceServers: extraServers,
+    engine,
+    telemetry: telemetryClient,
+    pubsub,
+    auth,
+    on(event: 'topic', ...args: unknown[]): () => void {
+      if (event !== 'topic') return () => {};
+      let handler: TopicHandler;
+      let pattern: string | RegExp | undefined;
+      if (args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
+        pattern = args[0] as string | RegExp;
+        handler = args[1] as TopicHandler;
+      } else {
+        handler = args[0] as TopicHandler;
+      }
+      return addTopicHandler(handler, pattern);
+    },
+    revoke(options: RevokeOptions): number {
+      const removed = revokeSubscriptions(options);
+      forgetTopicDecisions(options.principalId);
+      return removed;
+    },
+    forgetTopicDecisions,
+    off(event: 'topic', handler: TopicHandler): void {
+      if (event !== 'topic') return;
+      removeTopicHandler(handler);
+    },
+    ...(http3Listener ? { http3: { port: http3Listener.port } } : {}),
+    ...(stunServer ? { stun: { port: stunServer.port } } : {}),
+    routePlans,
+    runtime(): RuntimeState {
+      const now = Date.now();
+      return {
+        http3Backends: [...new Set([...(upstreamAltSvc?.liveBackends(now) ?? []), ...(nativeForwarder?.liveBackends() ?? [])])],
+        http3OptedOut: Object.keys(config.backends)
+          .filter((name) => upstreamAltSvc?.isOptedOut(name) === true),
+      };
+    },
+    stop(stopOptions: Partial<DrainOptions> = {}): Promise<void> {
+      // ⚠ Latched, not re-entrant. Kubernetes can send a second SIGTERM, and
+      // starting a second drain would close connections the first one is still
+      // waiting on — turning a graceful shutdown into the severing it exists
+      // to prevent.
+      stopping ??= (async () => {
+        // ⚠ FIRST, and not awaited: the QUIC listener drains on its own
+        // schedule inside Rust, and it has to START draining at the same
+        // moment the TCP one does. Stopping it after the TCP drain completes
+        // would sever HTTP/3 connections at the end of a shutdown that was
+        // careful about HTTP/1.1 for fifteen seconds — which is the bug this
+        // whole mechanism exists to prevent, on the other socket.
+        http3Listener?.stop();
+        // STUN holds no connections — there is nothing to drain.
+        void stunServer?.stop();
+        configurePeerMesh(undefined);
+
+        await drainServer([server, ...extraServers.values()], {
+          preStopDelayMs: readIntEnv('DRAIN_PRE_STOP_MS', DEFAULT_PRE_STOP_DELAY_MS),
+          drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
+          log: (message) => console.log(`${logPrefix()}: ${message}`),
+          ...stopOptions,
+        });
+        // Last, deliberately: the drain is the part worth having spans for, and
+        // flushing first would lose exactly the window that explains a bad
+        // rollout.
+        await telemetryClient.shutdown();
+      })();
+      return stopping;
+    },
+  };
+}
+
+/**
+ * Handle a backend callback POST to /_proxy/callback/{connectionId}/{signature}.
+ * Pipeline: onRequest → verify signature → onMessage → getConnection → onResponse → push.
+ */
+async function handleCallback(
+  req: IncomingMessage,
+  res: ServerResponse,
+  connectionId: string,
+  signature: string,
+  hooksInput: HooksInput,
+  stripPrefix: string,
+): Promise<void> {
+  // Collect body eagerly (needed for onRequest/onMessage)
+  const rawBody = await collectBody(req);
+
+  // Resolve route hooks
+  const route = await resolveHooks(hooksInput, req);
+
+  // Build request context and call onRequest
+  let path = req.url ?? '/';
+  if (stripPrefix && path.startsWith(stripPrefix)) {
+    path = path.slice(stripPrefix.length) || '/';
+  }
+
+  const reqCtx: Context = {
+    method: req.method ?? 'POST',
+    path,
+    headers: { ...req.headers },
+    backend: route.backend ?? 'default',
+    // Already collected above — a control-surface payload arrives whole.
+    ...lazyBody(async () => rawBody),
+  };
+
+  const flow = assertFlow(await route.onRequest(reqCtx), route.name ?? path);
+
+  // Short-circuit: the hook answered instead of the backend.
+  if (flow.kind === 'respond') {
+    res.writeHead(flow.status, flow.headers);
+    res.end(flow.body);
+    return;
+  }
+
+  // A refusal. ⚠ `reason` is for the LOG, never the response — see proxy.ts.
+  if (flow.kind === 'reject') {
+    console.warn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
+    res.writeHead(flow.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
+  }
+
+  // The hook MUTATES the context, so its edits are already here — there is no
+  // diff to apply.
+  let messageBody = reqCtx.bodyWasRead() ? await reqCtx.body() : rawBody;
+  let messageHeaders: HttpHeaders = reqCtx.headers;
+
+  // Verify signature on original connectionId (security gate)
+  if (!verifySignature(connectionId, signature)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Invalid signature' }));
+    return;
+  }
+
+  // Call onMessage if defined (can remap connectionId, modify body/headers)
+  let resolvedId = connectionId;
+  if (route.onMessage) {
+    const msgCtx: ClientMessageContext = { id: connectionId, body: messageBody, headers: messageHeaders };
+    const msgResult = await route.onMessage(msgCtx);
+    if (msgResult) {
+      if (msgResult.connectionId !== undefined) resolvedId = msgResult.connectionId;
+      if (msgResult.body !== undefined) messageBody = msgResult.body;
+      if (msgResult.headers !== undefined) messageHeaders = msgResult.headers;
+      // backend/path/method overrides are ignored for callbacks (no forwarding)
+    }
+  }
+
+  // Look up connection using resolved id
+  const entry = getConnection(resolvedId);
+  if (!entry) {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Connection not found' }));
+    return;
+  }
+
+  debug('[server] callback received connectionId=%s resolvedId=%s', connectionId, resolvedId);
+
+  // A directed transport POSTs a topic's messages to each subscriber's
+  // callback — including peer-mesh signals, which only mesh members (and only
+  // the addressee) may see.
+  if (undeliverableSignal(entry, messageBody)) {
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, delivered: false }));
+    return;
+  }
+
+  // Build response context and call onResponse
+  const resCtx: ProxyResponseContext = {
+    statusCode: 200,
+    headers: messageHeaders,
+    body: async () => messageBody,
+  };
+
+  const resResult = await entry.route.onResponse(resCtx, reqCtx);
+
+  const finalBody = resResult?.body ?? messageBody;
+  const contentType = (resResult?.headers ?? resCtx.headers)['content-type'] as string | undefined;
+  const formatted = formatResponseForPush(contentType, finalBody);
+  entry.push(formatted);
+
+  res.writeHead(202, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true }));
+}
+
+/** A callback body that is a signal this connection may not receive. Parses only bodies that could be one. */
+function undeliverableSignal(entry: Parameters<typeof signalEligible>[0], body: Buffer): boolean {
+  if (body.length === 0 || body[0] !== 0x7b /* { */ || !body.includes('"signal"')) return false;
+  try {
+    const parsed = JSON.parse(body.toString()) as Record<string, unknown>;
+    return isSignal(parsed) && typeof parsed.topic === 'string' && !signalEligible(entry, parsed);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Handle a client message POST to /_proxy/message/{id}.
+ * Pipeline: onRequest → onMessage → tryHandlePubSub → getConnection → forward → onResponse → push.
+ */
+async function handleMessage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  hooksInput: HooksInput,
+  config: import('./config.js').ProxyConfig,
+  backends: Map<string, URL>,
+  stripPrefix: string,
+  pubsubHooks: PubSubServerHooks,
+  authorize: RequestAuthorizer,
+  surface: ResolvedSurface,
+): Promise<void> {
+  // Collect body first
+  const rawBody = await collectBody(req);
+
+  // Resolve route hooks
+  const route = await resolveHooks(hooksInput, req);
+
+  // Authorize BEFORE anything else. This endpoint is the client's write path —
+  // subscribe, unsubscribe and publish all arrive here — and it used to run no
+  // authorization at all, on the assumption that holding a connectionId was
+  // proof enough. It never was for publish, which did not even check the id.
+  const authorized = await authorize(req, route, 'message', surface.name, surface.trusted);
+  if (!authorized) {
+    getInstruments().httpUnauthorized.add(1);
+    debug('[server] message unauthorized id=%s', id);
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
+  }
+  getInstruments().httpAuthorized.add(1);
+
+  const caller: PubSubCaller = {
+    origin: connectionMetadata(req, surface.name, 'message', surface.trusted),
+    principal: getPrincipal(req),
+  };
+
+  // Build request context from the POST request and call onRequest
+  let path = req.url ?? '/';
+  if (stripPrefix && path.startsWith(stripPrefix)) {
+    path = path.slice(stripPrefix.length) || '/';
+  }
+
+  const reqCtx: Context = {
+    method: req.method ?? 'POST',
+    path,
+    headers: { ...req.headers },
+    backend: route.backend ?? 'default',
+    // Already collected above — a control-surface payload arrives whole.
+    ...lazyBody(async () => rawBody),
+  };
+
+  const flow = assertFlow(await route.onRequest(reqCtx), route.name ?? path);
+
+  // Short-circuit: the hook answered instead of the backend.
+  if (flow.kind === 'respond') {
+    res.writeHead(flow.status, flow.headers);
+    res.end(flow.body);
+    return;
+  }
+
+  // A refusal. ⚠ `reason` is for the LOG, never the response — see proxy.ts.
+  if (flow.kind === 'reject') {
+    console.warn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
+    res.writeHead(flow.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
+  }
+
+  // The hook MUTATES the context, so its edits are already here — there is no
+  // diff to apply.
+  let messageBody = reqCtx.bodyWasRead() ? await reqCtx.body() : rawBody;
+  let messageHeaders: HttpHeaders = reqCtx.headers;
+
+  // Call onMessage if defined
+  let resolvedId = id;
+  let overrides: { backend?: BackendEntry | string; path?: string; method?: string } | undefined;
+  if (route.onMessage) {
+    const msgCtx: ClientMessageContext = { id, body: messageBody, headers: messageHeaders };
+    const msgResult = await route.onMessage(msgCtx);
+    if (msgResult) {
+      if (msgResult.connectionId !== undefined) resolvedId = msgResult.connectionId;
+      if (msgResult.body !== undefined) messageBody = msgResult.body;
+      if (msgResult.headers !== undefined) messageHeaders = msgResult.headers;
+      if (msgResult.backend !== undefined || msgResult.path !== undefined || msgResult.method !== undefined) {
+        overrides = {
+          backend: msgResult.backend,
+          path: msgResult.path,
+          method: msgResult.method,
+        };
+      }
+    }
+  }
+
+  // Try pub-sub interception BEFORE connection lookup
+  const pubsubResult = await tryHandlePubSub(route, resolvedId, messageBody, pubsubHooks, caller);
+  if (pubsubResult) {
+    // Push pub-sub result to sender if they have a connection
+    const entry = getConnection(resolvedId);
+    if (entry) {
+      entry.push(JSON.stringify(pubsubResult));
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(pubsubResult));
+    return;
+  }
+
+  // Non-pub-sub: look up connection
+  const entry = getConnection(resolvedId);
+  if (!entry) {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Connection not found' }));
+    return;
+  }
+
+  try {
+    await handleClientMessage(entry, messageBody, messageHeaders, config, backends, overrides);
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Internal proxy error';
+    entry.push(JSON.stringify({ error: message }));
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: message }));
+  }
+}
+
+/**
+ * A decoder for inbound publish bodies.
+ *
+ * Three outcomes: `undefined` declines (nothing claimed the body, so parse it as
+ * plain JSON), `null` suppresses (acknowledge without fanning out — a broker
+ * handshake), and a `DecodedPublish` replaces the topic and message. Throwing
+ * rejects the request as a 400.
+ */
+/** Everything the surface dispatcher needs, gathered once. */
+interface ControlContext {
+  hooksInput: HooksInput;
+  config: import('./config.js').ProxyConfig;
+  backends: Map<string, URL>;
+  pubsubHooks: PubSubServerHooks;
+  authorize: RequestAuthorizer;
+  auth: AuthRuntime;
+  decodePublish: PublishDecoder;
+  clientJs: Buffer;
+  workerJs: Buffer;
+  /** What the proxy has learned about backends — see `alt-svc.ts`. */
+  upstreamAltSvc?: UpstreamAltSvc;
+  /** The native forwarder, with its own discovery state — see `native-forwarder.ts`. */
+  nativeForwarder?: NativeForwarder;
+  /** Runtime overrides applied since startup, for the `config` endpoint. */
+  overrides: Overrides;
+}
+
+type PublishDecoder = (
+  body: Buffer,
+  headers: HttpHeaders,
+  urlTopic: string,
+) => Promise<DecodedPublish | null | undefined> | DecodedPublish | null | undefined;
+
+/**
+ * Handle a pub-sub POST to /_proxy/publish/{topic}.
+ * Fans out the message to all connections with matching topic subscriptions.
+ * The decoder — an explicit `decodePublishMessage` or the active pub-sub plugin —
+ * gets first look at the body and may override the topic.
+ */
+async function handlePublishMessage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  topic: string,
+  decodeMessage?: PublishDecoder,
+): Promise<void> {
+  const body = await collectBody(req);
+
+  let effectiveTopic = topic;
+  let parsed: Record<string, unknown> | undefined;
+
+  if (decodeMessage) {
+    try {
+      const result = await decodeMessage(body, req.headers, topic);
+      if (result === null) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (result !== undefined) {
+        effectiveTopic = result.topic;
+        parsed = result.message;
+      }
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Decode failed' }));
+      return;
+    }
+  }
+
+  if (parsed === undefined) {
+    try {
+      parsed = JSON.parse(body.toString()) as Record<string, unknown>;
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      return;
+    }
+  }
+
+  const message: TopicMessage = { ...parsed, topic: effectiveTopic };
+
+  // A peer-mesh signal from another pod: members only, no topic handlers.
+  if (isSignal(message)) {
+    const recipients = deliverSignal(message);
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, recipients }));
+    return;
+  }
+
+  const messageBuffer = Buffer.from(JSON.stringify(message));
+
+  const subscribers = findSubscribers(effectiveTopic);
+  debug('[server] publish fan-out topic=%s recipients=%d', effectiveTopic, subscribers.length);
+
+  getInstruments().pubsubFanout.add(subscribers.length);
+  getInstruments().pubsubFanoutRecipients.record(subscribers.length);
+
+  for (const entry of subscribers) {
+    const resCtx: ProxyResponseContext = {
+      statusCode: 200,
+      headers: { ...req.headers },
+      body: async () => messageBuffer,
+    };
+
+    const resResult = await entry.route.onResponse(resCtx, entry.requestContext);
+    const finalBody = resResult?.body ?? messageBuffer;
+    const contentType = (resResult?.headers ?? resCtx.headers)['content-type'] as string | undefined;
+    entry.push(formatResponseForPush(contentType, finalBody));
+  }
+
+  // Dispatch to server-side topic handlers (fire-and-forget)
+  dispatchToTopicHandlers(effectiveTopic, message).catch((err) => {
+    console.error(`${logPrefix()}: topic handler error:`, err);
+  });
+
+  res.writeHead(202, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, recipients: subscribers.length }));
+}
+
+/**
+ * Try to handle a request as a backend control endpoint (callback, publish).
+ * Returns true if the request was handled.
+ */
+/**
+ * Serve a control endpoint if this surface hosts one matching the request.
+ *
+ * One dispatcher for every surface, rather than one per hardcoded group: which
+ * endpoints a surface answers is data, so the routing is a set membership test
+ * instead of a pair of near-identical functions.
+ */
+async function tryControlSurface(
+  req: IncomingMessage,
+  res: ServerResponse,
+  surface: ResolvedSurface,
+  ctx: ControlContext,
+): Promise<boolean> {
+  const url = req.url ?? '/';
+  const { prefix } = surface;
+
+  const methodNotAllowed = (): true => {
+    res.writeHead(405, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Method not allowed' }));
+    return true;
+  };
+
+  /** The surface's own gate, ahead of anything the endpoint does itself. */
+  const surfaceAllows = async (kind: RequestKind): Promise<boolean> => {
+    if (surface.auth === undefined || surface.auth === false) return true;
+    const outcome = await ctx.auth.authenticate(
+      req,
+      surface.auth,
+      connectionMetadata(req, surface.name, kind, surface.trusted),
+    );
+    if (outcome.ok) {
+      if (outcome.principal) setPrincipal(req, outcome.principal);
+      return true;
+    }
+    getInstruments().httpUnauthorized.add(1);
+    debug('[server] surface %s rejected %s', surface.name, url);
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return false;
+  };
+
+  // ── publish ───────────────────────────────────────────────────────
+  if (surface.endpoints.has('publish')) {
+    const topic = parsePublishPath(url, prefix);
+    if (topic !== null) {
+      if (req.method !== 'POST') return methodNotAllowed();
+      if (!(await surfaceAllows('publish'))) return true;
+      await handlePublishMessage(req, res, topic, ctx.decodePublish);
+      return true;
+    }
+  }
+
+  const proxyPath = parseProxyPath(url, prefix);
+
+  // ── callback ──────────────────────────────────────────────────────
+  if (surface.endpoints.has('callback') && proxyPath?.type === 'callback') {
+    if (req.method !== 'POST') return methodNotAllowed();
+    if (!(await surfaceAllows('callback'))) return true;
+    getInstruments().callbacksReceived.add(1);
+    debug('[server] callback connectionId=%s surface=%s', proxyPath.connectionId, surface.name);
+    await handleCallback(
+      req, res, proxyPath.connectionId, proxyPath.signature, ctx.hooksInput, ctx.config.stripPrefix,
+    );
+    return true;
+  }
+
+  // ── message ───────────────────────────────────────────────────────
+  if (surface.endpoints.has('message') && proxyPath?.type === 'message') {
+    if (req.method !== 'POST') return methodNotAllowed();
+    // Both gates run: the surface says who may use it at all, the route says who
+    // may act on this connection.
+    if (!(await surfaceAllows('message'))) return true;
+    getInstruments().messagesReceived.add(1, { transport: 'sse' });
+    debug('[server] message connectionId=%s surface=%s', proxyPath.connectionId, surface.name);
+    await handleMessage(
+      req, res, proxyPath.connectionId, ctx.hooksInput, ctx.config, ctx.backends,
+      ctx.config.stripPrefix, ctx.pubsubHooks, ctx.authorize, surface,
+    );
+    return true;
+  }
+
+  // ── runtime reconfiguration ───────────────────────────────────────
+  //
+  // ⚠ Served ONLY where a surface declares the `config` endpoint, which is in
+  // no default list. Reaching this means changing how every request is served,
+  // so the gate is the network, not an environment name.
+  if (surface.endpoints.has('config') && url === prefix + '/config') {
+    if (!(await surfaceAllows('http'))) return true;
+
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        overrides: ctx.overrides.snapshot(),
+        runtime: {
+          http3Backends: [...new Set([...(ctx.upstreamAltSvc?.liveBackends(Date.now()) ?? []), ...(ctx.nativeForwarder?.liveBackends() ?? [])])],
+        },
+      }));
+      return true;
+    }
+
+    if (req.method !== 'POST') return methodNotAllowed();
+
+    const body = await collectBody(req);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.toString('utf8') || '{}');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'body is not JSON' }));
+      return true;
+    }
+
+    const outcome = reconfigure(
+      parsed as import('./reconfigure.js').ReconfigureRequest,
+      {
+        upstreamAltSvc: ctx.upstreamAltSvc,
+        nativeForwarder: ctx.nativeForwarder,
+        knownBackends: Object.keys(ctx.config.backends),
+        log: (message) => console.warn(`${logPrefix()}: ${message}`),
+      },
+      ctx.overrides,
+    );
+    if ('error' in outcome) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(outcome));
+      return true;
+    }
+    getInstruments().reconfigurations.add(1);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(outcome));
+    return true;
+  }
+
+  // ── browser bundles ───────────────────────────────────────────────
+  if (surface.endpoints.has('client') && (url === prefix + '/client' || url === prefix + '/client.js')) {
+    if (!(await surfaceAllows('http'))) return true;
+    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600' });
+    res.end(ctx.clientJs);
+    return true;
+  }
+
+  if (surface.endpoints.has('worker') && (url === prefix + '/worker' || url === prefix + '/worker.js')) {
+    if (!(await surfaceAllows('http'))) return true;
+    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600' });
+    res.end(ctx.workerJs);
+    return true;
+  }
+
+  return false;
+}
+

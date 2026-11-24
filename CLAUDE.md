@@ -1,0 +1,55 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and anyone) working in this repository.
+
+## What this is
+
+gatecast is a realtime edge gateway with two implementations of one design:
+
+- **TypeScript** — `packages/gatecast` (npm `gatecast`): routing, auth plugins (oidc / mtls / internal), pub-sub over SSE and WebSocket with topic authorization, peer mesh + STUN, HTTP/3 advertisement, OpenTelemetry instruments, and a per-request module pipeline.
+- **Rust** — `crates/gatecast-*` (crates.io) and the napi addon `packages/native` (npm `@gatecast/native`), which can run pipeline stages natively, plus a standalone binary (`gatecast-server`).
+
+Neither library **reads the environment**. Both take typed config; turning env into config is the embedding application's job.
+
+## ⚠ Parity rule — every behaviour change lands in BOTH languages
+
+TypeScript and Rust are two implementations of ONE gateway. Any change to behaviour in one — a feature, a fix, a security change, a config field, an instrument, a wire format — is made in the other in the same change, unless it is genuinely language-specific (the JS plugin loader, React bindings, napi glue).
+
+- Put each decision in a **pure function with the same name in both** (`packages/gatecast/src/<x>.ts` ⇄ `gatecast_core::<x>`), export it from `gatecast-napi`, and pin it with a conformance test in `packages/gatecast/test/conformance/` (TS vs the addon over a table of inputs). Every parity bug so far was a *decision* difference.
+- Behaviour that only shows end to end goes in `packages/gatecast/test/cross-runtime/` (the same session against `startServer` and `gatecast-server`).
+- A deliberate divergence is written down in `PARITY.md`; an unrecorded difference is a bug.
+- Prove each new test can fail (one mutation), then restore.
+
+## Commands (from the repo root)
+
+```bash
+npm install
+npm run build:debug -w @gatecast/native   # after ANY Rust change, before the TS suites
+cargo build -p gatecast-server            # the cross-runtime suites run this binary
+npm test                                  # cargo test --workspace + vitest
+npm run checks                            # + clippy -D warnings, addon build, TS build and typecheck
+```
+
+`scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/gatecast-core` | pure decisions (no I/O): routing, hosts, auth, topics, peer mesh, STUN |
+| `crates/gatecast-codec` | gRPC / REST transcoding |
+| `crates/gatecast-http3` | HTTP/3 (behind the `http3` feature) |
+| `crates/gatecast-proxy` | the Rust pipeline, pub-sub transports, telemetry |
+| `crates/gatecast-server` | standalone binary |
+| `crates/gatecast-napi`, `crates/gatecast-wasm` | addon and wasm builds (not published to crates.io) |
+| `packages/gatecast` | the TypeScript library |
+| `packages/native` | the addon loader + one npm package per platform (`npm/<platform>`) |
+| `vendor/h3` | h3 0.0.8 + RFC 9220 `:protocol: websocket`, published as `gatecast-h3` (see `vendor/h3/PATCHED.md`) |
+
+## Conventions and landmines
+
+- Never `any`; strict types. A `reject` reason goes to the log, never the response body (both languages).
+- Identity: listener facts (`Forwarded`, verified client cert) are applied at context construction; the principal is asserted by `forward` from `ctx.principal`, stripping any inbound value.
+- `hooks.onResponse` runs only over a response from later in the array (`respondedBy === 'forward'`).
+- Peer mesh: `signalEligible` must be applied on EVERY delivery path (local fan-out, publish, the publish endpoint, directed-transport callbacks); a path that skips it leaks SDP (IP addresses) to non-members.
+- Cargo: `split-debuginfo = "off"` keeps `target/` from accumulating hundreds of thousands of object files; run `cargo clean` when you are done for a while.

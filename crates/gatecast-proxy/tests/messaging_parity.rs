@@ -1,0 +1,320 @@
+//! Realtime messaging end to end, on the TypeScript model: connections open on
+//! a ROUTE, the route's `messaging` flag gates them (404 before any
+//! authentication), the route's auth admits them (403), and the route's
+//! `on_topic_auth` decides every subscribe and publish over the wire.
+//! See PARITY-MESSAGING.md.
+
+#![allow(non_snake_case)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use gatecast_core::auth::AuthSelector;
+use gatecast_core::paths::{AuthPathPolicy, PathFilter};
+use gatecast_core::pipeline::PolicySet;
+use gatecast_core::route::{Route, Router, ShouldHandle};
+use gatecast_proxy::control::ControlPlane;
+use gatecast_proxy::handler::{RouteHandler, TopicAuthContext, TopicAuthDecision};
+use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
+use futures_util::{SinkExt, StreamExt};
+use http::{Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper_util::client::legacy::{connect::HttpConnector, Client};
+use hyper_util::rt::TokioExecutor;
+use tokio_tungstenite::tungstenite::Message;
+
+/// `/rooms` offers messaging; its handler allows topics under `open.` only.
+/// `/plain` does not offer messaging. `/secure` requires auth.
+struct Rooms;
+
+#[async_trait::async_trait]
+impl RouteHandler for Rooms {
+    fn name(&self) -> &str {
+        "rooms"
+    }
+    fn should_handle(&self) -> ShouldHandle {
+        ShouldHandle::path("/rooms")
+    }
+    fn messaging(&self) -> bool {
+        true
+    }
+    async fn on_topic_auth(&self, ctx: &TopicAuthContext<'_>) -> TopicAuthDecision {
+        ctx.topic.starts_with("open.").into()
+    }
+}
+
+async fn start(bundles: bool) -> SocketAddr {
+    start_with(bundles, &[]).await
+}
+
+async fn start_with(bundles: bool, origins: &[&str]) -> SocketAddr {
+    let mut rooms = Route::new("rooms", ShouldHandle::path("/rooms"));
+    rooms.messaging = true;
+    let plain = Route::new("plain", ShouldHandle::path("/plain"));
+    let mut secure = Route::new("secure", ShouldHandle::path("/secure"));
+    secure.messaging = true;
+    secure.auth = Some("oidc".into());
+
+    let mut policy = PolicySet {
+        filter: PathFilter::default(),
+        auth_paths: AuthPathPolicy::default(),
+        router: Router::new(vec![rooms, plain, secure]),
+        surfaces: vec![gatecast_core::surfaces::ResolvedSurface::main("/_proxy", vec![
+            "client".into(),
+            "worker".into(),
+            "callback".into(),
+            "message".into(),
+        ])],
+        default_method: None,
+    };
+    policy.default_method = None;
+
+    let mut plane = ControlPlane::new(gatecast_core::messaging::random_secret(), "/_proxy");
+    if bundles {
+        plane = plane.with_browser_bundles("/* client */", "/* worker */");
+    }
+    let mut config = ProxyConfig::new(Backend::http("127.0.0.1:1"));
+    config.policy = Some(Arc::new(policy));
+    config.control = Some(Arc::new(plane));
+    // Indexed by route: only `rooms` (index 0) has Rust hooks.
+    config.handlers = vec![Arc::new(Rooms)];
+    config.origin_policy = gatecast_core::origins::OriginPolicy::new(
+        &origins.iter().map(|o| o.to_string()).collect::<Vec<_>>(),
+        false,
+    );
+
+    let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config)
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    addr
+}
+
+fn client() -> Client<HttpConnector, Full<Bytes>> {
+    Client::builder(TokioExecutor::new()).build(HttpConnector::new())
+}
+
+async fn get(url: String, accept_sse: bool) -> (StatusCode, hyper::body::Incoming) {
+    let mut request = Request::builder().uri(url);
+    if accept_sse {
+        request = request.header("accept", "text/event-stream");
+    }
+    let response = client()
+        .request(request.body(Full::new(Bytes::new())).unwrap())
+        .await
+        .unwrap();
+    (response.status(), response.into_body())
+}
+
+async fn upgrade_status(url: String) -> StatusCode {
+    let request = Request::builder()
+        .uri(url)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    client().request(request).await.unwrap().status()
+}
+
+async fn next_event(body: &mut hyper::body::Incoming) -> String {
+    let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+        .await
+        .expect("an event arrives")
+        .expect("the stream is open")
+        .unwrap();
+    String::from_utf8_lossy(&frame.into_data().unwrap()).into_owned()
+}
+
+fn field(json: &str, name: &str) -> String {
+    let needle = format!("\"{name}\":\"");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("{name} missing from {json}"))
+        + needle.len();
+    let rest = &json[start..];
+    rest[..rest.find('"').unwrap()].to_string()
+}
+
+#[tokio::test]
+async fn the_MESSAGING_gate_is_404_on_a_route_that_does_not_offer_it() {
+    let proxy = start(false).await;
+    assert_eq!(
+        get(format!("http://{proxy}/plain"), true).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        upgrade_status(format!("http://{proxy}/plain")).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(format!("http://{proxy}/rooms"), true).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_REQUIRES_auth_refuses_an_unauthenticated_connection_with_403() {
+    let proxy = start(false).await;
+    assert_eq!(
+        get(format!("http://{proxy}/secure"), true).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        upgrade_status(format!("http://{proxy}/secure")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn the_client_ENDPOINT_serves_the_bundle_and_never_opens_a_connection() {
+    let unconfigured = start(false).await;
+    assert_eq!(
+        get(format!("http://{unconfigured}/_proxy/client"), true)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let configured = start(true).await;
+    let (status, body) = get(format!("http://{configured}/_proxy/client"), false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body.collect().await.unwrap().to_bytes(),
+        Bytes::from("/* client */")
+    );
+}
+
+#[tokio::test]
+async fn the_routes_ON_TOPIC_AUTH_decides_subscriptions_over_the_wire() {
+    let proxy = start(false).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms"))
+        .await
+        .unwrap();
+    let _hello = socket.next().await.unwrap().unwrap();
+    socket
+        .send(Message::Text(
+            r#"{"topic":"secret.1","action":"subscribe","_ref":"a"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    let denied = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(
+        denied,
+        r#"{"_ref":"a","action":"error","data":"Forbidden","topic":"secret.1"}"#
+    );
+    socket
+        .send(Message::Text(
+            r#"{"topic":"open.1","action":"subscribe","_ref":"b"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    let allowed = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    assert_eq!(
+        allowed,
+        r#"{"_ref":"b","action":"subscribed","topic":"open.1"}"#
+    );
+}
+
+#[tokio::test]
+async fn an_SSE_client_subscribes_through_the_MESSAGE_endpoint_and_receives_publishes() {
+    let proxy = start(false).await;
+    let (status, mut body) = get(format!("http://{proxy}/rooms"), true).await;
+    assert_eq!(status, StatusCode::OK);
+    let details = next_event(&mut body).await;
+    let message_url = field(&details, "messageUrl");
+
+    let request = Request::builder()
+        .method("POST")
+        .uri(&message_url)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(
+            r#"{"topic":"open.room","action":"subscribe","_ref":"s"}"#,
+        )))
+        .unwrap();
+    let response = client().request(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        reply,
+        Bytes::from(r#"{"_ref":"s","action":"subscribed","topic":"open.room"}"#)
+    );
+    // Pushed to the connection too, as TypeScript does.
+    assert!(next_event(&mut body).await.contains("subscribed"));
+
+    let (mut publisher, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms"))
+        .await
+        .unwrap();
+    let _ = publisher.next().await;
+    publisher
+        .send(Message::Text(
+            r#"{"topic":"open.room","body":"hello"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_event(&mut body).await,
+        "data: {\"body\":\"hello\",\"topic\":\"open.room\"}\n\n"
+    );
+
+    let get_request = Request::builder()
+        .uri(&message_url)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    assert_eq!(
+        client().request(get_request).await.unwrap().status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}
+
+#[test]
+fn an_auth_selector_for_oidc_is_required_by_default() {
+    // The `secure` route above relies on it: forgetting `required` must not open a route.
+    assert!(AuthSelector::required("oidc").required);
+}
+
+async fn sse_with_origin(url: String, origin: &str) -> StatusCode {
+    let request = Request::builder()
+        .uri(url)
+        .header("accept", "text/event-stream")
+        .header("origin", origin)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    client().request(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn the_ORIGIN_allowlist_refuses_a_cross_site_connection_and_message_with_403() {
+    let proxy = start_with(false, &["https://app.example.com"]).await;
+    assert_eq!(
+        sse_with_origin(format!("http://{proxy}/rooms"), "https://evil.example").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        sse_with_origin(format!("http://{proxy}/rooms"), "https://APP.example.com").await,
+        StatusCode::OK
+    );
+    // No Origin at all: admitted unless `required` (a non-browser caller).
+    assert_eq!(
+        get(format!("http://{proxy}/rooms"), true).await.0,
+        StatusCode::OK
+    );
+
+    let (_, mut body) = get(format!("http://{proxy}/rooms"), true).await;
+    let message_url = field(&next_event(&mut body).await, "messageUrl");
+    let request = Request::builder()
+        .method("POST")
+        .uri(&message_url)
+        .header("origin", "https://evil.example")
+        .body(Full::new(Bytes::from(
+            r#"{"topic":"open.x","action":"subscribe"}"#,
+        )))
+        .unwrap();
+    assert_eq!(
+        client().request(request).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}

@@ -1,0 +1,53 @@
+//! Engine-neutral logic shared by the native addon.
+//!
+//! Everything here is a pure function over `&str`. That is what makes these
+//! stages "Class A" on the JavaScript side: the N-API call is synchronous, no
+//! event-loop crossing is involved, and the result can be compared byte-for-byte
+//! against the TypeScript implementation by the conformance suite.
+//!
+//! No napi types appear in this crate on purpose — it builds and tests as plain
+//! Rust (`cargo test`), with the binding shim kept separately in `gatecast-napi`.
+
+pub mod log;
+pub mod broadcast;
+pub mod altsvc;
+pub mod forwarded;
+pub mod h3eligible;
+pub mod auth;
+pub mod base64;
+pub mod config;
+pub mod connections;
+pub mod fanout;
+pub mod glob;
+pub mod host;
+pub mod json;
+pub mod jwks;
+pub mod messaging;
+pub mod messaging_rules;
+pub mod mtls;
+pub mod net;
+/// JWT verification. ⚠ Excluded from the WASM build — `jsonwebtoken` depends on
+/// `ring`, whose C sources have no wasm32 target. Nothing else here does.
+#[cfg(feature = "oidc")]
+pub mod oidc;
+pub mod origins;
+pub mod paths;
+pub mod reconfigure;
+pub mod pipeline;
+pub mod retry;
+pub mod route;
+pub mod rpc;
+pub mod peer_mesh;
+pub mod stun;
+pub mod surfaces;
+pub mod telemetry;
+pub mod token;
+pub mod ws;
+
+/// ABI major this build satisfies.
+///
+/// Checked by the loader in `gatecast/src/native.ts`, which REFUSES a
+/// mismatch rather than warning: a differing major means these signatures have
+/// been through a breaking change, so loading would corrupt rather than error.
+/// It must track `gatecast`'s major version.
+pub const ABI_VERSION: u32 = 3;

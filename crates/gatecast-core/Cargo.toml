@@ -1,0 +1,37 @@
+[package]
+name = "gatecast-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib"]
+
+# The crate's discipline is "no napi types", NOT "no dependencies" — it has to
+# build and test as plain Rust on a machine with no Node. These two are the
+# RustCrypto implementations of a fixed, published algorithm; hand-rolling a
+# primitive whose failure mode is silent forgery would be the wrong place to
+# save a crate.
+[features]
+# ⚠ `oidc` is the ONLY module that cannot build for wasm32: `jsonwebtoken`
+# pulls in `ring`, whose C sources have no wasm32-unknown-unknown target. Every
+# other module here is pure Rust and compiles anywhere, which is what makes a
+# WASM build of the routing and fan-out logic possible at all.
+#
+# Default-on, so nothing that exists today changes. `gatecast-wasm` opts out.
+default = ["oidc"]
+oidc = ["dep:jsonwebtoken"]
+
+[dependencies]
+base64 = "0.22"
+http = "1"
+hmac = "0.12"
+# Signature verification and key import. Hand-rolling RSA or ECDSA to save a
+# crate would be the worst trade available; the POLICY around it is ours.
+jsonwebtoken = { version = "9", default-features = false, optional = true }
+serde_json = "1"
+# Connection ids and the per-process signing secret. 0.2 is already in the tree.
+getrandom = "0.2"
+sha1 = "0.10"
+sha2 = "0.10"

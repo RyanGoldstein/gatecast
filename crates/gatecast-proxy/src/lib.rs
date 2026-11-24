@@ -1,0 +1,2743 @@
+//! A reverse proxy in Rust: HTTP/1.1 and HTTP/2 over TCP, HTTP/3 over QUIC.
+//!
+//! This is the "standalone Rust service" half of the port — no Node, no N-API,
+//! no JavaScript hooks. It exists so the Rust path can be run and measured as a
+//! whole rather than judged from microbenchmarks of its parts, which is where
+//! the earlier conclusions went wrong in both directions: napi lost to a regex
+//! cache on Class A stages, and HTTP/3 turned out to be a capability rather than
+//! a speed contest.
+//!
+//! Deliberately NOT included yet: lifecycle hooks, pub-sub, connection
+//! registry, auth. Those are what the JavaScript implementation is for, and
+//! bridging them is a separate decision.
+
+/// Install `ring` as rustls's process-wide provider, once.
+///
+/// ⚠ Every TLS client and server here builds on the process default. With
+/// only `ring` compiled in, rustls picks it on its own; a build that ALSO
+/// links `aws-lc-rs` (any AWS SDK — the `transport-sns`/`transport-kinesis`
+/// features) has two, and rustls then refuses to choose — a panic on the first
+/// TLS connection. Idempotent; a provider installed by the host wins.
+pub fn ensure_crypto_provider() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+pub mod auth;
+pub mod chunks;
+pub mod client_message;
+pub mod control;
+pub mod h3_bridge;
+pub mod log;
+pub mod handler;
+pub mod jwks;
+pub mod module;
+pub mod mtls;
+pub mod pubsub;
+pub mod stages;
+pub mod telemetry;
+pub mod tls;
+pub mod websocket;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::{HeaderValue, Request, Response, StatusCode, Uri};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper_util::client::legacy::{connect::HttpConnector, Client};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto;
+use tokio::net::TcpListener;
+use tokio_stream::StreamExt;
+
+pub use gatecast_http3::{Http3Server, Reply};
+
+/// Where requests are forwarded.
+#[derive(Clone, Debug)]
+pub struct Backend {
+    pub scheme: String,
+    pub authority: String,
+}
+
+impl Backend {
+    pub fn http(authority: impl Into<String>) -> Self {
+        Backend {
+            scheme: "http".into(),
+            authority: authority.into(),
+        }
+    }
+
+    /// A backend reached over TLS.
+    ///
+    /// ⚠ This existed as a settable `scheme` field with no constructor that
+    /// produced anything but `http`, while the forwarding client was built on
+    /// `HttpConnector` — which refuses an https URI outright. So the type
+    /// invited a value the client could not serve, and the failure arrived per
+    /// request as `invalid URL, scheme must be http`, which names neither the
+    /// backend nor the configuration that set it.
+    pub fn https(authority: impl Into<String>) -> Self {
+        Backend {
+            scheme: "https".into(),
+            authority: authority.into(),
+        }
+    }
+
+    /// Parse `http://host:port` or a bare `host:port` (which means http).
+    ///
+    /// ⚠ The bare form defaults to http rather than being refused: every
+    /// existing configuration uses it, and an in-cluster backend addressed by
+    /// service name is the common case.
+    pub fn parse(value: &str) -> Self {
+        match value.split_once("://") {
+            Some(("https", authority)) => Backend::https(authority.trim_end_matches('/')),
+            Some(("http", authority)) => Backend::http(authority.trim_end_matches('/')),
+            _ => Backend::http(value),
+        }
+    }
+
+    /// Rewrite an inbound URI to point at this backend, preserving path+query.
+    fn rewrite(&self, uri: &Uri) -> Result<Uri, http::Error> {
+        let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+        Uri::builder()
+            .scheme(self.scheme.as_str())
+            .authority(self.authority.as_str())
+            .path_and_query(path_and_query)
+            .build()
+    }
+}
+
+#[derive(Clone)]
+pub struct ProxyConfig {
+    pub backend: Backend,
+    /// CAs the proxy accepts from BACKENDS over TLS.
+    ///
+    /// ⚠ `None` means the public web PKI, which does not sign in-cluster
+    /// certificates — so a mesh backend over https is unreachable until this is
+    /// set. Separate from any inbound client-CA store: who may issue
+    /// certificates to callers and who may issue them to upstreams are
+    /// different questions, and one store for both is how a private mesh CA
+    /// ends up trusted for public traffic.
+    pub upstream_roots: Option<rustls::RootCertStore>,
+    /// Terminate TLS on the listening socket.
+    ///
+    /// ⚠ `None` means plaintext, which is what this listener could ONLY do
+    /// until now — TLS existed for HTTP/3 (where it is mandatory) and nowhere
+    /// else. So `ENGINE_LISTENER=native` silently dropped TLS termination,
+    /// which is not a degraded version of serving HTTPS, it is serving
+    /// something else on the same port.
+    pub tls: Option<Arc<rustls::ServerConfig>>,
+    /// What the proxy has learned about its backends' HTTP/3 support.
+    ///
+    /// ⚠ `None` means discovery is off. A `Mutex` because this is shared
+    /// mutable state behind an `Arc<ProxyConfig>` — the whole point is that
+    /// what one response taught us applies to the next.
+    pub upstream_alt_svc: Option<Arc<std::sync::Mutex<gatecast_core::altsvc::UpstreamAltSvc>>>,
+    /// The HTTP/3 client used to forward to a backend that advertised it.
+    ///
+    /// ⚠ `None` means the upgrade never happens however many backends
+    /// advertise — discovery still records what it learned, so "which backends
+    /// WOULD upgrade" stays answerable without acting on the answer.
+    pub http3: Option<Arc<gatecast_http3::Http3Client>>,
+    /// Which forwarding headers to emit — see `gatecast_core::forwarded`.
+    ///
+    /// ⚠ Defaults to BOTH, matching the TypeScript. Emitting only `Forwarded`
+    /// would be correct and would break the backends that read the `X-` trio.
+    pub forwarded: gatecast_core::forwarded::ForwardedMode,
+    /// Routing, path policy and auth-path rules.
+    ///
+    /// `None` keeps the original single-backend behaviour: forward everything,
+    /// decide nothing. That is what the HTTP/3 round-trip tests use, and it is
+    /// the honest default for a proxy asked to do no policy.
+    pub policy: Option<Arc<gatecast_core::pipeline::PolicySet>>,
+    /// Backends a route may name. The `backend` field above is the fallback for
+    /// a route naming none.
+    pub backends: std::collections::HashMap<String, Backend>,
+    /// Live connections and the control endpoints that reach them.
+    ///
+    /// `None` means the control endpoints answer 501 — which is the honest
+    /// answer when there is nowhere to deliver to. Authorising a delivery and
+    /// then dropping it would be the silently-lossy failure this port refuses
+    /// to build.
+    pub control: Option<Arc<crate::control::ControlPlane>>,
+    /// Peer networks treated as internal. Empty trusts nothing by network.
+    pub internal_cidrs: Vec<String>,
+    /// Route handlers written in Rust, indexed by the router's route index.
+    ///
+    /// ⚠ Empty is the ordinary case and means "no Rust hooks" — every existing
+    /// caller (`gatecast-server`, `NativeListener`, the tests) constructs a config
+    /// without them and behaves exactly as before. A handler here is what makes
+    /// a hooked route servable WITHOUT delegation.
+    pub handlers: Vec<std::sync::Arc<dyn crate::handler::RouteHandler>>,
+    /// Where to send requests this pipeline will not serve itself.
+    ///
+    /// ⚠ Reached by exactly two decisions, and pointedly NOT by a third:
+    ///
+    /// - `Delegate` — the route declares JavaScript hooks.
+    /// - `NotFound` — no Rust route matched. The JavaScript side may still have
+    ///   one: its `shouldHandle` can be a predicate or a regex, neither of
+    ///   which `gatecast-core` accepts, so "no Rust route" does not mean "no route".
+    /// - ⚠ **`Refused` never delegates.** A denied path is a kill switch, and
+    ///   forwarding it to a pipeline that might serve it would defeat the one
+    ///   control an operator reaches for during an incident.
+    ///
+    /// `None` restores the standalone behaviour: refuse what cannot be served.
+    pub delegate: Option<Backend>,
+    /// How a credential is found and checked. `None` means a route requiring
+    /// authentication is refused rather than served.
+    pub oidc: Option<crate::auth::OidcSettings>,
+    /// The key supply. Shared across requests so its cache and single-flight
+    /// actually apply.
+    pub jwks: Arc<crate::jwks::JwksCache>,
+    /// Per-connection WebSocket caps.
+    ///
+    /// ⚠ DIVERGES from the TypeScript pipeline, deliberately. The `ws` package
+    /// defaults to a 100 MiB payload; this defaults to 1 MiB per frame and
+    /// 8 MiB per message, because a frame cap is the only thing standing
+    /// between one connection and the process's memory. A route that really
+    /// sends larger messages has to raise this — which is the point of it being
+    /// configuration rather than a constant nobody can see.
+    pub ws_limits: gatecast_core::ws::WsLimits,
+    /// Which page origins may open a realtime connection or send an SSE
+    /// client's message — TypeScript's `allowedOrigins` / `originRequired`.
+    /// Inactive (any origin) unless rules are given.
+    pub origin_policy: gatecast_core::origins::OriginPolicy,
+    /// This listener is declared unreachable from the public internet.
+    ///
+    /// A whole-surface statement, and the strongest of the two provenance
+    /// signals: it does not depend on reading anything the caller sent.
+    pub surface_trusted: bool,
+    /// The PROXYING surface's name — recorded in an internal principal's
+    /// claims, as TypeScript's `ConnectionMetadata.surface`. Control endpoints
+    /// carry their own surface (name, trust, `auth`) in `policy.surfaces`.
+    pub surface_name: String,
+    /// Surfaces bound to OTHER ports. Their control paths are refused here
+    /// (404) rather than proxied — forwarding one would hand control-plane
+    /// traffic to an upstream backend (TypeScript's `isControlPathElsewhere`).
+    pub elsewhere: Vec<gatecast_core::surfaces::ResolvedSurface>,
+    /// This listener serves proxied traffic. `false` on a port that only
+    /// hosts control endpoints: anything else is 404 (TypeScript's
+    /// `refuseRelocated`). Default true.
+    pub serves_proxy: bool,
+    /// TypeScript's `callbackBaseUrl`: where OTHER pods reach this one
+    /// (the host application sets `http://$POD_IP:$PORT`). Unset: the request's own base.
+    pub callback_base_url: Option<String>,
+    /// The port of a dedicated surface hosting `callback`, when it is not
+    /// this listener — callback URLs must name it.
+    pub callback_port: Option<u16>,
+    /// Likewise for `message`: a connection's message URL names its port.
+    pub message_port: Option<u16>,
+    /// The `internal` method's header names — TypeScript's `InternalAuthConfig`.
+    pub internal_auth: crate::auth::InternalAuthConfig,
+    /// Request/response over a connection: in-flight cap and timeout —
+    /// TypeScript's `rpc` option.
+    pub rpc_limits: gatecast_core::rpc::RpcLimits,
+    /// How a TLS client certificate becomes an identity — set with `tls`
+    /// from [`tls::server_tls`].
+    pub client_certs: crate::tls::ClientCertCheck,
+    /// The `mtls` auth method — TypeScript's `MtlsConfig`.
+    pub mtls: crate::auth::MtlsSettings,
+    /// Reloadable TLS: when set, each new connection takes its material (and
+    /// client-certificate check) from here, so rotated certificates are
+    /// served without a restart. Overrides `tls` / `client_certs`.
+    pub tls_reload: Option<Arc<crate::tls::ReloadingTls>>,
+    /// TypeScript's `fallback: false`: an unmatched request goes to the
+    /// default backend instead of 404. Default false (the `notFound` route).
+    pub fallback_to_default: bool,
+    /// Runtime overrides applied through the `config` endpoint — in memory,
+    /// gone on restart (`gatecast_core::reconfigure`).
+    pub overrides: Arc<std::sync::Mutex<gatecast_core::reconfigure::Overrides>>,
+    /// Handshake headers a connection keeps (lower-case) — TypeScript's
+    /// `connectionMetadata.headers`. Empty: none.
+    pub connection_headers: Vec<String>,
+    /// Advertised in `Alt-Svc` so clients discover HTTP/3 and upgrade. Without
+    /// it a browser has no way to learn the proxy speaks H3 at all — it will
+    /// keep using HTTP/2 forever, and the QUIC listener sits idle.
+    pub advertise_h3_port: Option<u16>,
+    pub alt_svc_max_age: u32,
+    /// Headers set on EVERY response this server sends — forwarded, answered
+    /// locally, refused — replacing a same-named one. TypeScript's
+    /// `responseHeaders` server option. Empty: none (the default).
+    ///
+    /// For facts about the running artifact that a deployment wants every answer
+    /// to carry (a build stamp): not for anything request-dependent.
+    pub response_headers: Vec<(http::HeaderName, HeaderValue)>,
+    /// The header the forwarder asserts the verified caller's id in.
+    ///
+    /// ⚠ Same default as the TypeScript `DEFAULT_PRINCIPAL_HEADER`, and
+    /// configurable for the same reason: a backend that already reads a
+    /// different name should not need a release of the proxy to be reached.
+    pub principal_header: String,
+    /// Also send the verified claims, as JSON, in this header — the TypeScript
+    /// `principalHeader.claimsName`. Off unless named: claims can carry personal
+    /// data, and a header is written to every access log on the way.
+    pub claims_header: Option<String>,
+    /// The proxy's OWN certificate for backends that require mTLS — the
+    /// TypeScript `upstreamTls.clientCert`. Presented to every https backend;
+    /// ignored by plaintext ones, so one certificate can serve a mixed set.
+    pub upstream_client_cert: Option<UpstreamClientCert>,
+}
+
+/// A client certificate chain and its key, DER-encoded.
+#[derive(Debug)]
+pub struct UpstreamClientCert {
+    pub certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    pub key: rustls::pki_types::PrivateKeyDer<'static>,
+}
+
+impl Clone for UpstreamClientCert {
+    // `PrivateKeyDer` deliberately does not derive `Clone`; copying key
+    // material is an explicit act.
+    fn clone(&self) -> Self {
+        UpstreamClientCert {
+            certs: self.certs.clone(),
+            key: self.key.clone_key(),
+        }
+    }
+}
+
+impl ProxyConfig {
+    pub fn new(backend: Backend) -> Self {
+        ProxyConfig {
+            upstream_roots: None,
+            tls: None,
+            upstream_alt_svc: None,
+            http3: None,
+            forwarded: gatecast_core::forwarded::ForwardedMode::default(),
+            backend,
+            policy: None,
+            backends: std::collections::HashMap::new(),
+            control: None,
+            internal_cidrs: Vec::new(),
+            // Nothing is trusted by default. A surface becomes trusted only
+            // because a deployment said so — never because a request looked
+            // like it came from inside.
+            surface_trusted: false,
+            surface_name: "main".to_string(),
+            elsewhere: Vec::new(),
+            serves_proxy: true,
+            callback_base_url: None,
+            callback_port: None,
+            message_port: None,
+            internal_auth: crate::auth::InternalAuthConfig::default(),
+            rpc_limits: gatecast_core::rpc::RpcLimits::default(),
+            client_certs: crate::tls::ClientCertCheck::None,
+            mtls: crate::auth::MtlsSettings::default(),
+            overrides: Arc::default(),
+            fallback_to_default: false,
+            tls_reload: None,
+            connection_headers: Vec::new(),
+            handlers: Vec::new(),
+            delegate: None,
+            oidc: None,
+            jwks: Arc::new(crate::jwks::JwksCache::new(
+                gatecast_core::jwks::CachePolicy::default(),
+            )),
+            ws_limits: gatecast_core::ws::WsLimits::default(),
+            origin_policy: gatecast_core::origins::OriginPolicy::default(),
+            advertise_h3_port: None,
+            alt_svc_max_age: 86_400,
+            response_headers: Vec::new(),
+            principal_header: crate::auth::PRINCIPAL_HEADER.to_string(),
+            upstream_client_cert: None,
+            claims_header: None,
+        }
+    }
+
+    fn alt_svc(&self) -> Option<HeaderValue> {
+        let port = self.advertise_h3_port?;
+        HeaderValue::from_str(&format!("h3=\":{port}\"; ma={}", self.alt_svc_max_age)).ok()
+    }
+}
+
+/// ⚠ `HttpsConnector`, not `HttpConnector`. The plain one refuses an https URI,
+/// so a TLS backend was unreachable from the native forwarder while the
+/// TypeScript one served it — a parity gap that only appeared once somebody
+/// pointed `ENGINE_LISTENER=native` at an https upstream.
+///
+/// `https_or_http()` keeps plaintext working: the scheme decides per request,
+/// so nothing that works today changes.
+/// The error type every upstream body is boxed into.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Why an upstream request body failed.
+///
+/// ⚠ A CONCRETE newtype rather than `BoxError` itself, and not for style.
+/// With `BoxBody<Bytes, BoxError>` the `Limited` wrapper and the hyper client
+/// both convert the error through `Into<Box<dyn Error + Send + Sync>>`, and
+/// rustc checks that conversion for every lifetime of the trait object —
+/// which the blanket `From<T> for T` cannot satisfy, so the whole request
+/// future fails with "implementation of `From` is not general enough". A
+/// named type converts through `From<E: Error>` instead, which is concrete.
+#[derive(Debug)]
+pub struct UpstreamError(pub BoxError);
+
+impl std::fmt::Display for UpstreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for UpstreamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+impl From<hyper::Error> for UpstreamError {
+    fn from(err: hyper::Error) -> Self {
+        UpstreamError(Box::new(err))
+    }
+}
+
+/// The request body the forwarder sends upstream.
+///
+/// ⚠ Boxed with its OWN error, not `hyper::Error`, because the body has two
+/// sources that must be indistinguishable to the forwarder: the listener's
+/// `Incoming`, and a chunk pipe fed from JavaScript when the forwarder is the
+/// native module in a TypeScript pipeline (`chunks.rs`). A pipe the producer
+/// ABORTS — the client hung up mid-upload — has to fail the upstream request
+/// rather than end it, or a truncated body arrives looking complete; that
+/// error is not a `hyper::Error` and cannot be made into one.
+pub type UpstreamBody = BoxBody<Bytes, UpstreamError>;
+
+/// The pooled upstream client every forwarder instance shares.
+pub type HttpClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, UpstreamBody>;
+
+/// Build the pooled upstream client — see [`upstream_connector`] for `roots`.
+pub fn upstream_client(
+    roots: Option<rustls::RootCertStore>,
+    client_cert: Option<UpstreamClientCert>,
+) -> HttpClient {
+    Client::builder(TokioExecutor::new()).build(upstream_connector(roots, client_cert))
+}
+
+/// What went wrong upstream, in terms a caller's retry logic can act on.
+///
+/// ⚠ Parity with the TypeScript `classifyUpstreamError`, and for the same
+/// reason: a backend that has gone away (ECONNREFUSED against a ClusterIP
+/// means ZERO ready endpoints) is a different incident from one that answered
+/// badly, and collapsing both into a bare 502 made them indistinguishable.
+/// `retryable` says only that a retry COULD succeed; a timeout is excluded
+/// because retrying a hung backend adds load to something already failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpstreamFailure {
+    pub status: StatusCode,
+    pub class: &'static str,
+    pub retryable: bool,
+    /// The Node error code TypeScript reports for the same failure — the
+    /// `code` attribute on `proxy.errors`, so a panel splits the same way on
+    /// either engine. `none` when there is no equivalent.
+    pub code: &'static str,
+}
+
+/// `Retry-After` for a retryable failure, in seconds. Same constant as the
+/// TypeScript forwarder, deliberately short: a minimum, not a promise.
+pub const RETRY_AFTER_SECONDS: u32 = 5;
+
+/// Classify a client error by the `io::Error` at the root of its cause chain.
+pub fn classify_upstream_error(err: &hyper_util::client::legacy::Error) -> UpstreamFailure {
+    use std::io::ErrorKind;
+
+    // ⚠ Two chains, not one. `Error::source()` on an `io::Error` returns the
+    // INNER error's source — it skips the inner error itself — and hyper-rustls
+    // wraps the TLS failure as `io::Error::other(io::Error::new(InvalidData,
+    // rustls::Error))`, so walking `source()` alone sees an `Other` and stops:
+    // an untrusted certificate classified as "dns". Each `io::Error` is
+    // descended through `get_ref()` instead, which is where the wrapped value
+    // actually lives.
+    let mut kind: Option<ErrorKind> = None;
+    let mut tls = false;
+    let mut message = String::new();
+    fn descend(
+        node: &(dyn std::error::Error + 'static),
+        kind: &mut Option<ErrorKind>,
+        tls: &mut bool,
+        message: &mut String,
+    ) {
+        if node.downcast_ref::<rustls::Error>().is_some() {
+            *tls = true;
+            return;
+        }
+        if let Some(io) = node.downcast_ref::<std::io::Error>() {
+            *kind = Some(io.kind());
+            if io.kind() == ErrorKind::InvalidData {
+                *tls = true;
+            }
+            message.push_str(&io.to_string());
+            if let Some(inner) = io.get_ref() {
+                descend(inner, kind, tls, message);
+            }
+            return;
+        }
+        message.push_str(&node.to_string());
+        if let Some(next) = node.source() {
+            descend(next, kind, tls, message);
+        }
+    }
+    if let Some(source) = std::error::Error::source(err) {
+        descend(source, &mut kind, &mut tls, &mut message);
+    }
+
+    // ⚠ A TLS failure — an untrusted CA, a name mismatch, an expired backend
+    // certificate — is a DISTINCT incident from a backend being absent, and
+    // the one a certificate rotation causes. Not retryable: the next attempt
+    // fails the same way. Same class as the TypeScript `classifyUpstreamError`.
+    if tls {
+        return UpstreamFailure {
+            status: StatusCode::BAD_GATEWAY,
+            class: "tls",
+            retryable: false,
+            code: "EPROTO",
+        };
+    }
+    match kind {
+        // No listener behind the address. On a ClusterIP: no ready endpoints.
+        Some(ErrorKind::ConnectionRefused) => UpstreamFailure {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            class: "unavailable",
+            retryable: true,
+            code: "ECONNREFUSED",
+        },
+        // Reachable but never answered. 504, and NOT retryable.
+        Some(ErrorKind::TimedOut) => UpstreamFailure {
+            status: StatusCode::GATEWAY_TIMEOUT,
+            class: "timeout",
+            retryable: false,
+            code: "ETIMEDOUT",
+        },
+        // Died mid-exchange. Not safe to replay blind.
+        Some(ErrorKind::BrokenPipe) => UpstreamFailure {
+            status: StatusCode::BAD_GATEWAY,
+            class: "reset",
+            retryable: false,
+            code: "EPIPE",
+        },
+        Some(ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => UpstreamFailure {
+            status: StatusCode::BAD_GATEWAY,
+            class: "reset",
+            retryable: false,
+            code: "ECONNRESET",
+        },
+        // Any other failure to CONNECT means the request never arrived — the
+        // retryable case. Name resolution reports itself only in the message.
+        _ if err.is_connect() => {
+            let lower = message.to_ascii_lowercase();
+            let (class, code) =
+                if lower.contains("dns") || lower.contains("resolve") || lower.contains("lookup") {
+                    ("dns", "ENOTFOUND")
+                } else {
+                    ("unavailable", "ECONNREFUSED")
+                };
+            UpstreamFailure {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                class,
+                retryable: true,
+                code,
+            }
+        }
+        _ => UpstreamFailure {
+            status: StatusCode::BAD_GATEWAY,
+            class: "unknown",
+            retryable: false,
+            code: "none",
+        },
+    }
+}
+
+/// The response for a request no backend answered. Same shape as the
+/// TypeScript `failureResponse`: `{"error", "class"}` plus `Retry-After` when
+/// a retry could succeed.
+pub fn failure_response(err: &hyper_util::client::legacy::Error) -> Response<ProxyBody> {
+    let failure = classify_upstream_error(err);
+    gatecast_core::dp_error!(
+        "gatecast-proxy: upstream failure class={} -> {}",
+        failure.class, failure.status
+    );
+    crate::telemetry::instruments().errors.add(
+        1,
+        &[
+            opentelemetry::KeyValue::new("source", "proxy"),
+            opentelemetry::KeyValue::new("code", failure.code),
+            opentelemetry::KeyValue::new("class", failure.class),
+        ],
+    );
+    // The whole cause chain, because hyper's own Display is "client error
+    // (Connect)" — which names the phase and hides the reason.
+    let mut detail = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        detail.push_str(": ");
+        detail.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    let body = Full::new(Bytes::from(format!(
+        "{{\"error\":{:?},\"class\":{:?}}}",
+        format!("upstream unreachable: {detail}"),
+        failure.class
+    )))
+    .map_err(|never| match never {})
+    .boxed();
+    let mut builder = Response::builder()
+        .status(failure.status)
+        .header("content-type", "application/json");
+    if failure.retryable {
+        builder = builder.header("retry-after", RETRY_AFTER_SECONDS.to_string());
+    }
+    builder.body(body).expect("failure response builds")
+}
+
+/// The listener's request body, as the forwarder takes it.
+fn upstream_body(body: Incoming) -> UpstreamBody {
+    body.map_err(UpstreamError::from).boxed()
+}
+
+/// Largest control-endpoint body the proxy will hold in memory.
+///
+/// ⚠ These paths COLLECT: a callback or a publish is buffered whole before it
+/// is dispatched, unlike proxied traffic which streams. Unbounded, one caller
+/// posting a large body makes the proxy allocate it — and on the callback
+/// surface that caller is a backend, so a bug upstream becomes an out-of-memory
+/// here. 1 MiB is far above any real control message.
+pub const MAX_CONTROL_BODY_BYTES: u64 = 1024 * 1024;
+
+/// Collect a body, refusing one larger than [`MAX_CONTROL_BODY_BYTES`].
+///
+/// ⚠ Two checks, and only ONE of them is the enforcement.
+///
+/// `Limited` is what actually bounds this: it fails the read at the limit
+/// whatever the caller declared, so a chunked body with no length is refused
+/// like any other. Mutation testing confirms it — removing the hint check below
+/// changes no test result.
+///
+/// The hint check is kept anyway, and is not dead code: it refuses a body whose
+/// declared `Content-Length` is already over the limit WITHOUT reading it. The
+/// difference is not whether an oversized body is refused but when — before a
+/// megabyte crosses the socket, or after. That is worth a branch on a path
+/// whose caller may be a misbehaving backend, and it is why no test covers it
+/// in isolation: the observable outcome is identical either way.
+#[allow(clippy::result_large_err)]
+// ⚠ The large `Err` is the POINT: it is the ready-made refusal response, so the
+// caller returns it directly instead of rebuilding one at each call site and
+// getting the status or body subtly different. Boxing it to satisfy the lint
+// would add an allocation on a path that only runs when a request is already
+// being rejected.
+async fn collect_bounded(
+    body: UpstreamBody,
+) -> Result<Bytes, Response<BoxBody<Bytes, hyper::Error>>> {
+    use http_body::Body as _;
+    use http_body_util::BodyExt;
+
+    let hint = body.size_hint();
+    if hint.lower() > MAX_CONTROL_BODY_BYTES
+        || hint
+            .upper()
+            .is_some_and(|upper| upper > MAX_CONTROL_BODY_BYTES)
+    {
+        return Err(error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body exceeds the control-endpoint limit",
+        ));
+    }
+
+    let limited = http_body_util::Limited::new(body, MAX_CONTROL_BODY_BYTES as usize);
+    match limited.collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(_) => Err(error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body exceeds the control-endpoint limit",
+        )),
+    }
+}
+
+/// Build the connector both forwarding clients use.
+///
+/// ⚠ `roots` is not optional in the useful case. The public web PKI does not
+/// sign in-cluster certificates, so a mesh backend over TLS is unreachable with
+/// the default roots — and the TypeScript forwarder has always taken a CA
+/// bundle for exactly this (`upstreamTls.clientCert.ca`). Passing `None` keeps
+/// the webpki roots, which is right for a backend on the public internet and
+/// wrong for everything inside a cluster.
+fn upstream_connector(
+    roots: Option<rustls::RootCertStore>,
+    client_cert: Option<UpstreamClientCert>,
+) -> hyper_rustls::HttpsConnector<HttpConnector> {
+    let builder = hyper_rustls::HttpsConnectorBuilder::new();
+    // ⚠ A client certificate needs an explicit `ClientConfig`, so the webpki
+    // roots are loaded by hand for that case rather than through the
+    // connector's shortcut — otherwise "has a client cert" would silently mean
+    // "trusts nothing".
+    let builder = match (roots, client_cert) {
+        (None, None) => {
+            ensure_crypto_provider();
+            builder.with_webpki_roots()
+        }
+        (roots, client_cert) => {
+            let roots = roots.unwrap_or_else(|| rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            });
+            ensure_crypto_provider();
+            let config = rustls::ClientConfig::builder().with_root_certificates(roots);
+            let config = match client_cert {
+                Some(UpstreamClientCert { certs, key }) => config
+                    .with_client_auth_cert(certs, key)
+                    // A key that does not match its certificate is a config
+                    // error surfaced at startup by the caller; here it degrades
+                    // to no client auth rather than panicking a request path.
+                    .unwrap_or_else(|err| {
+                        gatecast_core::dp_error!("gatecast-proxy: upstream client certificate rejected: {err}");
+                        rustls::ClientConfig::builder()
+                            .with_root_certificates(rustls::RootCertStore::empty())
+                            .with_no_client_auth()
+                    }),
+                None => config.with_no_client_auth(),
+            };
+            builder.with_tls_config(config)
+        }
+    };
+    builder
+        // ⚠ Both, and in that order. An https backend gets TLS; an http one is
+        // still plaintext. Forcing `https_only` would break every in-cluster
+        // backend addressed by service name.
+        .https_or_http()
+        .enable_http1()
+        .build()
+}
+
+/// The response body the proxy hands back.
+///
+/// Boxed rather than concrete because the two sources differ: an upstream reply
+/// is a `hyper::body::Incoming` that must be **passed through frame by frame**,
+/// while a proxy-generated error is a complete `Full<Bytes>`. Collecting the
+/// upstream one to unify them is what made SSE impossible — see `forward`.
+pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
+
+/// Forward one request and return the backend's response.
+/// One request, measured — TypeScript's request handler: `route_type`,
+/// `proxy.http.in_flight`, inbound bytes, and a SERVER span
+/// `proxy.http.request` continuing any inbound `traceparent`, active for
+/// everything the request does. The rest is recorded when the response body
+/// is done (`telemetry::RequestRecord`). A WebSocket upgrade is not an HTTP
+/// request here, as in TypeScript's separate `upgrade` handler.
+pub(crate) async fn serve(
+    req: Request<UpstreamBody>,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    // `response_headers` on every answer, whichever path produced it — the one
+    // place every HTTP response (HTTP/1, /2 and, through serve_io, /3) leaves by.
+    let stamp = config.response_headers.clone();
+    let mut response = serve_request(req, config, client, peer).await?;
+    for (name, value) in stamp {
+        response.headers_mut().insert(name, value);
+    }
+    Ok(response)
+}
+
+async fn serve_request(
+    req: Request<UpstreamBody>,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    use opentelemetry::trace::{FutureExt, SpanKind, TraceContextExt, Tracer};
+    use opentelemetry::KeyValue;
+    if crate::websocket::wants_websocket(req.headers()) {
+        return forward(req, config, client, peer).await;
+    }
+    let url = req
+        .uri()
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let method = req.method().to_string();
+    let is_sse = req
+        .headers()
+        .get(http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("text/event-stream"));
+    let route_type = match config.policy.as_ref() {
+        Some(p) => gatecast_core::telemetry::classify_route(&url, is_sse, &p.surfaces),
+        None => gatecast_core::telemetry::route_type(&url, is_sse, "/_proxy", &[]),
+    };
+    let instruments = crate::telemetry::instruments();
+    instruments
+        .http_in_flight
+        .add(1, &[KeyValue::new("route_type", route_type)]);
+    crate::telemetry::record_bytes(
+        "in",
+        "http",
+        crate::telemetry::content_length(req.headers()),
+    );
+
+    let header = |name: &str| {
+        req.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let parent = crate::telemetry::extract(
+        header("traceparent").as_deref(),
+        header("tracestate").as_deref(),
+    );
+    let tracer = crate::telemetry::tracer();
+    let span = tracer
+        .span_builder("proxy.http.request")
+        .with_kind(SpanKind::Server)
+        .with_attributes([
+            KeyValue::new("http.method", method.clone()),
+            KeyValue::new("http.url", url.clone()),
+            KeyValue::new("http.route_type", route_type),
+        ])
+        .start_with_context(&tracer, &parent);
+    let cx = parent.with_span(span);
+    let mut record = crate::telemetry::RequestRecord {
+        route_type,
+        method,
+        started: std::time::Instant::now(),
+        status: 500,
+        content_length: None,
+        cx: cx.clone(),
+    };
+    match forward(req, config, client, peer).with_context(cx).await {
+        Ok(response) => {
+            record.status = response.status().as_u16();
+            record.content_length = crate::telemetry::content_length(response.headers());
+            Ok(response.map(|body| {
+                crate::telemetry::Measured {
+                    inner: body,
+                    _record: record,
+                }
+                .boxed()
+            }))
+        }
+        Err(err) => {
+            instruments
+                .errors
+                .add(1, &[KeyValue::new("source", "server")]);
+            Err(err)
+        }
+    }
+}
+
+async fn forward(
+    req: Request<UpstreamBody>,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    let (mut parts, body) = req.into_parts();
+
+    // ⚠ LISTENER facts, applied before anything else runs — the peer address,
+    // the protocol this socket terminated, and the Host the CLIENT asked for.
+    // Recorded here, before the Host is rewritten for the backend, because
+    // reading it afterwards would record what we are about to send, which the
+    // backend already knows. Same place as the TypeScript handler: context
+    // construction, ahead of every module.
+    {
+        let client_address = peer.map(|p| p.ip().to_string());
+        let host = parts
+            .headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let facts = gatecast_core::forwarded::Facts {
+            client_address: client_address.as_deref(),
+            // The listener terminates TLS when `config.tls` is set; otherwise a
+            // hop in front did, and its own header (preserved below) is the
+            // better record.
+            proto: if config.tls.is_some() {
+                "https"
+            } else {
+                "http"
+            },
+            host: host.as_deref(),
+        };
+        gatecast_core::forwarded::apply(&mut parts.headers, &facts, config.forwarded);
+    }
+
+    // ── Policy ────────────────────────────────────────────────────────
+    //
+    // Before the URI is rewritten and before anything reaches a backend. The
+    // ordering inside `decide` is the tested part; what matters here is that
+    // NOTHING happens before it.
+    // ── The shared prefix: the ROUTER ─────────────────────────────────
+    //
+    // Runs once and chooses WHICH array runs. Control endpoints are served
+    // here rather than as a module because they terminate rather than proxy —
+    // and a WebSocket upgrade needs the connection's upgrade handle, which no
+    // marshallable context can carry.
+    let mut backend: Backend = config.backend.clone();
+    let mut chosen_name: Option<String> = None;
+    let mut selector: Option<gatecast_core::auth::AuthSelector> = None;
+    let mut handler: Option<Arc<dyn crate::handler::RouteHandler>> = None;
+    let mut route_name = "route".to_string();
+    if let Some(policy) = config.policy.as_ref() {
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+            .to_string();
+        let headers: Vec<(String, String)> = parts
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    value.to_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+
+        let routed = std::time::Instant::now();
+        let decision = policy.decide(&gatecast_core::route::RequestHead {
+            path: &path,
+            headers: &headers,
+        });
+        crate::telemetry::record_stage("router", routed);
+        // TypeScript's order: the path filter, then this port's control
+        // endpoints (both inside `decide`), THEN a control path that belongs
+        // to a surface on another port is refused rather than forwarded, and
+        // a port that does not proxy refuses the rest.
+        if !matches!(
+            decision,
+            gatecast_core::pipeline::Decision::Refused { .. } | gatecast_core::pipeline::Decision::Control { .. }
+        ) && (!config.serves_proxy
+            || config.elsewhere.iter().any(|s| gatecast_core::surfaces::control_endpoint_at(&path, s).is_some()))
+        {
+            return Ok(error_response(StatusCode::NOT_FOUND, "Not found"));
+        }
+        match decision {
+            gatecast_core::pipeline::Decision::Refused { status, .. } => {
+                let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
+                return Ok(error_response(status, "not found"));
+            }
+            gatecast_core::pipeline::Decision::NotFound => match config.delegate.as_ref() {
+                // The JavaScript router may match what this one could not —
+                // its matchers include predicates and regexes that `gatecast-core`
+                // deliberately refuses.
+                Some(delegate) => backend = delegate.clone(),
+                // TypeScript's `fallback: false` — the pre-3.0.0 catch-all,
+                // for a proxy in front of one upstream.
+                None if config.fallback_to_default => {}
+                // TypeScript's `notFoundRoute`: 404 `{"error":"Not found"}`,
+                // before any credential check. Not a gateway error — a request
+                // with no route has nothing to blame an upstream for.
+                None => return Ok(error_response(StatusCode::NOT_FOUND, "Not found")),
+            },
+            // ⚠ REFUSED, not served, when there is no control plane: authorising
+            // something and dropping it is worse than saying so.
+            gatecast_core::pipeline::Decision::Control { endpoint, surface } => {
+                let surface = &policy.surfaces[surface];
+                if config.control.is_none() {
+                    return Ok(error_response(
+                        StatusCode::NOT_IMPLEMENTED,
+                        &format!("control endpoint {endpoint} is not served here"),
+                    ));
+                }
+                // ⚠ Provenance comes from the SOCKET, never from a header.
+                // `X-Forwarded-For` is client-supplied unless something strips
+                // it, and an internal caller may assert any identity — so
+                // reading it here would let anyone on the internet publish as
+                // a backend. The peer address is the only thing a client
+                // cannot choose.
+                // An SSE client's message is checked against the origin
+                // allowlist exactly as a connection is (TypeScript kind 'message').
+                if endpoint == "message" && parts.method == http::Method::POST {
+                    let origin = parts
+                        .headers
+                        .get(http::header::ORIGIN)
+                        .and_then(|v| v.to_str().ok());
+                    if !config.origin_policy.allows(origin) {
+                        return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
+                    }
+                }
+                // As TypeScript: a wrong method is 405 before the surface asks
+                // for anything.
+                if matches!(endpoint.as_str(), "publish" | "callback" | "message")
+                    && parts.method != http::Method::POST
+                {
+                    return Ok(error_response(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "Method not allowed",
+                    ));
+                }
+                let remote = peer.map(|p| p.ip().to_string());
+                // The surface's own gate, ahead of anything the endpoint does
+                // itself (TypeScript's `surfaceAllows`).
+                let mut admitted = false;
+                if let Some(gate) = surface.auth.as_ref().filter(|g| !g.is_unauthenticated()) {
+                    let connection = crate::auth::Connection {
+                        surface: &surface.name,
+                        trusted: surface.trusted,
+                        remote_address: remote.as_deref(),
+                        internal_cidrs: &config.internal_cidrs,
+                        internal: &config.internal_auth,
+                        mtls: &config.mtls,
+                    };
+                    match crate::auth::authenticate_at(
+                        gate,
+                        &connection,
+                        config.oidc.as_ref(),
+                        &config.jwks,
+                        &path,
+                        &headers,
+                        crate::auth::now_secs(),
+                    )
+                    .await
+                    {
+                        crate::auth::Outcome::Authenticated(_) => admitted = true,
+                        _ if !gate.required => {}
+                        other => {
+                            gatecast_core::dp_error!("gatecast-proxy: surface {} refused {endpoint}: {other:?}", surface.name);
+                            crate::telemetry::instruments()
+                                .http_unauthorized
+                                .add(1, &[]);
+                            return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
+                        }
+                    }
+                }
+                // A connectionless publish needs provenance, or a caller this
+                // surface's own auth admitted. Without either it is refused —
+                // where TypeScript serves an ungated publish and warns.
+                let internal = admitted
+                    || gatecast_core::net::internal_provenance(
+                        surface.trusted,
+                        remote.as_deref(),
+                        &config.internal_cidrs,
+                    )
+                    .is_some();
+                return serve_control(
+                    &endpoint,
+                    &mut parts,
+                    &surface.prefix,
+                    body,
+                    internal,
+                    &config,
+                    peer,
+                )
+                .await;
+            }
+            gatecast_core::pipeline::Decision::Delegate { .. } => match config.delegate.as_ref() {
+                Some(delegate) => backend = delegate.clone(),
+                // Nowhere to delegate to: refusing is the only honest answer,
+                // since the route's hooks are the reason it exists.
+                None => {
+                    return Ok(error_response(
+                        StatusCode::NOT_IMPLEMENTED,
+                        "route needs the JavaScript pipeline",
+                    ))
+                }
+            },
+            gatecast_core::pipeline::Decision::Proceed {
+                route,
+                selector: chosen,
+            } => {
+                // ── A realtime connection on this route? ───────────────
+                // SSE (`Accept: text/event-stream`) or a WebSocket upgrade on a
+                // route path is a connection request, as in TypeScript — never
+                // proxied upstream.
+                let wants_ws = crate::websocket::wants_websocket(&parts.headers);
+                let wants_sse = parts
+                    .headers
+                    .get(http::header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|accept| accept.contains("text/event-stream"));
+                if wants_ws || wants_sse {
+                    return Ok(
+                        admit(&mut parts, &config, policy, route, chosen, wants_ws, peer).await,
+                    );
+                }
+                if chosen.required && !chosen.is_unauthenticated() {
+                    selector = Some(chosen);
+                }
+                if let Some(found) = policy.route(route) {
+                    route_name = found.name.clone();
+                    if let Some(named) = found.backend.as_deref() {
+                        if let Some(configured) = config.backends.get(named) {
+                            backend = configured.clone();
+                            chosen_name = Some(named.to_string());
+                        }
+                    }
+                }
+                // ⚠ A Rust handler's hooks run IN the array, in-process, with
+                // no boundary crossing — which is the difference between a
+                // hooked route costing 11.5-26µs (increment 17) and nothing.
+                handler = config.handlers.get(route).cloned();
+            }
+        }
+    }
+
+    // ── The per-route pipeline ────────────────────────────────────────
+    //
+    // ⚠ `respond` FIRST, so its response phase runs LAST — see `stages.rs`.
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let shared = crate::stages::SharedBody::new(body);
+    let stream: Arc<std::sync::Mutex<Option<ProxyBody>>> = Arc::new(std::sync::Mutex::new(None));
+    let respond = crate::stages::RespondModule::new(Arc::clone(&stream));
+    let mut modules: Vec<Arc<dyn crate::module::Module>> = vec![respond.clone()];
+    if let Some(selector) = selector {
+        modules.push(crate::stages::AuthModule::new(
+            selector,
+            Arc::clone(&config),
+        ));
+    }
+    if let Some(handler) = handler {
+        if handler.hook_mask() & (crate::handler::hook::REQUEST | crate::handler::hook::RESPONSE)
+            != 0
+        {
+            modules.push(crate::stages::HookModule::new(handler));
+        }
+    }
+    modules.push(crate::stages::ForwardModule::new(
+        Arc::clone(&shared),
+        backend,
+        chosen_name,
+        Arc::clone(&config),
+        client,
+        stream,
+    ));
+
+    let mut ctx = crate::stages::context_for(parts.method, path, parts.headers, shared);
+    ctx.peer = peer;
+    crate::module::Pipeline::new(route_name, modules)
+        .run(&mut ctx)
+        .await;
+    Ok(respond.take())
+}
+
+/// Admit a realtime connection on a route — TypeScript's SSE/upgrade path.
+///
+/// In order, as there: the route must offer messaging (**404 before any
+/// authentication**, so a route without it is indistinguishable from one that
+/// does not exist); the route's auth runs (**403** when required and it
+/// fails); the connection opens carrying the route's hooks and the VERIFIED
+/// principal, which every later subscribe, publish and mesh join is decided
+/// against.
+async fn admit(
+    parts: &mut http::request::Parts,
+    config: &Arc<ProxyConfig>,
+    policy: &gatecast_core::pipeline::PolicySet,
+    route: usize,
+    chosen: gatecast_core::auth::AuthSelector,
+    websocket: bool,
+    peer: Option<std::net::SocketAddr>,
+) -> Response<ProxyBody> {
+    let Some(found) = policy.route(route) else {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    if !found.messaging {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    let Some(control) = config.control.as_ref() else {
+        return error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "realtime connections are not served here",
+        );
+    };
+    // The origin check runs where TypeScript's `withOriginCheck` does: after
+    // the messaging gate, ahead of authentication, and refused the same way.
+    let origin = parts
+        .headers
+        .get(http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if !config.origin_policy.allows(origin) {
+        gatecast_core::dp_error!(
+            "gatecast-proxy: realtime connection refused on {}: origin {origin:?} is not allowed",
+            found.name
+        );
+        return error_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+
+    let mut principal = None;
+    if !chosen.is_unauthenticated() {
+        let headers: Vec<(String, String)> = parts
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    value.to_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+            .to_string();
+        let remote = peer.map(|p| p.ip().to_string());
+        let connection = crate::auth::Connection {
+            surface: &config.surface_name,
+            trusted: config.surface_trusted,
+            remote_address: remote.as_deref(),
+            internal_cidrs: &config.internal_cidrs,
+            internal: &config.internal_auth,
+            mtls: &config.mtls,
+        };
+        match crate::auth::authenticate_at(
+            &chosen,
+            &connection,
+            config.oidc.as_ref(),
+            &config.jwks,
+            &path,
+            &headers,
+            crate::auth::now_secs(),
+        )
+        .await
+        {
+            crate::auth::Outcome::Authenticated(verified) => {
+                crate::telemetry::instruments().http_authorized.add(1, &[]);
+                principal = Some(*verified)
+            }
+            // An optional selector admits anonymously when nothing verifies.
+            _ if !chosen.required => {}
+            other => {
+                gatecast_core::dp_error!(
+                    "gatecast-proxy: realtime connection refused on {}: {other:?}",
+                    found.name
+                );
+                crate::telemetry::instruments()
+                    .http_unauthorized
+                    .add(1, &[]);
+                return error_response(StatusCode::FORBIDDEN, "Forbidden");
+            }
+        }
+    }
+
+    let admission = crate::control::Admission {
+        route: found.name.clone(),
+        handler: config.handlers.get(route).cloned(),
+        principal,
+        selector: if chosen.is_unauthenticated() {
+            None
+        } else {
+            Some(chosen)
+        },
+        callback_base: callback_base(&parts.headers, config),
+        path: parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+            .to_string(),
+        backend: found.backend.clone(),
+        headers: (!config.connection_headers.is_empty()).then(|| {
+            config
+                .connection_headers
+                .iter()
+                .filter_map(|name| {
+                    parts.headers.get(name.as_str()).map(|v| {
+                        (
+                            name.clone(),
+                            String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                        )
+                    })
+                })
+                .collect()
+        }),
+    };
+    let base_url = message_base(&parts.headers, config);
+    if websocket {
+        crate::websocket::accept(
+            parts,
+            Arc::clone(control),
+            config.ws_limits,
+            admission,
+            base_url,
+        )
+    } else {
+        open_sse(Arc::clone(control), admission, &base_url)
+    }
+}
+
+/// `scheme://host` of the request, as TypeScript builds callback URLs:
+/// `X-Forwarded-Proto` (default http, or https when this listener terminates
+/// TLS) and the `Host` header.
+fn request_base_url(headers: &http::HeaderMap, tls: bool) -> String {
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            if tls {
+                "https".to_string()
+            } else {
+                "http".to_string()
+            }
+        });
+    let host = headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{proto}://{host}")
+}
+
+/// The base a connection's callback URL is built on — TypeScript's
+/// `deriveControlUrls` / `baseFor` for the surface hosting `callback`:
+///
+/// - an explicit `callback_base_url` (the host application: `http://$POD_IP:$PORT`) is
+///   used verbatim — unless `callback` lives on a dedicated port, which the
+///   override cannot name, so the host is kept and the port replaced;
+/// - otherwise a dedicated port gets `scheme://host:port`, and anything else
+///   the request's own base.
+fn callback_base(headers: &http::HeaderMap, config: &ProxyConfig) -> String {
+    let request = request_base_url(headers, config.tls.is_some());
+    match (&config.callback_base_url, config.callback_port) {
+        (Some(base), None) => base.trim_end_matches('/').to_string(),
+        (Some(base), Some(port)) => with_port(base.trim_end_matches('/'), port),
+        (None, Some(port)) => {
+            let scheme = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "http".to_string());
+            let host = headers
+                .get(http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("localhost");
+            format!("{scheme}://{}:{port}", strip_port(host))
+        }
+        (None, None) => request,
+    }
+}
+
+/// The base a connection's MESSAGE url is built on — `baseFor(messageSurface)`:
+/// the dedicated port of the surface hosting `message`, else the request's own.
+fn message_base(headers: &http::HeaderMap, config: &ProxyConfig) -> String {
+    match config.message_port {
+        Some(port) => {
+            let scheme = if config.tls.is_some() { "https" } else { "http" };
+            let scheme = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.split(',').next().unwrap_or("").trim())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(scheme);
+            let host = headers.get(http::header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
+            format!("{scheme}://{}:{port}", strip_port(host))
+        }
+        None => request_base_url(headers, config.tls.is_some()),
+    }
+}
+
+/// `host[:port]` without its port; an IPv6 literal keeps its brackets.
+fn strip_port(host: &str) -> &str {
+    match host.rfind(':') {
+        Some(i)
+            if !host[i..].contains(']') && host[i + 1..].chars().all(|c| c.is_ascii_digit()) =>
+        {
+            &host[..i]
+        }
+        _ => host,
+    }
+}
+
+/// `scheme://host[:port][/…]` with its port replaced (and any path dropped,
+/// as `URL.origin` does).
+fn with_port(base: &str, port: u16) -> String {
+    let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
+    let authority = rest.split('/').next().unwrap_or(rest);
+    format!("{scheme}://{}:{port}", strip_port(authority))
+}
+
+/// Open an SSE connection for an admitted client.
+fn open_sse(
+    control: Arc<crate::control::ControlPlane>,
+    admission: crate::control::Admission,
+    base_url: &str,
+) -> Response<ProxyBody> {
+    let id = gatecast_core::messaging::random_connection_id();
+    let callback_base = admission.callback_base.clone();
+    let rx = control.open_admitted(id.clone(), gatecast_core::connections::Transport::Sse, admission);
+
+    // The first event carries everything the client needs to be reachable.
+    // Sent before the stream is handed back, so a client that reads one event
+    // already holds a usable callback URL.
+    let _ = control.deliver_hello(
+        &id,
+        crate::websocket::connection_details(&control, &id, &callback_base, base_url).as_bytes(),
+    );
+    control.connected(&id);
+
+    // Framed HERE rather than at the send site: the channel carries the
+    // message, and the same published message may also be going to a
+    // WebSocket subscriber that needs a WebSocket frame instead. The guard
+    // lives as long as the stream: when hyper drops the response (the client
+    // disconnected), the connection is closed.
+    let guard = crate::control::CloseOnDrop {
+        control: Arc::clone(&control),
+        id: id.clone(),
+    };
+    let span = crate::telemetry::connection_span("sse", &id);
+    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(move |chunk| {
+        let _alive = (&guard, &span);
+        Ok::<_, hyper::Error>(hyper::body::Frame::data(crate::control::sse_frame(&chunk)))
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .header("connection", "keep-alive")
+        // nginx and friends buffer a streaming response by default, which holds
+        // every event until the connection ends — i.e. never.
+        .header("x-accel-buffering", "no")
+        .body(http_body_util::StreamBody::new(stream).boxed())
+        .expect("sse response builds")
+}
+
+/// Send one request upstream and return the backend's response — the
+/// FORWARD stage, and nothing else.
+///
+/// ⚠ Everything routing, policy, authentication and hooks decide arrives as
+/// arguments: the backend (by value and by NAME, because Alt-Svc discovery is
+/// keyed by name), and the verified principal. This function is the last
+/// thing before the wire, which is why it is the one that STRIPS and asserts
+/// the principal header: no module added later, and no route that skips
+/// authentication, can leave a forged header in place. Same rule, same
+/// place, as the TypeScript `forward` stage.
+///
+/// Called from the TCP listener's request path, from the QUIC listener, and
+/// — as the native `forward` module — from a TypeScript pipeline through the
+/// addon, with the request body arriving over a chunk pipe. One function so
+/// the three cannot disagree about what a forwarded request looks like.
+/// The request body as the forwarder receives it.
+///
+/// ⚠ The distinction is what makes a RETRY possible. A buffered body can be
+/// sent again; a stream was consumed by the attempt that failed, so by the
+/// time it fails the bytes are gone. Buffering a body just to enable a retry
+/// would trade a rare recovery for memory on every request — the same
+/// decision as the TypeScript forwarder, which retries only its buffered path.
+pub enum UpstreamRequestBody {
+    Buffered(Bytes),
+    Streamed(UpstreamBody),
+}
+
+/// Retries the forwarder has made, process-wide — the Rust side's counter,
+/// exposed to the host through the addon so it can join the host's metrics.
+pub static FORWARD_RETRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Forward to a backend, measured: `proxy.backend.in_flight` and
+/// `proxy.backend.request.duration` (`backend`, `engine`), inside a CLIENT
+/// span `proxy.forwardRequest` whose `traceparent` the backend receives —
+/// TypeScript's forward stage.
+pub async fn forward_upstream(
+    mut parts: http::request::Parts,
+    body: UpstreamRequestBody,
+    backend: &Backend,
+    chosen_name: Option<&str>,
+    principal: Option<&crate::module::Principal>,
+    config: &ProxyConfig,
+    client: &HttpClient,
+) -> Response<ProxyBody> {
+    use opentelemetry::trace::{FutureExt, SpanKind, TraceContextExt, Tracer};
+    use opentelemetry::KeyValue;
+    let name = chosen_name.unwrap_or("default").to_string();
+    let attrs = [
+        KeyValue::new("backend", name.clone()),
+        KeyValue::new("engine", crate::telemetry::ENGINE),
+    ];
+    let instruments = crate::telemetry::instruments();
+    instruments.backend_in_flight.add(1, &attrs);
+    let tracer = crate::telemetry::tracer();
+    let url = format!(
+        "{}://{}{}",
+        backend.scheme,
+        backend.authority,
+        parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/")
+    );
+    let span = tracer
+        .span_builder("proxy.forwardRequest")
+        .with_kind(SpanKind::Client)
+        .with_attributes([
+            KeyValue::new("http.method", parts.method.to_string()),
+            KeyValue::new("http.url", url),
+        ])
+        .start(&tracer);
+    let cx = opentelemetry::Context::current().with_span(span);
+    // Injected INSIDE the client span, so the backend sees it as the parent.
+    if let Some((traceparent, tracestate)) = crate::telemetry::inject(&cx) {
+        if let Ok(v) = HeaderValue::from_str(&traceparent) {
+            parts.headers.insert("traceparent", v);
+        }
+        if let Some(Ok(v)) = tracestate.map(|t| HeaderValue::from_str(&t)) {
+            parts.headers.insert("tracestate", v);
+        }
+    }
+    let started = std::time::Instant::now();
+    let response =
+        forward_upstream_inner(parts, body, backend, chosen_name, principal, config, client)
+            .with_context(cx.clone())
+            .await;
+    instruments
+        .backend_request_duration
+        .record(crate::telemetry::ms_since(started), &attrs);
+    instruments.backend_in_flight.add(-1, &attrs);
+    let span = cx.span();
+    span.set_attribute(KeyValue::new(
+        "http.status_code",
+        i64::from(response.status().as_u16()),
+    ));
+    span.end();
+    response
+}
+
+async fn forward_upstream_inner(
+    mut parts: http::request::Parts,
+    body: UpstreamRequestBody,
+    backend: &Backend,
+    chosen_name: Option<&str>,
+    principal: Option<&crate::module::Principal>,
+    config: &ProxyConfig,
+    client: &HttpClient,
+) -> Response<ProxyBody> {
+    use opentelemetry::KeyValue;
+    // The metric attribute only: discovery and HTTP/3 stay keyed on a NAMED backend.
+    let backend_name = chosen_name.unwrap_or("default");
+    let instruments = crate::telemetry::instruments();
+    let backend_attr = || KeyValue::new("backend", backend_name.to_string());
+    let target = match backend.rewrite(&parts.uri) {
+        Ok(uri) => uri,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "bad request URI"),
+    };
+    parts.uri = target;
+
+    // The inbound Host names the proxy, not the backend. Removing it lets hyper
+    // derive the right one from the rewritten URI; leaving it in place sends the
+    // backend a Host it may route on and get wrong.
+    parts.headers.remove(http::header::HOST);
+
+    // ⚠ STRIPPED UNCONDITIONALLY, then set only for a verified caller. The
+    // backend trusts this header, so a client able to send its own would be
+    // choosing its own identity. Removing it on every request — including on
+    // routes that do no authentication at all — is the only version of this
+    // that cannot be broken by adding a route later.
+    if let Ok(name) = http::HeaderName::from_bytes(config.principal_header.as_bytes()) {
+        parts.headers.remove(&name);
+        if let Some(principal) = principal {
+            // `from_str` refuses CR/LF, which is the injection guard.
+            if let Ok(value) = HeaderValue::from_str(&principal.id) {
+                parts.headers.insert(name, value);
+            }
+        }
+    }
+    if let Some(claims_name) = config.claims_header.as_deref() {
+        if let Ok(name) = http::HeaderName::from_bytes(claims_name.as_bytes()) {
+            parts.headers.remove(&name);
+            if let Some(principal) = principal {
+                if let Ok(value) = HeaderValue::from_str(&principal.claims) {
+                    parts.headers.insert(name, value);
+                }
+            }
+        }
+    }
+
+    // The two hops negotiate independently. Carrying the inbound version through
+    // means an HTTP/2 request arrives at an HTTP/1.1 client and fails with
+    // `UserUnsupportedVersion` — the proxy accepts h2 and then cannot forward
+    // it, which only shows up with an h2 client in front. Terminating the
+    // inbound protocol and speaking HTTP/1.1 upstream is what nginx and Envoy do
+    // by default, and it is why a reverse proxy can serve h2 (or h3) to browsers
+    // over a backend that has never heard of either.
+    parts.version = http::Version::HTTP_11;
+
+    // ── HTTP/3 upstream, when this backend was DISCOVERED to speak it ──
+    //
+    // ⚠ Guarded per REQUEST, not per backend. The client is unary — a whole
+    // body in, a whole body out — so an SSE response over it never arrives and
+    // the endpoint stops working rather than degrading. Discovery is per
+    // backend, so without this a backend that earned the upgrade with its REST
+    // endpoints would have its streaming ones broken by it.
+    //
+    // ⚠ Decided BEFORE `upstream` is built, so the buffered body can serve
+    // either path. Buffering after the TCP request exists would mean the body
+    // was already moved and a fallback had nothing left to send.
+    let h3_target = match (
+        config.http3.as_ref(),
+        config.upstream_alt_svc.as_ref(),
+        chosen_name,
+    ) {
+        (Some(_), Some(known), Some(name)) => {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let authority = known
+                .lock()
+                .ok()
+                .and_then(|mut k| k.h3_for(name, now_secs).map(str::to_string));
+            match authority {
+                Some(authority) => {
+                    match gatecast_core::h3eligible::ineligible(&parts.method, &parts.headers, false) {
+                        Some(reason) => {
+                            gatecast_core::dp_error!("gatecast-proxy: not upgrading {name} to HTTP/3: {reason}");
+                            instruments.upstream_http3_skipped.add(
+                                1,
+                                &[backend_attr(), KeyValue::new("reason", reason.to_string())],
+                            );
+                            None
+                        }
+                        // `:443` means "me, on 443" — RFC 7838 lets the
+                        // alt-authority omit the host, so it is completed with
+                        // the backend's own.
+                        None => Some((
+                            name.to_string(),
+                            if authority.starts_with(':') {
+                                format!("{}{}", backend.authority, authority)
+                            } else {
+                                authority
+                            },
+                        )),
+                    }
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+
+    if let Some((name, target)) = h3_target {
+        let client3 = config.http3.as_ref().expect("checked above");
+        // Bounded: the same limit the eligibility check enforces, applied again
+        // because a caller may omit `Content-Length` entirely.
+        let collected = match body {
+            UpstreamRequestBody::Buffered(bytes) => Ok(bytes),
+            UpstreamRequestBody::Streamed(stream) => collect_bounded(stream).await,
+        };
+        match collected {
+            Err(response) => return response,
+            Ok(bytes) => {
+                let url = format!(
+                    "https://{}{}",
+                    backend.authority,
+                    parts
+                        .uri
+                        .path_and_query()
+                        .map(|pq| pq.as_str())
+                        .unwrap_or("/"),
+                );
+                let mut builder = http::Request::builder()
+                    .method(parts.method.clone())
+                    .uri(&url);
+                if let Some(map) = builder.headers_mut() {
+                    *map = parts.headers.clone();
+                }
+
+                if let Ok(request) = builder.body(()) {
+                    match client3.request(&target, request, bytes.clone()).await {
+                        Ok((response, response_body)) => {
+                            instruments
+                                .upstream_http3_requests
+                                .add(1, &[backend_attr()]);
+                            let (rparts, ()) = response.into_parts();
+                            return Response::from_parts(
+                                rparts,
+                                Full::new(response_body)
+                                    .map_err(|never| match never {})
+                                    .boxed(),
+                            );
+                        }
+                        Err(err) => {
+                            // ⚠ FALL BACK rather than fail. A QUIC path that
+                            // breaks must not take the request with it while a
+                            // working TCP path sits right there. The
+                            // advertisement is dropped so the next request does
+                            // not pay the same failure again.
+                            gatecast_core::dp_error!("gatecast-proxy: http3 to {name} failed, falling back: {err}");
+                            instruments
+                                .upstream_http3_failures
+                                .add(1, &[backend_attr()]);
+                            if let Some(known) = config.upstream_alt_svc.as_ref() {
+                                if let Ok(mut k) = known.lock() {
+                                    k.opt_out(&name);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Either the request could not be built or HTTP/3 failed: send
+                // the SAME bytes over TCP.
+                let upstream = Request::from_parts(parts, Full::new(bytes));
+                // ⚠ A one-off client, because the pooled one is typed for
+                // STREAMING bodies and this path has a buffered one. Building
+                // it here costs a fresh connection, which is acceptable
+                // precisely because the path is rare by construction: a backend
+                // is opted out of HTTP/3 after a single failure, so this runs
+                // at most once per backend per process.
+                let buffered_client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new())
+                    .build(upstream_connector(
+                        config.upstream_roots.clone(),
+                        config.upstream_client_cert.clone(),
+                    ));
+                return match buffered_client.request(upstream).await {
+                    Ok(response) => {
+                        let (mut rparts, rbody) = response.into_parts();
+                        // The same advertisement the main path adds. Duplicated
+                        // rather than shared because the fallback returns early
+                        // — and a response that silently lost `Alt-Svc` would
+                        // stop clients discovering HTTP/3 at all.
+                        if let Some(alt_svc) = config.alt_svc() {
+                            rparts.headers.insert("alt-svc", alt_svc);
+                        }
+                        Response::from_parts(rparts, rbody.boxed())
+                    }
+                    Err(err) => failure_response(&err),
+                };
+            }
+        }
+    }
+
+    let response = match body {
+        UpstreamRequestBody::Streamed(stream) => {
+            match client.request(Request::from_parts(parts, stream)).await {
+                Ok(response) => response,
+                Err(err) => return failure_response(&err),
+            }
+        }
+        UpstreamRequestBody::Buffered(bytes) => {
+            // ⚠ Only the BUFFERED path retries — see `UpstreamRequestBody`.
+            let mut attempt = 1u32;
+            loop {
+                let request = Request::from_parts(
+                    parts.clone(),
+                    Full::new(bytes.clone())
+                        .map_err(|never| match never {})
+                        .boxed(),
+                );
+                match client.request(request).await {
+                    Ok(response) => break response,
+                    Err(err) => {
+                        let failure = classify_upstream_error(&err);
+                        let decision = gatecast_core::retry::should_retry(
+                            parts.method.as_str(),
+                            failure.class,
+                            failure.retryable,
+                            attempt,
+                            gatecast_core::retry::MAX_ATTEMPTS,
+                        );
+                        if !decision.retry {
+                            instruments.forward_retries_skipped.add(
+                                1,
+                                &[
+                                    backend_attr(),
+                                    KeyValue::new(
+                                        "reason",
+                                        decision.reason.clone().unwrap_or_else(|| "unknown".into()),
+                                    ),
+                                ],
+                            );
+                            return failure_response(&err);
+                        }
+                        FORWARD_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        instruments.forward_retries.add(1, &[backend_attr()]);
+                        gatecast_core::dp_error!(
+                            "gatecast-proxy: retrying {} {} ({})",
+                            parts.method, parts.uri, failure.class
+                        );
+                        attempt += 1;
+                    }
+                }
+            }
+        }
+    };
+
+    let (mut parts, body) = response.into_parts();
+
+    // ⚠ Learn whether this BACKEND speaks HTTP/3, BEFORE we overwrite the
+    // header with our own advertisement below. Reading it afterwards would
+    // record what WE advertise to clients as though the backend had said it —
+    // every backend would appear to speak HTTP/3 the moment we did.
+    if let (Some(known), Some(name)) = (config.upstream_alt_svc.as_ref(), chosen_name) {
+        let header = parts
+            .headers
+            .get("alt-svc")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        if let Ok(mut known) = known.lock() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if known.record(name, header.as_deref(), now) {
+                gatecast_core::dp_error!("gatecast-proxy: backend {name} advertises HTTP/3");
+                instruments
+                    .upstream_alt_svc_discovered
+                    .add(1, &[backend_attr()]);
+            }
+        }
+    }
+
+    if let Some(alt_svc) = config.alt_svc() {
+        parts.headers.insert("alt-svc", alt_svc);
+    }
+
+    // STREAMED, not collected. Awaiting the whole body here would hold every
+    // frame until the upstream finished — which for an SSE stream is never, so
+    // the client would sit on an open connection receiving nothing. It also
+    // meant a large download was buffered entirely in the proxy's memory.
+    Response::from_parts(parts, body.boxed())
+}
+
+/// Serve one control endpoint.
+///
+/// Kept out of `forward` because it is a different shape of work: `forward`
+/// proxies, this one terminates. Sharing the function would mean every proxied
+/// request carried the branches for endpoints it can never be.
+async fn serve_control(
+    endpoint: &str,
+    parts: &mut http::request::Parts,
+    control_prefix: &str,
+    body: UpstreamBody,
+    internal: bool,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    // The caller checked it exists; derived rather than passed twice.
+    let control = Arc::clone(
+        config
+            .control
+            .as_ref()
+            .expect("a control endpoint implies a control plane"),
+    );
+    use crate::control::Delivery;
+    use gatecast_core::messaging::{parse_control_path, ControlPath};
+
+    // Derived here rather than passed in: two sources for one value is how they
+    // come to disagree.
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let path = path.as_str();
+
+    match endpoint {
+        // ── the browser bundles ───────────────────────────────────────
+        //
+        // ⚠ These used to OPEN connections — the same URL TypeScript serves its
+        // browser client from. Connections now open on a messaging ROUTE, as in
+        // TypeScript (see `admit`); here the bundles are served when the
+        // control plane was given them, and nothing is otherwise.
+        "client" | "worker" => Ok(match control.browser_bundle(endpoint) {
+            Some(js) => Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/javascript")
+                .header("cache-control", "public, max-age=3600")
+                .body(Full::new(js).map_err(|never| match never {}).boxed())
+                .expect("bundle response builds"),
+            None => error_response(StatusCode::NOT_FOUND, "Not found"),
+        }),
+
+        // ── an SSE client's own actions ───────────────────────────────
+        //
+        // SSE is one-directional, so a client sends its subscribe / publish /
+        // signal / auth actions here — the same handling as a WebSocket frame
+        // (`handle_frame`), keyed by the connection id in the path. As in
+        // TypeScript the reply is both returned (200) and pushed to the
+        // connection. Anything that is not a pub-sub action would be forwarded
+        // to the backend there; that is not implemented here (PARITY-MESSAGING.md).
+        "message" => {
+            if parts.method != http::Method::POST {
+                return Ok(error_response(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Method not allowed",
+                ));
+            }
+            let Some(ControlPath::Message { connection_id }) =
+                parse_control_path(path, control_prefix)
+            else {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "malformed message path",
+                ));
+            };
+            let bytes = match collect_bounded(body).await {
+                Ok(bytes) => bytes,
+                Err(response) => return Ok(response),
+            };
+            Ok(serve_message(&control, &connection_id, parts, bytes, config, peer).await)
+        }
+
+        // ── a backend pushing to one connection ───────────────────────
+        "callback" => {
+            let Some(ControlPath::Callback {
+                connection_id,
+                signature,
+            }) = parse_control_path(path, control_prefix)
+            else {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "malformed callback path",
+                ));
+            };
+            let bytes = match collect_bounded(body).await {
+                Ok(bytes) => bytes,
+                Err(response) => return Ok(response),
+            };
+            crate::telemetry::instruments()
+                .callbacks_received
+                .add(1, &[]);
+            Ok(serve_callback(&control, &connection_id, &signature, parts, bytes, peer).await)
+        }
+
+        // ── fan-out ───────────────────────────────────────────────────
+        "publish" => {
+            let Some(topic) = publish_topic(path, control_prefix) else {
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "malformed publish path",
+                ));
+            };
+            let bytes = match collect_bounded(body).await {
+                Ok(bytes) => bytes,
+                Err(response) => return Ok(response),
+            };
+            // The transport may decode it first (SNS: an envelope, a
+            // handshake, a signature that stands in for provenance).
+            let (topic, bytes, internal) = match control.decode_publish(&bytes, &parts.headers, &topic).await {
+                crate::pubsub::Decoded::NotDecoded => (topic, bytes, internal),
+                crate::pubsub::Decoded::Handled => {
+                    return Ok(json_response(StatusCode::OK, r#"{"ok":true}"#));
+                }
+                crate::pubsub::Decoded::Refused(why) => return Ok(error_response(StatusCode::BAD_REQUEST, &why)),
+                crate::pubsub::Decoded::Message { topic, body, verified } => (topic, Bytes::from(body), internal || verified),
+            };
+            // `internal` was decided from the peer address and the surface's
+            // declared trust — never from a header. A publish with no live
+            // connection and no provenance is still refused.
+            Ok(
+                match control
+                    .publish_endpoint(&topic, internal, &bytes, &parts.headers, path)
+                    .await
+                {
+                    Delivery::Delivered(n) => {
+                        accepted(&format!(r#"{{"ok":true,"recipients":{n}}}"#))
+                    }
+                    // As TypeScript's publish endpoint: a body that is not JSON is 400.
+                    Delivery::InvalidJson => {
+                        error_response(StatusCode::BAD_REQUEST, "Invalid JSON")
+                    }
+                    _ => error_response(
+                        StatusCode::FORBIDDEN,
+                        "publish requires a live connection or an internal caller",
+                    ),
+                },
+            )
+        }
+
+        // ── runtime reconfiguration ───────────────────────────────────
+        //
+        // ⚠ Served ONLY where a listener lists the `config` endpoint, which
+        // no default does: whoever can reach it changes how every request is
+        // served, so the gate is the network (and the surface's own auth).
+        "config" => Ok(serve_config(parts, path, control_prefix, body, config).await),
+
+        other => Ok(error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            &format!("control endpoint {other} is not implemented in the Rust pipeline"),
+        )),
+    }
+}
+
+/// A backend pushing to one connection — TypeScript's `handleCallback`:
+/// `on_request`, the signature (403), `on_message` (which may name another
+/// connection), the connection (404), signal eligibility (202
+/// `delivered:false`), `on_response`, then the push — a JSON body as-is,
+/// anything else wrapped as `{contentType, data}` (`format_for_push`).
+async fn serve_callback(
+    control: &Arc<crate::control::ControlPlane>,
+    id: &str,
+    signature: &str,
+    parts: &http::request::Parts,
+    body: Bytes,
+    peer: Option<SocketAddr>,
+) -> Response<ProxyBody> {
+    let json = |status: StatusCode, text: &str| {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(
+                Full::new(Bytes::from(text.to_string()))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .expect("callback reply builds")
+    };
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let route = control.message_route(id);
+    let handler = route.as_ref().and_then(|r| r.handler.clone());
+    let backend = route
+        .as_ref()
+        .and_then(|r| r.backend.clone())
+        .unwrap_or_else(|| "default".into());
+
+    let mut headers = parts.headers.clone();
+    if let Some(handler) = &handler {
+        let mut ctx =
+            crate::module::Context::new(parts.method.clone(), path.clone(), headers.clone());
+        ctx.backend = Some(backend.clone());
+        ctx.peer = peer;
+        match handler.on_request(&mut ctx).await {
+            crate::module::Flow::Respond {
+                status,
+                headers,
+                body,
+            } => {
+                let mut response = Response::builder().status(status);
+                for (name, value) in &headers {
+                    response = response.header(name, value);
+                }
+                return response
+                    .body(Full::new(body).map_err(|never| match never {}).boxed())
+                    .expect("hook response builds");
+            }
+            crate::module::Flow::Reject { status, reason } => {
+                gatecast_core::dp_error!("gatecast-proxy: route rejected callback for {id}: {reason}");
+                return error_response(status, "Forbidden");
+            }
+            crate::module::Flow::Next => headers = ctx.headers,
+        }
+    }
+
+    // The security gate, on the id the URL was signed for.
+    if !control.verify_callback(id, signature) {
+        return error_response(StatusCode::FORBIDDEN, "Invalid signature");
+    }
+
+    let header_list: Vec<(String, String)> = headers
+        .iter()
+        .map(|(n, v)| {
+            (
+                n.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let (outbound, remapped) = crate::websocket::on_message(control, id, body, header_list).await;
+    let id = remapped.unwrap_or_else(|| id.to_string());
+    let Some(target) = control.message_route(&id) else {
+        return error_response(StatusCode::NOT_FOUND, "Connection not found");
+    };
+    if !control.callback_deliverable(&id, &outbound.body) {
+        return json(StatusCode::ACCEPTED, r#"{"ok":true,"delivered":false}"#);
+    }
+
+    // `on_response` over the message as if it were the reply, as TypeScript does.
+    let mut reply_headers = http::HeaderMap::new();
+    for (k, v) in &outbound.headers {
+        if let (Ok(name), Ok(value)) = (
+            http::HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            reply_headers.append(name, value);
+        }
+    }
+    let mut message = outbound.body;
+    if let Some(handler) = target.handler.as_ref() {
+        let mut ctx =
+            crate::module::Context::new(parts.method.clone(), path.clone(), headers.clone());
+        ctx.backend = Some(backend);
+        ctx.response = Some(crate::module::ResponseParts {
+            status: StatusCode::OK,
+            headers: reply_headers.clone(),
+            body: Some(message.clone()),
+        });
+        match handler.on_response(&mut ctx).await {
+            crate::module::Flow::Respond { headers, body, .. } => {
+                reply_headers = headers;
+                message = body;
+            }
+            _ => {
+                if let Some(response) = ctx.response {
+                    reply_headers = response.headers;
+                    message = response.body.unwrap_or_default();
+                }
+            }
+        }
+    }
+    let content_type = reply_headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    control.push(
+        &id,
+        gatecast_core::rpc::format_for_push(content_type, &message).as_bytes(),
+    );
+    json(StatusCode::ACCEPTED, r#"{"ok":true}"#)
+}
+
+/// `GET` → `{overrides, runtime: {http3Backends}}`; `POST` a
+/// `gatecast_core::reconfigure` request → `{applied, overrides}` (400 with
+/// `{error}` when refused) — TypeScript's `config` endpoint.
+async fn serve_config(
+    parts: &http::request::Parts,
+    path: &str,
+    control_prefix: &str,
+    body: UpstreamBody,
+    config: &ProxyConfig,
+) -> Response<ProxyBody> {
+    use gatecast_core::json::Value;
+    let json = |status: StatusCode, value: Value| {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(
+                Full::new(Bytes::from(value.to_string()))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .expect("config reply builds")
+    };
+    let error = |status: StatusCode, message: String| {
+        let mut o = std::collections::BTreeMap::new();
+        o.insert("error".to_string(), Value::String(message));
+        json(status, Value::Object(o))
+    };
+    // Exact, as TypeScript's `url === prefix + '/config'`.
+    if path != format!("{control_prefix}/config") {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if parts.method == http::Method::GET {
+        let live = config
+            .upstream_alt_svc
+            .as_ref()
+            .and_then(|k| k.lock().ok().map(|mut k| k.live_backends(now)))
+            .unwrap_or_default();
+        let overrides = config.overrides.lock().expect("overrides lock").snapshot();
+        let mut runtime = std::collections::BTreeMap::new();
+        runtime.insert(
+            "http3Backends".to_string(),
+            Value::Array(live.into_iter().map(Value::String).collect()),
+        );
+        let mut o = std::collections::BTreeMap::new();
+        o.insert("overrides".to_string(), overrides);
+        o.insert("runtime".to_string(), Value::Object(runtime));
+        return json(StatusCode::OK, Value::Object(o));
+    }
+    if parts.method != http::Method::POST {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let bytes = match collect_bounded(body).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let Some(request) = gatecast_core::json::parse(if text.trim().is_empty() { "{}" } else { &text })
+    else {
+        return error(StatusCode::BAD_REQUEST, "body is not JSON".into());
+    };
+    let known: Vec<String> = config.backends.keys().cloned().collect();
+    let outcome = {
+        let mut overrides = config.overrides.lock().expect("overrides lock");
+        gatecast_core::reconfigure::reconfigure(&request, &known, &mut overrides)
+    };
+    match outcome {
+        Err(why) => error(StatusCode::BAD_REQUEST, why),
+        Ok((actions, body)) => {
+            if let Some(known) = config.upstream_alt_svc.as_ref() {
+                if let Ok(mut k) = known.lock() {
+                    for action in &actions {
+                        match action {
+                            gatecast_core::reconfigure::Action::OptOut(b) => {
+                                k.opt_out(b);
+                                gatecast_core::dp_error!("gatecast-proxy: reconfigure: {b} opted OUT of HTTP/3 upstream (override, lost on restart)");
+                            }
+                            gatecast_core::reconfigure::Action::Allow(b) => {
+                                k.allow(b);
+                                gatecast_core::dp_error!("gatecast-proxy: reconfigure: {b} allowed to use HTTP/3 upstream again (override cleared)");
+                            }
+                        }
+                    }
+                }
+            }
+            crate::telemetry::instruments().reconfigurations.add(1, &[]);
+            json(StatusCode::OK, body)
+        }
+    }
+}
+
+/// An SSE client's message — TypeScript's `handleMessage`: the route's auth,
+/// `on_request`, `on_message` (which may name another connection), then a
+/// pub-sub action (200, reply also pushed) or a forward to the backend (202).
+async fn serve_message(
+    control: &Arc<crate::control::ControlPlane>,
+    id: &str,
+    parts: &http::request::Parts,
+    body: Bytes,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+) -> Response<ProxyBody> {
+    let json = |status: StatusCode, text: String| {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(
+                Full::new(Bytes::from(text))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .expect("message reply builds")
+    };
+    crate::telemetry::instruments()
+        .messages_received
+        .add(1, &[opentelemetry::KeyValue::new("transport", "sse")]);
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/")
+        .to_string();
+    let headers: Vec<(String, String)> = parts
+        .headers
+        .iter()
+        .map(|(n, v)| {
+            (
+                n.as_str().to_ascii_lowercase(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let route = control.message_route(id);
+
+    // ⚠ The route's own auth, on THIS request — as TypeScript's
+    // `authorize(req, route, 'message')`. Knowing a connection id is not
+    // being that connection.
+    if let Some(selector) = route
+        .as_ref()
+        .and_then(|r| r.selector.clone())
+        .filter(|s| !s.is_unauthenticated())
+    {
+        let remote = peer.map(|p| p.ip().to_string());
+        let connection = crate::auth::Connection {
+            surface: &config.surface_name,
+            trusted: config.surface_trusted,
+            remote_address: remote.as_deref(),
+            internal_cidrs: &config.internal_cidrs,
+            internal: &config.internal_auth,
+            mtls: &config.mtls,
+        };
+        let outcome = crate::auth::authenticate_at(
+            &selector,
+            &connection,
+            config.oidc.as_ref(),
+            &config.jwks,
+            &path,
+            &headers,
+            crate::auth::now_secs(),
+        )
+        .await;
+        if !matches!(outcome, crate::auth::Outcome::Authenticated(_)) && selector.required {
+            gatecast_core::dp_error!("gatecast-proxy: message for {id} refused: {outcome:?}");
+            crate::telemetry::instruments()
+                .http_unauthorized
+                .add(1, &[]);
+            return error_response(StatusCode::FORBIDDEN, "Forbidden");
+        }
+        crate::telemetry::instruments().http_authorized.add(1, &[]);
+    }
+
+    // `on_request`, as for any request on the route.
+    let mut forward_headers = headers.clone();
+    if let Some(handler) = route.as_ref().and_then(|r| r.handler.clone()) {
+        let mut ctx =
+            crate::module::Context::new(parts.method.clone(), path.clone(), parts.headers.clone());
+        ctx.backend = Some(
+            route
+                .as_ref()
+                .and_then(|r| r.backend.clone())
+                .unwrap_or_else(|| "default".into()),
+        );
+        ctx.peer = peer;
+        match handler.on_request(&mut ctx).await {
+            crate::module::Flow::Respond {
+                status,
+                headers,
+                body,
+            } => {
+                let mut response = Response::builder().status(status);
+                for (name, value) in &headers {
+                    response = response.header(name, value);
+                }
+                return response
+                    .body(Full::new(body).map_err(|never| match never {}).boxed())
+                    .expect("hook response builds");
+            }
+            crate::module::Flow::Reject { status, reason } => {
+                gatecast_core::dp_error!("gatecast-proxy: route rejected message for {id}: {reason}");
+                return error_response(status, "Forbidden");
+            }
+            crate::module::Flow::Next => {
+                forward_headers = ctx
+                    .headers
+                    .iter()
+                    .map(|(n, v)| {
+                        (
+                            n.as_str().to_string(),
+                            String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                        )
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    let (outbound, remapped) =
+        crate::websocket::on_message(control, id, body, forward_headers).await;
+    let id = remapped.unwrap_or_else(|| id.to_string());
+    if let Some(reply) = crate::websocket::try_pubsub(control, &id, &outbound.body).await {
+        control.push(&id, reply.as_bytes());
+        return json(StatusCode::OK, reply);
+    }
+    if control.message_route(&id).is_none() {
+        return error_response(StatusCode::NOT_FOUND, "Connection not found");
+    }
+    match crate::client_message::forward(control, &id, outbound, false).await {
+        Ok(()) => json(StatusCode::ACCEPTED, r#"{"ok":true}"#.to_string()),
+        Err((_, why)) => {
+            let mut o = std::collections::BTreeMap::new();
+            o.insert("error".to_string(), gatecast_core::json::Value::String(why));
+            let frame = gatecast_core::json::Value::Object(o).to_string();
+            control.push(&id, frame.as_bytes());
+            json(StatusCode::BAD_GATEWAY, frame)
+        }
+    }
+}
+
+/// `{prefix}/publish/{topic}` — decoded, so `a%2Fb` and `a/b` are one topic.
+fn publish_topic(path: &str, control_prefix: &str) -> Option<String> {
+    let rest = path
+        .strip_prefix(control_prefix)?
+        .strip_prefix("/publish/")?;
+    let raw = rest.split(['?', '#']).next()?;
+    if raw.is_empty() {
+        return None;
+    }
+    Some(percent_decode(raw))
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn accepted(body: &str) -> Response<ProxyBody> {
+    json_response(StatusCode::ACCEPTED, body)
+}
+
+fn json_response(status: StatusCode, body: &str) -> Response<ProxyBody> {
+    let full = Full::new(Bytes::from(body.to_string()))
+        .map_err(|never| match never {})
+        .boxed();
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(full)
+        .expect("json response builds")
+}
+
+pub(crate) fn error_response(status: StatusCode, message: &str) -> Response<ProxyBody> {
+    let body = Full::new(Bytes::from(format!("{{\"error\":{:?}}}", message)))
+        // `Full`'s error type is `Infallible`, so this arm is unreachable — the
+        // match on an empty enum is how that is expressed without an `unwrap`.
+        .map_err(|never| match never {})
+        .boxed();
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(body)
+        .expect("error response builds")
+}
+
+/// How long to keep serving, and how long to wait, when shutting down.
+///
+/// ⚠ Both defaults must fit inside the pod's `terminationGracePeriodSeconds`,
+/// or the kubelet sends SIGKILL in the middle of the drain and the whole
+/// exercise is wasted. 5s + 15s fits the Kubernetes default of 30s with room.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainOptions {
+    /// Keep accepting for this long after the shutdown signal, while the
+    /// orchestrator stops routing traffic here.
+    pub pre_stop: std::time::Duration,
+    /// Then wait this long for in-flight connections to finish.
+    pub drain_timeout: std::time::Duration,
+}
+
+impl Default for DrainOptions {
+    fn default() -> Self {
+        DrainOptions {
+            pre_stop: std::time::Duration::from_secs(5),
+            drain_timeout: std::time::Duration::from_secs(15),
+        }
+    }
+}
+
+impl DrainOptions {
+    /// Stop immediately and wait for nothing. For tests, and for a caller that
+    /// owns its own lifecycle.
+    pub fn immediate() -> Self {
+        DrainOptions {
+            pre_stop: std::time::Duration::ZERO,
+            drain_timeout: std::time::Duration::ZERO,
+        }
+    }
+}
+
+/// Wait for in-flight connections, bounded.
+///
+/// ⚠ Never hangs. A wedged connection must not turn a rollout into a SIGKILL,
+/// so the timeout is the outer bound and exceeding it is reported rather than
+/// waited out.
+async fn drain_connections(
+    in_flight: &Arc<std::sync::atomic::AtomicUsize>,
+    idle: &Arc<tokio::sync::Notify>,
+    drain: DrainOptions,
+) {
+    let remaining = in_flight.load(std::sync::atomic::Ordering::SeqCst);
+    if remaining == 0 {
+        return;
+    }
+    if drain.drain_timeout.is_zero() {
+        gatecast_core::dp_error!("gatecast-proxy: {remaining} connection(s) in flight, not waiting");
+        return;
+    }
+
+    gatecast_core::dp_error!("gatecast-proxy: draining {remaining} connection(s)");
+    let waited = tokio::time::timeout(drain.drain_timeout, async {
+        // ⚠ Re-checked after registering: a connection can finish between the
+        // load above and the wait below, and `notify_waiters` only wakes
+        // waiters that are already registered — so a naive wait can miss the
+        // last notification and block for the whole timeout.
+        loop {
+            let notified = idle.notified();
+            if in_flight.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await;
+
+    match waited {
+        Ok(()) => gatecast_core::dp_error!("gatecast-proxy: drained"),
+        Err(_) => gatecast_core::dp_error!(
+            "gatecast-proxy: drain timed out after {:?} with {} connection(s) still open",
+            drain.drain_timeout,
+            in_flight.load(std::sync::atomic::Ordering::SeqCst)
+        ),
+    }
+}
+
+/// A bound TCP listener serving HTTP/1.1 and HTTP/2.
+pub struct HttpServer {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    config: Arc<ProxyConfig>,
+}
+
+/// Serve one connection that did not come from the TCP listener (an
+/// in-memory one carrying HTTP/3) exactly as an accepted socket is served:
+/// the same service, upgrades included, with `peer` as the client.
+pub(crate) fn serve_io<I>(
+    io: I,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    peer: SocketAddr,
+    cert: Option<Arc<gatecast_core::mtls::CertificateIdentity>>,
+) where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
+    tokio::spawn(async move {
+        let service = hyper::service::service_fn(move |req| {
+            crate::tls::PEER_CERT.scope(
+                cert.clone(),
+                serve(
+                    req.map(upstream_body),
+                    Arc::clone(&config),
+                    client.clone(),
+                    Some(peer),
+                ),
+            )
+        });
+        if let Err(err) = auto::Builder::new(TokioExecutor::new())
+            .serve_connection_with_upgrades(TokioIo::new(io), service)
+            .await
+        {
+            gatecast_core::dp_error!("gatecast-proxy: connection ended: {err}");
+        }
+    });
+}
+
+impl HttpServer {
+    pub async fn bind(addr: SocketAddr, config: ProxyConfig) -> std::io::Result<Self> {
+        Self::bind_shared(addr, Arc::new(config)).await
+    }
+
+    /// Bind with a configuration shared with another listener (HTTP/3).
+    pub async fn bind_shared(addr: SocketAddr, config: Arc<ProxyConfig>) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(addr).await?;
+        let local_addr = listener.local_addr()?;
+        // A refreshed credential (`{action:"auth"}`) is verified exactly as
+        // admission verified the first: same OIDC settings, same key cache.
+        if let Some(control) = &config.control {
+            control.set_authenticator(crate::control::Authenticator {
+                settings: config.oidc.clone(),
+                jwks: Arc::clone(&config.jwks),
+            });
+            control.set_forwarder(crate::client_message::MessageForwarder::new(&config));
+        }
+        Ok(HttpServer {
+            listener,
+            local_addr,
+            config,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Accept until the listener errors, serving each connection concurrently.
+    ///
+    /// `auto::Builder` sniffs the HTTP/2 preface, so one port serves both
+    /// protocols — h2c upgrades and plain HTTP/1.1 alike.
+    pub async fn serve(self) {
+        self.serve_until(std::future::pending::<()>()).await
+    }
+
+    /// Serve until `shutdown` resolves, then DRAIN.
+    ///
+    /// ⚠ Returns only once in-flight connections have finished or
+    /// [`DrainOptions::drain_timeout`] has expired. An earlier version stopped
+    /// accepting and returned immediately, which meant the caller could exit
+    /// while requests were mid-response — the Rust equivalent of the
+    /// `process.exit(0)` that the host application's SIGTERM handler used to do.
+    ///
+    /// ⚠ The `pre_stop` delay is the half that is easy to miss. Kubernetes
+    /// removes a terminating pod from its Service endpoints and sends SIGTERM
+    /// CONCURRENTLY, so a process that stops accepting the instant the signal
+    /// lands refuses connections routed to it microseconds earlier. Those are
+    /// 502s caused by shutting down too promptly.
+    pub async fn serve_until(self, shutdown: impl std::future::Future<Output = ()> + Send) {
+        self.serve_with_drain(shutdown, DrainOptions::default())
+            .await
+    }
+
+    /// As [`serve_until`](Self::serve_until), with the drain timings named.
+    pub async fn serve_with_drain(
+        self,
+        shutdown: impl std::future::Future<Output = ()> + Send,
+        drain: DrainOptions,
+    ) {
+        let client = upstream_client(
+            self.config.upstream_roots.clone(),
+            self.config.upstream_client_cert.clone(),
+        );
+
+        // In-flight connections, so the drain has something to wait ON. A
+        // counter rather than a JoinSet: connections come and go independently
+        // and nothing needs their results, only their count.
+        let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let idle = Arc::new(tokio::sync::Notify::new());
+
+        tokio::pin!(shutdown);
+        // ⚠ A DEADLINE, not a sleep. An earlier version awaited the pre-stop
+        // delay inside the shutdown branch, which stopped polling `accept()`
+        // for the whole window — the exact opposite of the intent, since the
+        // point of the delay is to KEEP accepting while the orchestrator stops
+        // routing here. Caught by `the_PRE_STOP_delay_keeps_ACCEPTING` in
+        // tests/drain.rs.
+        let mut stop_accepting_at: Option<tokio::time::Instant> = None;
+
+        loop {
+            let accepted = match stop_accepting_at {
+                // Shutdown signalled: keep serving until the deadline.
+                Some(deadline) => tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    accepted = self.listener.accept() => accepted,
+                },
+                // Biased so the shutdown branch is polled first. ⚠ This is
+                // determinism, NOT a correctness guard — an earlier comment
+                // here claimed a fair select "would let a busy listener ignore
+                // the stop signal indefinitely", and mutation testing showed
+                // that is false: `select!` chooses RANDOMLY among ready
+                // branches, so a ready shutdown is taken within a handful of
+                // iterations either way.
+                None => tokio::select! {
+                    biased;
+                    _ = &mut shutdown => {
+                        if drain.pre_stop.is_zero() {
+                            break;
+                        }
+                        gatecast_core::dp_error!(
+                            "gatecast-proxy: draining — still accepting for {:?} while endpoints propagate",
+                            drain.pre_stop
+                        );
+                        stop_accepting_at = Some(tokio::time::Instant::now() + drain.pre_stop);
+                        continue;
+                    }
+                    accepted = self.listener.accept() => accepted,
+                },
+            };
+
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(err) => {
+                    gatecast_core::dp_error!("gatecast-proxy: accept failed: {err}");
+                    continue;
+                }
+            };
+
+            let config = Arc::clone(&self.config);
+            let client = client.clone();
+            let counter = Arc::clone(&in_flight);
+            let done = Arc::clone(&idle);
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+            // Read per connection, so reloaded material applies to the next one.
+            let (tls, client_certs) = match config.tls_reload.as_ref() {
+                Some(reloading) => {
+                    let current = reloading.current();
+                    (Some(current.config), current.client_certs)
+                }
+                None => (config.tls.clone(), config.client_certs.clone()),
+            };
+
+            tokio::spawn(async move {
+                let service_for = |cert: Option<Arc<gatecast_core::mtls::CertificateIdentity>>| {
+                    let config = Arc::clone(&config);
+                    let client = client.clone();
+                    hyper::service::service_fn(move |req| {
+                        // The connection's verified client certificate, for the
+                        // `mtls` auth method — per request, over HTTP/2 too.
+                        crate::tls::PEER_CERT.scope(
+                            cert.clone(),
+                            serve(
+                                req.map(upstream_body),
+                                Arc::clone(&config),
+                                client.clone(),
+                                Some(peer),
+                            ),
+                        )
+                    })
+                };
+
+                // ⚠ The TLS handshake happens HERE, on the connection task,
+                // not in the accept loop. A handshake is I/O with a peer that
+                // may be slow or hostile; doing it before returning to accept
+                // would let one client hold up every other connection — a
+                // trivially reachable denial of service that looks like the
+                // proxy being slow.
+                let served = match tls {
+                    Some(tls) => {
+                        let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+                        match acceptor.accept(stream).await {
+                            Ok(stream) => {
+                                let cert =
+                                    crate::tls::verified_peer(&client_certs, stream.get_ref().1)
+                                        .map(Arc::new);
+                                auto::Builder::new(TokioExecutor::new())
+                                    .serve_connection_with_upgrades(
+                                        TokioIo::new(stream),
+                                        service_for(cert),
+                                    )
+                                    .await
+                            }
+                            Err(err) => {
+                                // A failed handshake is ordinary — a scanner, a
+                                // client with no shared cipher, a plaintext
+                                // request to an HTTPS port.
+                                gatecast_core::dp_error!("gatecast-proxy: TLS handshake failed: {err}");
+                                Ok(())
+                            }
+                        }
+                    }
+                    // `_with_upgrades` is what populates `OnUpgrade` in the
+                    // request extensions. Without it the handshake returns 101
+                    // and the socket is then closed, which looks like a
+                    // network fault.
+                    None => {
+                        auto::Builder::new(TokioExecutor::new())
+                            .serve_connection_with_upgrades(TokioIo::new(stream), service_for(None))
+                            .await
+                    }
+                };
+                if let Err(err) = served {
+                    // A client that hangs up mid-request is ordinary, not an
+                    // incident — never let one connection stop the listener.
+                    gatecast_core::dp_error!("gatecast-proxy: connection ended: {err}");
+                }
+
+                // ⚠ Decremented on EVERY exit path, including the error one —
+                // a connection that fails still has to stop being counted, or
+                // one bad request makes the drain wait out its whole timeout.
+                if counter.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    done.notify_waiters();
+                }
+            });
+        }
+
+        // ── the drain ─────────────────────────────────────────────────
+        drain_connections(&in_flight, &idle, drain).await;
+    }
+}
+
+// ── HTTP/3 → backend ──────────────────────────────────────────────────
+
+/// Forwards HTTP/3 requests to the same backend as the TCP listener.
+///
+/// The two listeners share a `ProxyConfig` so a deployment cannot end up
+/// advertising HTTP/3 that reaches somewhere else.
+///
+/// Request bodies are forwarded and responses stream frame by frame, so SSE and
+/// large downloads work over HTTP/3 as they do over HTTP/1.1 and HTTP/2.
+///
+/// ⚠ **Remaining:** no trailers, and no CLIENT-streaming. The latter needs the
+/// handler to hold the `h3` request stream rather than a collected body, which
+/// would tie the `Handler` trait to `h3`'s types — a change worth making when
+/// something needs it, not before.
+/// HTTP/3 for the Rust runtime — see [`h3_bridge`].
+pub type H3Proxy = h3_bridge::H3Bridge<h3_bridge::LocalOpener>;

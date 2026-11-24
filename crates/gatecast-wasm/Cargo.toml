@@ -1,0 +1,16 @@
+[package]
+name = "gatecast-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# ⚠ `default-features = false` drops `oidc`, the one module that cannot target
+# wasm32 (`jsonwebtoken` → `ring` → C sources with no wasm32 target). Everything
+# this crate exposes is pure Rust from the same `gatecast-core` the native addon uses,
+# so the two cannot drift.
+[dependencies]
+gatecast-core = { path = "../gatecast-core", default-features = false }

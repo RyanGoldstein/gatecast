@@ -1,0 +1,139 @@
+'use client';
+
+import { useState, useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
+import { MessageClientContext } from './context';
+import type { MessageClientContextValue } from './context';
+import type { IMessageClientConstructor, MessageClientOptions } from './types';
+
+export interface MessageClientProviderProps {
+  /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
+  baseUrl: string | undefined;
+  /** Control endpoint path prefix (without leading slash). Default: '_proxy'. */
+  controlPath?: string;
+  /** When true (default), connection hooks create live connections. Set to false to load the client script without connecting. */
+  enabled?: boolean;
+  /**
+   * Credential for the connection.
+   *
+   * Pass a **function** rather than a string wherever the token can change:
+   * neither `EventSource` nor `WebSocket` can set headers, so the credential is
+   * read at connect time and again on every reconnect. A string is pinned to the
+   * value it had when the provider mounted, which will outlive a refresh.
+   */
+  token?: MessageClientOptions['token'];
+  /** How to present the token. Default: `auto` (subprotocol on WS, query on SSE). */
+  tokenTransport?: MessageClientOptions['tokenTransport'];
+  /** Query parameter for `query` transport. Default: `access_token`. */
+  tokenQueryParam?: string;
+  /** Subprotocol prefix for `subprotocol` transport. Default: `bearer.`. */
+  tokenSubprotocolPrefix?: string;
+  /** Send cookies on a cross-origin SSE connection. */
+  withCredentials?: boolean;
+  children: ReactNode;
+}
+
+/** Check whether window.MessageClient is the real client (has .init) vs our stub */
+function isRealClient(mc: unknown): mc is IMessageClientConstructor {
+  return mc != null && typeof (mc as IMessageClientConstructor).init === 'function';
+}
+
+export function MessageClientProvider({
+  baseUrl,
+  controlPath,
+  enabled = true,
+  token,
+  tokenTransport,
+  tokenQueryParam,
+  tokenSubprotocolPrefix,
+  withCredentials,
+  children,
+}: MessageClientProviderProps) {
+  const normalizedBaseUrl = baseUrl?.replace(/\/$/, '');
+  const [deferredBaseUrl, setDeferredBaseUrl] = useState<string>();
+  const activeBaseUrl = normalizedBaseUrl || deferredBaseUrl;
+  const prefix = controlPath ?? '_proxy';
+
+  // Held in a ref so a new inline `token` function on re-render does not retrigger
+  // the load effect — the client calls it lazily at connect time either way.
+  const credentials = useRef<Partial<MessageClientOptions>>({});
+  credentials.current = { token, tokenTransport, tokenQueryParam, tokenSubprotocolPrefix, withCredentials };
+
+  const [value, setValue] = useState<MessageClientContextValue>({
+    MessageClient: null,
+    isReady: false,
+    error: null,
+    enabled,
+    baseUrl: activeBaseUrl,
+  });
+  // Tracks which baseUrl we loaded client.js from (undefined = not yet loaded by us)
+  const loadedFromRef = useRef<string | undefined>(undefined);
+
+  // When no baseUrl is configured, install a stub on window.MessageClient
+  // with a baseUrl setter that triggers deferred script loading.
+  useEffect(() => {
+    if (activeBaseUrl) return;
+    if (isRealClient(window.MessageClient)) return;
+
+    const stub = {};
+    Object.defineProperty(stub, 'baseUrl', {
+      set(url: string) { setDeferredBaseUrl(url.replace(/\/$/, '')); },
+      configurable: true,
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window as any).MessageClient = stub;
+
+    return () => {
+      if (!isRealClient(window.MessageClient)) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        delete (window as any).MessageClient;
+      }
+    };
+  }, [activeBaseUrl]);
+
+  // Load client.js when we have a baseUrl
+  useEffect(() => {
+    if (!activeBaseUrl) return;
+
+    // Real client already available and loaded from this baseUrl (or pre-loaded via script tag) — just re-init
+    if (isRealClient(window.MessageClient) && (!loadedFromRef.current || loadedFromRef.current === activeBaseUrl)) {
+      loadedFromRef.current = activeBaseUrl;
+      window.MessageClient.init({ baseUrl: activeBaseUrl, ...credentials.current });
+      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl });
+      return;
+    }
+
+    // Load (or reload from a different baseUrl) client.js
+    loadedFromRef.current = activeBaseUrl;
+
+    const src = `${activeBaseUrl}/${prefix}/client.js`;
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+
+    script.onload = () => {
+      if (isRealClient(window.MessageClient)) {
+        window.MessageClient.init({ baseUrl: activeBaseUrl, ...credentials.current });
+        setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl });
+      } else {
+        setValue({ MessageClient: null, isReady: false, error: new Error('MessageClient not found on window after script load'), enabled: false, baseUrl: activeBaseUrl });
+      }
+    };
+
+    script.onerror = () => {
+      setValue({ MessageClient: null, isReady: false, error: new Error(`Failed to load MessageClient script: ${src}`), enabled: false, baseUrl: activeBaseUrl });
+    };
+
+    document.head.appendChild(script);
+  }, [activeBaseUrl, enabled, prefix]);
+
+  // Update enabled flag if it changes after initial load
+  useEffect(() => {
+    setValue((prev) => {
+      if (prev.enabled === enabled) return prev;
+      return { ...prev, enabled };
+    });
+  }, [enabled]);
+
+  return <MessageClientContext.Provider value={value}>{children}</MessageClientContext.Provider>;
+}

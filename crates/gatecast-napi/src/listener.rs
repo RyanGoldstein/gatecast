@@ -1,0 +1,193 @@
+//! A Rust listener hosted inside the Node process.
+//!
+//! The in-process half of "switch pipelines freely": Node starts this, it owns
+//! the public socket, and routes it cannot fully serve are handed to the
+//! JavaScript listener on a private port.
+//!
+//! ## ⚠ Purely additive
+//!
+//! Nothing here changes how the JavaScript pipeline behaves. A process that
+//! never constructs a `NativeListener` is byte-for-byte the process it was
+//! before, which is the condition under which this was asked for — and the
+//! reason `gatecast-proxy` grew `serve_until` rather than having `serve` changed.
+//!
+//! ## Why delegation is an address, not a callback
+//!
+//! A hooked route could be handed back through `HookBridge`, which increment 17
+//! measured at 11.5–26µs — cheaper than a localhost HTTP hop. But a *whole
+//! request* is not a hook: it needs headers, a streaming body, trailers, status
+//! and a streaming response back, plus WebSocket upgrades. Marshalling all of
+//! that across the boundary reimplements HTTP on top of a function call, and
+//! every feature added to the proxy afterwards has to be added twice.
+//!
+//! Forwarding to the JavaScript listener costs more per delegated request and
+//! reuses the entire existing pipeline unchanged — including the parts nobody
+//! has written yet. ⚠ The cost lands only on routes that declare hooks; routes
+//! that declare none never leave Rust, which is where the gain was always
+//! supposed to come from.
+
+use std::sync::Arc;
+
+use napi::bindgen_prelude::*;
+use napi_derive::napi;
+use tokio::sync::Notify;
+
+/// What the embedded listener serves, and where it sends what it cannot.
+#[napi(object)]
+pub struct NativeListenerOptions {
+    /// TCP port. `0` binds an ephemeral port — read it back from `port()`.
+    pub port: u32,
+    /// `host:port` of the JavaScript listener, for routes needing hooks.
+    ///
+    /// ⚠ Also the fallback for any route the Rust router declines. A listener
+    /// that dropped unmatched requests would turn "the port moved" into
+    /// "traffic vanished".
+    pub delegate: String,
+    /// JSON array of routes — `gatecast_core::config::parse_routes`.
+    pub routes: Option<String>,
+    /// JSON object of named backends.
+    pub backends: Option<String>,
+    /// Comma-separated path rules.
+    pub allow_paths: Option<String>,
+    pub deny_paths: Option<String>,
+    pub auth_paths: Option<String>,
+    pub public_paths: Option<String>,
+    /// Server-wide auth scheme for routes naming none.
+    pub default_auth: Option<String>,
+    /// Control endpoints this listener hosts, comma-separated.
+    pub control_endpoints: Option<String>,
+    pub control_prefix: Option<String>,
+    /// Status for a path the filter refuses. Default 404, so a disabled path
+    /// looks absent rather than advertising that it exists and is withheld.
+    pub disabled_path_status: Option<u16>,
+    /// Milliseconds to keep accepting after `stop()`, while the orchestrator
+    /// stops routing traffic here. ⚠ Default 5000. Zero refuses connections
+    /// that were routed microseconds before the signal — see `DrainOptions`.
+    pub pre_stop_ms: Option<u32>,
+    /// Milliseconds to wait for in-flight connections once accepting stops.
+    /// Default 15000.
+    pub drain_timeout_ms: Option<u32>,
+}
+
+/// A running Rust listener.
+#[napi]
+pub struct NativeListener {
+    port: u16,
+    shutdown: Arc<Notify>,
+}
+
+#[napi]
+impl NativeListener {
+    /// Bind and start serving.
+    ///
+    /// ⚠ Binds synchronously rather than in the background, so a port clash is
+    /// an error the caller can act on at startup — a listener that failed to
+    /// bind five milliseconds after `start()` returned would look like it was
+    /// running and silently serve nothing.
+    #[napi(factory)]
+    pub async fn start(options: NativeListenerOptions) -> Result<NativeListener> {
+        let delegate = gatecast_proxy::Backend::parse(&options.delegate.clone());
+        let mut config = gatecast_proxy::ProxyConfig::new(delegate.clone());
+        config.delegate = Some(delegate);
+
+        if let Some(routes) = options.routes.as_deref() {
+            let parsed = gatecast_core::config::parse_routes(routes)
+                .map_err(|err| Error::from_reason(format!("routes: {err}")))?;
+
+            let allow = split(options.allow_paths.as_deref());
+            let deny = split(options.deny_paths.as_deref());
+            let require = split(options.auth_paths.as_deref());
+            let public = split(options.public_paths.as_deref());
+            let filter = gatecast_core::paths::PathFilter::new(
+                &refs(&allow),
+                &refs(&deny),
+                options.disabled_path_status.unwrap_or(404),
+            );
+            let auth_paths =
+                gatecast_core::paths::AuthPathPolicy::new(&refs(&require), &refs(&public));
+
+            config.policy = Some(Arc::new(gatecast_core::pipeline::PolicySet {
+                filter,
+                auth_paths,
+                router: gatecast_core::route::Router::new(parsed),
+                surfaces: vec![gatecast_core::surfaces::ResolvedSurface::main(
+                    options.control_prefix.as_deref().unwrap_or(gatecast_core::surfaces::DEFAULT_PREFIX),
+                    split(options.control_endpoints.as_deref()),
+                )],
+                default_method: options.default_auth.clone(),
+            }));
+        }
+
+        if let Some(backends) = options.backends.as_deref() {
+            for (name, authority) in gatecast_core::config::parse_backends(backends)
+                .map_err(|err| Error::from_reason(format!("backends: {err}")))?
+            {
+                config.backends.insert(name, gatecast_proxy::Backend::parse(&authority));
+            }
+        }
+
+        let addr: std::net::SocketAddr = format!("0.0.0.0:{}", options.port)
+            .parse()
+            .map_err(|err| Error::from_reason(format!("port: {err}")))?;
+
+        let server = gatecast_proxy::HttpServer::bind(addr, config)
+            .await
+            .map_err(|err| Error::from_reason(format!("bind {addr}: {err}")))?;
+        let port = server.local_addr().port();
+
+        let drain = gatecast_proxy::DrainOptions {
+            pre_stop: std::time::Duration::from_millis(u64::from(
+                options.pre_stop_ms.unwrap_or(5_000),
+            )),
+            drain_timeout: std::time::Duration::from_millis(u64::from(
+                options.drain_timeout_ms.unwrap_or(15_000),
+            )),
+        };
+        let shutdown = Arc::new(Notify::new());
+        let signal = Arc::clone(&shutdown);
+        // Spawned on napi's tokio runtime, which lives as long as the process —
+        // so the listener survives this function returning, and `stop()` is the
+        // only thing that ends it.
+        tokio::spawn(async move {
+            server
+                .serve_with_drain(async move { signal.notified().await }, drain)
+                .await;
+        });
+
+        Ok(NativeListener { port, shutdown })
+    }
+
+    /// The bound port. Meaningful when `0` was requested.
+    #[napi(getter)]
+    pub fn port(&self) -> u32 {
+        u32::from(self.port)
+    }
+
+    /// Begin shutting down.
+    ///
+    /// ⚠ Returns IMMEDIATELY; the drain runs on. The socket stays bound for
+    /// `pre_stop_ms` and in-flight connections are then given
+    /// `drain_timeout_ms` to finish, so a caller that exits the process as soon
+    /// as this returns has skipped the drain it just asked for.
+    ///
+    /// Idempotent, because a shutdown path that throws on a second call turns
+    /// tidy cleanup code into a crash.
+    #[napi]
+    pub fn stop(&self) {
+        self.shutdown.notify_waiters();
+    }
+}
+
+/// Comma-separated, empty entries dropped.
+///
+/// ⚠ Empty means unset, matching `gatecast-server`: a rendered config carries a key
+/// for every declared knob, so an unconfigured one arrives as `""` — and
+/// treating that as a value is how `PUBSUB_PLUGIN=""` once silently disabled
+/// every transport.
+fn split(value: Option<&str>) -> Vec<String> {
+    gatecast_core::config::split_list(value)
+}
+
+fn refs(values: &[String]) -> Vec<&str> {
+    values.iter().map(String::as_str).collect()
+}

@@ -1,0 +1,1756 @@
+/**
+ * Browser client library for the host application SSE/WebSocket connections.
+ * Compiled by esbuild at runtime and served at /_proxy/client.
+ */
+
+// Compile-time constants injected by esbuild `define`.
+// Fall back to defaults when evaluated outside of the bundled context.
+declare const __CONTROL_PREFIX__: string;
+const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_proxy';
+declare const __DEFAULT_PATH__: string;
+const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
+
+// Force TypeScript to treat this file as a module (avoids redeclaration errors
+// with worker.ts). esbuild strips `export {}` for IIFE output.
+export {};
+
+import { PeerMesh, type MeshOptions } from './peer-mesh';
+
+// ── Logging ─────────────────────────────────────────────────────────────
+
+const LogLevel = { SILENT: 0, ERROR: 1, WARN: 2, INFO: 3, DEBUG: 4 } as const;
+type LogLevelName = keyof typeof LogLevel;
+let _logLevel: number = LogLevel.WARN;
+
+const log = {
+  debug: (...args: unknown[]) => { if (_logLevel >= LogLevel.DEBUG) console.debug('[MessageClient]', ...args); },
+  info:  (...args: unknown[]) => { if (_logLevel >= LogLevel.INFO)  console.log('[MessageClient]', ...args); },
+  warn:  (...args: unknown[]) => { if (_logLevel >= LogLevel.WARN)  console.warn('[MessageClient]', ...args); },
+  error: (...args: unknown[]) => { if (_logLevel >= LogLevel.ERROR) console.error('[MessageClient]', ...args); },
+};
+
+// ── Singleton ───────────────────────────────────────────────────────────
+
+let _singleton: SharedConnection | MessageClient | null = null;
+
+// ── Types ───────────────────────────────────────────────────────────────
+
+/**
+ * How the browser presents its credential when opening a connection.
+ *
+ * Neither `EventSource` nor `WebSocket` can set request headers, so the bearer
+ * token that works for `sendMessage` is unavailable at connect time. These are
+ * the options that remain:
+ *
+ *  - `subprotocol` — WebSocket only. The token rides in `Sec-WebSocket-Protocol`.
+ *    The server must echo it back or the browser drops the connection.
+ *  - `query` — either transport. Simple, but the token lands in access logs, CDN
+ *    logs and browser history; the server rejects it unless explicitly permitted.
+ *  - `cookie` — either transport, and the only one that keeps the token out of
+ *    the URL. Requires a cookie scoped to the proxy's host, and (cross-origin)
+ *    `withCredentials`, which in turn requires the proxy to allow credentials.
+ *  - `auto` — `subprotocol` on WebSocket, `query` on SSE. Chosen only when a
+ *    token is supplied.
+ */
+type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none';
+
+interface MessageClientOptions {
+  /** Connection path (SSE/WebSocket endpoint). Default: injected by server or '/'. */
+  path?: string;
+  /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
+  baseUrl?: string;
+  transport?: 'websocket' | 'sse';
+  reconnect?: boolean;
+  reconnectDelay?: number;
+  reconnectMaxDelay?: number;
+  reconnectMultiplier?: number;
+  headers?: Record<string, string>;
+  /**
+   * Credential for the connection. A function is re-invoked on every connect and
+   * reconnect, which is what keeps a refreshed token from being pinned to the
+   * value it had at startup.
+   */
+  token?: string | (() => string | null | undefined | Promise<string | null | undefined>);
+  /** How to present the token when connecting. Default: `auto`. */
+  tokenTransport?: TokenTransport;
+  /** Query parameter for `query` transport. Default: `access_token`. */
+  tokenQueryParam?: string;
+  /** Subprotocol prefix for `subprotocol` transport. Default: `bearer.`. */
+  tokenSubprotocolPrefix?: string;
+  /** Send cookies on a cross-origin SSE connection. Needed for `cookie` transport. */
+  withCredentials?: boolean;
+}
+
+interface ConnectInfo {
+  connectionId: string;
+  callbackUrl: string;
+}
+
+interface PendingPubSub {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** One in-flight `request()`, awaiting the frame carrying its `_ref`. */
+interface PendingRpc {
+  resolve: (value: RpcResult) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** What `request()` resolves with — the backend's reply, correlated. */
+interface RpcResult {
+  status: number;
+  headers: Record<string, unknown>;
+  body: unknown;
+}
+
+/** What `request()` sends. Every field is optional. */
+interface RpcRequestInit {
+  method?: string;
+  path?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  backend?: string;
+  /** Client-side give-up, independent of the proxy's own. Default 30000. */
+  timeoutMs?: number;
+}
+
+/**
+ * Shared by both client classes.
+ *
+ * `request()` differs from `send()` by correlation: each carries a `_ref` the
+ * proxy echoes, so several can be in flight on one connection and each promise
+ * settles with its own reply. `send()` has no reply — it resolves once written.
+ *
+ * Resolves for ANY status the backend returns, 404 and 500 included: those are
+ * answers, not failures. Rejects only when no answer arrives — a proxy error
+ * frame, the client timeout, or a closed socket.
+ */
+function _makeRequest(
+  self: {
+    _pendingRpc: Record<string, PendingRpc>;
+    _rpcSeq: number;
+    sendMessage(data: unknown): Promise<void>;
+  },
+  init: RpcRequestInit,
+): Promise<RpcResult> {
+  const ref = 'r' + ++self._rpcSeq + '-' + Date.now().toString(36);
+  const timeoutMs = init.timeoutMs === undefined ? 30000 : init.timeoutMs;
+  const request: Record<string, unknown> = {};
+  for (const key of ['method', 'path', 'headers', 'body', 'backend'] as const) {
+    if (init[key] !== undefined) request[key] = init[key];
+  }
+
+  return new Promise<RpcResult>(function (resolve, reject) {
+    self._pendingRpc[ref] = {
+      resolve: resolve,
+      reject: reject,
+      timer: setTimeout(function () {
+        delete self._pendingRpc[ref];
+        reject(new Error('Request timed out after ' + timeoutMs + 'ms'));
+      }, timeoutMs),
+    };
+
+    self.sendMessage({ _ref: ref, request: request }).catch(function (err: Error) {
+      const pending = self._pendingRpc[ref];
+      if (!pending) return;
+      delete self._pendingRpc[ref];
+      clearTimeout(pending.timer);
+      reject(err);
+    });
+  });
+}
+
+/**
+ * Settle a pending `request()` from an incoming frame.
+ * Returns true when the frame was an RPC reply and has been handled.
+ */
+function _settleRpc(pending: Record<string, PendingRpc>, data: Record<string, unknown>): boolean {
+  // Both RPC and pub-sub use `_ref`; only RPC also carries `response` or
+  // `error`, so testing for those keeps the two from stealing each other's
+  // frames.
+  if (typeof data._ref !== 'string') return false;
+  if (!('response' in data) && !('error' in data)) return false;
+  const entry = pending[data._ref];
+  if (!entry) return false;
+
+  delete pending[data._ref];
+  clearTimeout(entry.timer);
+  if ('error' in data) {
+    const err = data.error as { status?: number; message?: string };
+    const error = new Error((err && err.message) || 'Request failed') as Error & { status?: number };
+    error.status = err && err.status;
+    entry.reject(error);
+  } else {
+    entry.resolve(data.response as RpcResult);
+  }
+  return true;
+}
+
+interface TabInfo {
+  tabId: string;
+  url: string;
+  lastSeen?: number;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Callback = (...args: any[]) => void;
+
+interface TopicCallbackEntry {
+  cb: Callback;
+  match?: (topic: string) => boolean;
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────
+
+function _generateRef(): string {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+function _generateTabId(): string {
+  const arr = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < arr.length; i++) {
+      arr[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let hex = '';
+  for (let j = 0; j < arr.length; j++) {
+    hex += ('0' + arr[j].toString(16)).slice(-2);
+  }
+  return hex;
+}
+
+function _emit(cbs: Callback[], ...args: unknown[]): void {
+  for (let i = 0; i < cbs.length; i++) {
+    try {
+      cbs[i](...args);
+    } catch (e) {
+      log.error('callback error:', e);
+    }
+  }
+}
+
+function _globToRegex(pattern: string): RegExp {
+  let regex = '';
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        regex += '.*';
+        i += 2;
+      } else {
+        regex += '[^/]*';
+        i += 1;
+      }
+    } else if ('.+?^${}()|[]\\'.includes(ch)) {
+      regex += '\\' + ch;
+      i += 1;
+    } else {
+      regex += ch;
+      i += 1;
+    }
+  }
+  return new RegExp('^' + regex + '$');
+}
+
+function _createMatcher(pattern: string | RegExp): (topic: string) => boolean {
+  if (pattern instanceof RegExp) {
+    return (topic) => pattern.test(topic);
+  }
+  if (pattern.includes('*')) {
+    const re = _globToRegex(pattern);
+    return (topic) => re.test(topic);
+  }
+  return (topic) => topic === pattern;
+}
+
+function _emitTopicMessage(entries: TopicCallbackEntry[], msg: Message): void {
+  const topic = msg.topic;
+  for (let i = 0; i < entries.length; i++) {
+    try {
+      if (!entries[i].match || entries[i].match!(topic)) {
+        entries[i].cb(msg);
+      }
+    } catch (e) {
+      log.error('callback error:', e);
+    }
+  }
+}
+
+// ── Message class ───────────────────────────────────────────────────────
+
+/**
+ * MessageClient.Message — pub-sub message class.
+ * Any JSON object with a string "topic" property is a pub-sub message.
+ */
+class Message {
+  topic: string;
+  action?: string;
+  sender?: string;
+  data?: unknown;
+  _ref?: string;
+
+  constructor(topic: string, action?: string, options?: { sender?: string; data?: unknown; _ref?: string });
+  constructor(topic: string, options?: { action?: string; sender?: string; data?: unknown; _ref?: string });
+  constructor(topic: string, actionOrOptions?: string | { action?: string; sender?: string; data?: unknown; _ref?: string }, options?: { sender?: string; data?: unknown; _ref?: string }) {
+    this.topic = topic;
+    if (typeof actionOrOptions === 'string') {
+      this.action = actionOrOptions;
+      if (options) {
+        if (options.sender !== undefined) this.sender = options.sender;
+        if (options.data !== undefined) this.data = options.data;
+        if (options._ref !== undefined) this._ref = options._ref;
+      }
+    } else if (actionOrOptions) {
+      if (actionOrOptions.action !== undefined) this.action = actionOrOptions.action;
+      if (actionOrOptions.sender !== undefined) this.sender = actionOrOptions.sender;
+      if (actionOrOptions.data !== undefined) this.data = actionOrOptions.data;
+      if (actionOrOptions._ref !== undefined) this._ref = actionOrOptions._ref;
+    }
+  }
+
+  static subscribe(topic: string): Message {
+    return new Message(topic, { action: 'subscribe' });
+  }
+
+  static unsubscribe(topic: string): Message {
+    return new Message(topic, { action: 'unsubscribe' });
+  }
+
+  static publish(topic: string, data: unknown): Message {
+    return new Message(topic, { data });
+  }
+
+  static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string }): Message {
+    return new Message(obj.topic, obj);
+  }
+
+  isSubscribe(): boolean {
+    return this.action === 'subscribe';
+  }
+
+  isUnsubscribe(): boolean {
+    return this.action === 'unsubscribe';
+  }
+
+  toJSON(): Record<string, unknown> {
+    const obj: Record<string, unknown> = { topic: this.topic };
+    if (this.action !== undefined) obj.action = this.action;
+    if (this.sender !== undefined) obj.sender = this.sender;
+    if (this.data !== undefined) obj.data = this.data;
+    if (this._ref !== undefined) obj._ref = this._ref;
+    return obj;
+  }
+}
+
+// ── MessageClient class ───────────────────────────────────────────────────────
+
+/**
+ * MessageClient — browser client for the host application persistent connections.
+ *
+ * @example
+ *   const client = new MessageClient({ path: '/events', transport: 'sse' });
+ *   client.onConnect((info) => console.log('Connected:', info.connectionId));
+ *   client.onMessage((data) => console.log('Message:', data));
+ *   client.onDisconnect(() => console.log('Disconnected'));
+ *   client.onError((err) => console.error('Error:', err));
+ *   client.connect();
+ *
+ *   // Later:
+ *   client.sendMessage({ query: 'test' });
+ *   client.disconnect();
+ */
+class MessageClient {
+  // Static properties (assigned after class declarations)
+  static SharedConnection: typeof SharedConnection;
+  static Channel: typeof Channel;
+  static Message: typeof Message;
+  static isSharedWorkerSupported: boolean;
+  static isBroadcastChannelSupported: boolean;
+
+  // Singleton API (assigned after class declarations)
+  static init: (pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions) => SharedConnection | MessageClient;
+  static destroy: () => void;
+  static readonly instance: (SharedConnection | MessageClient) | null;
+  static logLevel: string;
+  static baseUrl: string;
+  static send: (data: unknown) => Promise<void>;
+  static connect: () => void;
+  static disconnect: () => void;
+  static subscribe: (topic: string) => Promise<unknown>;
+  static unsubscribe: (topic: string) => Promise<unknown>;
+  static publish: (topic: string, data: unknown) => Promise<unknown>;
+  static readonly isConnected: boolean;
+  static readonly connectionId: string | null;
+
+  private _baseUrl: string;
+  private _path: string;
+  private _transport: 'websocket' | 'sse';
+  private _reconnect: boolean;
+  private _reconnectDelay: number;
+  private _reconnectMaxDelay: number;
+  private _reconnectMultiplier: number;
+  private _headers: Record<string, string>;
+  private _token: MessageClientOptions['token'];
+  private _tokenTransport: TokenTransport;
+  private _tokenQueryParam: string;
+  private _tokenSubprotocolPrefix: string;
+  private _withCredentials: boolean;
+
+  private _conn: WebSocket | EventSource | null = null;
+  private _connectionId: string | null = null;
+  /** Peer meshes by topic — see `mesh()`. */
+  private _meshes = new Map<string, PeerMesh>();
+  private _callbackUrl: string | null = null;
+  private _messageUrl: string | null = null;
+  private _connected = false;
+  private _intentionalClose = false;
+  private _currentDelay: number;
+
+  private _onConnectCbs: Callback[] = [];
+  private _onMessageCbs: Callback[] = [];
+  private _onDirectMessageCbs: Callback[] = [];
+  private _onDisconnectCbs: Callback[] = [];
+  private _onErrorCbs: Callback[] = [];
+  private _onExpiredCbs: Array<() => void> = [];
+  private _onRevokedCbs: Array<(topic: string) => void> = [];
+  private _onTopicMessageCbs: TopicCallbackEntry[] = [];
+  private _pendingPubSub: Record<string, PendingPubSub> = {};
+  _pendingRpc: Record<string, PendingRpc> = {};
+  _rpcSeq = 0;
+
+  constructor(options?: MessageClientOptions) {
+    options = options || {};
+    this._baseUrl = (options.baseUrl || '').replace(/\/$/, '');
+    this._path = options.path || DEFAULT_PATH;
+    this._transport = options.transport || 'websocket';
+    this._reconnect = options.reconnect !== false;
+    this._reconnectDelay = options.reconnectDelay || 1000;
+    this._reconnectMaxDelay = options.reconnectMaxDelay || 30000;
+    this._reconnectMultiplier = options.reconnectMultiplier || 2;
+    this._headers = options.headers || {};
+    this._token = options.token;
+    this._tokenTransport = options.tokenTransport || 'auto';
+    this._tokenQueryParam = options.tokenQueryParam || 'access_token';
+    this._tokenSubprotocolPrefix = options.tokenSubprotocolPrefix || 'bearer.';
+    this._withCredentials = options.withCredentials === true;
+    this._currentDelay = this._reconnectDelay;
+  }
+
+  // -- Internal: credentials --
+
+  /** Resolve the configured token. A function is re-invoked on every connect. */
+  private _resolveToken(): Promise<string | null> {
+    const source = this._token;
+    if (!source) return Promise.resolve(null);
+    if (typeof source === 'string') return Promise.resolve(source || null);
+    return Promise.resolve(source()).then((value) => value || null);
+  }
+
+  /** The transport actually used, resolving `auto` for the current connection type. */
+  private _effectiveTokenTransport(): TokenTransport {
+    if (this._tokenTransport !== 'auto') return this._tokenTransport;
+    // A WebSocket can carry the token out of the URL; SSE cannot.
+    return this._transport === 'websocket' ? 'subprotocol' : 'query';
+  }
+
+  /** Append the token as a query parameter, preserving any existing query. */
+  private _withTokenQuery(url: string, token: string | null): string {
+    if (!token) return url;
+    const sep = url.indexOf('?') === -1 ? '?' : '&';
+    return url + sep + encodeURIComponent(this._tokenQueryParam) + '=' + encodeURIComponent(token);
+  }
+
+  // -- Public API --
+
+  /** Establish the persistent connection. Requires a baseUrl (via constructor or .baseUrl setter). */
+  connect(): void {
+    if (!this._baseUrl) {
+      log.warn('connect() called without baseUrl — set .baseUrl first');
+      return;
+    }
+    this._intentionalClose = false;
+    this._currentDelay = this._reconnectDelay;
+    log.info('connecting', this._path, this._transport, this._baseUrl);
+
+    if (this._transport === 'sse') {
+      this._connectSSE();
+    } else {
+      this._connectWS();
+    }
+  }
+
+  /** Close the connection. Does not trigger auto-reconnect. */
+  disconnect(): void {
+    log.info('disconnecting');
+    this._intentionalClose = true;
+    this._cleanup();
+  }
+
+  /**
+   * Get the base URL.
+   */
+  get baseUrl(): string { return this._baseUrl; }
+
+  /**
+   * Set or change the base URL. If not already connected, automatically connects.
+   * @example client.baseUrl = 'http://localhost:3000'
+   */
+  set baseUrl(url: string) {
+    this._baseUrl = url.replace(/\/$/, '');
+    log.info('baseUrl set to', this._baseUrl);
+    if (!this._connected) {
+      this.connect();
+    }
+  }
+
+  /**
+   * Get the current log level name.
+   * @example client.logLevel // 'WARN'
+   */
+  get logLevel(): string {
+    for (const k in LogLevel) {
+      if (LogLevel[k as LogLevelName] === _logLevel) return k;
+    }
+    return 'WARN';
+  }
+
+  /**
+   * Set the log level. Controls which messages appear in the console.
+   * Levels: 'SILENT' | 'ERROR' | 'WARN' | 'INFO' | 'DEBUG'. Default: 'WARN'.
+   * @example client.logLevel = 'DEBUG'
+   */
+  set logLevel(level: string) {
+    const upper = level.toUpperCase() as LogLevelName;
+    const val = LogLevel[upper];
+    if (val === undefined) throw new Error('Invalid log level: ' + level + '. Use: SILENT, ERROR, WARN, INFO, DEBUG');
+    _logLevel = val;
+  }
+
+  /** Alias for sendMessage(). */
+  send(data: unknown): Promise<void> {
+    return this.sendMessage(data);
+  }
+
+  /** Send a request and await its correlated reply. See `_makeRequest`. */
+  request(init: RpcRequestInit = {}): Promise<RpcResult> {
+    return _makeRequest(this, init);
+  }
+
+  /**
+   * Send a message to the backend.
+   * For WebSocket: sends directly over the socket.
+   * For SSE: POSTs to /_proxy/message/{connectionId}.
+   */
+  sendMessage(data: unknown): Promise<void> {
+    const payload = typeof data === 'string' ? data : JSON.stringify(data);
+    log.debug('sendMessage', payload);
+
+    if (this._transport === 'websocket' && this._conn) {
+      (this._conn as WebSocket).send(payload);
+      return Promise.resolve();
+    }
+
+    if (!this._messageUrl) {
+      return Promise.reject(new Error('Not connected'));
+    }
+
+    // Unlike the connection itself, this is a plain fetch — so the credential
+    // travels as a proper Authorization header and never touches the URL. The
+    // message endpoint authenticates, so subscribing without this gets a 403.
+    return this._resolveToken().then((token) => {
+      const headers: Record<string, string> = Object.assign(
+        { 'Content-Type': 'application/json' },
+        this._headers,
+      );
+      if (token && !headers['Authorization'] && !headers['authorization']) {
+        headers['Authorization'] = 'Bearer ' + token;
+      }
+      return fetch(this._messageUrl as string, {
+        method: 'POST',
+        headers,
+        credentials: this._withCredentials ? 'include' : 'same-origin',
+        body: payload,
+      }).then((res) => {
+        if (!res.ok) throw new Error('sendMessage failed: ' + res.status);
+      });
+    });
+  }
+
+  /** Register a callback for incoming messages. */
+  onMessage(cb: Callback): void {
+    this._onMessageCbs.push(cb);
+  }
+
+  /** Register a callback for connection establishment. */
+  onConnect(cb: (info: ConnectInfo) => void): void {
+    this._onConnectCbs.push(cb);
+  }
+
+  /** Register a callback for disconnection. */
+  onDisconnect(cb: () => void): void {
+    this._onDisconnectCbs.push(cb);
+  }
+
+  /** Register a callback for errors. */
+  onError(cb: Callback): void {
+    this._onErrorCbs.push(cb);
+  }
+
+  // -- Pub-sub API --
+
+  /** Subscribe to a topic. Returns a Promise that resolves when the server acknowledges. */
+  subscribe(topic: string): Promise<unknown> {
+    log.debug('subscribe', topic);
+    return this._sendPubSub(new Message(topic, { action: 'subscribe' })).then((ack) => {
+      this._rejoinMesh(topic);
+      return ack;
+    });
+  }
+
+  /** Unsubscribe from a topic. */
+  unsubscribe(topic: string): Promise<unknown> {
+    log.debug('unsubscribe', topic);
+    // The proxy takes this connection out of the topic's mesh and tells its
+    // peers; suspend the local mesh too, so `send` fails loudly instead of
+    // relaying into a refusal. Re-subscribing rejoins it.
+    this._meshes.get(topic)?.handleDisconnect();
+    return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
+  }
+
+  /** Publish a message to a topic. */
+  publish(topic: string, data: unknown): Promise<unknown> {
+    log.debug('publish', topic);
+    return this._sendPubSub(new Message(topic, { data }));
+  }
+
+  /**
+   * The peer mesh for `topic` — browsers subscribed to the same topic talking
+   * directly (WebRTC), with this connection as signaling and fallback relay.
+   * Subscribe first, then `await mesh.join()`. After a reconnect, re-subscribing
+   * to the topic rejoins its mesh. See peer-mesh.ts.
+   */
+  mesh(topic: string, options?: MeshOptions): PeerMesh {
+    let mesh = this._meshes.get(topic);
+    if (!mesh || mesh.state === 'closed') {
+      mesh = new PeerMesh(topic, {
+        // A plain object, not a Message: Message.toJSON knows nothing of `to`,
+        // and dropping it would turn every addressed signal into a broadcast.
+        signal: (t, body) => this._sendPubSub({ topic: t, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) }),
+      }, options);
+      this._meshes.set(topic, mesh);
+    }
+    return mesh;
+  }
+
+  /** Route a peer-mesh signal to its mesh. True when `data` was one. */
+  private _routeSignal(data: Record<string, unknown>): boolean {
+    if (data.action !== 'signal' || typeof data.topic !== 'string') return false;
+    this._meshes.get(data.topic)?.handleSignal(data as Parameters<PeerMesh['handleSignal']>[0]);
+    return true;
+  }
+
+  /** The connection is gone: meshes stop until their topics are re-subscribed. */
+  private _disconnectMeshes(): void {
+    for (const mesh of this._meshes.values()) mesh.handleDisconnect();
+  }
+
+  /** A re-subscribe after a reconnect rejoins the topic's mesh. */
+  private _rejoinMesh(topic: string): void {
+    const mesh = this._meshes.get(topic);
+    if (mesh?.state === 'disconnected') void mesh.join().catch((err) => log.warn('mesh rejoin failed', topic, err));
+  }
+
+  /**
+   * Re-present a credential on the live connection.
+   *
+   * ⚠ A connection lives for hours; a token lives for minutes. At the token's
+   * `exp` the server drops the connection's identity (an `expired` event fires
+   * here) — existing subscriptions keep flowing, but a new subscribe or
+   * publish is decided as anonymous until this is called with a fresh token
+   * for the SAME subject. Resolves with `{ id, expiresAt? }`.
+   */
+  refreshToken(token: string): Promise<unknown> {
+    log.debug('refreshToken');
+    return this._sendPubSub({ action: 'auth', token });
+  }
+
+  /** Register a callback for incoming topic messages, optionally filtered by pattern. */
+  onTopicMessage(cb: (msg: Message) => void): void;
+  onTopicMessage(pattern: string | RegExp, cb: (msg: Message) => void): void;
+  onTopicMessage(patternOrCb: string | RegExp | ((msg: Message) => void), cb?: (msg: Message) => void): void {
+    if (typeof patternOrCb === 'function') {
+      this._onTopicMessageCbs.push({ cb: patternOrCb });
+    } else {
+      this._onTopicMessageCbs.push({ cb: cb!, match: _createMatcher(patternOrCb) });
+    }
+  }
+
+  /** Register an event listener. Returns an unsubscribe function. */
+  on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
+  on(event: 'disconnect', handler: () => void): () => void;
+  on(event: 'error', handler: (err: unknown) => void): () => void;
+  on(event: 'message', handler: (data: unknown) => void): () => void;
+  on(event: 'topic', handler: (msg: Message) => void): () => void;
+  on(event: 'topic', pattern: string | RegExp, handler: (msg: Message) => void): () => void;
+  /** The server dropped this connection's credential at its `exp`; call `refreshToken()` to subscribe or publish again. */
+  on(event: 'expired', handler: () => void): () => void;
+  /** The server removed a live subscription (access was revoked); `topic` is the subscribed pattern. */
+  on(event: 'revoked', handler: (topic: string) => void): () => void;
+  on(event: string, ...args: unknown[]): () => void {
+    let handler: Callback;
+    let pattern: string | RegExp | undefined;
+
+    if (event === 'topic' && args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
+      pattern = args[0] as string | RegExp;
+      handler = args[1] as Callback;
+    } else {
+      handler = args[0] as Callback;
+    }
+
+    switch (event) {
+      case 'connect':
+        this._onConnectCbs.push(handler);
+        return () => { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); };
+      case 'disconnect':
+        this._onDisconnectCbs.push(handler);
+        return () => { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); };
+      case 'error':
+        this._onErrorCbs.push(handler);
+        return () => { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); };
+      case 'message':
+        this._onDirectMessageCbs.push(handler);
+        return () => { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); };
+      case 'expired':
+        this._onExpiredCbs.push(handler);
+        return () => { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); };
+      case 'revoked':
+        this._onRevokedCbs.push(handler);
+        return () => { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); };
+      case 'topic': {
+        const entry: TopicCallbackEntry = pattern !== undefined
+          ? { cb: handler, match: _createMatcher(pattern) }
+          : { cb: handler };
+        this._onTopicMessageCbs.push(entry);
+        return () => { const i = this._onTopicMessageCbs.indexOf(entry); if (i >= 0) this._onTopicMessageCbs.splice(i, 1); };
+      }
+      default:
+        return () => {};
+    }
+  }
+
+  /** Remove an event listener by reference. */
+  off(event: string, handler: Callback): void {
+    switch (event) {
+      case 'connect': { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); break; }
+      case 'disconnect': { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); break; }
+      case 'error': { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); break; }
+      case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
+      case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
+      case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
+      case 'topic': {
+        const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
+        if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
+        break;
+      }
+    }
+  }
+
+  /** Alias for .on() — familiar browser API. */
+  addEventListener = this.on.bind(this);
+
+  /** Whether the connection is currently established. */
+  get isConnected(): boolean {
+    return this._connected;
+  }
+
+  /** The current connectionId (null if not connected). */
+  get connectionId(): string | null {
+    return this._connectionId;
+  }
+
+  /** The current callbackUrl (null if not connected). */
+  get callbackUrl(): string | null {
+    return this._callbackUrl;
+  }
+
+  // -- Internal: Pub-sub --
+
+  private _sendPubSub(msg: Message | Record<string, unknown>): Promise<unknown> {
+    const ref = _generateRef();
+    if (msg instanceof Message) msg._ref = ref;
+    else msg = { ...msg, _ref: ref };
+    return new Promise((resolve, reject) => {
+      this._pendingPubSub[ref] = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          delete this._pendingPubSub[ref];
+          reject(new Error('Pub-sub operation timed out'));
+        }, 10000),
+      };
+      this.sendMessage(msg);
+    });
+  }
+
+  // -- Internal: WebSocket --
+
+  private _connectWS(): void {
+    void this._resolveToken().then((token) => this._openWS(token));
+  }
+
+  private _openWS(token: string | null): void {
+    const base = this._baseUrl || location.origin;
+    const transport = this._effectiveTokenTransport();
+    let url = base.replace(/^http/, 'ws') + this._path;
+
+    // The subprotocol keeps the credential out of the URL — and so out of every
+    // access log between here and the proxy. Preferred wherever it works.
+    const protocols: string[] = [];
+    if (token && transport === 'subprotocol') {
+      protocols.push(this._tokenSubprotocolPrefix + token);
+    } else if (token && transport === 'query') {
+      url = this._withTokenQuery(url, token);
+    }
+
+    log.info('opening WebSocket', url);
+    const ws = protocols.length > 0 ? new WebSocket(url, protocols) : new WebSocket(url);
+    this._conn = ws;
+
+    ws.onopen = () => {
+      log.debug('WebSocket opened');
+    };
+
+    ws.onmessage = (event) => {
+      this._handleMessage(event.data);
+    };
+
+    ws.onerror = (event) => {
+      log.error('WebSocket error');
+      _emit(this._onErrorCbs, event);
+    };
+
+    ws.onclose = () => {
+      this._handleClose();
+    };
+  }
+
+  // -- Internal: SSE --
+
+  private _connectSSE(): void {
+    void this._resolveToken().then((token) => this._openSSE(token));
+  }
+
+  private _openSSE(token: string | null): void {
+    const base = this._baseUrl || location.origin;
+    const transport = this._effectiveTokenTransport();
+    let url = base + this._path;
+
+    // EventSource has no headers and no subprotocol, so the credential is either
+    // in the URL or in a cookie the browser already holds.
+    if (token && transport === 'query') url = this._withTokenQuery(url, token);
+
+    // Cross-origin EventSource sends no cookies unless withCredentials is set —
+    // which also requires the proxy to answer with Access-Control-Allow-Credentials.
+    const needsCredentials = this._withCredentials || transport === 'cookie';
+
+    log.info('opening SSE', url);
+    const es = needsCredentials
+      ? new EventSource(url, { withCredentials: true })
+      : new EventSource(url);
+    this._conn = es;
+
+    es.onopen = () => {
+      log.debug('EventSource opened');
+    };
+
+    es.onmessage = (event) => {
+      this._handleMessage(event.data);
+    };
+
+    es.onerror = (event) => {
+      if (es.readyState === EventSource.CLOSED) {
+        this._handleClose();
+      } else {
+        log.error('SSE error');
+        _emit(this._onErrorCbs, event);
+      }
+    };
+  }
+
+  // -- Internal: Shared --
+
+  private _handleMessage(raw: string): void {
+    let data: Record<string, unknown> | string;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = raw;
+    }
+    log.debug('message received', data);
+
+    // First message is the init message
+    if (!this._connected && data && typeof data === 'object' && 'connectionId' in data) {
+      this._connectionId = data.connectionId as string;
+      this._callbackUrl = (data.callbackUrl as string) || null;
+      this._messageUrl = (data.messageUrl as string) || (this._baseUrl || location.origin) + CONTROL_PREFIX + '/message/' + data.connectionId;
+      this._connected = true;
+      this._currentDelay = this._reconnectDelay;
+      log.info('connected', { connectionId: this._connectionId, callbackUrl: this._callbackUrl, messageUrl: this._messageUrl });
+      _emit(this._onConnectCbs, {
+        connectionId: data.connectionId,
+        callbackUrl: data.callbackUrl,
+      });
+      return;
+    }
+
+    // Request/response reply, checked before pub-sub — see `_settleRpc`.
+    if (data && typeof data === 'object' && _settleRpc(this._pendingRpc, data as Record<string, unknown>)) {
+      return;
+    }
+
+    // Pub-sub ack/nack — resolve/reject pending promise by _ref
+    if (data && typeof data === 'object' && '_ref' in data) {
+      const ref = data._ref as string;
+      if (this._pendingPubSub[ref]) {
+        const pending = this._pendingPubSub[ref];
+        delete this._pendingPubSub[ref];
+        clearTimeout(pending.timer);
+        if (data.action === 'error') {
+          pending.reject(new Error(typeof data.data === 'string' ? data.data : 'Pub-sub error'));
+        } else {
+          pending.resolve(data);
+        }
+        return;
+      }
+    }
+
+    // A peer-mesh signal is for the mesh, never for topic listeners.
+    if (data && typeof data === 'object' && this._routeSignal(data as Record<string, unknown>)) return;
+
+    // Incoming topic message — emit to onTopicMessage and on('topic') listeners
+    if (data && typeof data === 'object' && data.action === 'expired') {
+      log.debug('credential expired');
+      for (const cb of this._onExpiredCbs) { try { cb(); } catch (err) { log.error('expired handler', err); } }
+      return;
+    }
+    if (data && typeof data === 'object' && data.action === 'revoked' && typeof data.topic === 'string') {
+      log.debug('subscription revoked', data.topic);
+      this._meshes.get(data.topic)?.close();
+      for (const cb of this._onRevokedCbs) { try { cb(data.topic); } catch (err) { log.error('revoked handler', err); } }
+      return;
+    }
+
+    if (data && typeof data === 'object' && typeof data.topic === 'string') {
+      log.debug('topic message', data.topic);
+      const msg = Message.from(data as { topic: string });
+      _emitTopicMessage(this._onTopicMessageCbs, msg);
+    }
+
+    // Decode base64-wrapped non-JSON responses
+    if (data && typeof data === 'object' && 'contentType' in data && 'data' in data) {
+      try {
+        data = {
+          contentType: data.contentType,
+          data: atob(data.data as string),
+          raw: data.data,
+        };
+      } catch {
+        // Not valid base64; pass through as-is
+      }
+    }
+
+    // on('message') — direct messages only (no topic field)
+    if (!(data && typeof data === 'object' && typeof (data as Record<string, unknown>).topic === 'string')) {
+      _emit(this._onDirectMessageCbs, data);
+    }
+
+    // onMessage() — all messages (backward compatible)
+    _emit(this._onMessageCbs, data);
+  }
+
+  private _handleClose(): void {
+    log.warn('connection closed');
+    this._disconnectMeshes();
+    const wasConnected = this._connected;
+    this._connected = false;
+    this._connectionId = null;
+    this._callbackUrl = null;
+    this._messageUrl = null;
+
+    if (wasConnected) {
+      _emit(this._onDisconnectCbs);
+    }
+
+    if (!this._intentionalClose && this._reconnect) {
+      this._scheduleReconnect();
+    }
+  }
+
+  private _cleanup(): void {
+    log.debug('cleanup');
+    this._disconnectMeshes();
+    if (this._conn) {
+      this._conn.close();
+      this._conn = null;
+    }
+    this._connected = false;
+    this._connectionId = null;
+    this._callbackUrl = null;
+    this._messageUrl = null;
+
+    // Reject all pending pub-sub promises
+    for (const ref in this._pendingPubSub) {
+      const p = this._pendingPubSub[ref];
+      clearTimeout(p.timer);
+      p.reject(new Error('Disconnected'));
+    }
+    this._pendingPubSub = {};
+  }
+
+  private _scheduleReconnect(): void {
+    const delay = this._currentDelay;
+    this._currentDelay = Math.min(
+      this._currentDelay * this._reconnectMultiplier,
+      this._reconnectMaxDelay,
+    );
+    log.info('reconnecting in', delay, 'ms');
+    setTimeout(() => {
+      if (!this._intentionalClose) {
+        this.connect();
+      }
+    }, delay);
+  }
+}
+
+// ── SharedConnection class ──────────────────────────────────────────────
+
+/**
+ * MessageClient.SharedConnection — same API as MessageClient, but the connection
+ * lives in a SharedWorker so all tabs share a single WS/SSE connection.
+ *
+ * Falls back to a regular MessageClient instance if SharedWorker is unavailable.
+ */
+class SharedConnection {
+  /**
+   * Create a SharedConnection, or fall back to MessageClient if SharedWorker
+   * is not available.
+   */
+  static create(options?: MessageClientOptions): SharedConnection | MessageClient {
+    if (typeof SharedWorker === 'undefined') {
+      return new MessageClient(options);
+    }
+    // SharedWorker requires same-origin; fall back if baseUrl is cross-origin
+    if (options?.baseUrl) {
+      try {
+        const base = new URL(options.baseUrl, location.href);
+        if (base.origin !== location.origin) {
+          return new MessageClient(options);
+        }
+      } catch {
+        return new MessageClient(options);
+      }
+    }
+    return new SharedConnection(options);
+  }
+
+  private _baseUrl: string;
+  private _path: string;
+  private _options: MessageClientOptions;
+  private _headers: Record<string, string>;
+  private _worker: SharedWorker | null = null;
+  private _port: MessagePort | null = null;
+  private _connectionId: string | null = null;
+  /** Peer meshes by topic — see `mesh()`. */
+  private _meshes = new Map<string, PeerMesh>();
+  private _callbackUrl: string | null = null;
+  private _messageUrl: string | null = null;
+  private _connected = false;
+  private _intentionalClose = false;
+
+  private _onConnectCbs: Callback[] = [];
+  private _onMessageCbs: Callback[] = [];
+  private _onDirectMessageCbs: Callback[] = [];
+  private _onDisconnectCbs: Callback[] = [];
+  private _onErrorCbs: Callback[] = [];
+  private _onTopicMessageCbs: TopicCallbackEntry[] = [];
+  private _pendingPubSub: Record<string, PendingPubSub> = {};
+  _pendingRpc: Record<string, PendingRpc> = {};
+  _rpcSeq = 0;
+
+  constructor(options?: MessageClientOptions) {
+    options = options || {};
+    this._baseUrl = (options.baseUrl || '').replace(/\/$/, '');
+    this._path = options.path || DEFAULT_PATH;
+    this._options = options;
+    this._headers = options.headers || {};
+  }
+
+  connect(): void {
+    if (!this._baseUrl) {
+      log.warn('SharedConnection connect() called without baseUrl — set .baseUrl first');
+      return;
+    }
+    this._intentionalClose = false;
+    log.info('SharedConnection connecting via worker');
+
+    if (!this._worker) {
+      this._worker = new SharedWorker((this._baseUrl || '') + CONTROL_PREFIX + '/worker.js');
+      this._port = this._worker.port;
+
+      this._port.onmessage = (event: MessageEvent) => {
+        const msg = event.data;
+
+        switch (msg.type) {
+          case 'connected':
+            this._connectionId = msg.connectionId;
+            this._callbackUrl = msg.callbackUrl;
+            this._messageUrl = msg.messageUrl || (this._baseUrl || location.origin) + CONTROL_PREFIX + '/message/' + msg.connectionId;
+            this._connected = true;
+            log.info('SharedConnection connected', { connectionId: msg.connectionId });
+            _emit(this._onConnectCbs, {
+              connectionId: msg.connectionId,
+              callbackUrl: msg.callbackUrl,
+            });
+            break;
+
+          case 'message':
+            log.debug('SharedConnection message', msg.data);
+            // Request/response reply, checked before pub-sub.
+            if (msg.data && _settleRpc(this._pendingRpc, msg.data as Record<string, unknown>)) {
+              return;
+            }
+
+            // Pub-sub ack/nack — resolve/reject pending promise by _ref
+            if (msg.data && msg.data._ref && this._pendingPubSub[msg.data._ref]) {
+              const pending = this._pendingPubSub[msg.data._ref];
+              delete this._pendingPubSub[msg.data._ref];
+              clearTimeout(pending.timer);
+              if (msg.data.action === 'error') {
+                pending.reject(new Error(typeof msg.data.data === 'string' ? msg.data.data : 'Pub-sub error'));
+              } else {
+                pending.resolve(msg.data);
+              }
+              break;
+            }
+            if (msg.data && this._routeSignal(msg.data)) break;
+            if (msg.data && msg.data.action === 'revoked' && typeof msg.data.topic === 'string') {
+              this._meshes.get(msg.data.topic)?.close();
+            }
+            // Incoming topic message
+            if (msg.data && typeof msg.data.topic === 'string') {
+              _emitTopicMessage(this._onTopicMessageCbs, Message.from(msg.data));
+            }
+            // on('message') — direct messages only (no topic field)
+            if (!(msg.data && typeof msg.data.topic === 'string')) {
+              _emit(this._onDirectMessageCbs, msg.data);
+            }
+            // onMessage() — all messages (backward compatible)
+            _emit(this._onMessageCbs, msg.data);
+            break;
+
+          case 'disconnected': {
+            log.warn('SharedConnection disconnected');
+            this._disconnectMeshes();
+            const wasConnected = this._connected;
+            this._connected = false;
+            this._connectionId = null;
+            this._callbackUrl = null;
+            this._messageUrl = null;
+            // Reject all pending pub-sub promises
+            for (const ref in this._pendingPubSub) {
+              const p = this._pendingPubSub[ref];
+              clearTimeout(p.timer);
+              p.reject(new Error('Disconnected'));
+            }
+            this._pendingPubSub = {};
+            if (wasConnected) {
+              _emit(this._onDisconnectCbs);
+            }
+            break;
+          }
+
+          case 'error':
+            log.error('SharedConnection error', msg.error);
+            _emit(this._onErrorCbs, msg.error);
+            break;
+        }
+      };
+
+      this._port.start();
+    }
+
+    // Resolved here rather than in the worker: the worker has no access to the
+    // app's auth state, and resolving per connect means a refreshed token is
+    // picked up on reconnect instead of being pinned at worker startup.
+    void this._resolveToken().then((token) => {
+      this._port!.postMessage({
+        type: 'connect',
+        path: this._path,
+        options: {
+          transport: this._options.transport,
+          headers: this._headers,
+          token,
+          tokenTransport: this._options.tokenTransport || 'auto',
+          tokenQueryParam: this._options.tokenQueryParam || 'access_token',
+          tokenSubprotocolPrefix: this._options.tokenSubprotocolPrefix || 'bearer.',
+        },
+      });
+    });
+  }
+
+  /** Resolve the configured token. A function is re-invoked on every connect. */
+  private _resolveToken(): Promise<string | null> {
+    const source = this._options.token;
+    if (!source) return Promise.resolve(null);
+    if (typeof source === 'string') return Promise.resolve(source || null);
+    return Promise.resolve(source()).then((value) => value || null);
+  }
+
+  disconnect(): void {
+    log.info('SharedConnection disconnecting');
+    this._intentionalClose = true;
+
+    if (this._port) {
+      this._port.postMessage({ type: 'disconnect' });
+    }
+
+    this._connected = false;
+    this._connectionId = null;
+    this._callbackUrl = null;
+    this._messageUrl = null;
+
+    // Reject all pending pub-sub promises
+    for (const ref in this._pendingPubSub) {
+      const p = this._pendingPubSub[ref];
+      clearTimeout(p.timer);
+      p.reject(new Error('Disconnected'));
+    }
+    this._pendingPubSub = {};
+  }
+
+  /**
+   * Get the base URL.
+   */
+  get baseUrl(): string { return this._baseUrl; }
+
+  /**
+   * Set or change the base URL. If not already connected, automatically connects.
+   */
+  set baseUrl(url: string) {
+    this._baseUrl = url.replace(/\/$/, '');
+    log.info('SharedConnection baseUrl set to', this._baseUrl);
+    if (!this._connected) {
+      this.connect();
+    }
+  }
+
+  /**
+   * Get the current log level name.
+   */
+  get logLevel(): string {
+    for (const k in LogLevel) {
+      if (LogLevel[k as LogLevelName] === _logLevel) return k;
+    }
+    return 'WARN';
+  }
+
+  /**
+   * Set the log level. Forwards to the SharedWorker.
+   */
+  set logLevel(level: string) {
+    const upper = level.toUpperCase() as LogLevelName;
+    const val = LogLevel[upper];
+    if (val === undefined) throw new Error('Invalid log level: ' + level + '. Use: SILENT, ERROR, WARN, INFO, DEBUG');
+    _logLevel = val;
+    if (this._port) {
+      this._port.postMessage({ type: 'logLevel', level: upper });
+    }
+  }
+
+  /** Alias for sendMessage(). */
+  send(data: unknown): Promise<void> {
+    return this.sendMessage(data);
+  }
+
+  /** Send a request and await its correlated reply. See `_makeRequest`. */
+  request(init: RpcRequestInit = {}): Promise<RpcResult> {
+    return _makeRequest(this, init);
+  }
+
+  sendMessage(data: unknown): Promise<void> {
+    log.debug('SharedConnection sendMessage');
+    if (!this._port || !this._connected) {
+      return Promise.reject(new Error('Not connected'));
+    }
+
+    this._port.postMessage({
+      type: 'send',
+      data: typeof data === 'string' ? data : JSON.stringify(data),
+    });
+
+    return Promise.resolve();
+  }
+
+  onConnect(cb: (info: ConnectInfo) => void): void { this._onConnectCbs.push(cb); }
+  onMessage(cb: Callback): void { this._onMessageCbs.push(cb); }
+  onDisconnect(cb: () => void): void { this._onDisconnectCbs.push(cb); }
+  onError(cb: Callback): void { this._onErrorCbs.push(cb); }
+
+  /** Register a callback for incoming topic messages, optionally filtered by pattern. */
+  onTopicMessage(cb: (msg: Message) => void): void;
+  onTopicMessage(pattern: string | RegExp, cb: (msg: Message) => void): void;
+  onTopicMessage(patternOrCb: string | RegExp | ((msg: Message) => void), cb?: (msg: Message) => void): void {
+    if (typeof patternOrCb === 'function') {
+      this._onTopicMessageCbs.push({ cb: patternOrCb });
+    } else {
+      this._onTopicMessageCbs.push({ cb: cb!, match: _createMatcher(patternOrCb) });
+    }
+  }
+
+  /** Register an event listener. Returns an unsubscribe function. */
+  on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
+  on(event: 'disconnect', handler: () => void): () => void;
+  on(event: 'error', handler: (err: unknown) => void): () => void;
+  on(event: 'message', handler: (data: unknown) => void): () => void;
+  on(event: 'topic', handler: (msg: Message) => void): () => void;
+  on(event: 'topic', pattern: string | RegExp, handler: (msg: Message) => void): () => void;
+  on(event: string, ...args: unknown[]): () => void {
+    let handler: Callback;
+    let pattern: string | RegExp | undefined;
+
+    if (event === 'topic' && args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
+      pattern = args[0] as string | RegExp;
+      handler = args[1] as Callback;
+    } else {
+      handler = args[0] as Callback;
+    }
+
+    switch (event) {
+      case 'connect':
+        this._onConnectCbs.push(handler);
+        return () => { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); };
+      case 'disconnect':
+        this._onDisconnectCbs.push(handler);
+        return () => { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); };
+      case 'error':
+        this._onErrorCbs.push(handler);
+        return () => { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); };
+      case 'message':
+        this._onDirectMessageCbs.push(handler);
+        return () => { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); };
+      case 'topic': {
+        const entry: TopicCallbackEntry = pattern !== undefined
+          ? { cb: handler, match: _createMatcher(pattern) }
+          : { cb: handler };
+        this._onTopicMessageCbs.push(entry);
+        return () => { const i = this._onTopicMessageCbs.indexOf(entry); if (i >= 0) this._onTopicMessageCbs.splice(i, 1); };
+      }
+      default:
+        return () => {};
+    }
+  }
+
+  /** Remove an event listener by reference. */
+  off(event: string, handler: Callback): void {
+    switch (event) {
+      case 'connect': { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); break; }
+      case 'disconnect': { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); break; }
+      case 'error': { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); break; }
+      case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
+      case 'topic': {
+        const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
+        if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
+        break;
+      }
+    }
+  }
+
+  /** Alias for .on() — familiar browser API. */
+  addEventListener = this.on.bind(this);
+
+  subscribe(topic: string): Promise<unknown> {
+    return this._sendPubSub(new Message(topic, { action: 'subscribe' })).then((ack) => {
+      this._rejoinMesh(topic);
+      return ack;
+    });
+  }
+
+  unsubscribe(topic: string): Promise<unknown> {
+    // The proxy takes this connection out of the topic's mesh and tells its
+    // peers; suspend the local mesh too, so `send` fails loudly instead of
+    // relaying into a refusal. Re-subscribing rejoins it.
+    this._meshes.get(topic)?.handleDisconnect();
+    return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
+  }
+
+  publish(topic: string, data: unknown): Promise<unknown> {
+    return this._sendPubSub(new Message(topic, { data }));
+  }
+
+  /**
+   * The peer mesh for `topic` — browsers subscribed to the same topic talking
+   * directly (WebRTC), with this connection as signaling and fallback relay.
+   * Subscribe first, then `await mesh.join()`. After a reconnect, re-subscribing
+   * to the topic rejoins its mesh. See peer-mesh.ts.
+   */
+  mesh(topic: string, options?: MeshOptions): PeerMesh {
+    let mesh = this._meshes.get(topic);
+    if (!mesh || mesh.state === 'closed') {
+      mesh = new PeerMesh(topic, {
+        // A plain object, not a Message: Message.toJSON knows nothing of `to`,
+        // and dropping it would turn every addressed signal into a broadcast.
+        signal: (t, body) => this._sendPubSub({ topic: t, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) }),
+      }, options);
+      this._meshes.set(topic, mesh);
+    }
+    return mesh;
+  }
+
+  /** Route a peer-mesh signal to its mesh. True when `data` was one. */
+  private _routeSignal(data: Record<string, unknown>): boolean {
+    if (data.action !== 'signal' || typeof data.topic !== 'string') return false;
+    this._meshes.get(data.topic)?.handleSignal(data as Parameters<PeerMesh['handleSignal']>[0]);
+    return true;
+  }
+
+  /** The connection is gone: meshes stop until their topics are re-subscribed. */
+  private _disconnectMeshes(): void {
+    for (const mesh of this._meshes.values()) mesh.handleDisconnect();
+  }
+
+  /** A re-subscribe after a reconnect rejoins the topic's mesh. */
+  private _rejoinMesh(topic: string): void {
+    const mesh = this._meshes.get(topic);
+    if (mesh?.state === 'disconnected') void mesh.join().catch((err) => log.warn('mesh rejoin failed', topic, err));
+  }
+
+  private _sendPubSub(msg: Message | Record<string, unknown>): Promise<unknown> {
+    const ref = _generateRef();
+    if (msg instanceof Message) msg._ref = ref;
+    else msg = { ...msg, _ref: ref };
+    return new Promise((resolve, reject) => {
+      this._pendingPubSub[ref] = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          delete this._pendingPubSub[ref];
+          reject(new Error('Pub-sub operation timed out'));
+        }, 10000),
+      };
+      this.sendMessage(msg);
+    });
+  }
+
+  get isConnected(): boolean { return this._connected; }
+  get connectionId(): string | null { return this._connectionId; }
+  get callbackUrl(): string | null { return this._callbackUrl; }
+}
+
+// ── Channel class ───────────────────────────────────────────────────────
+
+/**
+ * MessageClient.Channel — cross-tab messaging and tab discovery via BroadcastChannel.
+ *
+ * @example
+ *   const channel = new MessageClient.Channel('my-channel');
+ *   channel.onBroadcast((data, fromTabId) => console.log(fromTabId, data));
+ *   channel.onTabJoin((tab) => console.log('Tab joined:', tab.tabId, tab.url));
+ *   channel.onTabLeave((tab) => console.log('Tab left:', tab.tabId));
+ *   channel.broadcast({ hello: 'world' });
+ *   console.log(channel.getTabs());
+ */
+class Channel {
+  private _name: string;
+  private _bc: BroadcastChannel;
+  private _tabId: string;
+  private _tabs: Record<string, TabInfo> = {};
+  private _closed = false;
+
+  private _onBroadcastCbs: Callback[] = [];
+  private _onTabJoinCbs: Callback[] = [];
+  private _onTabLeaveCbs: Callback[] = [];
+
+  private _heartbeatInterval: ReturnType<typeof setInterval>;
+  private _beforeUnloadHandler: () => void;
+
+  constructor(name: string) {
+    if (typeof BroadcastChannel === 'undefined') {
+      throw new Error('BroadcastChannel is not supported in this browser');
+    }
+
+    this._name = name;
+    this._bc = new BroadcastChannel(this._name);
+    this._tabId = _generateTabId();
+
+    // Message handler
+    this._bc.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg) return;
+
+      // System message (tab discovery protocol)
+      if (msg._fdp === true) {
+        this._handleSystemMessage(msg);
+        return;
+      }
+
+      // User broadcast
+      if (msg._fdp === false && msg.from !== this._tabId) {
+        _emit(this._onBroadcastCbs, msg.data, msg.from);
+      }
+    };
+
+    // Heartbeat interval (5 seconds)
+    this._heartbeatInterval = setInterval(() => {
+      if (this._closed) return;
+      this._sendSystemMessage('heartbeat');
+      this._cleanupStaleTabs();
+    }, 5000);
+
+    // Announce presence
+    this._sendSystemMessage('announce');
+
+    // Leave on page unload
+    this._beforeUnloadHandler = () => {
+      this._sendSystemMessage('leave');
+    };
+    if (typeof addEventListener !== 'undefined') {
+      addEventListener('beforeunload', this._beforeUnloadHandler);
+    }
+  }
+
+  /** Broadcast data to all other tabs on this channel. */
+  broadcast(data: unknown): void {
+    if (this._closed) return;
+    this._bc.postMessage({ _fdp: false, from: this._tabId, data });
+  }
+
+  /** Register a callback for incoming broadcasts from other tabs. */
+  onBroadcast(cb: (data: unknown, fromTabId: string) => void): void {
+    this._onBroadcastCbs.push(cb);
+  }
+
+  /** Register a callback for when a new tab joins. */
+  onTabJoin(cb: (tab: TabInfo) => void): void {
+    this._onTabJoinCbs.push(cb);
+  }
+
+  /** Register a callback for when a tab leaves. */
+  onTabLeave(cb: (tab: { tabId: string }) => void): void {
+    this._onTabLeaveCbs.push(cb);
+  }
+
+  /** Get all known tabs (excluding this one). */
+  getTabs(): TabInfo[] {
+    const result: TabInfo[] = [];
+    for (const id in this._tabs) {
+      result.push({
+        tabId: this._tabs[id].tabId,
+        url: this._tabs[id].url,
+        lastSeen: this._tabs[id].lastSeen,
+      });
+    }
+    return result;
+  }
+
+  /** Close the channel and clean up resources. */
+  close(): void {
+    if (this._closed) return;
+    this._closed = true;
+
+    this._sendSystemMessage('leave');
+    clearInterval(this._heartbeatInterval);
+    this._bc.close();
+
+    if (typeof removeEventListener !== 'undefined') {
+      removeEventListener('beforeunload', this._beforeUnloadHandler);
+    }
+  }
+
+  /** This tab's unique ID. */
+  get tabId(): string { return this._tabId; }
+
+  /** This tab's current URL. */
+  get url(): string { return typeof location !== 'undefined' ? location.href : ''; }
+
+  // -- Internal --
+
+  private _sendSystemMessage(type: string): void {
+    if (this._closed && type !== 'leave') return;
+    this._bc.postMessage({
+      _fdp: true,
+      type,
+      tabId: this._tabId,
+      url: typeof location !== 'undefined' ? location.href : '',
+    });
+  }
+
+  private _handleSystemMessage(msg: { type: string; tabId: string; url?: string }): void {
+    const tabId = msg.tabId;
+    if (!tabId || tabId === this._tabId) return;
+
+    if (msg.type === 'leave') {
+      if (this._tabs[tabId]) {
+        const leftTab = { tabId };
+        delete this._tabs[tabId];
+        _emit(this._onTabLeaveCbs, leftTab);
+      }
+      return;
+    }
+
+    // announce or heartbeat
+    const isNew = !this._tabs[tabId];
+    this._tabs[tabId] = {
+      tabId,
+      url: msg.url || '',
+      lastSeen: Date.now(),
+    };
+
+    if (isNew) {
+      _emit(this._onTabJoinCbs, { tabId, url: msg.url || '' });
+
+      // If this was an announce, respond with a heartbeat so the new tab discovers us
+      if (msg.type === 'announce') {
+        this._sendSystemMessage('heartbeat');
+      }
+    }
+  }
+
+  private _cleanupStaleTabs(): void {
+    const now = Date.now();
+    const staleThreshold = 15000; // 3x heartbeat interval
+    for (const id in this._tabs) {
+      if (now - (this._tabs[id].lastSeen || 0) > staleThreshold) {
+        const staleTab = { tabId: id };
+        delete this._tabs[id];
+        _emit(this._onTabLeaveCbs, staleTab);
+      }
+    }
+  }
+}
+
+// ── Static properties ───────────────────────────────────────────────────
+
+MessageClient.SharedConnection = SharedConnection;
+MessageClient.Channel = Channel;
+MessageClient.Message = Message;
+MessageClient.isSharedWorkerSupported = typeof SharedWorker !== 'undefined';
+MessageClient.isBroadcastChannelSupported = typeof BroadcastChannel !== 'undefined';
+
+// ── Singleton API ────────────────────────────────────────────────────────
+
+MessageClient.init = function(pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions): SharedConnection | MessageClient {
+  if (!_singleton) {
+    const opts = typeof pathOrOptions === 'string'
+      ? { ...options, path: pathOrOptions }
+      : pathOrOptions;
+    _singleton = SharedConnection.create(opts);
+    log.info('singleton created');
+  }
+  return _singleton;
+};
+
+MessageClient.destroy = function(): void {
+  if (_singleton) {
+    _singleton.disconnect();
+    _singleton = null;
+    log.info('singleton destroyed');
+  }
+};
+
+Object.defineProperty(MessageClient, 'instance', {
+  get: () => _singleton,
+  configurable: true,
+});
+
+Object.defineProperty(MessageClient, 'logLevel', {
+  get(): string {
+    if (_singleton) return _singleton.logLevel;
+    for (const k in LogLevel) {
+      if (LogLevel[k as LogLevelName] === _logLevel) return k;
+    }
+    return 'WARN';
+  },
+  set(level: string) {
+    if (_singleton) { _singleton.logLevel = level; return; }
+    const upper = level.toUpperCase() as LogLevelName;
+    const val = LogLevel[upper];
+    if (val === undefined) throw new Error('Invalid log level: ' + level + '. Use: SILENT, ERROR, WARN, INFO, DEBUG');
+    _logLevel = val;
+  },
+  configurable: true,
+});
+
+Object.defineProperty(MessageClient, 'baseUrl', {
+  get(): string {
+    if (_singleton) return _singleton.baseUrl;
+    return '';
+  },
+  set(url: string) {
+    if (_singleton) { _singleton.baseUrl = url; return; }
+    // No singleton yet — pass baseUrl to create() so cross-origin check works
+    const normalized = url.replace(/\/$/, '');
+    _singleton = SharedConnection.create({ baseUrl: normalized });
+    log.info('singleton created via baseUrl setter');
+    _singleton.connect();
+  },
+  configurable: true,
+});
+
+MessageClient.send = function(data: unknown): Promise<void> {
+  if (!_singleton) return Promise.reject(new Error('No MessageClient instance — call MessageClient.init() first'));
+  return _singleton.sendMessage(data);
+};
+
+MessageClient.connect = function(): void {
+  if (_singleton) _singleton.connect();
+};
+
+MessageClient.disconnect = function(): void {
+  if (_singleton) _singleton.disconnect();
+};
+
+MessageClient.subscribe = function(topic: string): Promise<unknown> {
+  if (!_singleton) return Promise.reject(new Error('No MessageClient instance — call MessageClient.init() first'));
+  return _singleton.subscribe(topic);
+};
+
+MessageClient.unsubscribe = function(topic: string): Promise<unknown> {
+  if (!_singleton) return Promise.reject(new Error('No MessageClient instance — call MessageClient.init() first'));
+  return _singleton.unsubscribe(topic);
+};
+
+MessageClient.publish = function(topic: string, data: unknown): Promise<unknown> {
+  if (!_singleton) return Promise.reject(new Error('No MessageClient instance — call MessageClient.init() first'));
+  return _singleton.publish(topic, data);
+};
+
+Object.defineProperty(MessageClient, 'isConnected', {
+  get: () => _singleton?.isConnected ?? false,
+  configurable: true,
+});
+
+Object.defineProperty(MessageClient, 'connectionId', {
+  get: () => _singleton?.connectionId ?? null,
+  configurable: true,
+});
+
+// ── Global export ───────────────────────────────────────────────────────
+
+const _global = typeof globalThis !== 'undefined'
+  ? globalThis
+  : typeof self !== 'undefined'
+    ? self
+    : {} as Record<string, unknown>;
+
+(_global as Record<string, unknown>).MessageClient = MessageClient;
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = MessageClient;
+}

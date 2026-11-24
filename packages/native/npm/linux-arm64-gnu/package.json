@@ -1,0 +1,31 @@
+{
+  "name": "@gatecast/native-linux-arm64-gnu",
+  "version": "0.1.0",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "gatecast-native.linux-arm64-gnu.node",
+  "files": [
+    "gatecast-native.linux-arm64-gnu.node"
+  ],
+  "description": "Optional native (Rust) accelerators for gatecast. Never required — gatecast runs every stage in JavaScript when this package is absent.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "libc": [
+    "glibc"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native"
+  }
+}

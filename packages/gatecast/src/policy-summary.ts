@@ -1,0 +1,273 @@
+import type { RouteHandler, ShouldHandle } from './hooks.js';
+import { describeEngine } from './engine.js';
+import { describeTls } from './tls.js';
+import { describeTelemetry } from './telemetry.js';
+import type { TlsOptions } from './tls.js';
+import { methodsOf, type AuthSelector } from './auth/registry.js';
+import { describeNative } from './native.js';
+import type { EngineResolution } from './engine.js';
+import type { LoadedHandler } from './router.js';
+import type { AuthPathPolicy, PathFilter } from './paths.js';
+import type { OriginPolicy } from './origins.js';
+import type { ResolvedSurface } from './surfaces.js';
+import { logPrefix } from './log.js';
+
+/**
+ * A one-shot report, at startup, of what the proxy will and will not serve.
+ *
+ * The problem it solves is that the answer is assembled from three places — the
+ * server-wide `auth` option, each handler's own `auth`, and path rules that arrive
+ * as environment variables — and no one of them tells you the outcome. "Why is
+ * this route open?" or "why is this 403?" otherwise means cross-referencing a
+ * config Secret against a source file against a startup option, usually during an
+ * incident.
+ *
+ * The summary is deliberately honest about its own limits. Path rules are matched
+ * per request URL, and a route may match many URLs, so the per-route column states
+ * what the *route* declares and the path rules are reported separately as
+ * overrides. Pretending to a single fully-resolved answer per route would be
+ * neater and wrong.
+ */
+
+export interface PolicySummaryInput {
+  /** Loaded route handlers, with filenames. Empty for programmatic hooks. */
+  routes: readonly LoadedHandler[];
+  /** True when hooks were supplied in code rather than loaded from a directory. */
+  programmaticHooks: boolean;
+  /** Server-wide auth plugin name, if any. */
+  defaultAuth?: string;
+  /** Auth plugin names that were discovered. */
+  availableAuth: readonly string[];
+  authPaths: AuthPathPolicy;
+  pathFilter: PathFilter;
+  /** Origin allowlist for the credential-bearing control endpoints. */
+  originPolicy?: OriginPolicy;
+  /**
+   * Which of the two transport-wrapping hooks the consumer supplied.
+   *
+   * Reported because they change what the active transport does while being
+   * invisible everywhere else: they live in the consumer's `startServer` call,
+   * not in config, and before 3.0.0 they displaced the transport silently.
+   */
+  transportHooks?: { onPublish?: boolean; decodePublishMessage?: boolean };
+  /** Which implementation each pipeline stage resolved to. */
+  engine?: EngineResolution;
+  /** TLS termination, when the proxy does it rather than the load balancer. */
+  tls?: TlsOptions;
+  /** Resolved surfaces. */
+  surfaces: readonly ResolvedSurface[];
+  /** The port serving proxied traffic. */
+  proxyPort: number;
+}
+
+/** Render a `shouldHandle` predicate compactly enough for one log line. */
+export function describeShouldHandle(shouldHandle: ShouldHandle): string {
+  if (typeof shouldHandle === 'function') return '<predicate>';
+  if (shouldHandle instanceof RegExp) return `path ${String(shouldHandle)}`;
+  if (typeof shouldHandle === 'string') return `path ${shouldHandle}`;
+  const parts = Object.entries(shouldHandle).map(
+    ([name, value]) => `${name}=${value instanceof RegExp ? String(value) : value}`,
+  );
+  return parts.join(' ');
+}
+
+/** What a route declares about authentication, before any path override. */
+export function describeRouteAuth(handler: RouteHandler, defaultAuth?: string): string {
+  if (handler.auth === false) return 'NONE (route sets auth: false)';
+  if (typeof handler.auth === 'string') return handler.auth;
+  if (Array.isArray(handler.auth)) return `${handler.auth.join(' or ')} (first match wins)`;
+  if (handler.auth && typeof handler.auth === 'object' && 'methods' in handler.auth) {
+    const spec = handler.auth as { methods: readonly string[]; required?: boolean };
+    const how = spec.methods.join(' or ') || 'none';
+    // Spelled out, because "optional" is the setting most likely to be
+    // misread as a boundary when it is only attribution.
+    return spec.required === false
+      ? `${how} — OPTIONAL (anonymous callers are admitted)`
+      : `${how} (first match wins)`;
+  }
+  if (defaultAuth) return `${defaultAuth} (server default)`;
+  return 'NONE (no default configured)';
+}
+
+/** Pad without letting an over-long value break the column. */
+function pad(value: string, width: number): string {
+  return value.length >= width ? value : value + ' '.repeat(width - value.length);
+}
+
+/**
+ * Build the summary as lines, so it can be asserted in tests rather than only
+ * eyeballed in a terminal.
+ */
+export function describePolicy(input: PolicySummaryInput): string[] {
+  const lines: string[] = ['effective policy:'];
+
+  // ── Authentication per route ──────────────────────────────────────
+  if (input.programmaticHooks) {
+    lines.push(
+      `  routes: programmatic hooks — auth: ${input.defaultAuth ?? 'NONE (no default configured)'}`,
+    );
+  } else if (input.routes.length === 0) {
+    lines.push(
+      '  routes: none loaded — every request falls through to the default route, ' +
+        `auth: ${input.defaultAuth ?? 'NONE (no default configured)'}`,
+    );
+  } else {
+    lines.push(`  routes (${input.routes.length}), in match order:`);
+    const fileWidth = Math.max(...input.routes.map((entry) => entry.file.length));
+    const matchWidth = Math.max(
+      ...input.routes.map((entry) => describeShouldHandle(entry.handler.shouldHandle).length),
+    );
+    for (const { file, handler } of input.routes) {
+      lines.push(
+        `    ${pad(file, fileWidth)}  ${pad(describeShouldHandle(handler.shouldHandle), Math.min(matchWidth, 60))}  auth: ${describeRouteAuth(handler, input.defaultAuth)}`,
+      );
+    }
+    // An unmatched request does not reach any of the rows above.
+    lines.push(
+      `    ${pad('(unmatched)', fileWidth)}  ${pad('anything else', Math.min(matchWidth, 60))}  auth: ${input.defaultAuth ?? 'NONE (no default configured)'}`,
+    );
+  }
+
+  // ── Path-level overrides ──────────────────────────────────────────
+  if (input.authPaths.active) {
+    lines.push(`  path auth: ${input.authPaths.describe()}`);
+    if (input.authPaths.requireRules.length > 0) {
+      lines.push('    (require overrides the auth column above, including auth: false)');
+    }
+    // Naming the reach is the point: the split is otherwise easy to misread as
+    // covering every control endpoint, when publish/callback/client/worker are
+    // governed by their surface's own `auth`.
+    lines.push('    (applies to proxied traffic, SSE, WebSocket and /message;');
+    lines.push('     other control endpoints use their surface\'s auth)');
+  }
+
+  // ── Path filter ───────────────────────────────────────────────────
+  if (input.pathFilter.active) {
+    lines.push(`  path filter: ${input.pathFilter.describe()} → ${input.pathFilter.status}`);
+    lines.push('    (applies to every surface and every endpoint)');
+    if (input.pathFilter.hasScopedRules) {
+      lines.push('    (backend-scoped rules apply after routing, so proxied traffic only)');
+    }
+  } else {
+    lines.push('  path filter: none — every path is served');
+  }
+
+  // ── Origin allowlist ──────────────────────────────────────────────
+  // Reported even when inactive. Its absence is the interesting state: it means
+  // the only thing standing between a hostile page and a cookie-authenticated
+  // WebSocket is the cookie's own SameSite attribute, which is set somewhere
+  // else entirely and cannot be seen from here.
+  if (input.originPolicy?.active) {
+    lines.push(`  origin allowlist: ${input.originPolicy.describe()}`);
+    lines.push('    (applies to SSE, WebSocket and /message; not to proxied traffic)');
+    if (input.originPolicy.rules.includes('*')) {
+      lines.push('    WARNING: "*" permits any origin — the allowlist enforces nothing');
+    }
+  } else {
+    lines.push(
+      '  origin allowlist: none — any origin may open SSE/WebSocket ' +
+        '(cross-site protection rests on the session cookie\'s SameSite)',
+    );
+  }
+
+  // ── Engine ────────────────────────────────────────────────────────
+  if (input.engine) lines.push(...describeEngine(input.engine));
+  // Always printed, both ways round: "who holds the certificate" is the first
+  // question asked when a scheme or a client certificate misbehaves.
+  lines.push(describeTls(input.tls));
+  // Printed unconditionally, like the TLS line and for the same reason: whether
+  // telemetry is reaching anywhere is invisible from inside the process, and
+  // "the dashboard is empty" is the moment someone reads this summary.
+  lines.push(...describeTelemetry());
+  const nativeLine = describeNative();
+  if (nativeLine) lines.push(nativeLine);
+
+  // ── WebSocket eligibility ─────────────────────────────────────────
+  // A separate question from the auth column, and worth its own line: a route
+  // can be authenticated and still not broker, and a route can be public over
+  // HTTP and must not therefore broker.
+  // Routes whose reachability depends on the caller: worth naming, because the
+  // table above otherwise reads as though a URL picks a route on its own.
+  const conditioned = input.routes.filter((entry) => entry.handler.matchPrincipal !== undefined);
+  if (conditioned.length > 0) {
+    lines.push(`  matched on the caller: ${conditioned.map((e) => e.file).join(', ')}`);
+    lines.push('    (these routes are reachable only by callers their condition admits,');
+    lines.push('     so the route a URL reaches is not the same for everyone)');
+  }
+
+  const messaging = input.routes.filter((entry) => entry.handler.messaging === true);
+  lines.push(
+    messaging.length > 0
+      ? `  messaging (WebSocket + SSE): ${messaging.map((entry) => entry.file).join(', ')}`
+      : '  messaging (WebSocket + SSE): none — every connection attempt is refused with 404',
+  );
+
+  // ── Surfaces ──────────────────────────────────────────────────────
+  lines.push(`  surfaces (${input.surfaces.length}):`);
+  const nameWidth = Math.max(...input.surfaces.map((s) => s.name.length), 4);
+  for (const surface of input.surfaces) {
+    const where = surface.dedicated ? `:${surface.port}` : `:${surface.port} (shared)`;
+    const endpoints = [...surface.endpoints].sort();
+    const bits = [
+      `${pad(surface.name, nameWidth)}  ${pad(where, 16)}  ${pad(surface.prefix, 10)}`,
+      endpoints.length > 0 ? `endpoints: ${endpoints.join(', ')}` : 'endpoints: none',
+    ];
+    if (surface.proxy) bits.push('proxy');
+    if (surface.trusted) bits.push('TRUSTED');
+    // The consequence, not the setting name — this is the line that matters when
+    // someone is working out how exposed an endpoint is.
+    bits.push(
+      surface.auth === undefined || surface.auth === false
+        ? surface.endpoints.size > 0
+          ? 'auth: NONE'
+          : ''
+        : `auth: ${surface.auth}`,
+    );
+    lines.push(`    ${bits.filter(Boolean).join('  ')}`);
+  }
+
+  const wrapped = [
+    input.transportHooks?.onPublish ? 'publish → onPublish' : '',
+    input.transportHooks?.decodePublishMessage ? 'decode → decodePublishMessage' : '',
+  ].filter(Boolean);
+  if (wrapped.length > 0) {
+    lines.push(`  transport hooks: ${wrapped.join(', ')}`);
+    lines.push(
+      '    (each is handed the transport\'s own implementation as next(); not calling it',
+    );
+    lines.push('     replaces that operation entirely)');
+  }
+
+  const publishSurface = input.surfaces.find((s) => s.endpoints.has('publish'));
+  if (!publishSurface) {
+    lines.push('    WARNING: no surface hosts "publish" — cross-instance delivery cannot arrive');
+  } else if (!publishSurface.auth && !publishSurface.trusted) {
+    lines.push(
+      `    WARNING: "publish" is on surface "${publishSurface.name}", which is neither ` +
+        'authenticated nor trusted — any caller that can reach it may publish to any topic',
+    );
+  }
+
+  // ── The headline, when there is no authentication at all ──────────
+  const anyAuth =
+    Boolean(input.defaultAuth) ||
+    input.authPaths.requireRules.length > 0 ||
+    input.routes.some((entry) => methodsOf(entry.handler.auth as AuthSelector).length > 0);
+  if (!anyAuth) {
+    lines.push(
+      `  WARNING: nothing is authenticated${
+        input.availableAuth.length > 0
+          ? ` (plugins available: ${input.availableAuth.join(', ')})`
+          : ' and no auth plugins were discovered'
+      }`,
+    );
+  }
+
+  return lines;
+}
+
+/** Print the summary, one console line per entry so it survives log collection. */
+export function logPolicy(input: PolicySummaryInput): void {
+  const pfx = logPrefix();
+  for (const line of describePolicy(input)) console.log(`${pfx}: ${line}`);
+}

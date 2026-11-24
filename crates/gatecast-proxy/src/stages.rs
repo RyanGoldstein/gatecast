@@ -1,0 +1,446 @@
+//! The request path as MODULES — the Rust half of `gatecast/src/stages.ts`.
+//!
+//! ```text
+//!   ┌─────────┬───────────┬───────┬─────────┐
+//!   │ respond │ authorize │ hooks │ forward │   → request phase
+//!   └─────────┴───────────┴───────┴─────────┘
+//!        ▲ response phase runs in REVERSE, so `respond` — first in, last out —
+//!          builds the reply from whatever the unwind leaves in `ctx.response`.
+//! ```
+//!
+//! ⚠ Same array, same order, same provenance rule as the TypeScript half.
+//! `respond` is FIRST so its response phase runs LAST: every exit — a 401 from
+//! `authorize`, a hook's own `Respond`, a 503 the forwarder classified, a
+//! streamed 200 — leaves through it. `hooks.on_response` runs only over a
+//! response from LATER in the array (`responded_by == "forward"`), never over
+//! one its own `on_request` produced.
+//!
+//! ⚠ Constructed PER REQUEST, as the TypeScript stages are: the forwarder
+//! closes over the request body stream (which is not marshallable), and
+//! `respond` closes over the slot the service function reads the reply from.
+//! Where TypeScript's `respond` calls `ctx.deliver`, here delivery is hyper
+//! returning the response — so `respond` builds it and `RespondModule::take`
+//! hands it over. The `Module` trait is shared with every other module, which
+//! is what lets a Rust handler's hooks sit in the same array as these.
+
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use http::{HeaderMap, Method, Response, StatusCode};
+use http_body_util::{BodyExt, Full};
+
+use crate::handler::{hook, RouteHandler};
+use crate::module::{BodySource, Context, Engine, Flow, Module, ResponseParts};
+use crate::{Backend, HttpClient, ProxyBody, ProxyConfig, UpstreamBody};
+
+/// The name `forward` reports itself under — what `hooks` gates on.
+pub const FORWARD: &str = "forward";
+
+/// The request body, shared between the context (a module may READ it) and
+/// the forwarder (which STREAMS it if nobody did).
+///
+/// ⚠ The same decision as the TypeScript `lazyBody`: read on first ask, and
+/// once read the request can no longer stream, so the forwarder sends bytes.
+/// Taken by whichever side gets there first — the body is a stream and exists
+/// once.
+pub struct SharedBody {
+    inner: Mutex<Option<UpstreamBody>>,
+}
+
+impl SharedBody {
+    pub fn new(body: UpstreamBody) -> Arc<Self> {
+        Arc::new(SharedBody {
+            inner: Mutex::new(Some(body)),
+        })
+    }
+
+    fn take(&self) -> Option<UpstreamBody> {
+        self.inner.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+#[async_trait::async_trait]
+impl BodySource for SharedBody {
+    async fn read(&self) -> std::io::Result<Bytes> {
+        let Some(body) = self.take() else {
+            return Ok(Bytes::new());
+        };
+        body.collect()
+            .await
+            .map(|collected| collected.to_bytes())
+            .map_err(|err| std::io::Error::other(err.to_string()))
+    }
+}
+
+// ── respond ──────────────────────────────────────────────────────────────────
+
+/// Build the reply from `ctx.response` — the ONLY module that does.
+pub struct RespondModule {
+    reply: Mutex<Option<Response<ProxyBody>>>,
+    /// Where `forward` leaves an upstream body it is still streaming.
+    stream: Arc<Mutex<Option<ProxyBody>>>,
+}
+
+impl RespondModule {
+    pub fn new(stream: Arc<Mutex<Option<ProxyBody>>>) -> Arc<Self> {
+        Arc::new(RespondModule {
+            reply: Mutex::new(None),
+            stream,
+        })
+    }
+
+    /// The reply, once the pipeline has run. A pipeline that produced no
+    /// response is a broken pipeline, not a broken request — say so.
+    pub fn take(&self) -> Response<ProxyBody> {
+        self.reply
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_else(|| {
+                crate::error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "pipeline finished without a response",
+                )
+            })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for RespondModule {
+    fn name(&self) -> &str {
+        "respond"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    fn has_response_phase(&self) -> bool {
+        true
+    }
+    async fn on_request(&self, _ctx: &mut Context) -> Flow {
+        Flow::Next
+    }
+    async fn on_response(&self, ctx: &mut Context) -> Flow {
+        let Some(parts) = ctx.response.take() else {
+            return Flow::Next;
+        };
+        // ⚠ Buffer XOR stream, never both — see `ResponseParts.body`. A body a
+        // module holds wins; otherwise the forwarder's stream, if there is one.
+        let body: ProxyBody = match parts.body {
+            Some(bytes) => Full::new(bytes).map_err(|never| match never {}).boxed(),
+            None => self
+                .stream
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .unwrap_or_else(|| {
+                    Full::new(Bytes::new())
+                        .map_err(|never| match never {})
+                        .boxed()
+                }),
+        };
+        let mut response = Response::builder().status(parts.status);
+        if let Some(map) = response.headers_mut() {
+            *map = parts.headers;
+        }
+        if let Ok(mut slot) = self.reply.lock() {
+            *slot = Some(response.body(body).expect("response builds"));
+        }
+        Flow::Next
+    }
+}
+
+// ── authorize ────────────────────────────────────────────────────────────────
+
+/// Establish who is calling, and refuse if the route's selector says no.
+///
+/// Records the principal on the context and nothing else — asserting it
+/// upstream is `forward`'s job, in both runtimes.
+pub struct AuthModule {
+    selector: gatecast_core::auth::AuthSelector,
+    config: Arc<ProxyConfig>,
+}
+
+impl AuthModule {
+    pub fn new(selector: gatecast_core::auth::AuthSelector, config: Arc<ProxyConfig>) -> Arc<Self> {
+        Arc::new(AuthModule { selector, config })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for AuthModule {
+    fn name(&self) -> &str {
+        "authorize"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        use crate::auth::Outcome;
+        let headers: Vec<(String, String)> = ctx
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    value.to_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        let remote = ctx.peer.map(|p| p.ip().to_string());
+        let connection = crate::auth::Connection {
+            surface: &self.config.surface_name,
+            trusted: self.config.surface_trusted,
+            remote_address: remote.as_deref(),
+            internal_cidrs: &self.config.internal_cidrs,
+            internal: &self.config.internal_auth,
+            mtls: &self.config.mtls,
+        };
+        let outcome = crate::auth::authenticate_at(
+            &self.selector,
+            &connection,
+            self.config.oidc.as_ref(),
+            &self.config.jwks,
+            &ctx.path,
+            &headers,
+            crate::auth::now_secs(),
+        )
+        .await;
+        let i = crate::telemetry::instruments();
+        match &outcome {
+            Outcome::Authenticated(_) => i.http_authorized.add(1, &[]),
+            Outcome::Rejected(_) => i.http_unauthorized.add(1, &[]),
+            _ => {}
+        }
+        match outcome {
+            Outcome::Authenticated(principal) => {
+                // The verified claims travel WITH the id — the old path kept
+                // only the id and told hooks the claims were `{}`.
+                ctx.principal = Some(*principal);
+                Flow::Next
+            }
+            // ⚠ One body for every rejection — the reason goes to the log,
+            // where an operator needs it, never to a caller tuning a forgery
+            // one field at a time. `Reject` is materialized that way.
+            Outcome::Rejected(why) => Flow::reject(StatusCode::UNAUTHORIZED, why),
+            // ⚠ 503, not 401. Nothing was checked, so nothing failed — and a
+            // caller told their valid token is invalid will go and reset a
+            // password that is fine. Not a refusal, so not a `Reject`.
+            Outcome::Unavailable(why) => {
+                gatecast_core::dp_error!("gatecast-proxy: auth unavailable: {why}");
+                json_respond(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "authentication is temporarily unavailable",
+                )
+            }
+            Outcome::Unsupported(why) => json_respond(StatusCode::NOT_IMPLEMENTED, &why),
+        }
+    }
+}
+
+// ── hooks ────────────────────────────────────────────────────────────────────
+
+/// A Rust handler's hooks, in the array — no boundary crossing.
+pub struct HookModule {
+    handler: Arc<dyn RouteHandler>,
+}
+
+impl HookModule {
+    pub fn new(handler: Arc<dyn RouteHandler>) -> Arc<Self> {
+        Arc::new(HookModule { handler })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for HookModule {
+    fn name(&self) -> &str {
+        "hooks"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    fn has_response_phase(&self) -> bool {
+        self.handler.hook_mask() & hook::RESPONSE != 0
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        if self.handler.hook_mask() & hook::REQUEST == 0 {
+            return Flow::Next;
+        }
+        let started = std::time::Instant::now();
+        let flow = self.handler.on_request(ctx).await;
+        crate::telemetry::record_stage("hooks", started);
+        flow
+    }
+    async fn on_response(&self, ctx: &mut Context) -> Flow {
+        // ⚠ Only over a response from LATER in the pipeline. A response this
+        // handler's own `on_request` produced is delivered as written.
+        if ctx.responded_by.as_deref() != Some(FORWARD) {
+            return Flow::Next;
+        }
+        self.handler.on_response(ctx).await
+    }
+}
+
+// ── forward ──────────────────────────────────────────────────────────────────
+
+/// Send the request upstream and put the backend's answer in `ctx.response`.
+///
+/// Always produces a response — the backend's, or a classified failure from
+/// `forward_upstream` — and always with provenance `"forward"`, which is what
+/// the response hook keys on. The upstream body is left STREAMING in the slot
+/// `respond` reads, never held in the context.
+pub struct ForwardModule {
+    body: Arc<SharedBody>,
+    backend: Backend,
+    /// The backend's configured NAME, when it has one — discovery is keyed by it.
+    name: Option<String>,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    stream: Arc<Mutex<Option<ProxyBody>>>,
+}
+
+impl ForwardModule {
+    pub fn new(
+        body: Arc<SharedBody>,
+        backend: Backend,
+        name: Option<String>,
+        config: Arc<ProxyConfig>,
+        client: HttpClient,
+        stream: Arc<Mutex<Option<ProxyBody>>>,
+    ) -> Arc<Self> {
+        Arc::new(ForwardModule {
+            body,
+            backend,
+            name,
+            config,
+            client,
+            stream,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for ForwardModule {
+    fn name(&self) -> &str {
+        FORWARD
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        // A hook overrides by ASSIGNING `ctx.backend`; an unknown name is
+        // fatal here, not earlier — the hook may have answered without one.
+        let (backend, name) = match ctx.backend.as_deref() {
+            Some(picked) if Some(picked) != self.name.as_deref() => {
+                match self.config.backends.get(picked) {
+                    Some(found) => (found.clone(), Some(picked.to_string())),
+                    None => {
+                        return json_respond(
+                            StatusCode::BAD_GATEWAY,
+                            &format!("Unknown backend: {picked}"),
+                        )
+                    }
+                }
+            }
+            _ => (self.backend.clone(), self.name.clone()),
+        };
+
+        // ⚠ ONE question: was the body read OR replaced? Either way the request
+        // can no longer stream, so it is sent as bytes. Otherwise the stream
+        // goes upstream untouched — the point of the lazy body.
+        let body = if ctx.body_was_read() {
+            let bytes = ctx.body().await.unwrap_or_default();
+            ctx.headers
+                .insert(http::header::CONTENT_LENGTH, bytes.len().into());
+            ctx.headers.remove(http::header::TRANSFER_ENCODING);
+            crate::UpstreamRequestBody::Buffered(bytes)
+        } else {
+            crate::UpstreamRequestBody::Streamed(self.body.take().unwrap_or_else(|| {
+                Full::new(Bytes::new())
+                    .map_err(|never| match never {})
+                    .boxed()
+            }))
+        };
+
+        let mut builder = http::Request::builder()
+            .method(ctx.method.clone())
+            .uri(ctx.path.as_str());
+        if let Some(map) = builder.headers_mut() {
+            *map = ctx.headers.clone();
+        }
+        let Ok(request) = builder.body(()) else {
+            return json_respond(StatusCode::BAD_REQUEST, "bad request URI");
+        };
+        let (parts, ()) = request.into_parts();
+
+        let response = crate::forward_upstream(
+            parts,
+            body,
+            &backend,
+            name.as_deref(),
+            ctx.principal.as_ref(),
+            &self.config,
+            &self.client,
+        )
+        .await;
+        let (parts, body) = response.into_parts();
+        ctx.response = Some(ResponseParts {
+            status: parts.status,
+            headers: parts.headers,
+            body: None,
+        });
+        ctx.responded_by = Some(FORWARD.to_string());
+        if let Ok(mut slot) = self.stream.lock() {
+            *slot = Some(body);
+        }
+        // ⚠ A response-phase module may ASK for the body — the same lazy
+        // contract as the request side: read on first ask, and once read the
+        // stream is gone, so `respond` sends the buffer instead.
+        ctx.response_source = Some(Arc::new(StreamSlot {
+            slot: Arc::clone(&self.stream),
+        }));
+        Flow::Next
+    }
+}
+
+/// The upstream response stream, readable ONCE by a response-phase module.
+struct StreamSlot {
+    slot: Arc<Mutex<Option<ProxyBody>>>,
+}
+
+#[async_trait::async_trait]
+impl BodySource for StreamSlot {
+    async fn read(&self) -> std::io::Result<Bytes> {
+        let Some(body) = self.slot.lock().ok().and_then(|mut slot| slot.take()) else {
+            return Ok(Bytes::new());
+        };
+        body.collect()
+            .await
+            .map(|collected| collected.to_bytes())
+            .map_err(|err| std::io::Error::other(err.to_string()))
+    }
+}
+
+/// A direct JSON answer — the shape `error_response` produces, as a `Flow`.
+fn json_respond(status: StatusCode, message: &str) -> Flow {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    Flow::Respond {
+        status,
+        headers,
+        body: Bytes::from(format!("{{\"error\":{message:?}}}")),
+    }
+}
+
+/// A context for one routed request. `Method` and headers are moved in; the
+/// body is shared with the forwarder.
+pub fn context_for(
+    method: Method,
+    path: String,
+    headers: HeaderMap,
+    body: Arc<SharedBody>,
+) -> Context {
+    Context::new(method, path, headers).with_body(body)
+}

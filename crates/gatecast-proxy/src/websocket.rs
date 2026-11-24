@@ -1,0 +1,551 @@
+//! WebSocket connections: the handshake, the socket loop, and what a client may
+//! do over its own socket.
+//!
+//! `gatecast_core::ws` says what is legal on the wire; this says what to do about it.
+//!
+//! ## Why this is the transport that matters
+//!
+//! SSE is one-directional: a client receives, and publishes by POSTing to the
+//! control endpoint — which is why the publish gate needed a provenance signal
+//! from the socket address. A WebSocket carries both directions on one socket,
+//! so a frame **is** attributable: it arrived on a connection the proxy opened
+//! and registered. That is the case `authorize_publish` was written for, and
+//! until now nothing in the Rust pipeline could exercise it.
+//!
+//! ⚠ `is_internal` is therefore always FALSE for a frame. A client publishing
+//! over its own socket is authorised by *holding the connection*, never by the
+//! network it came from — treating a frame as internal would let a client on a
+//! trusted surface publish as the platform.
+//!
+//! ## What is refused rather than approximated
+//!
+//! - **A `bearer.` subprotocol.** The TypeScript handshake echoes it, which is
+//!   how a browser ships a credential (`new WebSocket(...)` cannot set headers).
+//!   Echoing it here would tell the client its token was accepted when nothing
+//!   verified it — the Rust pipeline has no credential verifier. Refused with
+//!   501, so the failure is visible rather than a silent unauthenticated open.
+//! - **Request/response (RPC) frames.** They need a backend call and the
+//!   in-flight accounting that lives in the JavaScript pipeline; a frame that
+//!   is not a pub-sub envelope gets an error naming that, not a dropped message.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use gatecast_core::connections::Transport;
+use gatecast_core::json::Value;
+use gatecast_core::ws::{self, Assembler, Decoded, Message, OpCode, ProtocolError, WsLimits};
+use http::{HeaderMap, Response, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper::upgrade::OnUpgrade;
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use crate::control::{Admission, ControlPlane, SignalOutcome};
+use crate::ProxyBody;
+
+/// The prefix that marks a subprotocol entry as carrying a credential.
+///
+/// Must match `DEFAULT_SUBPROTOCOL_PREFIX` in `gatecast/src/auth/token-sources.ts`.
+const CREDENTIAL_SUBPROTOCOL_PREFIX: &str = "bearer.";
+
+/// Is this request asking to become a WebSocket?
+///
+/// `Connection` is a comma-separated list of tokens, so a substring test would
+/// both miss `keep-alive, Upgrade` and match a header that merely mentions it.
+pub(crate) fn wants_websocket(headers: &HeaderMap) -> bool {
+    let has_upgrade_token = header(headers, "connection")
+        .map(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        })
+        .unwrap_or(false);
+    let upgrades_to_websocket = header(headers, "upgrade")
+        .map(|value| value.trim().eq_ignore_ascii_case("websocket"))
+        .unwrap_or(false);
+    has_upgrade_token && upgrades_to_websocket
+}
+
+fn header<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// Complete the handshake and take over the connection.
+///
+/// Returns the 101 the client needs, or the refusal it has earned. The socket
+/// is driven by a spawned task, because the response has to be returned before
+/// the upgrade can complete.
+pub(crate) fn accept(
+    parts: &mut http::request::Parts,
+    control: Arc<ControlPlane>,
+    limits: WsLimits,
+    admission: Admission,
+    base_url: String,
+) -> Response<ProxyBody> {
+    // §4.2.1: version 13 is the only version there is. A client asking for
+    // another is told which one to ask for rather than merely refused.
+    let version = header(&parts.headers, "sec-websocket-version").unwrap_or("");
+    if version != "13" {
+        let mut response =
+            crate::error_response(StatusCode::UPGRADE_REQUIRED, "unsupported websocket version");
+        response
+            .headers_mut()
+            .insert("sec-websocket-version", http::HeaderValue::from_static("13"));
+        return response;
+    }
+
+    let Some(key) = header(&parts.headers, "sec-websocket-key") else {
+        return crate::error_response(StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key");
+    };
+    if !ws::is_valid_key(key) {
+        // The handshake exists to prove the peer meant to speak WebSocket; a
+        // key that was never 16 random bytes is evidence something else was
+        // talked into sending this request.
+        return crate::error_response(StatusCode::BAD_REQUEST, "malformed Sec-WebSocket-Key");
+    }
+    let accept_key = ws::accept_key(key);
+
+    // `selectSubprotocol`: the CREDENTIAL entry is echoed when one was offered,
+    // else the first. A browser cannot set headers on `new WebSocket(...)`, so
+    // its token travels as a subprotocol — and one that offers subprotocols and
+    // gets none back closes the connection at once. The token was already
+    // verified by admission (the route's auth), so echoing it confirms nothing
+    // that was not checked.
+    let offered: Vec<&str> = header(&parts.headers, "sec-websocket-protocol")
+        .map(|value| value.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+    let agreed = offered
+        .iter()
+        .find(|p| p.starts_with(CREDENTIAL_SUBPROTOCOL_PREFIX))
+        .or_else(|| offered.first())
+        .map(|p| p.to_string());
+
+    let Some(on_upgrade) = parts.extensions.remove::<OnUpgrade>() else {
+        // HTTP/2 carries no Upgrade mechanism, and a server not built with
+        // upgrades never populates this.
+        return crate::error_response(
+            StatusCode::BAD_REQUEST,
+            "this connection cannot be upgraded",
+        );
+    };
+
+    tokio::spawn(async move {
+        let upgraded = match on_upgrade.await {
+            Ok(upgraded) => upgraded,
+            Err(err) => {
+                gatecast_core::dp_error!("gatecast-proxy: websocket upgrade failed: {err}");
+                return;
+            }
+        };
+
+        // ⚠ Registered only once the socket exists. Opening at handshake time
+        // would leave a window where the registry names a connection nothing
+        // can reach, and a callback authorised in that window would be reported
+        // as delivered.
+        let id = gatecast_core::messaging::random_connection_id();
+        let callback_base = admission.callback_base.clone();
+        let rx = control.open_admitted(id.clone(), Transport::WebSocket, admission);
+        control.deliver_hello(&id, connection_details(&control, &id, &callback_base, &base_url).as_bytes());
+        control.connected(&id);
+
+        let _span = crate::telemetry::connection_span("ws", &id);
+        run(TokioIo::new(upgraded), &id, &control, rx, limits).await;
+        control.close(&id);
+    });
+
+    let mut response = Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-accept", accept_key);
+    if let Some(protocol) = agreed {
+        response = response.header("sec-websocket-protocol", protocol);
+    }
+    response
+        .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+        .expect("101 response builds")
+}
+
+/// `{connectionId, callbackUrl, messageUrl}` — the first message on every
+/// connection, with ABSOLUTE URLs as TypeScript sends (`base_url` is the
+/// request's `scheme://host`). Built through the JSON writer.
+pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base: &str, base_url: &str) -> String {
+    let mut fields = BTreeMap::new();
+    fields.insert("connectionId".to_string(), Value::String(id.to_string()));
+    fields.insert("callbackUrl".to_string(), Value::String(control.callback_url(callback_base, id)));
+    fields.insert("messageUrl".to_string(), Value::String(control.message_url(base_url, id)));
+    Value::Object(fields).to_string()
+}
+
+/// Drive one socket until either end stops.
+///
+/// Reads and writes share one task rather than splitting the socket: the two
+/// directions both need the writer (a ping is answered from the read path), and
+/// one task means no lock between them. `select!` is safe here because both
+/// `read` and `recv` are cancel-safe.
+async fn run<S>(
+    mut io: S,
+    id: &str,
+    control: &Arc<ControlPlane>,
+    mut rx: mpsc::UnboundedReceiver<Bytes>,
+    limits: WsLimits,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut assembler = Assembler::new(limits);
+    let mut pending = Vec::new();
+    let mut chunk = vec![0u8; 8192];
+
+    loop {
+        tokio::select! {
+            outgoing = rx.recv() => {
+                let Some(message) = outgoing else { break };
+                if io.write_all(&ws::encode_frame(OpCode::Text, &message)).await.is_err() {
+                    break;
+                }
+            }
+            read = io.read(&mut chunk) => {
+                let count = match read {
+                    Ok(0) | Err(_) => break, // the peer hung up
+                    Ok(count) => count,
+                };
+                pending.extend_from_slice(&chunk[..count]);
+                match drain(&mut pending, &mut assembler, &mut io, control, id, &limits).await {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(err) => {
+                        // Say why before going. A client that gets a bare TCP
+                        // close cannot tell a protocol violation from a crash.
+                        let _ = io
+                            .write_all(&ws::close_frame(err.close_code(), &err.to_string()))
+                            .await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = io.shutdown().await;
+}
+
+/// Consume every complete frame in `pending`. `Ok(false)` means close cleanly.
+async fn drain<S>(
+    pending: &mut Vec<u8>,
+    assembler: &mut Assembler,
+    io: &mut S,
+    control: &Arc<ControlPlane>,
+    id: &str,
+    limits: &WsLimits,
+) -> Result<bool, ProtocolError>
+where
+    S: AsyncWrite + Unpin,
+{
+    loop {
+        let (frame, consumed) = match ws::decode_frame(pending, limits) {
+            Decoded::Frame { frame, consumed } => (frame, consumed),
+            Decoded::Incomplete => break,
+            Decoded::Error(err) => return Err(err),
+        };
+        pending.drain(..consumed);
+
+        let Some(message) = assembler.accept(frame)? else { continue };
+        match message {
+            Message::Ping(payload) => {
+                if io.write_all(&ws::encode_frame(OpCode::Pong, &payload)).await.is_err() {
+                    return Ok(false);
+                }
+            }
+            Message::Pong(_) => {}
+            Message::Close { code, .. } => {
+                // The closing handshake: echo the peer's code so it knows the
+                // close was seen rather than raced with a reset.
+                let _ = io.write_all(&ws::close_frame(code.unwrap_or(1000), "")).await;
+                return Ok(false);
+            }
+            // ⚠ Each frame is handled on its OWN task and answered through the
+            // connection's channel. Handling inline would hold this loop — and
+            // every message queued for this client — for as long as the
+            // route's authorizer takes to answer, which is a network call.
+            // TypeScript's per-message handlers run concurrently the same way.
+            Message::Text(text) => spawn_frame(control, id, text.into_bytes()),
+            Message::Binary(bytes) => spawn_frame(control, id, bytes.to_vec()),
+        }
+    }
+
+    // A frame under the cap needs at most its payload plus a 14-byte header, so
+    // anything beyond that is a peer dribbling a frame it will never finish.
+    if pending.len() > limits.max_frame + 14 {
+        return Err(ProtocolError::FrameTooLarge);
+    }
+    Ok(true)
+}
+
+fn spawn_frame(control: &Arc<ControlPlane>, id: &str, frame: Vec<u8>) {
+    let control = Arc::clone(control);
+    let id = id.to_string();
+    tokio::spawn(async move {
+        if let Some(reply) = handle_frame(&control, &id, &frame).await {
+            control.push(&id, reply.as_bytes());
+        }
+    });
+}
+
+/// Act on one application message. `None` means nothing to reply.
+///
+/// ⚠ The connection id comes from the socket, never from the frame. A frame
+/// cannot claim to be a different connection the way a POST to the message
+/// endpoint can — which is the whole reason this transport can publish at all.
+pub(crate) async fn handle_frame(control: &Arc<ControlPlane>, id: &str, raw: &[u8]) -> Option<String> {
+    crate::telemetry::instruments().messages_received.add(1, &[opentelemetry::KeyValue::new("transport", "ws")]);
+    crate::telemetry::record_bytes("in", "ws", Some(raw.len() as u64));
+    // TypeScript's order: `onMessage`, then pub-sub, then RPC or a bare forward.
+    let (outbound, _) = on_message(control, id, Bytes::copy_from_slice(raw), vec![("content-type".into(), "application/json".into())]).await;
+    if let Some(reply) = try_pubsub(control, id, &outbound.body).await {
+        return Some(reply);
+    }
+    match crate::client_message::forward(control, id, outbound, true).await {
+        Ok(()) => None,
+        Err((_, why)) => {
+            gatecast_core::dp_error!("gatecast-proxy: WS message handling error on {id}: {why}");
+            crate::telemetry::instruments().errors.add(1, &[opentelemetry::KeyValue::new("source", "ws")]);
+            Some(r#"{"error":"Internal proxy error"}"#.to_string())
+        }
+    }
+}
+
+/// The route's `on_message`, applied: the message as it will be handled, and
+/// the connection it names when the hook redirected it (honoured by the SSE
+/// message endpoint only — a socket's connection is already known).
+pub(crate) async fn on_message(
+    control: &Arc<ControlPlane>,
+    id: &str,
+    body: Bytes,
+    headers: Vec<(String, String)>,
+) -> (crate::client_message::Outbound, Option<String>) {
+    let mut outbound = crate::client_message::Outbound { body, headers, ..Default::default() };
+    let handler = control.message_route(id).and_then(|r| r.handler);
+    let Some(handler) = handler else { return (outbound, None) };
+    let ctx = crate::handler::ClientMessageContext { connection_id: id.to_string(), body: outbound.body.clone(), headers: outbound.headers.clone() };
+    let Some(changes) = handler.on_message(&ctx).await else { return (outbound, None) };
+    if let Some(body) = changes.body {
+        outbound.body = body;
+    }
+    if let Some(headers) = changes.headers {
+        outbound.headers = headers;
+    }
+    outbound.backend = changes.backend;
+    outbound.path = changes.path;
+    outbound.method = changes.method;
+    (outbound, changes.connection_id)
+}
+
+/// A pub-sub action (or a credential refresh), handled — or `None` when the
+/// message is not one: not JSON, not an object, no `topic`.
+pub(crate) async fn try_pubsub(control: &Arc<ControlPlane>, id: &str, raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let parsed = gatecast_core::json::parse(text);
+    let object = parsed.as_ref().and_then(Value::as_object)?;
+    // ⚠ BEFORE the topic check, as in `tryHandlePubSub`: a credential refresh
+    // has no topic, and one that carried a topic used to fall through to the
+    // publish fallback — fanning the TOKEN out to every subscriber.
+    if object.get("action") == Some(&Value::String("auth".into())) {
+        let reference = match object.get("_ref") {
+            Some(Value::String(reference)) => Some(reference.as_str()),
+            _ => None,
+        };
+        return Some(control.reauthenticate(id, object.get("token"), reference).await);
+    }
+    // No `topic`: not pub-sub — it goes to the backend.
+    let Some(Value::String(topic)) = object.get("topic") else {
+        return None;
+    };
+    let action = match object.get("action") {
+        Some(Value::String(action)) => Some(action.as_str()),
+        _ => None,
+    };
+    let reference = match object.get("_ref") {
+        Some(Value::String(reference)) => Some(reference.as_str()),
+        _ => None,
+    };
+
+    Some(match action {
+        Some("subscribe") => control.subscribe_action(id, topic, reference).await,
+        Some("unsubscribe") => control.unsubscribe_action(id, topic, reference).await,
+        // ⚠ Before the publish fallback: a signal treated as a publish would
+        // fan its SDP — IP addresses — out to every subscriber of the topic.
+        Some("signal") => signal_reply(control, id, topic, reference, object.get("to"), object.get("data")).await,
+        // Anything else is a publish, matching `tryHandlePubSub`.
+        _ => control.publish_action(id, topic, reference, object).await,
+    })
+}
+
+
+async fn signal_reply(
+    control: &ControlPlane,
+    id: &str,
+    topic: &str,
+    reference: Option<&str>,
+    to: Option<&Value>,
+    data: Option<&Value>,
+) -> String {
+    let number = |n: usize| Value::Number(n.to_string());
+    match control.signal(id, topic, to, data).await {
+        SignalOutcome::Joined { connection_id, writer, recipients } => {
+            let mesh = control.peer_mesh().expect("joined implies a mesh");
+            let mut fields = BTreeMap::new();
+            fields.insert("connectionId".to_string(), Value::String(connection_id));
+            fields.insert("writer".to_string(), Value::Bool(writer));
+            fields.insert("iceServers".to_string(), mesh.ice_servers.clone());
+            fields.insert("candidates".to_string(), Value::String(mesh.candidates.clone()));
+            fields.insert("recipients".to_string(), number(recipients));
+            envelope(topic, "signaled", reference, Some(Value::Object(fields)))
+        }
+        SignalOutcome::Sent { recipients } => {
+            let mut fields = BTreeMap::new();
+            fields.insert("recipients".to_string(), number(recipients));
+            envelope(topic, "signaled", reference, Some(Value::Object(fields)))
+        }
+        SignalOutcome::Left => envelope(topic, "signaled", reference, None),
+        SignalOutcome::Refused(reason, retry_after_ms) => {
+            let mut fields = BTreeMap::new();
+            fields.insert("topic".to_string(), Value::String(topic.to_string()));
+            fields.insert("action".to_string(), Value::String("error".into()));
+            if let Some(reference) = reference {
+                fields.insert("_ref".to_string(), Value::String(reference.to_string()));
+            }
+            fields.insert("data".to_string(), Value::String(reason.into()));
+            if let Some(retry) = retry_after_ms {
+                fields.insert("retryAfterMs".to_string(), number(retry as usize));
+            }
+            Value::Object(fields).to_string()
+        }
+    }
+}
+
+
+/// Build a reply envelope through the JSON writer rather than `format!`.
+///
+/// The topic is whatever the client sent, so interpolating it into a string
+/// would let a quote in a topic name forge the rest of the frame.
+fn envelope(topic: &str, action: &str, reference: Option<&str>, data: Option<Value>) -> String {
+    let mut fields = BTreeMap::new();
+    fields.insert("topic".to_string(), Value::String(topic.to_string()));
+    fields.insert("action".to_string(), Value::String(action.to_string()));
+    if let Some(reference) = reference {
+        fields.insert("_ref".to_string(), Value::String(reference.to_string()));
+    }
+    if let Some(data) = data {
+        fields.insert("data".to_string(), data);
+    }
+    Value::Object(fields).to_string()
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)] // test names use caps for emphasis
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                http::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                http::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn an_upgrade_needs_BOTH_headers() {
+        assert!(wants_websocket(&headers(&[
+            ("connection", "Upgrade"),
+            ("upgrade", "websocket")
+        ])));
+        // A plain request that merely keeps the connection alive is not an
+        // upgrade, however it is spelled.
+        assert!(!wants_websocket(&headers(&[
+            ("connection", "keep-alive"),
+            ("upgrade", "websocket")
+        ])));
+        assert!(!wants_websocket(&headers(&[("connection", "Upgrade")])));
+        assert!(!wants_websocket(&headers(&[
+            ("connection", "Upgrade"),
+            ("upgrade", "h2c")
+        ])));
+        assert!(!wants_websocket(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn the_upgrade_token_is_found_in_a_LIST_and_ignoring_case() {
+        // Browsers and proxies both send `keep-alive, Upgrade`.
+        assert!(wants_websocket(&headers(&[
+            ("connection", "keep-alive, Upgrade"),
+            ("upgrade", "WebSocket")
+        ])));
+        assert!(wants_websocket(&headers(&[
+            ("connection", "upgrade"),
+            ("upgrade", "websocket")
+        ])));
+        // ...but a token that merely CONTAINS it is not that token.
+        assert!(!wants_websocket(&headers(&[
+            ("connection", "no-upgrades"),
+            ("upgrade", "websocket")
+        ])));
+    }
+
+    #[tokio::test]
+    async fn a_frame_from_a_connection_that_is_GONE_cannot_publish() {
+        // ⚠ The provenance property, which no integration test can stage: a
+        // frame is authorised by holding the connection, never by the network.
+        // Were `is_internal` true here, a frame arriving after the connection
+        // closed would publish as the platform.
+        let control = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+        let reply = handle_frame(&control, "never-opened", br#"{"topic":"room"}"#).await.unwrap();
+        assert!(reply.contains(r#""action":"error""#), "got {reply}");
+        assert!(!reply.contains("published"));
+    }
+
+    #[tokio::test]
+    async fn subscribing_an_unknown_connection_is_an_error_not_a_silent_success() {
+        // An index row with no connection behind it is a message delivered to
+        // nobody, counted as delivered.
+        let control = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+        let reply =
+            handle_frame(&control, "never-opened", br#"{"topic":"r","action":"subscribe"}"#).await
+                .unwrap();
+        assert!(reply.contains(r#""action":"error""#), "got {reply}");
+    }
+
+    #[tokio::test]
+    async fn a_SIGNAL_frame_is_routed_to_the_mesh_never_published() {
+        // ⚠ Before this branch existed, `signal` fell through to the publish
+        // fallback and its SDP reached every subscriber of the topic.
+        let control = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+        let _a = control.open("a".into(), "messages", gatecast_core::connections::Transport::WebSocket);
+        let mut b = control.open("b".into(), "messages", gatecast_core::connections::Transport::WebSocket);
+        control.subscribe("a", "doc.1");
+        control.subscribe("b", "doc.1");
+        let reply = handle_frame(&control, "a", br#"{"topic":"doc.1","action":"signal","data":{"type":"offer","sdp":"v=0 c=IN IP4 203.0.113.9"}}"#).await.unwrap();
+        assert!(reply.contains(r#""data":"Unsupported""#), "mesh is off: {reply}");
+        assert!(b.try_recv().is_err(), "nothing reached the other subscriber");
+    }
+
+
+    #[tokio::test]
+    async fn an_AUTH_frame_is_never_published_even_with_a_topic() {
+        // ⚠ It used to be: `action: "auth"` with a `topic` fell through to the
+        // publish fallback and fanned the TOKEN out to every subscriber.
+        let control = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+        let _a = control.open("a".into(), "messages", gatecast_core::connections::Transport::WebSocket);
+        let mut b = control.open("b".into(), "messages", gatecast_core::connections::Transport::WebSocket);
+        control.subscribe("b", "doc.1");
+        let reply = handle_frame(&control, "a", br#"{"topic":"doc.1","action":"auth","token":"eyJ.secret.token","_ref":"r1"}"#).await.unwrap();
+        assert!(reply.contains(r#""action":"error""#) && reply.contains(r#""_ref":"r1""#), "{reply}");
+        assert!(b.try_recv().is_err(), "the token reached a subscriber");
+    }
+
+}

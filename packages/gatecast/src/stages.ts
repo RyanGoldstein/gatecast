@@ -1,0 +1,564 @@
+/**
+ * The request path as MODULES — the stages `createProxyHandler` runs through
+ * `Pipeline.run()`:
+ *
+ * ```text
+ *   ┌─────────┬───────────┬────────────┬───────┬─────────┐
+ *   │ respond │ authorize │ pathFilter │ hooks │ forward │   → request phase
+ *   └─────────┴───────────┴────────────┴───────┴─────────┘
+ *        ▲ response phase runs in REVERSE, so `respond` — first in, last out —
+ *          delivers whatever the unwind leaves in `ctx.response`.
+ * ```
+ *
+ * ⚠ `respond` is FIRST on purpose. The controller unwinds response phases in
+ * reverse over the modules that ran, so the first module's response phase is
+ * the last thing to execute — which makes it the one place that writes to the
+ * socket. Every exit goes through it: a 403 from `authorize`, a hook's own
+ * `respond`, a 502 the forwarder classified, a streamed 200. Before this there
+ * were nineteen `writeHead` sites in one function, and the property "every
+ * response carries `Alt-Svc`" had to be true of all of them.
+ *
+ * ⚠ Provenance gates the response hook. `hooks.onResponse` runs over a
+ * response that came from a LATER module (`forward` — the backend's answer, or
+ * the forwarder's own classified failure), and never over one its own
+ * `onRequest` produced, matching the pre-pipeline dispatch. A short circuit
+ * from `authorize` or `pathFilter` never reaches it either, because `hooks`
+ * never RAN for that request and the unwind covers only the modules that did.
+ *
+ * ⚠ These are constructed PER REQUEST, as closures over `req` and the resolved
+ * route — the same shape as `lazyBody`, which closes over `req` so a module
+ * never sees it. The cost is a handful of small allocations; the pipeline loop
+ * itself measures ~70ns. What it buys is that no module holds `req` or `res`
+ * in its contract: `respond` is a single shared instance that only knows
+ * `ctx.deliver`, and the listener that owns the socket supplies that.
+ */
+
+import type { IncomingMessage } from 'node:http';
+import { SpanKind } from '@opentelemetry/api';
+import type { ProxyConfig } from './config.js';
+import type { HttpHeaders } from './http.js';
+import { debug } from './debug.js';
+import { activeEngine } from './engine.js';
+import { http3Ineligible } from './http3-eligible.js';
+import { assertFlow, next, reject, respond, type Context, type Flow, type Module } from './module.js';
+import type { ProxyResponseContext } from './hooks.js';
+import type { ResolvedRoute } from './proxy.js';
+import { getPrincipal } from './auth/principal.js';
+import type { RequestAuthorizer } from './auth/gate.js';
+import type { PathFilter } from './paths.js';
+import { applyPrincipalHeader } from './principal-header.js';
+import { upstreamSecureContext } from './upstream-tls.js';
+import { shouldRetry } from './retry.js';
+import { getInstruments, getTracer, injectTraceContext, SpanStatusCode, timeStageAsync } from './telemetry.js';
+import type { NativeForwarder } from './native.js';
+import { forwardNatively } from './native-forwarder.js';
+import {
+  classifyUpstreamError,
+  collectBody,
+  failureResponse,
+  firstHeader,
+  forwardRequest,
+  resolveBackend,
+} from './upstream.js';
+
+/** The name `forward` reports itself under — what `hooks` gates on. */
+export const FORWARD = 'forward';
+
+const JSON_HEADERS: HttpHeaders = { 'Content-Type': 'application/json' };
+
+function jsonResponse(status: number, body: object): Flow {
+  return respond(status, Buffer.from(JSON.stringify(body)), { ...JSON_HEADERS });
+}
+
+/**
+ * Deliver `ctx.response` to the client — the ONLY module that does.
+ *
+ * Shared, not per request: it holds nothing. The socket is behind
+ * `ctx.deliver`, which the handler constructs, exactly as `body()` hides the
+ * request stream.
+ */
+export const respondStage: Module = {
+  name: 'respond',
+  engine: 'js',
+  hasResponsePhase: true,
+  onRequest: () => next,
+  async onResponse(ctx) {
+    if (ctx.response === undefined) {
+      // Nothing produced a response and nothing threw. The forwarder always
+      // sets one, so this is a broken pipeline, not a broken request — say so
+      // rather than hang the socket.
+      throw new Error('gatecast: pipeline finished without a response');
+    }
+    if (ctx.deliver === undefined) {
+      throw new Error('gatecast: context has no deliver(); the listener must supply one');
+    }
+    await ctx.deliver(ctx.response);
+    return next;
+  },
+};
+
+/**
+ * Establish who is calling, and refuse if the route says no.
+ *
+ * Records the principal on the context — `authorize()` is what establishes it
+ * — and nothing else. Asserting it upstream is `forward`'s job: see the
+ * principal-header note there for why the LAST module before the wire is the
+ * one that stamps identity.
+ */
+export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, authorize: RequestAuthorizer): Module {
+  return {
+    name: 'authorize',
+    engine: 'js',
+    async onRequest(ctx) {
+      debug('[proxy] authorize %s %s', req.method, req.url);
+      const authorized = await authorize(req, route);
+      if (!authorized) {
+        getInstruments().httpUnauthorized.add(1);
+        return reject(403, 'unauthorized');
+      }
+      getInstruments().httpAuthorized.add(1);
+      ctx.principal = getPrincipal(req);
+      return next;
+    },
+  };
+}
+
+/**
+ * Backend-scoped deny rules.
+ *
+ * Evaluated here rather than at the front door because the rules are scoped
+ * to a ROUTE, which is only known once the router has resolved one — and a
+ * scoped rule is meaningless before then. Control endpoints never reach this
+ * code, which is correct: they have no route. Scoped on the route, not the
+ * backend it happens to select: the handler is what configuration names and
+ * what a reader can find; the backend is downstream of it, and a route may
+ * pick one per request.
+ *
+ * A denial is a `respond`, not a `reject`, because its status is configured
+ * (`pathFilter.status`, typically 404 so the path's existence is not
+ * confirmed) and its body says "Not found" to match.
+ */
+export function pathFilterStage(req: IncomingMessage, route: ResolvedRoute, pathFilter: PathFilter): Module {
+  return {
+    name: 'pathFilter',
+    engine: 'js',
+    onRequest() {
+      const url = req.url ?? '/';
+      if (pathFilter.allowsForRoute(url, route.name)) return next;
+      debug('[proxy] path disabled for route %s: %s', route.name, url);
+      return jsonResponse(pathFilter.status, { error: 'Not found' });
+    },
+  };
+}
+
+/**
+ * The consumer's hooks: `onRequest` on the way in, `onResponse` on the way out.
+ *
+ * Worth its own timer because it is the one stage whose cost is not ours — a
+ * slow hook in the host application looks exactly like a slow proxy from the outside.
+ */
+export function hookStage(route: ResolvedRoute): Module {
+  return {
+    name: 'hooks',
+    engine: 'js',
+    hasResponsePhase: true,
+    async onRequest(ctx) {
+      // The body stays lazy — see `lazyBody`: a hook that never calls
+      // `body()` leaves the request streamable.
+      return assertFlow(
+        await timeStageAsync('hooks', activeEngine().hooks, () => Promise.resolve(route.onRequest(ctx))),
+        route.name ?? ctx.path,
+      );
+    },
+    async onResponse(ctx) {
+      // ⚠ Only over a response from LATER in the pipeline. A response this
+      // module's own `onRequest` produced is delivered as written — the hook
+      // author answered the request and does not expect to be asked about it
+      // again. `authorize` and `pathFilter` short circuits never get here at
+      // all: this module did not run, so it is not unwound.
+      if (ctx.respondedBy !== FORWARD || ctx.response === undefined) return next;
+      const response = ctx.response;
+
+      // The pre-3.0.0 response-hook shape, kept for hook authors: lazy `body()`
+      // that buffers only if called, so an untouched response still streams.
+      let buffered: Promise<Buffer> | undefined;
+      const resCtx: ProxyResponseContext = {
+        statusCode: response.status,
+        headers: response.headers,
+        body() {
+          buffered ??= response.body !== undefined
+            ? Promise.resolve(response.body)
+            : response.bodyStream !== undefined
+              ? collectBody(response.bodyStream)
+              : Promise.resolve(Buffer.alloc(0));
+          return buffered;
+        },
+      };
+
+      const result = await route.onResponse(resCtx, ctx);
+
+      response.status = result?.statusCode ?? resCtx.statusCode;
+      response.headers = result?.headers ?? resCtx.headers;
+      if (result?.body !== undefined) {
+        // Replaced — the stream, if there was one, is no longer what we send.
+        response.body = result.body;
+        delete response.bodyStream;
+      } else if (buffered !== undefined) {
+        // Read but not replaced — the stream has been consumed into the buffer,
+        // so the buffer is now the only copy.
+        response.body = await buffered;
+        delete response.bodyStream;
+      }
+      return next;
+    },
+  };
+}
+
+/** What `forwardStage` needs beyond the context: things resolved before the pipeline ran. */
+export interface ForwardTarget {
+  /** The backend routing chose, before any hook could override it. */
+  initialSpec: NonNullable<Context['backend']>;
+  /** Its URL, if it resolved. `null` is not yet fatal — see `onRequest`. */
+  initialResolved: { url: URL; name: string } | null;
+  parsedBackends: Map<string, URL>;
+}
+
+/**
+ * Send the request upstream and put the backend's answer in `ctx.response`.
+ *
+ * Always terminal in practice, and always produces a response: the backend's,
+ * or a classified failure (`failureResponse`) when none arrived. Either way
+ * `ctx.respondedBy` is `'forward'`, which is what the response hook keys on —
+ * a 503 the forwarder produced because the backend was down is still the
+ * response the request is getting, and a hook that adds headers to responses
+ * should see it.
+ */
+export function forwardStage(
+  req: IncomingMessage,
+  route: ResolvedRoute,
+  config: ProxyConfig,
+  target: ForwardTarget,
+  /**
+   * The native forwarder, when this route's `forwarder` stage is `native` and
+   * the addon provides one. ⚠ Its presence IS the engine: the module reports
+   * `engine: 'native'` so `crossings()` counts the boundary that is really
+   * crossed, and nothing else in the stage changes — backend resolution,
+   * identity, telemetry and the response contract are the same code.
+   */
+  native?: NativeForwarder,
+): Module {
+  return {
+    name: FORWARD,
+    engine: native === undefined ? 'js' : 'native',
+    async onRequest(ctx) {
+      // The hook did not answer, so this request really is going upstream —
+      // NOW an unresolvable backend is fatal. Not before: a route whose hook
+      // answers every request never needed a backend, and the built-in 404
+      // fallback is exactly that. 502-ing it earlier reported "Unknown
+      // backend: default" for a request whose only problem was having no
+      // route.
+      const { initialSpec, initialResolved, parsedBackends } = target;
+      if (!initialResolved) return unknownBackend(initialSpec);
+
+      // Resolve final backend. A hook overrides by ASSIGNING `ctx.backend`, so
+      // "was it overridden" is "does it still hold what routing chose".
+      const overrodeBackend = ctx.backend !== initialSpec;
+      let backendUrl: URL;
+      let backendName: string;
+      if (overrodeBackend && ctx.backend !== undefined) {
+        const finalResolved = await resolveBackend(ctx.backend, parsedBackends);
+        if (!finalResolved) return unknownBackend(ctx.backend);
+        backendUrl = finalResolved.url;
+        backendName = finalResolved.name;
+      } else {
+        backendUrl = initialResolved.url;
+        backendName = initialResolved.name;
+      }
+
+      const method = ctx.method;
+      const path = ctx.path;
+      // If the hook redirected to another backend, the Host header has to
+      // follow it — leaving the old one sends a request the new backend may
+      // not route.
+      const outgoingHeaders: HttpHeaders = overrodeBackend
+        ? { ...ctx.headers, host: backendUrl.host }
+        : { ...ctx.headers };
+
+      // ⚠ Identity is asserted HERE, by the last module before the wire, from
+      // `ctx.principal` — not by `authorize`, which only establishes it. Strip
+      // any caller-supplied value, then add the verified one. ALWAYS strips,
+      // including when nothing authenticated: that is the dangerous case,
+      // because there is no verified value to overwrite a forged one. Doing
+      // it in the forwarder rather than earlier means no module added later —
+      // and no route that skips authentication — can leave a forged header
+      // in place. Same place, same rule, as the Rust forwarder.
+      applyPrincipalHeader(outgoingHeaders, ctx.principal, config.principalHeader);
+
+      debug('[proxy] forwarding %s %s -> %s%s', method, req.url, backendUrl.origin, path);
+      const backendStart = performance.now();
+      // ⚠ `engine` on every backend instrument. "Which engine forwarded this"
+      // is otherwise unobservable from outside — the two forwarders are
+      // indistinguishable to the backend by design — and an operator who set
+      // `forwarder: 'native'` needs a number that moves, not a summary line.
+      const attrs = { backend: backendName, engine: native === undefined ? 'js' : 'native' };
+      // Paired with the release below. `backendName` is already resolved here,
+      // so both sides carry the same attribute and the gauge nets to zero.
+      getInstruments().backendInFlight.add(1, attrs);
+
+      try {
+        if (native !== undefined) {
+          // ── The native forwarder ──────────────────────────────────────
+          //
+          // Everything above this line — resolution, identity, the outgoing
+          // header map — is shared with the JavaScript path; from here the
+          // bytes cross the boundary. HTTP/3 upstream, Alt-Svc discovery and
+          // retries live on the Rust side of it (`forward_upstream`), which
+          // is why none of the JavaScript machinery below runs: one
+          // forwarder owns those decisions per request, never both.
+          injectTraceContext(outgoingHeaders);
+          const response = await forwardNatively(native, {
+            method,
+            path,
+            headers: outgoingHeaders,
+            backend: backendName,
+            principal: ctx.principal,
+            body: ctx.bodyWasRead() ? await ctx.body() : req,
+          });
+          const backendElapsed = performance.now() - backendStart;
+          getInstruments().backendInFlight.add(-1, attrs);
+          getInstruments().backendRequestDuration.record(backendElapsed, attrs);
+          debug('[proxy] backend responded status=%d elapsed=%sms (native)', response.status, backendElapsed.toFixed(2));
+          ctx.response = response;
+          ctx.respondedBy = FORWARD;
+          return next;
+        }
+
+        // ⚠ Computed once for BOTH forward paths. The buffered and streaming
+        // branches build their requests separately, so a certificate wired
+        // into only one works for some requests and fails for others on the
+        // same route — which looks like an intermittent backend fault, not a
+        // config error.
+        const upstreamTls = upstreamSecureContext(config.upstreamTls);
+
+        const h3 = await forwardOverHttp3(req, route, config, ctx, backendUrl, backendName, path, outgoingHeaders);
+        if (h3 !== undefined) {
+          getInstruments().backendInFlight.add(-1, attrs);
+          ctx.response = h3;
+          ctx.respondedBy = FORWARD;
+          return next;
+        }
+
+        const backendResponse = await getTracer().startActiveSpan(
+          'proxy.forwardRequest',
+          { kind: SpanKind.CLIENT },
+          async (fwdSpan) => {
+            try {
+              fwdSpan.setAttribute('http.method', method);
+              fwdSpan.setAttribute('http.url', `${backendUrl.origin}${path}`);
+              // Inject trace context inside the CLIENT span so the backend
+              // sees it as parent.
+              injectTraceContext(outgoingHeaders);
+              // ⚠ ONE question. `bodyWasRead()` is true if a hook read the
+              // body OR replaced it, so a rewritten payload can no longer be
+              // missed by a check that only asked whether the original was
+              // consumed.
+              let resp: IncomingMessage;
+              if (ctx.bodyWasRead()) {
+                const buffered = await ctx.body();
+                // ⚠ A hook may have REPLACED the body. The inbound
+                // Content-Length then describes bytes that are not being
+                // sent, and Node's client would either truncate or error on
+                // the mismatch. The buffer's own length is the truth.
+                outgoingHeaders['content-length'] = String(buffered.length);
+                delete outgoingHeaders['transfer-encoding'];
+                resp = await forwardBuffered(backendUrl, method, path, outgoingHeaders, buffered, upstreamTls, backendName);
+              } else {
+                resp = await forwardRequest(backendUrl, method, path, outgoingHeaders, null, undefined, upstreamTls, req);
+              }
+              fwdSpan.setAttribute('http.status_code', resp.statusCode ?? 0);
+              fwdSpan.end();
+              return resp;
+            } catch (err) {
+              fwdSpan.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
+              fwdSpan.end();
+              throw err;
+            }
+          },
+        );
+
+        const backendElapsed = performance.now() - backendStart;
+        getInstruments().backendInFlight.add(-1, attrs);
+        getInstruments().backendRequestDuration.record(backendElapsed, attrs);
+        debug('[proxy] backend responded status=%d elapsed=%sms', backendResponse.statusCode, backendElapsed.toFixed(2));
+
+        // ⚠ Learn whether this BACKEND speaks HTTP/3, from its own `Alt-Svc`.
+        //
+        // Recorded before the response hook so a hook cannot accidentally hide
+        // the discovery by rewriting headers — what we learn should reflect
+        // what the backend said, not what we decided to pass on. Acted on by
+        // `forwardOverHttp3` on the NEXT request to this backend.
+        if (config.upstreamAltSvc !== undefined) {
+          const discovered = config.upstreamAltSvc.record(
+            backendName,
+            firstHeader(backendResponse.headers['alt-svc']),
+            Date.now(),
+          );
+          if (discovered) {
+            debug('[proxy] backend %s advertises HTTP/3 (%s)', backendName,
+              config.upstreamAltSvc.h3For(backendName, Date.now()));
+            getInstruments().upstreamAltSvcDiscovered.add(1, { backend: backendName });
+          }
+        }
+
+        ctx.response = {
+          status: backendResponse.statusCode ?? 502,
+          headers: { ...backendResponse.headers },
+          // A STREAM, not a buffer: the body is piped to the client unless a
+          // response-phase module asks for it.
+          bodyStream: backendResponse,
+        };
+        ctx.respondedBy = FORWARD;
+        return next;
+      } catch (err) {
+        getInstruments().backendInFlight.add(-1, attrs);
+        const failure = failureResponse(err);
+        return respond(failure.status, failure.body, failure.headers);
+      }
+    },
+  };
+}
+
+function unknownBackend(spec: NonNullable<Context['backend']>): Flow {
+  const label = typeof spec === 'string' ? spec : JSON.stringify(spec);
+  return jsonResponse(502, { error: `Unknown backend: ${label}` });
+}
+
+/**
+ * The buffered forward, with retries.
+ *
+ * ⚠ Only the BUFFERED path retries, and that is not an oversight. A retry has
+ * to send the body again; the streaming path piped the request straight
+ * through, so by the time it fails the bytes are gone. Buffering a body just
+ * to enable a retry would trade a rare recovery for memory on every request.
+ */
+async function forwardBuffered(
+  backendUrl: URL,
+  method: string,
+  path: string,
+  headers: HttpHeaders,
+  body: Buffer,
+  upstreamTls: ReturnType<typeof upstreamSecureContext>,
+  backendName: string,
+): Promise<IncomingMessage> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await forwardRequest(backendUrl, method, path, headers, body, undefined, upstreamTls);
+    } catch (err) {
+      const decision = shouldRetry(method, classifyUpstreamError(err), attempt);
+      if (!decision.retry) {
+        getInstruments().forwardRetriesSkipped.add(1, {
+          backend: backendName, reason: decision.reason ?? 'unknown',
+        });
+        throw err;
+      }
+      debug('[proxy] retrying %s %s to %s', method, path, backendName);
+      getInstruments().forwardRetries.add(1, { backend: backendName });
+    }
+  }
+}
+
+/**
+ * HTTP/3 upstream, when this backend was DISCOVERED to speak it. Returns the
+ * response, or `undefined` to fall through to HTTP/1.1 — because the backend
+ * has not advertised HTTP/3, because this request is not eligible, or because
+ * the QUIC path failed and the request must still be served.
+ *
+ * ⚠ Not a faster path by default, and chosen per backend for that reason.
+ * Every request here crosses the napi boundary and BUFFERS its body on both
+ * sides, against a Node forwarder that streams and crosses nothing. HTTP/3
+ * wins it back only under concurrency to one backend, where a pooled QUIC
+ * connection multiplexes requests that HTTP/1.1 would queue.
+ *
+ * ⚠ It also GIVES UP STREAMING. The client is unary — a whole body in, a whole
+ * body out — so a large upload that would have been piped is held in memory
+ * instead. That is the sharpest edge of this upgrade, and the reason an
+ * operator can opt a backend out without a release.
+ */
+async function forwardOverHttp3(
+  req: IncomingMessage,
+  route: ResolvedRoute,
+  config: ProxyConfig,
+  ctx: Context,
+  backendUrl: URL,
+  backendName: string,
+  path: string,
+  outgoingHeaders: HttpHeaders,
+): Promise<NonNullable<Context['response']> | undefined> {
+  const h3Authority = config.upstreamAltSvc?.h3For(backendName, Date.now());
+  const h3Client = config.http3Client;
+  if (h3Authority === undefined || h3Client === undefined) return undefined;
+
+  // ⚠ Per REQUEST, not per backend. The client buffers, so a streaming
+  // response over it never arrives — see `http3-eligible.ts`. Discovery is per
+  // backend, so without this a backend that earned the upgrade with its REST
+  // endpoints would have its SSE ones broken by it.
+  const ineligible = http3Ineligible(req, route);
+  if (ineligible !== undefined) {
+    debug('[proxy] not upgrading %s to HTTP/3: %s', backendName, ineligible);
+    getInstruments().upstreamHttp3Skipped.add(1, { backend: backendName, reason: ineligible });
+    return undefined;
+  }
+
+  injectTraceContext(outgoingHeaders);
+  // ⚠ Through `ctx.body()`, NOT `collectBody(req)` directly. The lazy body
+  // records the read, so if QUIC fails and this falls back to HTTP/1.1 the
+  // forwarder sees `bodyWasRead()` and sends the buffered bytes. Reading `req`
+  // directly here consumed the stream without recording it, and the fallback
+  // then PIPED an already-drained request — the backend got an empty body.
+  const bodyToSend = await ctx.body();
+  const flat: Record<string, string> = {};
+  for (const [name, value] of Object.entries(outgoingHeaders)) {
+    if (value === undefined) continue;
+    flat[name] = Array.isArray(value) ? value.join(', ') : value;
+  }
+  // ⚠ Resolved OUTSIDE the try, deliberately.
+  //
+  // `h3=":443"` means "me, on 443" — RFC 7838 lets the alt-authority omit the
+  // host — so a port-only advertisement is completed with the backend's own
+  // hostname. Doing it inside the try would let a bug here be caught by the
+  // fallback below and reported as an upstream failure: the request would
+  // quietly succeed over TCP, the backend would be opted out of HTTP/3
+  // forever, and the only trace would be a debug line. A mutation that
+  // ignored discovery entirely passed the whole suite that way, because the
+  // resulting TypeError looked exactly like a QUIC problem.
+  //
+  // The catch below is for UPSTREAM failures. Anything else is ours and must
+  // surface.
+  const h3Target = h3Authority.startsWith(':')
+    ? `${backendUrl.hostname}${h3Authority}`
+    : h3Authority;
+  const h3Url = `https://${backendUrl.hostname}${path}`;
+
+  try {
+    const h3Response = await h3Client.request(
+      h3Target,
+      ctx.method,
+      h3Url,
+      flat,
+      bodyToSend.length > 0 ? bodyToSend : null,
+    );
+    getInstruments().upstreamHttp3Requests.add(1, { backend: backendName });
+    return { status: h3Response.status, headers: h3Response.headers, body: Buffer.from(h3Response.body) };
+  } catch (err) {
+    // ⚠ Fall back to HTTP/1.1 rather than failing the request. A QUIC path
+    // that breaks — a backend that stopped serving h3, a network that drops
+    // UDP — must not take the request with it when a working TCP path is
+    // sitting right there. The advertisement is dropped so the next request
+    // does not pay the same failure again.
+    config.upstreamAltSvc?.optOut(backendName);
+    getInstruments().upstreamHttp3Failures.add(1, { backend: backendName });
+    debug('[proxy] http3 to %s failed, falling back to HTTP/1.1: %s',
+      backendName, err instanceof Error ? err.message : String(err));
+    return undefined;
+  }
+}

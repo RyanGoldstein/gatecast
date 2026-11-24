@@ -1,0 +1,414 @@
+//! HTTP/3 over QUIC.
+//!
+//! This is the capability that has no JavaScript equivalent, and the reason it
+//! is worth crossing into Rust at all. The Class A accelerators lost to napi
+//! marshalling overhead because the boundary was crossed per operation; an H3
+//! listener crosses it **once per connection**, and more to the point Node has
+//! no HTTP/3 to be faster than. `node:quic` exists only in builds compiled with
+//! `--experimental-quic`, and even there it exposes raw QUIC streams: no QPACK,
+//! no H3 framing, no `Alt-Svc`.
+//!
+//! Scope: a listener that accepts QUIC connections, speaks HTTP/3 on them, and
+//! hands each request to a callback. Wiring it to the proxy pipeline is the
+//! data-plane track; this crate exists to prove the stack works and to pin the
+//! shape of the seam.
+
+pub mod client;
+pub use client::{ClientError, ClientOptions, Http3Client};
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::{Request, Response, StatusCode};
+
+/// A response body: complete, or delivered in pieces.
+///
+/// Streaming is not an optimisation here. A buffered body holds every frame
+/// until the upstream finishes, which for an SSE stream is **never** — the
+/// client keeps an open connection and receives nothing. Same bug 30-4 fixed on
+/// the TCP listener.
+///
+/// A channel rather than a `Stream` so the crate needs no futures machinery, and
+/// because a producer task writing into a sender is the shape the proxy already
+/// has.
+pub enum ReplyBody {
+    Complete(Bytes),
+    Stream(tokio::sync::mpsc::Receiver<Bytes>),
+}
+
+/// What a handler returns.
+pub struct Reply {
+    pub status: StatusCode,
+    pub body: ReplyBody,
+    pub content_type: &'static str,
+}
+
+impl Reply {
+    pub fn json(body: impl Into<Bytes>) -> Self {
+        Reply {
+            status: StatusCode::OK,
+            body: ReplyBody::Complete(body.into()),
+            content_type: "application/json",
+        }
+    }
+    pub fn text(body: impl Into<Bytes>) -> Self {
+        Reply {
+            status: StatusCode::OK,
+            body: ReplyBody::Complete(body.into()),
+            content_type: "text/plain",
+        }
+    }
+    pub fn status(status: StatusCode) -> Self {
+        Reply {
+            status,
+            body: ReplyBody::Complete(Bytes::new()),
+            content_type: "text/plain",
+        }
+    }
+    /// A response whose body arrives over time — SSE, or a large download.
+    pub fn stream(
+        status: StatusCode,
+        content_type: &'static str,
+        rx: tokio::sync::mpsc::Receiver<Bytes>,
+    ) -> Self {
+        Reply {
+            status,
+            body: ReplyBody::Stream(rx),
+            content_type,
+        }
+    }
+}
+
+/// Handles one request. `Send + Sync + 'static` because it is shared across every
+/// connection task the endpoint spawns.
+///
+/// **Async**, because the useful handler forwards to a backend and that is I/O.
+/// Returning a boxed future rather than taking an `async fn` keeps the trait
+/// object-safe, which is what lets one `Arc<dyn Handler>` serve every connection.
+/// The client's address, attached to every request as an extension — the
+/// QUIC peer, which a client cannot choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteAddress(pub std::net::SocketAddr);
+
+pub trait Handler: Send + Sync + 'static {
+    /// `body` carries the request payload, already read off the request stream.
+    ///
+    /// Collected rather than passed through as a stream: `h3` delivers the body
+    /// on the same stream the response is written to, so handing both to a
+    /// handler means handing it the stream itself and tying this trait to `h3`'s
+    /// types. Client-streaming needs that and is noted as remaining; every
+    /// unary call — which is all a REST-shaped API has — is served by this.
+    fn handle(&self, req: Request<()>, body: Bytes) -> Pin<Box<dyn Future<Output = Reply> + Send>>;
+}
+
+impl<F, Fut> Handler for F
+where
+    F: Fn(Request<()>, Bytes) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Reply> + Send + 'static,
+{
+    fn handle(&self, req: Request<()>, body: Bytes) -> Pin<Box<dyn Future<Output = Reply> + Send>> {
+        Box::pin(self(req, body))
+    }
+}
+
+/// A bound HTTP/3 listener.
+pub struct Http3Server {
+    endpoint: quinn::Endpoint,
+    local_addr: SocketAddr,
+}
+
+impl Http3Server {
+    /// Bind a QUIC endpoint speaking HTTP/3.
+    ///
+    /// `certs`/`key` are required, not optional: **HTTP/3 mandates TLS**. There
+    /// is no plaintext mode to fall back to, which is why adopting H3 moves TLS
+    /// termination into the proxy rather than leaving it at the ingress.
+    pub fn bind(
+        addr: SocketAddr,
+        certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)?;
+
+        // Without this the handshake fails with no_application_protocol: a
+        // client offering only "h3" finds nothing in common. It is the single
+        // easiest thing to leave out and the error does not name it.
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+
+        let quic_tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
+        let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_tls));
+
+        let endpoint = quinn::Endpoint::server(server_config, addr)?;
+        let local_addr = endpoint.local_addr()?;
+        Ok(Http3Server {
+            endpoint,
+            local_addr,
+        })
+    }
+
+    /// The address actually bound — resolves port 0 to the assigned port.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Accept connections until the endpoint closes, serving each concurrently.
+    pub async fn serve<H: StreamHandler>(self, handler: Arc<H>) {
+        self.serve_with_shutdown(
+            handler,
+            std::future::pending::<()>(),
+            DrainOptions::default(),
+        )
+        .await;
+    }
+
+    /// Serve until `shutdown` resolves, then drain rather than sever.
+    ///
+    /// ⚠ This existed only as `serve()`, which never returns — so the QUIC
+    /// listener could not be stopped at all. `gatecast-server` spawned it and drained
+    /// only the TCP server on SIGTERM, which meant every rollout cut HTTP/3
+    /// connections mid-request while carefully draining HTTP/1.1 beside them.
+    ///
+    /// The QUIC drain is not the TCP one, and the difference matters:
+    ///
+    ///  1. **Keep accepting** for `pre_stop`. Kubernetes removes the pod from
+    ///     its endpoints and signals CONCURRENTLY, so a QUIC handshake routed
+    ///     here microseconds earlier still arrives after the signal.
+    ///  2. **Stop accepting**, then `wait_idle()` — which returns once every
+    ///     connection has closed, letting in-flight requests finish.
+    ///  3. **`close()`** only after the timeout, and with an explicit code, so
+    ///     a client that is still going is told the peer went away rather than
+    ///     left to time out. A connection abandoned without a CONNECTION_CLOSE
+    ///     costs the client an idle-timeout wait before it retries.
+    pub async fn serve_with_shutdown<H: StreamHandler>(
+        self,
+        handler: Arc<H>,
+        shutdown: impl std::future::Future<Output = ()> + Send,
+        drain: DrainOptions,
+    ) {
+        let endpoint = self.endpoint;
+        tokio::pin!(shutdown);
+
+        let mut stop_accepting_at: Option<tokio::time::Instant> = None;
+        loop {
+            let incoming = match stop_accepting_at {
+                Some(deadline) => tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    incoming = endpoint.accept() => incoming,
+                },
+                None => tokio::select! {
+                    _ = &mut shutdown => {
+                        if drain.pre_stop.is_zero() { break; }
+                        // ⚠ A DEADLINE, not a sleep. Sleeping here would stop
+                        // accepting during the very window whose purpose is to
+                        // keep accepting.
+                        stop_accepting_at =
+                            Some(tokio::time::Instant::now() + drain.pre_stop);
+                        continue;
+                    }
+                    incoming = endpoint.accept() => incoming,
+                },
+            };
+
+            let Some(incoming) = incoming else { break };
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                match incoming.await {
+                    Ok(conn) => {
+                        if let Err(err) = serve_connection(conn, handler).await {
+                            // One bad connection must never take the listener
+                            // down — a peer can always send nonsense.
+                            gatecast_core::dp_error!("gatecast-http3: connection ended: {err}");
+                        }
+                    }
+                    Err(err) => gatecast_core::dp_error!("gatecast-http3: handshake failed: {err}"),
+                }
+            });
+        }
+
+        // In-flight requests finish, bounded — a wedged connection must not
+        // hold a rollout open indefinitely.
+        let _ = tokio::time::timeout(drain.drain_timeout, endpoint.wait_idle()).await;
+        endpoint.close(0u32.into(), b"shutting down");
+    }
+}
+
+/// How long a QUIC listener keeps accepting, and then waits, on shutdown.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainOptions {
+    /// Keep accepting this long after the signal, while endpoints propagate.
+    pub pre_stop: std::time::Duration,
+    /// Then wait at most this long for in-flight requests.
+    pub drain_timeout: std::time::Duration,
+}
+
+impl Default for DrainOptions {
+    fn default() -> Self {
+        // ⚠ Matches `gatecast_proxy::DrainOptions` so both listeners in one process
+        // drain on the same schedule; a grace period sized for one of them is
+        // wrong for the other.
+        DrainOptions {
+            pre_stop: std::time::Duration::from_secs(5),
+            drain_timeout: std::time::Duration::from_secs(15),
+        }
+    }
+}
+
+async fn serve_connection<H: StreamHandler>(
+    conn: quinn::Connection,
+    handler: Arc<H>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let remote = conn.remote_address();
+    // Extended CONNECT advertised (SETTINGS_ENABLE_CONNECT_PROTOCOL), which
+    // is what lets a client open a WebSocket over HTTP/3 (RFC 9220).
+    let mut h3_conn = h3::server::builder()
+        .enable_extended_connect(true)
+        .build(h3_quinn::Connection::new(conn))
+        .await?;
+
+    loop {
+        match h3_conn.accept().await {
+            Ok(Some(resolver)) => {
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let (mut req, stream) = match resolver.resolve_request().await {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            gatecast_core::dp_error!("gatecast-http3: could not resolve request: {err}");
+                            return;
+                        }
+                    };
+                    req.extensions_mut().insert(RemoteAddress(remote));
+                    // ⚠ SPLIT, so the request body streams while the response
+                    // is written — and a WebSocket can read and write at once.
+                    let (send, recv) = stream.split();
+                    handler
+                        .serve(req, RecvBody { inner: recv }, SendHalf { inner: send })
+                        .await;
+                });
+            }
+            // The peer closed cleanly.
+            Ok(None) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A request's body, as it arrives.
+pub struct RecvBody {
+    inner: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
+}
+
+impl RecvBody {
+    /// The next chunk; `None` once the client has finished sending.
+    pub async fn data(&mut self) -> Result<Option<Bytes>, BoxError> {
+        use bytes::Buf;
+        match self.inner.recv_data().await? {
+            Some(mut chunk) => Ok(Some(chunk.copy_to_bytes(chunk.remaining()))),
+            None => Ok(None),
+        }
+    }
+}
+
+/// Where a request's response is written.
+pub struct SendHalf {
+    inner: h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>,
+}
+
+impl SendHalf {
+    pub async fn response(&mut self, response: http::Response<()>) -> Result<(), BoxError> {
+        Ok(self.inner.send_response(response).await?)
+    }
+
+    pub async fn data(&mut self, chunk: Bytes) -> Result<(), BoxError> {
+        Ok(self.inner.send_data(chunk).await?)
+    }
+
+    /// ⚠ Without it the client waits for a body that never ends.
+    pub async fn finish(&mut self) -> Result<(), BoxError> {
+        Ok(self.inner.finish().await?)
+    }
+}
+
+/// Serves one request with its stream: the head, a streaming body, and the
+/// half the response (or, after an extended CONNECT, a WebSocket) is written to.
+pub trait StreamHandler: Send + Sync + 'static {
+    fn serve(
+        self: Arc<Self>,
+        req: Request<()>,
+        body: RecvBody,
+        send: SendHalf,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+}
+
+/// A buffered [`Handler`] serves as a stream handler: the body is collected,
+/// the reply written — the behaviour every unary handler had before.
+impl<H: Handler> StreamHandler for H {
+    fn serve(
+        self: Arc<Self>,
+        req: Request<()>,
+        mut body: RecvBody,
+        mut send: SendHalf,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let pending = async move {
+            let mut collected = bytes::BytesMut::new();
+            loop {
+                match body.data().await {
+                    Ok(Some(chunk)) => collected.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(err) => {
+                        gatecast_core::dp_error!("gatecast-http3: recv_data: {err}");
+                        return None;
+                    }
+                }
+            }
+            Some((req, collected.freeze()))
+        };
+        Box::pin(async move {
+            let Some((req, collected)) = pending.await else {
+                return;
+            };
+            let reply = self.handle(req, collected).await;
+            let mut builder = Response::builder()
+                .status(reply.status)
+                .header("content-type", reply.content_type);
+            // Only a complete body has a known length.
+            if let ReplyBody::Complete(ref bytes) = reply.body {
+                builder = builder.header("content-length", bytes.len().to_string());
+            }
+            if let Err(err) = send
+                .response(builder.body(()).expect("response builder"))
+                .await
+            {
+                gatecast_core::dp_error!("gatecast-http3: send_response: {err}");
+                return;
+            }
+            match reply.body {
+                ReplyBody::Complete(bytes) => {
+                    if !bytes.is_empty() {
+                        if let Err(err) = send.data(bytes).await {
+                            gatecast_core::dp_error!("gatecast-http3: send_data: {err}");
+                            return;
+                        }
+                    }
+                }
+                ReplyBody::Stream(mut rx) => {
+                    while let Some(chunk) = rx.recv().await {
+                        if let Err(err) = send.data(chunk).await {
+                            gatecast_core::dp_error!("gatecast-http3: send_data: {err}");
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = send.finish().await;
+        })
+    }
+}

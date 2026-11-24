@@ -1,0 +1,548 @@
+//! Redis pub/sub transport — TypeScript's `src/pubsub/plugins/redis.ts`.
+//!
+//! Broadcast: every instance pattern-subscribes to `{prefix}:pubsub:*`,
+//! publishes a local message onto `{prefix}:pubsub:{topic}` as
+//! `{...message, _source: instanceId}`, and drops its own echo. That is the
+//! wire format, byte for byte, so TypeScript and Rust pods share a channel.
+//!
+//! ⚠ A small RESP2 client rather than the `redis` crate. Its TLS support pulls
+//! a second crypto provider into a crate the native addon links, and the four
+//! commands used here (AUTH, SELECT, PSUBSCRIBE, PUBLISH) do not justify it.
+//! `rediss://` is served by the same rustls/ring stack as everything else.
+//!
+//! Redis requires a dedicated connection in subscriber mode, so there are two:
+//! the subscriber (reconnects forever with backoff, re-subscribing each time)
+//! and the publisher (reconnected on the next publish after a failure).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gatecast_core::json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::Mutex;
+
+use super::{PubSubTransport, TransportContext};
+
+/// TypeScript's `DEFAULT_KEY_PREFIX`.
+pub const DEFAULT_KEY_PREFIX: &str = "proxy:connections";
+
+/// A parsed `redis://` / `rediss://` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedisUrl {
+    pub tls: bool,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub db: Option<u32>,
+}
+
+impl RedisUrl {
+    pub fn parse(url: &str) -> Result<Self, String> {
+        let (tls, rest) = if let Some(rest) = url.strip_prefix("rediss://") {
+            (true, rest)
+        } else if let Some(rest) = url.strip_prefix("redis://") {
+            (false, rest)
+        } else {
+            return Err("the redis url must start with redis:// or rediss://".into());
+        };
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (userinfo, hostport) = match authority.rsplit_once('@') {
+            Some((u, h)) => (Some(u), h),
+            None => (None, authority),
+        };
+        let (username, password) = match userinfo {
+            None => (None, None),
+            Some(info) => match info.split_once(':') {
+                Some((u, p)) => (
+                    (!u.is_empty()).then(|| crate::percent_decode(u)),
+                    Some(crate::percent_decode(p)),
+                ),
+                None => (
+                    (!info.is_empty()).then(|| crate::percent_decode(info)),
+                    None,
+                ),
+            },
+        };
+        let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+            let (h, after) = rest.split_once(']').ok_or("unterminated IPv6 host")?;
+            (
+                h.to_string(),
+                after
+                    .strip_prefix(':')
+                    .map(|p| p.parse::<u16>())
+                    .transpose()
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            match hostport.rsplit_once(':') {
+                Some((h, p)) => (
+                    h.to_string(),
+                    Some(p.parse::<u16>().map_err(|e| format!("bad port: {e}"))?),
+                ),
+                None => (hostport.to_string(), None),
+            }
+        };
+        if host.is_empty() {
+            return Err("the redis url has no host".into());
+        }
+        let db = path
+            .split(['?', '#'])
+            .next()
+            .filter(|d| !d.is_empty())
+            .map(|d| d.parse::<u32>())
+            .transpose()
+            .map_err(|e| format!("bad database: {e}"))?;
+        Ok(RedisUrl {
+            tls,
+            host,
+            port: port.unwrap_or(6379),
+            username,
+            password,
+            db,
+        })
+    }
+}
+
+/// The channel a topic travels on — TypeScript's `channelFor`.
+pub fn channel_for(prefix: &str, topic: &str) -> String {
+    format!("{prefix}:pubsub:{topic}")
+}
+
+/// The wire payload: the message with `_source` set — TypeScript's
+/// `JSON.stringify({ ...message, _source })`.
+pub fn encode(message: &BTreeMap<String, Value>, instance_id: &str) -> String {
+    let mut out = message.clone();
+    out.insert("_source".into(), Value::String(instance_id.into()));
+    Value::Object(out).to_string()
+}
+
+/// What arrived on `channel`, as `(topic, message)` to deliver — or `None` for
+/// this instance's own echo, a channel outside the prefix, or a body that is
+/// not a JSON object. `_source` is stripped, as TypeScript does.
+pub fn decode(
+    channel: &str,
+    payload: &str,
+    prefix: &str,
+    instance_id: &str,
+) -> Option<(String, BTreeMap<String, Value>)> {
+    let topic = channel.strip_prefix(&format!("{prefix}:pubsub:"))?;
+    let Some(Value::Object(mut message)) = gatecast_core::json::parse(payload) else {
+        gatecast_core::dp_error!("gatecast-proxy [redis]: received invalid JSON on {channel}");
+        return None;
+    };
+    if message.get("_source") == Some(&Value::String(instance_id.into())) {
+        return None;
+    }
+    message.remove("_source");
+    Some((topic.to_string(), message))
+}
+
+// ── RESP2 ────────────────────────────────────────────────────────────────
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Reply {
+    Simple(String),
+    Error(String),
+    Integer(i64),
+    Bulk(Option<Vec<u8>>),
+    Array(Option<Vec<Reply>>),
+}
+
+fn command(args: &[&[u8]]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", args.len()).into_bytes();
+    for arg in args {
+        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+/// Upper bound on one bulk string — a broker reply larger than this is a bug
+/// or an attack, not a message.
+const MAX_BULK: usize = 64 * 1024 * 1024;
+
+fn read_reply<'a, R: AsyncBufReadExt + Unpin + Send>(
+    reader: &'a mut R,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<Reply>> + Send + 'a>> {
+    Box::pin(async move {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "connection closed",
+            ));
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        let bad = |what: &str| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("bad RESP {what}: {line:?}"),
+            )
+        };
+        let (kind, rest) = line.split_at(line.len().min(1));
+        match kind {
+            "+" => Ok(Reply::Simple(rest.to_string())),
+            "-" => Ok(Reply::Error(rest.to_string())),
+            ":" => rest.parse().map(Reply::Integer).map_err(|_| bad("integer")),
+            "$" => {
+                let len: i64 = rest.parse().map_err(|_| bad("length"))?;
+                if len < 0 {
+                    return Ok(Reply::Bulk(None));
+                }
+                let len = len as usize;
+                if len > MAX_BULK {
+                    return Err(bad("length"));
+                }
+                let mut buf = vec![0u8; len + 2];
+                reader.read_exact(&mut buf).await?;
+                buf.truncate(len);
+                Ok(Reply::Bulk(Some(buf)))
+            }
+            "*" => {
+                let len: i64 = rest.parse().map_err(|_| bad("length"))?;
+                if len < 0 {
+                    return Ok(Reply::Array(None));
+                }
+                let mut items = Vec::with_capacity(len.min(1024) as usize);
+                for _ in 0..len {
+                    items.push(read_reply(reader).await?);
+                }
+                Ok(Reply::Array(Some(items)))
+            }
+            _ => Err(bad("type")),
+        }
+    })
+}
+
+struct Conn {
+    reader: BufReader<Box<dyn Io>>,
+}
+
+impl Conn {
+    async fn open(url: &RedisUrl) -> Result<Conn, String> {
+        let tcp = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect((url.host.as_str(), url.port)),
+        )
+        .await
+        .map_err(|_| "connect timed out".to_string())?
+        .map_err(|e| format!("connect: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let io: Box<dyn Io> = if url.tls {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let name = rustls::pki_types::ServerName::try_from(url.host.clone())
+                .map_err(|e| e.to_string())?;
+            Box::new(
+                tokio_rustls::TlsConnector::from(Arc::new(config))
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|e| format!("tls: {e}"))?,
+            )
+        } else {
+            Box::new(tcp)
+        };
+        let mut conn = Conn {
+            reader: BufReader::new(io),
+        };
+        if let Some(password) = &url.password {
+            let reply = match &url.username {
+                Some(user) => {
+                    conn.call(&[b"AUTH", user.as_bytes(), password.as_bytes()])
+                        .await?
+                }
+                None => conn.call(&[b"AUTH", password.as_bytes()]).await?,
+            };
+            if let Reply::Error(e) = reply {
+                return Err(format!("AUTH refused: {e}"));
+            }
+        }
+        if let Some(db) = url.db {
+            if let Reply::Error(e) = conn.call(&[b"SELECT", db.to_string().as_bytes()]).await? {
+                return Err(format!("SELECT refused: {e}"));
+            }
+        }
+        Ok(conn)
+    }
+
+    async fn send(&mut self, args: &[&[u8]]) -> Result<(), String> {
+        let stream = self.reader.get_mut();
+        stream
+            .write_all(&command(args))
+            .await
+            .map_err(|e| e.to_string())?;
+        stream.flush().await.map_err(|e| e.to_string())
+    }
+
+    async fn call(&mut self, args: &[&[u8]]) -> Result<Reply, String> {
+        self.send(args).await?;
+        read_reply(&mut self.reader)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn text(reply: &Reply) -> Option<String> {
+    match reply {
+        Reply::Bulk(Some(b)) => Some(String::from_utf8_lossy(b).into_owned()),
+        Reply::Simple(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+// ── The transport ────────────────────────────────────────────────────────
+
+pub struct RedisTransport {
+    url: RedisUrl,
+    prefix: String,
+    publisher: Mutex<Option<Conn>>,
+    subscriber: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl RedisTransport {
+    /// `url`: the broker URL. `key_prefix`: the channel prefix (default
+    /// [`DEFAULT_KEY_PREFIX`]).
+    pub fn new(url: &str, key_prefix: Option<&str>) -> Result<Self, String> {
+        Ok(RedisTransport {
+            url: RedisUrl::parse(url)?,
+            prefix: key_prefix
+                .filter(|p| !p.is_empty())
+                .unwrap_or(DEFAULT_KEY_PREFIX)
+                .to_string(),
+            publisher: Mutex::new(None),
+            subscriber: Mutex::new(None),
+        })
+    }
+
+    /// Hold the pattern subscription, reconnecting with backoff, until aborted.
+    async fn subscribe_forever(
+        url: RedisUrl,
+        prefix: String,
+        ctx: TransportContext,
+        ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+    ) {
+        let pattern = format!("{prefix}:pubsub:*");
+        let mut ready = Some(ready);
+        let mut backoff = Duration::from_millis(250);
+        loop {
+            let outcome = async {
+                let mut conn = Conn::open(&url).await?;
+                conn.send(&[b"PSUBSCRIBE", pattern.as_bytes()]).await?;
+                loop {
+                    let reply = read_reply(&mut conn.reader)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let Reply::Array(Some(items)) = reply else {
+                        if let Reply::Error(e) = reply {
+                            return Err(format!("PSUBSCRIBE refused: {e}"));
+                        }
+                        continue;
+                    };
+                    match items.first().and_then(text).as_deref() {
+                        Some("psubscribe") => {
+                            if let Some(tx) = ready.take() {
+                                let _ = tx.send(Ok(()));
+                            }
+                            backoff = Duration::from_millis(250);
+                        }
+                        Some("pmessage") if items.len() == 4 => {
+                            let (Some(channel), Some(payload)) = (text(&items[2]), text(&items[3]))
+                            else {
+                                continue;
+                            };
+                            if let Some((topic, message)) =
+                                decode(&channel, &payload, &prefix, &ctx.instance_id)
+                            {
+                                ctx.deliver(&topic, message);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                #[allow(unreachable_code)]
+                Ok::<(), String>(())
+            }
+            .await;
+            if let Err(why) = outcome {
+                gatecast_core::dp_error!(
+                    "gatecast-proxy [redis]: subscriber error: {why} — reconnecting in {backoff:?}"
+                );
+                if let Some(tx) = ready.take() {
+                    let _ = tx.send(Err(why));
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(10));
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl PubSubTransport for RedisTransport {
+    fn name(&self) -> &str {
+        "redis"
+    }
+
+    async fn start(&self, ctx: &TransportContext) -> Result<(), String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(Self::subscribe_forever(
+            self.url.clone(),
+            self.prefix.clone(),
+            ctx.clone(),
+            tx,
+        ));
+        *self.subscriber.lock().await = Some(task);
+        // The first subscribe decides whether startup reports success; the
+        // loop keeps retrying either way, as node-redis reconnects.
+        let first = rx
+            .await
+            .unwrap_or_else(|_| Err("subscriber stopped".into()));
+        *self.publisher.lock().await = Some(Conn::open(&self.url).await?);
+        first?;
+        gatecast_core::dp_error!("gatecast-proxy [redis]: connected");
+        Ok(())
+    }
+
+    async fn stop(&self, _ctx: &TransportContext) {
+        if let Some(task) = self.subscriber.lock().await.take() {
+            task.abort();
+        }
+        *self.publisher.lock().await = None;
+    }
+
+    async fn publish(
+        &self,
+        topic: &str,
+        message: &BTreeMap<String, Value>,
+        ctx: &TransportContext,
+    ) {
+        let channel = channel_for(&self.prefix, topic);
+        let payload = encode(message, &ctx.instance_id);
+        let mut guard = self.publisher.lock().await;
+        // One reconnect per publish: a dropped connection costs one message's
+        // latency, not the message.
+        for attempt in 0..2 {
+            if guard.is_none() {
+                match Conn::open(&self.url).await {
+                    Ok(conn) => *guard = Some(conn),
+                    Err(why) => {
+                        gatecast_core::dp_error!("gatecast-proxy [redis]: publish failed: {why}");
+                        return;
+                    }
+                }
+            }
+            let conn = guard.as_mut().expect("just opened");
+            match conn
+                .call(&[b"PUBLISH", channel.as_bytes(), payload.as_bytes()])
+                .await
+            {
+                Ok(Reply::Error(e)) => {
+                    gatecast_core::dp_error!("gatecast-proxy [redis]: publish refused: {e}");
+                    return;
+                }
+                Ok(_) => return,
+                Err(why) => {
+                    *guard = None;
+                    if attempt == 1 {
+                        gatecast_core::dp_error!("gatecast-proxy [redis]: publish failed: {why}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_URL_forms_ElastiCache_and_local_dev_use() {
+        let plain = RedisUrl::parse("redis://cache.local:6380/2").unwrap();
+        assert_eq!(
+            (plain.tls, plain.host.as_str(), plain.port, plain.db),
+            (false, "cache.local", 6380, Some(2))
+        );
+        let tls = RedisUrl::parse("rediss://user:p%40ss@master.x.cache.amazonaws.com").unwrap();
+        assert_eq!((tls.tls, tls.port), (true, 6379));
+        assert_eq!(
+            (tls.username.as_deref(), tls.password.as_deref()),
+            (Some("user"), Some("p@ss"))
+        );
+        let password_only = RedisUrl::parse("redis://:secret@[::1]:7000").unwrap();
+        assert_eq!(
+            (
+                password_only.username,
+                password_only.password.as_deref(),
+                password_only.host.as_str(),
+                password_only.port
+            ),
+            (None, Some("secret"), "::1", 7000)
+        );
+        assert!(RedisUrl::parse("http://x").is_err());
+    }
+
+    #[test]
+    fn the_wire_format_is_TypeScripts_and_the_echo_is_dropped() {
+        let mut m = BTreeMap::new();
+        m.insert("data".into(), Value::Number("1".into()));
+        assert_eq!(
+            channel_for("proxy:connections", "doc.1"),
+            "proxy:connections:pubsub:doc.1"
+        );
+        let wire = encode(&m, "me");
+        assert_eq!(wire, r#"{"_source":"me","data":1}"#);
+        assert_eq!(
+            decode(
+                "proxy:connections:pubsub:doc.1",
+                &wire,
+                "proxy:connections",
+                "me"
+            ),
+            None
+        );
+        let (topic, got) = decode(
+            "proxy:connections:pubsub:doc.1",
+            &wire,
+            "proxy:connections",
+            "other",
+        )
+        .unwrap();
+        assert_eq!((topic.as_str(), got), ("doc.1", m));
+        assert_eq!(
+            decode("elsewhere:doc.1", &wire, "proxy:connections", "other"),
+            None
+        );
+        assert_eq!(
+            decode(
+                "proxy:connections:pubsub:x",
+                "not json",
+                "proxy:connections",
+                "o"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn commands_are_RESP_arrays_of_bulk_strings() {
+        assert_eq!(
+            command(&[b"PUBLISH", b"c", b"{}"]),
+            b"*3\r\n$7\r\nPUBLISH\r\n$1\r\nc\r\n$2\r\n{}\r\n".to_vec()
+        );
+    }
+}

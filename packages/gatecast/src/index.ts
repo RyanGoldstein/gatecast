@@ -1,0 +1,309 @@
+// ── Public API ───────────────────────────────────────────────────────────
+
+// Server
+export { startServer } from './server.js';
+export type { ServerOptions, StartServerResult } from './server.js';
+export type { PeerMeshOptions, IceServer, SignalMessage, SignalType } from './peer-mesh.js';
+export { stunBindingResponse, startStunServer } from './stun.js';
+export type { StunOptions, StunServer } from './stun.js';
+
+// HTTP types
+export type { HttpHeaders } from './http.js';
+
+// OpenAPI -> protobuf descriptor compilation (gRPC transcoding)
+export { compileOpenApi, pascal, snake } from './schema/openapi.js';
+export { DescriptorCodec } from './schema/codec.js';
+export {
+  Transcoder, frameGrpcMessage, unframeGrpcMessage,
+  grpcToHttpStatus, httpToGrpcStatus, GrpcStatus,
+} from './schema/transcode.js';
+export type { MatchedRoute, UnframedMessage } from './schema/transcode.js';
+export {
+  TRAILER_FLAG, grpcWebContentType, parseGrpcWebContentType,
+  frameTrailers, parseTrailers, parseResponse, buildResponse,
+  encodeText, decodeText, unframeSingle,
+} from './schema/grpc-web.js';
+export type { GrpcWebEncoding, GrpcWebTrailers, GrpcWebResponse } from './schema/grpc-web.js';
+export {
+  FrameReader, toSseEvent, sseEndEvent, grpcStreamToSse, wsStreamFrame, wsStreamEnd,
+} from './schema/streaming.js';
+export type { StreamedFrame, SseEventOptions } from './schema/streaming.js';
+export type {
+  CompileOptions, CompileResult, Diagnostic, DiagnosticCode, HttpRule,
+} from './schema/types.js';
+
+// Optional TLS termination in the proxy
+export {
+  createListener, resolveTls, readPem, describeTls, describeCertificate,
+  watchTlsMaterial, TLS_RELOAD_INTERVAL_MS,
+} from './tls.js';
+export type { TlsOptions } from './tls.js';
+
+// Optional native addon
+export {
+  loadNative, nativeAvailable, nativeBindings, describeNative, validateBindings,
+  EXPECTED_ABI_VERSION,
+} from './native.js';
+export type { NativeBindings, NativeStatus, NativeUnavailableReason } from './native.js';
+
+// Engine selection (js / rust per pipeline stage)
+export {
+  ENGINE_STAGES, CLASS_A_STAGES, CLASS_B_STAGES,
+  resolveEngine, describeEngine, warnAboutEngineCost,
+  setActiveEngine, activeEngine, resetActiveEngine,
+} from './engine.js';
+export {
+  drainServer,
+  onShutdown,
+  DEFAULT_PRE_STOP_DELAY_MS,
+  DEFAULT_DRAIN_TIMEOUT_MS,
+} from './drain.js';
+export type { DrainOptions } from './drain.js';
+
+export type {
+  EngineStage,
+  ResolvedEngine,
+  EngineResolution,
+} from './engine.js';
+/**
+ * ⚠ The LEGACY shapes, kept so an existing `engine:` literal still compiles.
+ * `EngineName` there is `'js' | 'native'`; the current model splits `rust` into
+ * `wasm` and `native`, because the two have different capabilities and costs.
+ */
+export type {
+} from './engine.js';
+
+// The current model. `ListenerConfig` holds what cannot be per-route (the
+// listener owns the socket before matching; the router IS the matching);
+// `EngineConfig` holds what can.
+export {
+  planPipeline,
+  describePipelinePlan,
+  describeRoutePipelines,
+  assertStagesRunnable,
+  assertStagesImplemented,
+  toRuntimeEngine,
+  EngineConfigError,
+  PIPELINE_STAGES,
+  ROUTE_STAGES,
+  MESSAGING_STAGES,
+  STAGE_ENGINES,
+  STAGE_IMPLEMENTED,
+} from './pipeline-plan.js';
+export type {
+  EngineName,
+  EngineConfig,
+  ListenerConfig,
+  PipelineStage,
+  RouteStage,
+  PipelinePlan,
+  StagePlan,
+} from './pipeline-plan.js';
+
+// Hooks & types
+export { defaultHooks, HookMask, hookMaskOf, hasHook, describeHookMask } from './hooks.js';
+export { next, reject, respond, lazyBody, assertFlow } from './hooks.js';
+export { DEFAULT_PRINCIPAL_HEADER, applyPrincipalHeader } from './principal-header.js';
+export { applyForwardedHeaders, forwardedFacts, forwardedNode, DEFAULT_FORWARDED_MODE } from './forwarded.js';
+export type { ForwardedMode } from './forwarded.js';
+export type { PrincipalHeaderOptions } from './principal-header.js';
+export { http3Ineligible, MAX_HTTP3_BODY_BYTES } from './http3-eligible.js';
+export { UpstreamAltSvc, parseAltSvc } from './alt-svc.js';
+export type {
+  ProxyHooks,
+  Context,
+  Flow,
+  ProxyResponseContext,
+  ProxyResponseResult,
+  ConnectionInfo,
+  ClientMessageContext,
+  ClientMessageResult,
+  RouteHandler,
+  ShouldHandle,
+  HeaderMatcher,
+  TopicAuthContext,
+  TopicAuthDecision,
+  TopicAuthOutcome,
+} from './hooks.js';
+
+// Config
+export { loadConfig, parseBackends, resolveBackendUrl } from './config.js';
+export type { ProxyConfig, BackendEntry, ConfigOverrides } from './config.js';
+
+// Proxy pipeline
+export { createProxyHandler, parseBackendUrls, collectBody, createLazyBody, forwardRequest } from './proxy.js';
+export type { ResolvedRoute, HooksInput } from './proxy.js';
+
+// Router
+export { loadHandlers, createRouter, resolveRoute, matchRequest, globMatch, globToRegex } from './router.js';
+export { loadHandlerEntries } from './router.js';
+export type { LoadedHandler } from './router.js';
+
+// Surfaces — named ways into the proxy
+export {
+  resolveSurfaces, surfaceFor, dedicatedPorts, warnAboutSurfaces,
+  CONTROL_ENDPOINTS, BACKEND_ENDPOINTS, FRONTEND_ENDPOINTS, DEFAULT_PREFIX,
+} from './surfaces.js';
+export type {
+  SurfaceConfig, ResolvedSurface, ControlEndpoint,
+} from './surfaces.js';
+
+// Startup policy summary
+export { describePolicy, logPolicy, describeRouteAuth, describeShouldHandle } from './policy-summary.js';
+export { notFoundRoute, resolveFallback } from './fallback.js';
+export { createPrincipalLookup } from './match-context.js';
+export type { PrincipalMatchContext, MatchPrincipal, PrincipalResolver } from './match-context.js';
+export type { PolicySummaryInput } from './policy-summary.js';
+
+// Path filtering — allow/deny lists that take a path out of service by config
+export {
+  createPathFilter, matchesPathRule, mergeRules, parsePathRule, parsePathRules, ruleAppliesTo, pathOf, warnIfControlPathsExcluded,
+} from './paths.js';
+export type { PathFilter, PathFilterOptions, PathRule } from './paths.js';
+export { createAuthPathPolicy } from './paths.js';
+export type { AuthPathPolicy, AuthPathOptions, AuthPathVerdict } from './paths.js';
+
+// Origin validation
+export {
+  createOriginPolicy,
+  withOriginCheck,
+  matchesOrigin,
+  originOf,
+} from './origins.js';
+export type { OriginPolicy, OriginPolicyOptions } from './origins.js';
+export { assertAuthPathsResolvable } from './auth/gate.js';
+
+// Connections
+export {
+  createConnection,
+  getConnection,
+  removeConnection,
+  getAllConnections,
+  generateSignature,
+  verifySignature,
+  buildCallbackUrl,
+  buildMessageUrl,
+  formatResponseForPush,
+  scheduleDisconnect,
+  cancelDisconnect,
+  parseProxyPath,
+  parsePublishPath,
+} from './connections.js';
+export type { ConnectionEntry, ControlUrlOptions, ProxyPathInfo } from './connections.js';
+
+// Topics (pub-sub)
+export { addSubscription, removeSubscription, clearSubscriptions, getSubscriptions, findSubscribers, createMatcher, topicToRegex, topicMatch } from './topics.js';
+export type { TopicSubscription, TopicMessage, RevokeOptions } from './topics.js';
+export { revokeSubscriptions } from './topics.js';
+export { forgetTopicDecisions } from './pubsub-handler.js';
+
+// SSE
+export { isSSERequest, establishSSE } from './sse.js';
+
+// WebSocket
+export { handleUpgrade, rejectUpgrade } from './ws.js';
+
+// Request/response over a persistent connection
+export {
+  parseRpcEnvelope, encodeRpcBody, rpcResponseFrame, rpcErrorFrame,
+  resolveRpcLimits, reserveSlot, releaseSlot, inFlightCount, RPC_DEFAULTS,
+} from './rpc.js';
+export type { RpcRequest, RpcEnvelope, RpcLimits } from './rpc.js';
+
+// Client message pipeline
+export { handleClientMessage } from './message-handler.js';
+
+// Pub-sub message protocol
+export { PubSubMessage, isPubSubMessage } from './pubsub-message.js';
+export { tryHandlePubSub } from './pubsub-handler.js';
+export type { PubSubServerHooks, PubSubResponse, PubSubCaller } from './pubsub-handler.js';
+
+// External pub-sub publishing
+export { publishToSubscribers } from './publish.js';
+
+// ── Plugins ──────────────────────────────────────────────────────────────
+// Generic autoloader — a directory of modules, each default-exporting one object
+// satisfying a plugin interface, collected into a typed array.
+export { loadPluginDir, loadPluginDirs, resolveBuiltinPluginDir } from './plugins/loader.js';
+export type { LoadedPlugin, LoadPluginDirOptions } from './plugins/loader.js';
+export type { PluginLogger } from './plugins/types.js';
+
+// Pub-sub transport plugins
+export { createPubSubRuntime } from './pubsub/registry.js';
+export type { PubSubRuntime, PubSubRuntimeOptions } from './pubsub/registry.js';
+export type { PubSubPlugin, PubSubPluginContext, DecodedPublish, SubscriberRef } from './pubsub/types.js';
+export type { EmptyConfig, AnyPubSubPlugin } from './pubsub/types.js';
+export type { AnyAuthPlugin } from './auth/types.js';
+
+// Per-plugin configuration types. Exported so the host application's config
+// literal is checked by the compiler rather than by a plugin failing to
+// activate at runtime — the point of taking typed config instead of `env(name)`.
+export type { BroadcastConfig } from './pubsub/plugins/_broadcast.js';
+export type { RedisPubSubConfig } from './pubsub/plugins/redis.js';
+export type { SnsConfig } from './pubsub/plugins/sns.js';
+export type { NatsConfig } from './pubsub/plugins/nats.js';
+export type { KafkaConfig } from './pubsub/plugins/kafka.js';
+export type { MqttConfig } from './pubsub/plugins/mqtt.js';
+export type { AmqpConfig } from './pubsub/plugins/amqp.js';
+export type { GcpPubSubConfig } from './pubsub/plugins/gcp-pubsub.js';
+export type { KinesisConfig } from './pubsub/plugins/kinesis.js';
+export type { PostgresPubSubConfig } from './pubsub/plugins/postgres.js';
+export type { MulticastConfig } from './pubsub/plugins/multicast.js';
+export type { ElasticsearchConfig } from './pubsub/plugins/elasticsearch.js';
+export type { OidcConfig } from './auth/plugins/oidc.js';
+export type { InternalAuthConfig } from './auth/plugins/internal.js';
+export type { MtlsConfig } from './auth/plugins/mtls.js';
+
+// Authentication plugins
+export { createAuthRuntime } from './auth/registry.js';
+export { normaliseAuth, methodsOf } from './auth/registry.js';
+export type { AuthRuntime, AuthRuntimeOptions, AuthOutcome, AuthSelector, AuthSpec } from './auth/registry.js';
+export type {
+  AuthPlugin, AuthPluginContext, AuthResult, Principal,
+  ConnectionMetadata, SurfaceName, RequestKind,
+} from './auth/types.js';
+export { connectionMetadata } from './auth/connection.js';
+
+// Credential transports
+export {
+  extractToken, parseTokenSources, unknownTokenSources, offeredSubprotocols,
+  selectSubprotocol, setSubprotocolPrefix, getSubprotocolPrefix,
+  setDefaultTokenSources, getDefaultTokenSources,
+  ALL_TOKEN_SOURCES, DEFAULT_TOKEN_SOURCES,
+} from './auth/token-sources.js';
+export type { TokenSourceName, TokenSourceOptions, ExtractedToken } from './auth/token-sources.js';
+
+// Network provenance helpers (used by the `internal` auth plugin)
+export { matchesRule, matchesAny, parseRules, normalizeAddress, PRIVATE_RANGES } from './auth/net.js';
+export { getPrincipal, setPrincipal } from './auth/principal.js';
+export { createAuthorizer, defaultAuthorizer } from './auth/gate.js';
+export type { RequestAuthorizer } from './auth/gate.js';
+
+// Server-side topic handlers
+export { addTopicHandler, removeTopicHandler, dispatchToTopicHandlers, clearTopicHandlers } from './topic-handlers.js';
+export type { TopicHandler } from './topic-handlers.js';
+
+// Browser client libraries
+export { buildBrowserBundles, getClientJS, getWorkerJS } from './browser-bundle.js';
+export type { BrowserBundleOptions, BrowserBundles } from './browser-bundle.js';
+
+// Environment reading — empty means unset
+export { readEnv, readIntEnv, readBoolEnv, envReader } from './env.js';
+
+// Log
+export { setLogPrefix, logPrefix } from './log.js';
+
+// Debug
+export { debug } from './debug.js';
+
+// Telemetry
+export {
+  initTelemetry,
+  getInstruments,
+  getTracer,
+  extractTraceContext,
+  injectTraceContext,
+  restoreConsole,
+  SpanStatusCode,
+} from './telemetry.js';
+export type { TelemetryOptions, TelemetryClient, Instruments } from './telemetry.js';

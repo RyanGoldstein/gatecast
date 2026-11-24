@@ -1,0 +1,58 @@
+{
+  "name": "@gatecast/native",
+  "version": "0.1.0",
+  "description": "Optional native (Rust) accelerators for gatecast. Never required: gatecast runs every stage in JavaScript when this package is absent.",
+  "license": "MIT OR Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "*.node"
+  ],
+  "napi": {
+    "name": "gatecast-native",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "napi build --platform --release --cargo-cwd ../../crates/gatecast-napi",
+    "build:debug": "napi build --platform --cargo-cwd ../../crates/gatecast-napi",
+    "test:rust": "cargo test --workspace",
+    "checks": "cargo test --workspace && npm run build:debug",
+    "build:all": "./scripts/build-all",
+    "publish:ci": "node scripts/publish-if-new.mjs",
+    "build:linux": "./scripts/build-all linux-x64-gnu && ./scripts/build-all linux-arm64-gnu && ./scripts/build-all linux-x64-musl && ./scripts/build-all linux-arm64-musl"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^2.18.4"
+  },
+  "optionalDependencies": {
+    "@gatecast/native-darwin-arm64": "0.1.0",
+    "@gatecast/native-darwin-x64": "0.1.0",
+    "@gatecast/native-linux-x64-gnu": "0.1.0",
+    "@gatecast/native-linux-arm64-gnu": "0.1.0",
+    "@gatecast/native-linux-x64-musl": "0.1.0",
+    "@gatecast/native-linux-arm64-musl": "0.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native"
+  }
+}

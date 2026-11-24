@@ -1,0 +1,149 @@
+// ── Options & info types ────────────────────────────────────────────────
+
+/** How the browser presents its credential when opening a connection. */
+export type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none';
+
+export interface MessageClientOptions {
+  path?: string;
+  baseUrl?: string;
+  transport?: 'websocket' | 'sse';
+  reconnect?: boolean;
+  reconnectDelay?: number;
+  reconnectMaxDelay?: number;
+  reconnectMultiplier?: number;
+  headers?: Record<string, string>;
+  /**
+   * Credential for the connection. A function is re-invoked on every connect and
+   * reconnect, so a refreshed token is picked up rather than pinned at startup.
+   */
+  token?: string | (() => string | null | undefined | Promise<string | null | undefined>);
+  /** How to present the token when connecting. Default: `auto`. */
+  tokenTransport?: TokenTransport;
+  /** Query parameter for `query` transport. Default: `access_token`. */
+  tokenQueryParam?: string;
+  /** Subprotocol prefix for `subprotocol` transport. Default: `bearer.`. */
+  tokenSubprotocolPrefix?: string;
+  /** Send cookies on a cross-origin SSE connection. */
+  withCredentials?: boolean;
+}
+
+export interface ConnectInfo {
+  connectionId: string;
+  callbackUrl: string;
+}
+
+export interface TabInfo {
+  tabId: string;
+  url: string;
+  lastSeen?: number;
+}
+
+export interface MessageOptions {
+  action?: string;
+  sender?: string;
+  data?: unknown;
+  _ref?: string;
+}
+
+// ── Instance interfaces ─────────────────────────────────────────────────
+
+export interface IMessage {
+  topic: string;
+  action?: string;
+  sender?: string;
+  data?: unknown;
+  _ref?: string;
+  isSubscribe(): boolean;
+  isUnsubscribe(): boolean;
+  toJSON(): Record<string, unknown>;
+}
+
+export interface IMessageClient {
+  connect(): void;
+  disconnect(): void;
+  sendMessage(data: unknown): Promise<void>;
+  onMessage(cb: (data: unknown) => void): void;
+  onConnect(cb: (info: ConnectInfo) => void): void;
+  onDisconnect(cb: () => void): void;
+  onError(cb: (err: unknown) => void): void;
+  subscribe(topic: string): Promise<unknown>;
+  unsubscribe(topic: string): Promise<unknown>;
+  publish(topic: string, data: unknown): Promise<unknown>;
+  onTopicMessage(cb: (msg: IMessage) => void): void;
+  onTopicMessage(pattern: string | RegExp, cb: (msg: IMessage) => void): void;
+  on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
+  on(event: 'disconnect', handler: () => void): () => void;
+  on(event: 'error', handler: (err: unknown) => void): () => void;
+  on(event: 'message', handler: (data: unknown) => void): () => void;
+  on(event: 'topic', handler: (msg: IMessage) => void): () => void;
+  on(event: 'topic', pattern: string | RegExp, handler: (msg: IMessage) => void): () => void;
+  addEventListener: IMessageClient['on'];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  off(event: string, handler: (...args: any[]) => void): void;
+  readonly isConnected: boolean;
+  readonly connectionId: string | null;
+  readonly callbackUrl: string | null;
+}
+
+export interface ISharedConnection extends IMessageClient {}
+
+export interface IChannel {
+  broadcast(data: unknown): void;
+  onBroadcast(cb: (data: unknown, fromTabId: string) => void): void;
+  onTabJoin(cb: (tab: TabInfo) => void): void;
+  onTabLeave(cb: (tab: { tabId: string }) => void): void;
+  getTabs(): TabInfo[];
+  close(): void;
+  readonly tabId: string;
+  readonly url: string;
+}
+
+// ── Constructor interfaces ──────────────────────────────────────────────
+
+export interface IMessageClientConstructor {
+  new (options?: MessageClientOptions): IMessageClient;
+  SharedConnection: ISharedConnectionConstructor;
+  Channel: IChannelConstructor;
+  Message: IMessageConstructor;
+  isSharedWorkerSupported: boolean;
+  isBroadcastChannelSupported: boolean;
+  // Singleton API
+  init(options?: MessageClientOptions): ISharedConnection | IMessageClient;
+  init(path: string, options?: MessageClientOptions): ISharedConnection | IMessageClient;
+  destroy(): void;
+  readonly instance: (ISharedConnection | IMessageClient) | null;
+  logLevel: string;
+  baseUrl: string;
+  send(data: unknown): Promise<void>;
+  connect(): void;
+  disconnect(): void;
+  subscribe(topic: string): Promise<unknown>;
+  unsubscribe(topic: string): Promise<unknown>;
+  publish(topic: string, data: unknown): Promise<unknown>;
+  readonly isConnected: boolean;
+  readonly connectionId: string | null;
+}
+
+export interface ISharedConnectionConstructor {
+  create(options?: MessageClientOptions): ISharedConnection | IMessageClient;
+  new (options?: MessageClientOptions): ISharedConnection;
+}
+
+export interface IChannelConstructor {
+  new (name: string): IChannel;
+}
+
+export interface IMessageConstructor {
+  new (topic: string, action?: string, options?: Omit<MessageOptions, 'action'>): IMessage;
+  new (topic: string, options?: MessageOptions): IMessage;
+  subscribe(topic: string): IMessage;
+  unsubscribe(topic: string): IMessage;
+  publish(topic: string, data: unknown): IMessage;
+  from(obj: {
+    topic: string;
+    action?: string;
+    sender?: string;
+    data?: unknown;
+    _ref?: string;
+  }): IMessage;
+}

@@ -1,0 +1,10 @@
+target/
+node_modules/
+dist/
+*.node
+packages/native/index.js
+packages/native/index.d.ts
+.DS_Store
+.idea/
+*.log
+.npmrc

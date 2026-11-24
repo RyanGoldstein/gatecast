@@ -1,0 +1,392 @@
+//! What the proxy measures — the same instruments, names, kinds, units and
+//! descriptions as TypeScript's `createInstruments` (`src/telemetry.ts`).
+//!
+//! ⚠ A dashboard or alert reads these NAMES. Two runtimes that disagreed would
+//! make a panel go flat the day a pod's image changed engine, with nothing
+//! failing. The table is pinned against TypeScript by gatecast's
+//! `test/conformance/telemetry.conformance.test.ts`.
+//!
+//! The recording itself (OpenTelemetry API) is in `gatecast_proxy::telemetry`; this
+//! crate stays dependency-free.
+
+/// An instrument's kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Counter,
+    UpDownCounter,
+    Histogram,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Counter => "counter",
+            Kind::UpDownCounter => "updowncounter",
+            Kind::Histogram => "histogram",
+        }
+    }
+}
+
+/// One instrument. `key` is the TypeScript `Instruments` field name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstrumentSpec {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub kind: Kind,
+    pub description: &'static str,
+    pub unit: Option<&'static str>,
+}
+
+/// Every instrument, in TypeScript's declaration order.
+pub const INSTRUMENTS: &[InstrumentSpec] = &[
+    InstrumentSpec {
+        key: "httpRequests",
+        name: "proxy.http.requests",
+        kind: Kind::Counter,
+        description: "Total HTTP requests received",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "httpAuthorized",
+        name: "proxy.http.authorized",
+        kind: Kind::Counter,
+        description: "HTTP requests that passed authorization",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "httpUnauthorized",
+        name: "proxy.http.unauthorized",
+        kind: Kind::Counter,
+        description: "HTTP requests rejected by authorization",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "messagesReceived",
+        name: "proxy.messages.received",
+        kind: Kind::Counter,
+        description: "Client messages received (WS or SSE POST)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "messagesForwarded",
+        name: "proxy.messages.forwarded",
+        kind: Kind::Counter,
+        description: "Client messages forwarded to backend",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubActions",
+        name: "proxy.pubsub.actions",
+        kind: Kind::Counter,
+        description: "Client pub-sub actions (subscribe, unsubscribe, publish)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "peerSignals",
+        name: "proxy.peer.signals",
+        kind: Kind::Counter,
+        description: "Peer-mesh signaling messages relayed, by type",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "stunRequests",
+        name: "proxy.stun.requests",
+        kind: Kind::Counter,
+        description: "STUN datagrams received, by outcome (answered, ignored)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "topicAuthDecisions",
+        name: "proxy.pubsub.authz.decisions",
+        kind: Kind::Counter,
+        description:
+            "Topic authorization decisions by action and outcome (allow, deny, unavailable, cached)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "topicAuthDuration",
+        name: "proxy.pubsub.authz.duration",
+        kind: Kind::Histogram,
+        description: "onTopicAuth duration in milliseconds, when it ran (cache misses)",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "principalExpirations",
+        name: "proxy.connections.principal_expired",
+        kind: Kind::Counter,
+        description:
+            "Live connections whose credential reached its exp and were downgraded to anonymous",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubFanout",
+        name: "proxy.pubsub.fanout",
+        kind: Kind::Counter,
+        description: "Total messages fanned out to subscribers",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "callbacksReceived",
+        name: "proxy.callbacks.received",
+        kind: Kind::Counter,
+        description: "Backend callback POSTs received",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "errors",
+        name: "proxy.errors",
+        kind: Kind::Counter,
+        description: "Total errors",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "connectionsActive",
+        name: "proxy.connections.active",
+        kind: Kind::UpDownCounter,
+        description: "Currently active persistent connections",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "subscriptionsActive",
+        name: "proxy.subscriptions.active",
+        kind: Kind::UpDownCounter,
+        description: "Currently active topic subscriptions",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "httpRequestDuration",
+        name: "proxy.http.request.duration",
+        kind: Kind::Histogram,
+        description: "HTTP request duration in milliseconds",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "backendRequestDuration",
+        name: "proxy.backend.request.duration",
+        kind: Kind::Histogram,
+        description: "Backend request duration in milliseconds",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pubsubFanoutRecipients",
+        name: "proxy.pubsub.fanout.recipients",
+        kind: Kind::Histogram,
+        description: "Number of recipients per pub-sub fan-out",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "rpcRequests",
+        name: "proxy.rpc.requests",
+        kind: Kind::Counter,
+        description: "Request/response messages handled over a persistent connection",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "rpcRejected",
+        name: "proxy.rpc.rejected",
+        kind: Kind::Counter,
+        description: "RPC requests refused at the per-connection in-flight cap",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "rpcInFlight",
+        name: "proxy.rpc.in_flight",
+        kind: Kind::UpDownCounter,
+        description: "RPC requests currently awaiting a backend response",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "rpcDuration",
+        name: "proxy.rpc.duration",
+        kind: Kind::Histogram,
+        description: "RPC round-trip duration in milliseconds",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "transcodeOperations",
+        name: "proxy.transcode.operations",
+        kind: Kind::Counter,
+        description: "REST/gRPC transcoding operations, by direction and outcome",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "transcodeDuration",
+        name: "proxy.transcode.duration",
+        kind: Kind::Histogram,
+        description: "Transcoding duration in milliseconds",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pubsubFanoutDuration",
+        name: "proxy.pubsub.fanout.duration",
+        kind: Kind::Histogram,
+        description: "Time to resolve a topic to its subscribers, in milliseconds",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "httpInFlight",
+        name: "proxy.http.in_flight",
+        kind: Kind::UpDownCounter,
+        description: "Proxied requests currently being served",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "backendInFlight",
+        name: "proxy.backend.in_flight",
+        kind: Kind::UpDownCounter,
+        description: "Upstream requests currently outstanding",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "upstreamAltSvcDiscovered",
+        name: "proxy.upstream.altsvc.discovered",
+        kind: Kind::Counter,
+        description: "Times a backend was newly discovered to advertise HTTP/3",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "upstreamHttp3Requests",
+        name: "proxy.upstream.http3.requests",
+        kind: Kind::Counter,
+        description: "Requests forwarded to a backend over HTTP/3",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "upstreamHttp3Failures",
+        name: "proxy.upstream.http3.failures",
+        kind: Kind::Counter,
+        description: "HTTP/3 forwards that failed and fell back to HTTP/1.1",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "upstreamHttp3Skipped",
+        name: "proxy.upstream.http3.skipped",
+        kind: Kind::Counter,
+        description: "Requests eligible by backend but not upgraded, by reason",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "reconfigurations",
+        name: "proxy.reconfigurations",
+        kind: Kind::Counter,
+        description: "Runtime configuration overrides applied since startup",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "forwardRetries",
+        name: "proxy.forward.retries",
+        kind: Kind::Counter,
+        description: "Forwards replayed after a failure that proved the request never arrived",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "forwardRetriesSkipped",
+        name: "proxy.forward.retries.skipped",
+        kind: Kind::Counter,
+        description: "Failed forwards that were not retried, by reason",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "bytes",
+        name: "proxy.bytes",
+        kind: Kind::Counter,
+        description: "Payload bytes moved through the proxy, by direction and transport",
+        unit: Some("By"),
+    },
+    InstrumentSpec {
+        key: "stageDuration",
+        name: "proxy.pipeline.stage.duration",
+        kind: Kind::Histogram,
+        description: "Wall time inside one pipeline stage, in milliseconds",
+        unit: Some("ms"),
+    },
+];
+
+/// The instrument with this TypeScript key.
+pub fn spec(key: &str) -> Option<&'static InstrumentSpec> {
+    INSTRUMENTS.iter().find(|s| s.key == key)
+}
+
+/// The meter and tracer name when the host names none — TypeScript's default.
+pub const DEFAULT_SCOPE: &str = "gatecast";
+
+/// `route_type` for HTTP metrics — TypeScript's `classifyRoute`: a hosted
+/// control endpoint by name, else `sse` for an event stream, else `proxy`.
+/// `endpoints` are the control endpoints THIS listener hosts.
+/// TypeScript's `classifyRoute`: the first surface (longest prefix first)
+/// whose control endpoint `url` addresses names the type.
+pub fn classify_route(url: &str, is_sse: bool, surfaces: &[crate::surfaces::ResolvedSurface]) -> &'static str {
+    for surface in surfaces {
+        let kind = route_type(url, false, &surface.prefix, &surface.endpoints);
+        if kind != "proxy" {
+            return kind;
+        }
+    }
+    if is_sse {
+        "sse"
+    } else {
+        "proxy"
+    }
+}
+
+pub fn route_type(url: &str, is_sse: bool, prefix: &str, endpoints: &[String]) -> &'static str {
+    let hosts = |e: &str| endpoints.iter().any(|h| h == e);
+    let is = |name: &str| url == format!("{prefix}/{name}") || url == format!("{prefix}/{name}.js");
+    if hosts("client") && is("client") {
+        return "client";
+    }
+    if hosts("worker") && is("worker") {
+        return "worker";
+    }
+    for name in ["message", "publish", "callback"] {
+        if hosts(name) && url.starts_with(&format!("{prefix}/{name}/")) {
+            return match name {
+                "message" => "message",
+                "publish" => "publish",
+                _ => "callback",
+            };
+        }
+    }
+    if is_sse {
+        "sse"
+    } else {
+        "proxy"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_names_are_unique() {
+        for (i, a) in INSTRUMENTS.iter().enumerate() {
+            for b in &INSTRUMENTS[i + 1..] {
+                assert_ne!(a.key, b.key);
+                assert_ne!(a.name, b.name);
+            }
+        }
+        assert_eq!(INSTRUMENTS.len(), 37);
+    }
+
+    #[test]
+    fn route_type_is_classify_route() {
+        let all: Vec<String> = ["client", "worker", "message", "publish", "callback"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            route_type("/_proxy/client.js", false, "/_proxy", &all),
+            "client"
+        );
+        assert_eq!(
+            route_type("/_proxy/message/abc", false, "/_proxy", &all),
+            "message"
+        );
+        assert_eq!(
+            route_type("/_proxy/message/abc", true, "/_proxy", &[]),
+            "sse"
+        );
+        assert_eq!(route_type("/x", false, "/_proxy", &all), "proxy");
+    }
+}

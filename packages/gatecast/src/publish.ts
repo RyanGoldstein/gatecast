@@ -1,0 +1,33 @@
+import { findSubscribers } from './topics.js';
+import { deliverSignal, isSignal } from './peer-mesh.js';
+import { dispatchToTopicHandlers } from './topic-handlers.js';
+import { debug } from './debug.js';
+import { getInstruments } from './telemetry.js';
+
+/**
+ * Publish a message to all locally-connected subscribers matching the topic.
+ * Use this when receiving messages from an external pub-sub system.
+ * Returns the number of recipients.
+ */
+export function publishToSubscribers(topic: string, message: Record<string, unknown>): number {
+  // A peer-mesh signal from another pod: members only, never topic handlers.
+  if (isSignal(message)) return deliverSignal({ ...message, topic });
+
+  const subscribers = findSubscribers(topic);
+  const payload = JSON.stringify({ ...message, topic });
+
+  for (const subscriber of subscribers) {
+    subscriber.push(payload);
+  }
+
+  getInstruments().pubsubFanout.add(subscribers.length);
+  getInstruments().pubsubFanoutRecipients.record(subscribers.length);
+  debug('[publish] external fan-out topic=%s recipients=%d', topic, subscribers.length);
+
+  // Dispatch to server-side topic handlers (fire-and-forget)
+  dispatchToTopicHandlers(topic, { ...message, topic }).catch((err) => {
+    console.error('[publish] topic handler error:', err);
+  });
+
+  return subscribers.length;
+}

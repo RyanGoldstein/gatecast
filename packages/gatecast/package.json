@@ -1,0 +1,135 @@
+{
+  "name": "gatecast",
+  "version": "0.1.0",
+  "description": "Realtime edge gateway: routing, authentication, pub/sub messaging and peer mesh in one process",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "import": "./dist/react/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src/browser"
+  ],
+  "peerDependencies": {
+    "@aws-sdk/client-kinesis": "^3.700.0",
+    "@aws-sdk/client-sns": "^3.700.0",
+    "@google-cloud/pubsub": "^4.0.0",
+    "amqplib": "^0.10.0",
+    "jose": "^6.1.3",
+    "kafkajs": "^2.2.0",
+    "mqtt": "^5.0.0",
+    "nats": "^2.28.0",
+    "pg": "^8.11.0",
+    "protobufjs": "^7.4.0",
+    "react": ">=18",
+    "redis": "^5.11.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-kinesis": {
+      "optional": true
+    },
+    "@aws-sdk/client-sns": {
+      "optional": true
+    },
+    "@google-cloud/pubsub": {
+      "optional": true
+    },
+    "amqplib": {
+      "optional": true
+    },
+    "jose": {
+      "optional": true
+    },
+    "kafkajs": {
+      "optional": true
+    },
+    "mqtt": {
+      "optional": true
+    },
+    "nats": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
+    "protobufjs": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "redis": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "bench": "vitest bench --run",
+    "bench:compare": "vitest bench --run --compare bench/baseline.json",
+    "bench:save": "vitest bench --run --outputJson bench/baseline.json",
+    "build": "tsc && tsc -p src/react/tsconfig.json",
+    "checks": "npm run test && npm run build && npm run typecheck:tools",
+    "load": "node --experimental-strip-types load/driver.ts",
+    "load:echo": "node --experimental-strip-types load/echo-backend.ts",
+    "load:stack": "npm run build && node --experimental-strip-types load/local-stack.ts",
+    "prepublishOnly": "npm run build",
+    "release": "./scripts/release-npm",
+    "release:dry": "./scripts/release-npm --dry-run",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck:tools": "tsc -p tsconfig.tools.json",
+    "version": "echo $npm_package_version",
+    "publish:ci": "node scripts/publish-if-new.mjs"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/api-logs": "^0.57.0",
+    "@opentelemetry/core": "^1.30.1",
+    "esbuild": "^0.25.0",
+    "ws": "^8.21.3"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-sns": "^3.700.0",
+    "@opentelemetry/context-async-hooks": "^1.30.1",
+    "@opentelemetry/sdk-logs": "^0.57.0",
+    "@opentelemetry/sdk-metrics": "^1.30.0",
+    "@opentelemetry/sdk-trace-base": "^1.30.0",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.2.14",
+    "@types/ws": "^8.18.1",
+    "jose": "^6.1.3",
+    "protobufjs": "^7.4.0",
+    "react": "^19.2.4",
+    "redis": "^5.11.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.1.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/gatecast"
+  },
+  "optionalDependencies": {
+    "@gatecast/native": "0.1.0"
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "gatecast-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gatecast-server"
+path = "src/main.rs"
+
+[features]
+# Every pub-sub transport (each off by default in gatecast-proxy).
+transports-all = ["gatecast-proxy/transports-all"]
+transport-multicast = ["gatecast-proxy/transport-multicast"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gatecast-core = { path = "../gatecast-core" }
+gatecast-proxy = { path = "../gatecast-proxy" }
+gatecast-http3 = { path = "../gatecast-http3" }
+http = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pemfile = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }

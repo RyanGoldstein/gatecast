@@ -1,0 +1,16 @@
+{
+  // The main tsconfig is scoped to `src` because that is what ships. `bench/`
+  // and `load/` are tools, not product — but untyped tools rot silently, and a
+  // load driver that no longer compiles is discovered at the worst moment.
+  // `npm run checks` runs this too.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    // load/ imports with explicit .ts extensions so Node's native type
+    // stripping can run the files directly, with no build step and no tsx.
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["bench", "load"]
+}
