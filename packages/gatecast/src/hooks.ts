@@ -412,6 +412,13 @@ export interface RouteHandler {
   auth?: string | readonly string[] | false | { methods: readonly string[]; required?: boolean };
 
   /**
+   * Serve this route's REST backend to gRPC-Web clients — see
+   * `route-transcode.ts`. The OpenAPI spec is compiled at start-up; a spec that
+   * does not compile fails the start. Unary rpcs only.
+   */
+  transcode?: import('./route-transcode.js').TranscodeOption;
+
+  /**
    * Evaluation priority — lower numbers run first.
    * Handlers without a priority are evaluated after all prioritized handlers,
    * in alphabetical filename order.
