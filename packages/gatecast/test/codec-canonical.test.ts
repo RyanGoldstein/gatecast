@@ -37,7 +37,7 @@ describe('the compiled artifact', () => {
 
   it('⚠ imports the file that holds Struct — a strict reader refuses it otherwise', () => {
     const ours = files.find((f) => f.package === 'openapi')!;
-    const wkt = files.find((f) => f.package === 'google.protobuf')!;
+    const wkt = files.find((f) => f.messageType?.some((m) => m.name === 'Struct'))!;
     expect(ours.dependency).toContain(wkt.name);
   });
 
@@ -47,7 +47,7 @@ describe('the compiled artifact', () => {
   });
 
   it('spells Struct fields as the official struct.proto does', () => {
-    const value = files.find((f) => f.package === 'google.protobuf')!.messageType!.find((m) => m.name === 'Value')!;
+    const value = files.find((f) => f.messageType?.some((m) => m.name === 'Struct'))!.messageType!.find((m) => m.name === 'Value')!;
     expect(value.field!.map((f) => [f.name, f.jsonName])).toContainEqual(['null_value', 'nullValue']);
   });
 

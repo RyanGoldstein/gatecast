@@ -1,5 +1,6 @@
 import protobuf from 'protobufjs';
 import descriptorExt from 'protobufjs/ext/descriptor/index.js';
+import { annotateHttpRules } from './annotate.js';
 
 /**
  * The descriptor extension patches `Root.prototype.toDescriptor` at import time
@@ -521,8 +522,11 @@ export function compileOpenApi(
   applyExplicitPresence(fds, optionalFields);
   applyDependencies(fds);
   applyOfficialWellKnownNames(fds);
-  const descriptorSet = Buffer.from(
+  // The rules as `google.api.http` options too, so other tools can read them
+  // (`annotate.ts`; byte-identical to Rust's `annotate_http_rules`).
+  const descriptorSet = annotateHttpRules(
     (descriptorExt as unknown as DescriptorExtension).FileDescriptorSet.encode(fds).finish(),
+    httpRules,
   );
 
   return {

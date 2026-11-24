@@ -26,7 +26,6 @@ In both runtimes, off by default (`http3` feature in the Rust crates; TLS termin
 
 ### gRPC and transcoding
 Code complete in both runtimes.
-- **Emit real `google.api.http` annotations** in the generated descriptor, so Envoy, gRPC-Gateway and `buf` can consume the output directly (today the HTTP rules are returned beside the descriptor).
 - **`x-grpc-streaming: server|client|bidi`** OpenAPI extension, since OpenAPI cannot express streaming.
 - **Exit criteria:** a golden corpus round-trips identically through both engines, and one real OpenAPI spec serves both a REST and a gRPC client against a single backend.
 

@@ -613,6 +613,9 @@ pub fn compile_openapi(doc: &str, options: &CompileOptions) -> Result<CompileRes
     let set = FileDescriptorSet { file: vec![struct_proto(), file] };
     let mut descriptor_set = Vec::new();
     prost::Message::encode(&set, &mut descriptor_set).map_err(|e| e.to_string())?;
+    // The rules as `google.api.http` options too, so other tools can read them
+    // (`annotate.rs`; byte-identical to TypeScript's `annotateHttpRules`).
+    let descriptor_set = crate::annotate::annotate_http_rules(&descriptor_set, &rules);
     let ok = !c.diagnostics.iter().any(|d| d.severity == "error");
     Ok(CompileResult { descriptor_set, http_rules: rules, diagnostics: c.diagnostics, ok })
 }
