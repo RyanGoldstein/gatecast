@@ -1,0 +1,95 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_6326c93daa91a2 7
+Cargo.lock
+  s_c839e404d51af9::t_afb462f004089c 1650
+PARITY.md
+  s_c839e404d51af9::t_c6a396132f3df7 92
+crates/gatecast-core/Cargo.toml
+  s_c839e404d51af9::t_a88957ddb1c48f 38-39
+crates/gatecast-core/src/broadcast.rs
+  s_c839e404d51af9::t_1864824b7ef9b4 13-14,40,234,338
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_06b9bedb16f200 174
+crates/gatecast-core/src/json.rs
+  s_c839e404d51af9::t_4283d32fb37dd4 12-15,24,28,35-38,54-69,74-82,141,242-262
+crates/gatecast-core/src/messaging_rules.rs
+  s_c839e404d51af9::t_f21a49ce00faeb 146,149,247
+crates/gatecast-core/src/net.rs
+  s_c839e404d51af9::t_96422c38adf920 226,277,292
+crates/gatecast-core/src/reconfigure.rs
+  s_c839e404d51af9::t_784135e24fe051 14,28,44,98
+crates/gatecast-core/src/rpc.rs
+  s_c839e404d51af9::t_e045fbee26acdc 96,99,130,135,139,152
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_2020fe38dbb8ee 855,903,998,1024,1046
+crates/gatecast-proxy/src/auth.rs
+  s_c839e404d51af9::t_8afd914dd30cbe 410
+crates/gatecast-proxy/src/client_message.rs
+  s_c839e404d51af9::t_9b2c7418e0d8e4 19,209,277
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_92f181d4e7900e 31,387,764,802,857,904,1023,1288,1304,1358,1395,1821,1830-1831,1833,1842,1877,1916-1917,1943
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_883f01a0779f26 609,613
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_a8bdff66de92c9 2150,2169,2174,2360
+crates/gatecast-proxy/src/pubsub/amqp.rs
+  s_c839e404d51af9::t_505b836fe762e9 100
+crates/gatecast-proxy/src/pubsub/elasticsearch.rs
+  s_c839e404d51af9::t_defad7a7a46965 214,563
+crates/gatecast-proxy/src/pubsub/gcp.rs
+  s_c839e404d51af9::t_44050906271946 161
+crates/gatecast-proxy/src/pubsub/kafka.rs
+  s_c839e404d51af9::t_25281fae78e9c8 194
+crates/gatecast-proxy/src/pubsub/kinesis.rs
+  s_c839e404d51af9::t_c2c0197762c799 118
+crates/gatecast-proxy/src/pubsub/mod.rs
+  s_c839e404d51af9::t_57de9bc5f1908f 85,109
+crates/gatecast-proxy/src/pubsub/mqtt.rs
+  s_c839e404d51af9::t_0e1a9ca1cdcb7e 108
+crates/gatecast-proxy/src/pubsub/multicast.rs
+  s_c839e404d51af9::t_b131bdd2562e57 135
+crates/gatecast-proxy/src/pubsub/nats.rs
+  s_c839e404d51af9::t_69e9f451afee55 78
+crates/gatecast-proxy/src/pubsub/postgres.rs
+  s_c839e404d51af9::t_ff00e18a729f4a 98
+crates/gatecast-proxy/src/pubsub/redis.rs
+  s_c839e404d51af9::t_12e9e6a8930f71 114,128,137,427,499,506
+crates/gatecast-proxy/src/pubsub/sns.rs
+  s_c839e404d51af9::t_7b5c235553a5bb 94,195
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_6db6890ac049f5 174,397,406,412,433
+crates/gatecast-proxy/tests/http3_forwarding.rs
+  s_c839e404d51af9::t_f4ed0c19d9d5f2 471
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_0142c813a6ae10 207,218,243,260
+crates/gatecast-proxy/tests/pubsub_hooks.rs
+  s_c839e404d51af9::t_ef49cdc73c6987 32,98,161
+crates/gatecast-proxy/tests/redis_transport.rs
+  s_c839e404d51af9::t_bbe703a5e83163 149
+crates/gatecast-proxy/tests/server_hooks.rs
+  s_c839e404d51af9::t_b511175e86f6b5 35,42,57,113-114
+crates/gatecast-proxy/tests/sns.rs
+  s_c839e404d51af9::t_4eca0787a1faad 64-65,129,161
+crates/gatecast-proxy/tests/transports.rs
+  s_c839e404d51af9::t_5307383f3203c9 48-49
+crates/gatecast-proxy/tests/websocket.rs
+  s_c839e404d51af9::t_346753ab4722bb 299,305,310,327,344,350,365,382,454,460,464,521,551
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_8a0db7aedeedbf 247-249
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "97f6653c7b19e1cb4ae3d4f7ae9945024e05a3f9",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
