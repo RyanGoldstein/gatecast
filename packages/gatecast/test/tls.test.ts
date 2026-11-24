@@ -381,3 +381,37 @@ describe('watchTlsMaterial — rotation without a restart', () => {
     expect(calls).toBe(0);
   });
 });
+
+describe('⚠ ALPN advertises only what the listener serves', () => {
+  it('negotiates http/1.1 with a client that prefers h2 (as every browser does)', async () => {
+    const { connect } = await import('node:tls');
+    const material = selfSigned();
+    const server = createListener((_req, res) => res.end('ok'), { cert: material.cert, key: material.key });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const negotiated = await new Promise<string | false>((resolve, reject) => {
+        const socket = connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ALPNProtocols: ['h2', 'http/1.1'] }, () => {
+          resolve(socket.alpnProtocol ?? false);
+          socket.end();
+        });
+        socket.on('error', reject);
+      });
+      // Advertising h2 here served HTTP/1.1 bytes to an HTTP/2 client.
+      expect(negotiated).toBe('http/1.1');
+    } finally {
+      server.close();
+      rmSync(material.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses tls.alpnProtocols that asks for h2, at start', () => {
+    const material = selfSigned();
+    try {
+      expect(() => createListener(() => {}, { cert: material.cert, key: material.key, alpnProtocols: ['h2', 'http/1.1'] }))
+        .toThrow(/"h2" is not served/);
+    } finally {
+      rmSync(material.dir, { recursive: true, force: true });
+    }
+  });
+});
