@@ -51,12 +51,25 @@ const DEFAULT_KEY_PREFIX = 'proxy:connections';
 let subscriber: RedisClient | null = null;
 let publisher: RedisClient | null = null;
 
-function keyPrefix(ctx: PubSubPluginContext<RedisPubSubConfig>): string {
-  return ctx.config.keyPrefix ?? DEFAULT_KEY_PREFIX;
+/**
+ * The Redis key base (⇄ `gatecast_core::broadcast::redis_key_base`): the
+ * configured prefix — unset or empty means the default — with exactly ONE
+ * trailing `:` removed. Prefix values conventionally carry their trailing
+ * delimiter (`app:env:`) and the channel adds its own; without this the channel
+ * is `app:env::pubsub:…`.
+ */
+export function redisKeyBase(prefix: string | undefined): string {
+  const base = prefix ? prefix : DEFAULT_KEY_PREFIX;
+  return base.endsWith(':') ? base.slice(0, -1) : base;
+}
+
+/** The channel a topic travels on (⇄ `gatecast_core::broadcast::redis_channel`). */
+export function redisChannel(prefix: string | undefined, topic: string): string {
+  return `${redisKeyBase(prefix)}:pubsub:${topic}`;
 }
 
 function channelFor(ctx: PubSubPluginContext<RedisPubSubConfig>, topic: string): string {
-  return `${keyPrefix(ctx)}:pubsub:${topic}`;
+  return redisChannel(ctx.config.keyPrefix, topic);
 }
 
 const plugin: PubSubPlugin<RedisPubSubConfig> = {
@@ -88,7 +101,7 @@ const plugin: PubSubPlugin<RedisPubSubConfig> = {
     publisher.on('error', (err) => ctx.log.error('publisher error:', err));
     await publisher.connect();
 
-    const prefix = `${keyPrefix(ctx)}:pubsub:`;
+    const prefix = redisChannel(ctx.config.keyPrefix, '');
 
     await subscriber.pSubscribe(`${prefix}*`, (message, channel) => {
       const topic = channel.slice(prefix.length);

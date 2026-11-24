@@ -25,7 +25,7 @@ use tokio::sync::Mutex;
 use super::{PubSubTransport, TransportContext};
 
 /// TypeScript's `DEFAULT_KEY_PREFIX`.
-pub const DEFAULT_KEY_PREFIX: &str = "proxy:connections";
+pub use gatecast_core::broadcast::REDIS_DEFAULT_PREFIX as DEFAULT_KEY_PREFIX;
 
 /// A parsed `redis://` / `rediss://` URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,14 +314,13 @@ pub struct RedisTransport {
 
 impl RedisTransport {
     /// `url`: the broker URL. `key_prefix`: the channel prefix (default
-    /// [`DEFAULT_KEY_PREFIX`]).
+    /// [`DEFAULT_KEY_PREFIX`]; one trailing `:` is dropped).
     pub fn new(url: &str, key_prefix: Option<&str>) -> Result<Self, String> {
         Ok(RedisTransport {
             url: RedisUrl::parse(url)?,
-            prefix: key_prefix
-                .filter(|p| !p.is_empty())
-                .unwrap_or(DEFAULT_KEY_PREFIX)
-                .to_string(),
+            // Normalised once (`gatecast_core::broadcast::redis_key_base`):
+            // channel_for and decode take the base, not the raw setting.
+            prefix: gatecast_core::broadcast::redis_key_base(key_prefix),
             publisher: Mutex::new(None),
             subscriber: Mutex::new(None),
         })

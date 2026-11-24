@@ -331,6 +331,18 @@ describe('redis plugin', () => {
     expect(redisClients[0].patterns[0].pattern).toBe('fd:conns:pubsub:*');
   });
 
+  it('a prefix carrying its own trailing ":" is not doubled (app:env: → app:env:pubsub:*)', async () => {
+    const redis = await freshPlugin('../src/pubsub/plugins/redis.js');
+    await redis.start?.(makeContext({ url: 'redis://x', keyPrefix: 'app:env:' }));
+    expect(redisClients[0].patterns[0].pattern).toBe('app:env:pubsub:*');
+  });
+
+  it('an EMPTY key prefix means the default, as in Rust', async () => {
+    const redis = await freshPlugin('../src/pubsub/plugins/redis.js');
+    await redis.start?.(makeContext({ url: 'redis://x', keyPrefix: '' }));
+    expect(redisClients[0].patterns[0].pattern).toBe('proxy:connections:pubsub:*');
+  });
+
   it('defaults the key prefix when none is configured', async () => {
     const redis = await freshPlugin('../src/pubsub/plugins/redis.js');
     await redis.start?.(makeContext({ url: 'redis://x' }));

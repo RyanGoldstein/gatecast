@@ -14,6 +14,7 @@ import { toSubject } from '../../src/pubsub/plugins/nats.js';
 import { toMqttTopic } from '../../src/pubsub/plugins/mqtt.js';
 import { routingKey } from '../../src/pubsub/plugins/amqp.js';
 import { postgresChannel } from '../../src/pubsub/plugins/postgres.js';
+import { redisChannel } from '../../src/pubsub/plugins/redis.js';
 import { subscriptionName } from '../../src/pubsub/plugins/gcp-pubsub.js';
 import { consumerGroup } from '../../src/pubsub/plugins/kafka.js';
 import { sign, verify } from '../../src/pubsub/plugins/multicast.js';
@@ -64,6 +65,7 @@ const SCRIPT: Step[] = [
   ...TOPICS.map((topic) => ({ op: 'mqtt', prefix: 'proxy/pubsub', topic })),
   ...TOPICS.map((topic) => ({ op: 'amqp', prefix: 'proxy.pubsub', topic })),
   ...[undefined, 'my-channel', 'ok_1', 'ü😀', ''].map((channel) => ({ op: 'postgres', channel })),
+  ...[undefined, '', 'app', 'app:', 'app::', ':', 'a:b:'].flatMap((prefix) => ['doc.1', '', '*'].map((topic) => ({ op: 'redis', prefix, topic }))),
   ...[[undefined, 'pod-1'], ['pre', 'a/b c😀'], ['x'.repeat(300), 'i'], ['', 'z']].map(([prefix, instance]) => ({ op: 'gcp', prefix, instance })),
   ...[[undefined, 'pod-1'], ['g', 'x']].map(([prefix, instance]) => ({ op: 'kafkaGroup', prefix, instance })),
   ...[['hello', 's3cret'], ['', 'k'], ['ü😀', 'üñí']].map(([payload, secret]) => ({ op: 'sign', payload, secret })),
@@ -80,6 +82,7 @@ function tsStep(s: Step): unknown {
     case 'mqtt': return toMqttTopic(s.prefix as string, s.topic as string);
     case 'amqp': return routingKey(s.prefix as string, s.topic as string);
     case 'postgres': return postgresChannel(s.channel as string | undefined);
+    case 'redis': return redisChannel(s.prefix as string | undefined, s.topic as string);
     case 'gcp': return subscriptionName(s.prefix as string | undefined, s.instance as string);
     case 'kafkaGroup': return consumerGroup(s.prefix as string | undefined, s.instance as string);
     case 'sign': return sign(s.payload as string, s.secret as string).toString('base64');

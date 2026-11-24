@@ -284,6 +284,7 @@ pub fn pubsub_wire_replay(script: String) -> String {
             "mqtt" => json!(b::mqtt_topic(&s(&step["prefix"]), &s(&step["topic"]))),
             "amqp" => json!(b::amqp_routing_key(&s(&step["prefix"]), &s(&step["topic"]))),
             "postgres" => json!(b::postgres_channel(opt(&step["channel"]).as_deref())),
+            "redis" => json!(b::redis_channel(opt(&step["prefix"]).as_deref(), &s(&step["topic"]))),
             "gcp" => json!(b::gcp_subscription_name(opt(&step["prefix"]).as_deref(), &s(&step["instance"]))),
             "kafkaGroup" => json!(b::kafka_group(opt(&step["prefix"]).as_deref(), &s(&step["instance"]))),
             "sign" => b64(&b::multicast_sign(&s(&step["payload"]), &s(&step["secret"]))),

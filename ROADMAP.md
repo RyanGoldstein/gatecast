@@ -47,9 +47,6 @@ Built and published, off unless enabled.
 ### Pub-sub transports
 Kafka, AMQP and Postgres (and SNS's own AWS calls) are compiled and wire-pinned but have not run against a real service. Run the live suites (`KAFKA_TEST_BROKERS`, `AMQP_TEST_URL`, `POSTGRES_TEST_URL`) before relying on them.
 
-### Redis key-prefix delimiter (proposed)
-A configured `REDIS_KEY_PREFIX`/`keyPrefix` that ends in `:` gets a second `:` appended, in the connection registry's keys and in the Redis transport's channel names (`app:env::pubsub:<topic>`). Proposed fix: strip exactly one trailing `:` before joining, in both runtimes. ⚠ Changing channel names means old and new instances do not hear each other during a rolling deploy where messaging is on — ship it as a minor version with that note.
-
 ### Documentation
 - `packages/gatecast/README.md` predates peer mesh, surfaces and the transport set — refresh it.
 - Regenerate the OIDC test fixtures with a neutral audience (they are JWTs signed with a discarded throwaway key).

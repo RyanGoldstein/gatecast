@@ -107,6 +107,23 @@ fn replace_units(s: &str, keep: impl Fn(char) -> bool, with: char) -> String {
     out
 }
 
+/// The Redis transport's default key prefix.
+pub const REDIS_DEFAULT_PREFIX: &str = "proxy:connections";
+
+/// The Redis key base: the configured prefix (unset or empty means
+/// [`REDIS_DEFAULT_PREFIX`]) with exactly ONE trailing `:` removed, because
+/// prefix values conventionally carry their trailing delimiter (`app:env:`)
+/// and the channel adds its own — without this the channel is `app:env::pubsub:…`.
+pub fn redis_key_base(prefix: Option<&str>) -> String {
+    let base = prefix.filter(|p| !p.is_empty()).unwrap_or(REDIS_DEFAULT_PREFIX);
+    base.strip_suffix(':').unwrap_or(base).to_string()
+}
+
+/// The channel a topic travels on: `<base>:pubsub:<topic>`.
+pub fn redis_channel(prefix: Option<&str>, topic: &str) -> String {
+    format!("{}:pubsub:{topic}", redis_key_base(prefix))
+}
+
 /// The NOTIFY channel: an identifier, default `proxy_pubsub`.
 pub fn postgres_channel(channel: Option<&str>) -> String {
     replace_units(channel.unwrap_or("proxy_pubsub"), |c| c.is_ascii_alphanumeric() || c == '_', '_')
@@ -396,5 +413,18 @@ mod tests {
         assert!(sns_cert_host_trusted("sns.cn-north-1.amazonaws.com.cn"));
         assert!(!sns_cert_host_trusted("sns.us-east-1.amazonaws.com.evil.io"));
         assert!(!sns_cert_host_trusted("sns..amazonaws.com"));
+    }
+
+    #[test]
+    fn redis_channel_strips_exactly_ONE_trailing_delimiter() {
+        assert_eq!(redis_channel(Some("app:env:"), "doc.1"), "app:env:pubsub:doc.1");
+        assert_eq!(redis_channel(Some("app:env"), "doc.1"), "app:env:pubsub:doc.1");
+        assert_eq!(redis_channel(Some("app::"), "t"), "app::pubsub:t");
+    }
+
+    #[test]
+    fn redis_channel_unset_or_EMPTY_prefix_is_the_default() {
+        assert_eq!(redis_channel(None, "t"), "proxy:connections:pubsub:t");
+        assert_eq!(redis_channel(Some(""), "t"), "proxy:connections:pubsub:t");
     }
 }

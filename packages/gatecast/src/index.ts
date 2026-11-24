@@ -240,6 +240,7 @@ export type { AnyAuthPlugin } from './auth/types.js';
 // activate at runtime — the point of taking typed config instead of `env(name)`.
 export type { BroadcastConfig } from './pubsub/plugins/_broadcast.js';
 export type { RedisPubSubConfig } from './pubsub/plugins/redis.js';
+export { redisKeyBase, redisChannel } from './pubsub/plugins/redis.js';
 export type { SnsConfig } from './pubsub/plugins/sns.js';
 export type { NatsConfig } from './pubsub/plugins/nats.js';
 export type { KafkaConfig } from './pubsub/plugins/kafka.js';
