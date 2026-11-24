@@ -1,0 +1,87 @@
+CLAUDE.md
+  s_c839e404d51af9::t_32d81bb163464b 30,47
+Cargo.lock
+  s_c839e404d51af9::t_3c9626c83a10c2 142-147,162,164,822-840,893-916,1115-1120,1656-1683,1690-1691,1734-1735,3073-3081,3091-3110,3157-3162,3328-3336,3705-3716,4137-4149,4448-4477,4582-4587,4679-4687,5089-5097
+Cargo.toml
+  s_c839e404d51af9::t_14011cec605924 2,9,27-34
+LICENSE-MIT
+  s_c839e404d51af9::t_2b8ef1f7e65607 3
+README.md
+  s_c839e404d51af9::t_759daaaafcb718 11-13
+crates/gatecast-codec/Cargo.toml
+  s_c839e404d51af9::t_114385adfdb61a 6-10,19-21
+crates/gatecast-core/Cargo.toml
+  s_c839e404d51af9::t_95d486405013a0 6-10,42-44
+crates/gatecast-http3/Cargo.toml
+  s_c839e404d51af9::t_b7a055bd999ef9 6-10,13,15-16,24-26
+crates/gatecast-napi/Cargo.toml
+  s_c839e404d51af9::t_09dc0309ad355e 17-18,21,26,38-40
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_4e9375dc239e89 6-10,16-19,48-50,76-77,92-93,103-105
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_c0dfcd9544ec0c 32,59,62-69,155,1629-1631,2496,2757
+crates/gatecast-proxy/tests/http3_forwarding.rs
+  s_c839e404d51af9::t_8bf95a8bde64f9 1
+crates/gatecast-proxy/tests/upstream_discovery.rs
+  s_c839e404d51af9::t_5a3d6408ada2ba 1
+crates/gatecast-server/Cargo.toml
+  s_c839e404d51af9::t_2355d3b15fb1f2 6-10,17-19,27-29,34-36
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_22fd12e86bab85 582
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_cfca98a8fd011f 78-80,96,108,122,528,530,532-536,584,860-866,868,944
+crates/gatecast-wasm/Cargo.toml
+  s_c839e404d51af9::t_4ac1cc65e222b6 16-19
+package.json
+  s_c839e404d51af9::t_db4c63e582f882 11-12
+packages/gatecast/LICENSE-MIT
+  s_c839e404d51af9::t_0e117ecf117ed7 3
+packages/gatecast/package.json
+  s_c839e404d51af9::t_1f14159ea10f26 134-135
+packages/native/LICENSE-MIT
+  s_c839e404d51af9::t_92402b3de294cd 3
+packages/native/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_2ae14bcc9417a4 27-28
+packages/native/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_0be122d947878f 27-28
+packages/native/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_d91deb092371df 30-31
+packages/native/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_eb7681ea669667 30-31
+packages/native/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_dd6f7f986c9d6a 30-31
+packages/native/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_af21af4705e76e 30-31
+packages/native/package.json
+  s_c839e404d51af9::t_175355225f2e37 57-58
+vendor/h3-quinn/.cargo-ok
+  s_c839e404d51af9::t_76fc327f1fcd17 1
+vendor/h3-quinn/Cargo.toml
+  s_c839e404d51af9::t_a59c4cdc9c10ff 1-11,13,15-29,33,35-36,41-78
+vendor/h3-quinn/LICENSE
+  s_c839e404d51af9::t_d1edc288bca1ca 1-25
+vendor/h3-quinn/README.md
+  s_c839e404d51af9::t_ccb128567a282c 1-28
+vendor/h3-quinn/src/lib.rs
+  s_c839e404d51af9::t_14fb0e70a0e9ed 1-4,8-9,11,15-51,53-61,66-84,87-96,98-105,107-114,116-123,125-132,134-152,155-171,174-179,183-190,193-336,340-349,351-545
+vendor/h3/Cargo.toml
+  s_c839e404d51af9::t_ba2382352906b3 15,27,41,49,80-87
+vendor/h3/PATCHED.md
+  s_c839e404d51af9::t_22ba76cd7e9918 1,3-4,6-12,14-17,19-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0c5a8266065fcba6638595668b3bedebe0a09fb1",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
