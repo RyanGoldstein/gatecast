@@ -1755,6 +1755,7 @@ dependencies = [
  "rustls-pemfile",
  "serde_json",
  "socket2 0.5.10",
+ "socket2 0.6.5",
  "tokio",
  "tokio-executor-trait",
  "tokio-postgres",

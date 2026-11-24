@@ -72,7 +72,6 @@
 
 mod config;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use std::collections::HashMap;
@@ -619,7 +618,6 @@ async fn main() {
         claims_header: env("INTERNAL_CLAIMS_HEADER"),
     };
     let transport = attach_transport(config.control.as_ref(), env_pubsub_config().and_then(|c| gatecast_proxy::pubsub::build(&c)));
-    let addr: SocketAddr = format!("0.0.0.0:{port}").parse().expect("tcp addr");
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
     let shared = Arc::new(config);
@@ -627,7 +625,7 @@ async fn main() {
     if let Some(h3) = pending_h3 {
         tokio::spawn(h3.serve(Arc::new(H3Proxy::shared(Arc::clone(&shared)))));
     }
-    let server = match HttpServer::bind_shared(addr, shared).await {
+    let server = match HttpServer::bind_any_shared(port, shared).await {
         Ok(server) => server,
         Err(err) => {
             gatecast_core::dp_error!("gatecast-server: could not bind tcp/{port}: {err}");
@@ -892,7 +890,19 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             },
         });
     }
-    if let Some(tls) = &config.tls {
+    if let Some(tls) = config.tls.as_ref().filter(|t| !t.tcp) {
+        // QUIC only: a TLS block that secures nothing, or asks for client
+        // certificates where none are checked, is a configuration mistake.
+        if tls.http3_port.is_none() {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.tcp is false and tls.http3Port is unset: the certificate would secure nothing");
+            std::process::exit(2);
+        }
+        if !tls.client_ca.is_empty() || tls.client_cert.is_some() {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.clientCa/clientCert need tls.tcp (client certificates are checked on TCP only)");
+            std::process::exit(2);
+        }
+    }
+    if let Some(tls) = config.tls.as_ref().filter(|t| t.tcp) {
         // TLS on the TCP listener — TypeScript's `tls` option, client
         // certificates included.
         use gatecast_proxy::tls::ClientCertMode;
@@ -992,13 +1002,6 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         start_stun(stun.port, stun.host.as_deref().unwrap_or("0.0.0.0")).await;
     }
 
-    let addr: SocketAddr = match format!("0.0.0.0:{}", config.port).parse() {
-        Ok(addr) => addr,
-        Err(err) => {
-            gatecast_core::dp_error!("gatecast-server: invalid configuration — port: {err}");
-            std::process::exit(2);
-        }
-    };
     proxy.callback_base_url = config.callback_base_url.clone();
     proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
     let transport = attach_transport(
@@ -1014,10 +1017,10 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             h3_drain,
         ));
     }
-    let server = match gatecast_proxy::HttpServer::bind_shared(addr, shared).await {
+    let server = match gatecast_proxy::HttpServer::bind_any_shared(config.port, shared).await {
         Ok(server) => server,
         Err(err) => {
-            gatecast_core::dp_error!("gatecast-server: cannot bind {addr}: {err}");
+            gatecast_core::dp_error!("gatecast-server: cannot bind tcp/{}: {err}", config.port);
             std::process::exit(2);
         }
     };

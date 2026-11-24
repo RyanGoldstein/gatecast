@@ -126,13 +126,10 @@ impl NativeListener {
             }
         }
 
-        let addr: std::net::SocketAddr = format!("0.0.0.0:{}", options.port)
-            .parse()
-            .map_err(|err| Error::from_reason(format!("port: {err}")))?;
-
-        let server = gatecast_proxy::HttpServer::bind(addr, config)
+        let tcp_port = u16::try_from(options.port).map_err(|err| Error::from_reason(format!("port: {err}")))?;
+        let server = gatecast_proxy::HttpServer::bind_any(tcp_port, config)
             .await
-            .map_err(|err| Error::from_reason(format!("bind {addr}: {err}")))?;
+            .map_err(|err| Error::from_reason(format!("bind tcp/{tcp_port}: {err}")))?;
         let port = server.local_addr().port();
 
         let drain = gatecast_proxy::DrainOptions {

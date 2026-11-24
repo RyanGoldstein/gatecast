@@ -592,6 +592,12 @@ pub struct TlsConfig {
     /// UDP port for HTTP/3 over QUIC.
     #[serde(default)]
     pub http3_port: Option<u16>,
+    /// TLS on the TCP listener too (default `true`). `false`: the material
+    /// secures only HTTP/3, and TCP stays plaintext — for a TCP listener behind
+    /// a load balancer that terminates TLS. Needs `http3Port`; refuses
+    /// `clientCa`/`clientCert` (client certificates are checked on TCP only).
+    #[serde(default = "tls_tcp_default")]
+    pub tcp: bool,
     /// Seconds clients may cache the HTTP/3 advertisement.
     #[serde(default = "default_alt_svc_max_age")]
     #[cfg_attr(not(feature = "http3"), allow(dead_code))]
@@ -602,6 +608,10 @@ pub struct TlsConfig {
     /// `none` | `optional` | `required`. Default: optional with a CA, else none.
     #[serde(default)]
     pub client_cert: Option<String>,
+}
+
+fn tls_tcp_default() -> bool {
+    true
 }
 
 /// `mtls` — the auth method's settings (TypeScript's `MtlsConfig`).

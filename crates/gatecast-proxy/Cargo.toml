@@ -36,6 +36,8 @@ aws-config = { version = "1", optional = true, features = ["behavior-version-lat
 aws-sdk-sns = { version = "1", optional = true }
 aws-sdk-kinesis = { version = "1", optional = true }
 socket2 = { version = "0.5", optional = true, features = ["all"] }
+# The dual-stack TCP bind (`HttpServer::bind_any`); the same version as gatecast-http3.
+dual-stack = { package = "socket2", version = "0.6" }
 async-nats = { version = "0.38", optional = true }
 rskafka = { version = "0.6", optional = true, features = ["transport-tls"] }
 rumqttc = { version = "0.24", optional = true }

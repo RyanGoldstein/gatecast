@@ -2544,6 +2544,57 @@ pub(crate) fn serve_io<I>(
     });
 }
 
+/// A listening TCP socket on `[::]:port` with IPV6_V6ONLY off — set
+/// explicitly, since the OS default varies — or on `0.0.0.0:port` where the
+/// host has no IPv6. Any other failure (the port in use) is returned.
+fn dual_stack_tcp(port: u16) -> std::io::Result<TcpListener> {
+    use dual_stack::{Domain, Protocol, Socket, Type};
+    let v6 = || -> std::io::Result<Socket> {
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_only_v6(false)?;
+        Ok(socket)
+    };
+    let (socket, addr) = match v6() {
+        Ok(socket) => (socket, SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port))),
+        Err(err) if ipv6_unavailable(&err) => (
+            Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?,
+            SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)),
+        ),
+        Err(err) => return Err(err),
+    };
+    // As tokio's own `TcpListener::bind` does on Unix: a restart can rebind
+    // while old connections sit in TIME_WAIT.
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    let bound = match socket.bind(&addr.into()) {
+        Err(err) if addr.is_ipv6() && ipv6_unavailable(&err) => {
+            let v4 = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+            #[cfg(unix)]
+            v4.set_reuse_address(true)?;
+            v4.bind(&SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)).into())?;
+            v4
+        }
+        Err(err) => return Err(err),
+        Ok(()) => socket,
+    };
+    bound.listen(1024)?;
+    bound.set_nonblocking(true)?;
+    TcpListener::from_std(bound.into())
+}
+
+fn ipv6_unavailable(err: &std::io::Error) -> bool {
+    // EAFNOSUPPORT: 97 on Linux, 10047 (WSAEAFNOSUPPORT) on Windows, 47 on macOS/BSD.
+    let eafnosupport = if cfg!(any(target_os = "linux", target_os = "android")) {
+        97
+    } else if cfg!(windows) {
+        10047
+    } else {
+        47
+    };
+    matches!(err.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported)
+        || err.raw_os_error() == Some(eafnosupport)
+}
+
 impl HttpServer {
     pub async fn bind(addr: SocketAddr, config: ProxyConfig) -> std::io::Result<Self> {
         Self::bind_shared(addr, Arc::new(config)).await
@@ -2551,7 +2602,23 @@ impl HttpServer {
 
     /// Bind with a configuration shared with another listener (HTTP/3).
     pub async fn bind_shared(addr: SocketAddr, config: Arc<ProxyConfig>) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(addr).await?;
+        Self::serve_on(TcpListener::bind(addr).await?, config)
+    }
+
+    /// Bind `port` on every address, IPv6 and IPv4: `[::]` dual-stack (IPv4
+    /// peers arrive as `::ffff:a.b.c.d`), or `0.0.0.0` where the host has no
+    /// IPv6 — what Node's `listen(port)` does, and what the HTTP/3 listener
+    /// does (`gatecast_http3::Http3Server::bind_any`).
+    pub async fn bind_any(port: u16, config: ProxyConfig) -> std::io::Result<Self> {
+        Self::bind_any_shared(port, Arc::new(config)).await
+    }
+
+    /// [`bind_any`](Self::bind_any) with a configuration shared with HTTP/3.
+    pub async fn bind_any_shared(port: u16, config: Arc<ProxyConfig>) -> std::io::Result<Self> {
+        Self::serve_on(dual_stack_tcp(port)?, config)
+    }
+
+    fn serve_on(listener: TcpListener, config: Arc<ProxyConfig>) -> std::io::Result<Self> {
         let local_addr = listener.local_addr()?;
         // A refreshed credential (`{action:"auth"}`) is verified exactly as
         // admission verified the first: same OIDC settings, same key cache.

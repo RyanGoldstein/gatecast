@@ -507,10 +507,6 @@ pub async fn start_server(
         _ => None,
     };
 
-    let bind_addr = |port: u16| -> std::io::Result<std::net::SocketAddr> {
-        format!("0.0.0.0:{port}").parse().map_err(|err| invalid(format!("{err}")))
-    };
-
     // A listener per dedicated port, hosting ONLY its surfaces' control
     // endpoints — anything else there is 404.
     let mut dedicated = Vec::new();
@@ -540,9 +536,9 @@ pub async fn start_server(
             listener.client_certs = config.client_certs.clone();
             listener.tls_reload = config.tls_reload.clone();
         }
-        dedicated.push(crate::HttpServer::bind(bind_addr(port)?, listener).await?);
+        dedicated.push(crate::HttpServer::bind_any(port, listener).await?);
     }
-    let server = crate::HttpServer::bind(bind_addr(options.port)?, config).await?;
+    let server = crate::HttpServer::bind_any(options.port, config).await?;
     // Started once listening, as TypeScript does. A transport that cannot
     // start leaves this pod serving its own subscribers — loud, not fatal.
     if let Some((transport, ctx)) = &transport {
