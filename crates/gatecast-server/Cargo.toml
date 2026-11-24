@@ -32,5 +32,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pemfile = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
 
+[dev-dependencies]
+rcgen = "0.13"
+
 [lints]
 workspace = true

@@ -63,8 +63,11 @@
 //! dropped an unparseable `DENY_PATHS` would come up green with the rule gone,
 //! and that rule is the kill switch.
 //!   H3_PORT          UDP listener port for HTTP/3. Requires TLS_CERT/TLS_KEY.
-//!   TLS_CERT         PEM certificate chain
-//!   TLS_KEY          PEM private key (PKCS#8)
+//!   TLS_CERT         PEM certificate chain (inline, or a path)
+//!   TLS_KEY          PEM private key (PKCS#8; inline, or a path)
+//!   TLS_TCP          true: TLS_CERT/TLS_KEY secure the TCP listener too. Off by
+//!                    default — TCP usually sits behind a TLS-terminating load
+//!                    balancer. Without it they secure only QUIC.
 //!   ALT_SVC_MAX_AGE  seconds clients may cache the H3 advertisement (86400)
 
 mod config;
@@ -134,7 +137,8 @@ fn parse_tls(cert_pem: &str, key_pem: &str, source: &str) -> Option<TlsMaterial>
 
 #[cfg_attr(not(feature = "http3"), allow(dead_code))]
 fn load_tls() -> Option<TlsMaterial> {
-    parse_tls(&env("TLS_CERT")?, &env("TLS_KEY")?, "TLS_CERT")
+    let read = |name: &str| env(name).and_then(|v| gatecast_proxy::tls::read_pem(&v).ok());
+    parse_tls(&read("TLS_CERT")?, &read("TLS_KEY")?, "TLS_CERT")
 }
 
 /// The control plane, built ONE way for both startup paths.
@@ -533,6 +537,32 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(86_400);
 
+    // ── TLS on TCP, only when asked ─────────────────────────────────────
+    //
+    // TLS_CERT/TLS_KEY are for QUIC first: a TCP listener usually sits behind a
+    // load balancer that terminates TLS, so they reach TCP only with TLS_TCP.
+    if env("TLS_TCP").is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on")) {
+        let (Some(cert), Some(key)) = (env("TLS_CERT"), env("TLS_KEY")) else {
+            gatecast_core::dp_error!("gatecast-server: TLS_TCP is set but TLS_CERT/TLS_KEY are not — refusing to serve plaintext where TLS was asked for");
+            std::process::exit(2);
+        };
+        let options = gatecast_proxy::tls::TlsOptions { cert, key, client_ca: Vec::new(), client_cert: None, alpn: None };
+        match gatecast_proxy::tls::ReloadingTls::new(options) {
+            Ok(reloading) => {
+                let built = reloading.current();
+                reloading.watch(gatecast_proxy::tls::RELOAD_INTERVAL);
+                config.tls_reload = Some(reloading);
+                config.tls = Some(built.config);
+                config.client_certs = built.client_certs;
+                gatecast_core::dp_info!("gatecast-server:   TLS on tcp/{port}");
+            }
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: TLS_TCP — {why}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     // ── HTTP/3, when TLS material is present ──────────────────────────
     //
     // H3 MANDATES TLS — there is no plaintext mode to fall back to. That is why
@@ -550,8 +580,7 @@ async fn main() {
     if let Some(h3_port) = h3_port {
         match load_tls() {
             Some((certs, key)) => {
-                let addr: SocketAddr = format!("0.0.0.0:{h3_port}").parse().expect("h3 addr");
-                match Http3Server::bind(addr, certs, key) {
+                match Http3Server::bind_any(h3_port, certs, key) {
                     Ok(server) => {
                         let bound = server.local_addr();
                         // Shares a ProxyConfig with the TCP listener, so a
@@ -913,14 +942,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         match parse_tls(&gatecast_proxy::tls::read_pem(&tls.cert).unwrap_or_default(), &gatecast_proxy::tls::read_pem(&tls.key).unwrap_or_default(), "tls.cert") {
             Some((certs, key)) => {
                 let h3_port = tls.http3_port.expect("filtered above");
-                let h3_addr: SocketAddr = match format!("0.0.0.0:{h3_port}").parse() {
-                    Ok(addr) => addr,
-                    Err(err) => {
-                        gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.http3Port: {err}");
-                        std::process::exit(2);
-                    }
-                };
-                match Http3Server::bind(h3_addr, certs, key) {
+                match Http3Server::bind_any(h3_port, certs, key) {
                     Ok(h3) => {
                         let bound = h3.local_addr();
                         // Shares a ProxyConfig with the TCP listener so a
@@ -954,7 +976,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                         // ⚠ Fatal, not a warning. The config ASKED for HTTP/3;
                         // carrying on would advertise Alt-Svc for a listener
                         // that is not there, sending clients somewhere dead.
-                        gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind {h3_addr}: {err}");
+                        gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind udp/{h3_port}: {err}");
                         std::process::exit(2);
                     }
                 }

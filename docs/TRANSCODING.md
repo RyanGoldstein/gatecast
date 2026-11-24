@@ -5,7 +5,7 @@ A route with a `transcode` option serves its REST backend to gRPC clients too. R
 | | TypeScript | Rust |
 |---|---|---|
 | gRPC-Web (binary and text) | yes | yes |
-| Native gRPC (HTTP/2, status in trailers) | no (no HTTP/2 listener) | yes |
+| Native gRPC (HTTP/2, status in trailers) | not yet (planned) | yes |
 | Streaming rpcs | UNIMPLEMENTED | UNIMPLEMENTED |
 
 ## Configure

@@ -10,8 +10,8 @@
  * clients and gRPC-Web clients against one backend.
  *
  * Unary only: a streaming rpc answers UNIMPLEMENTED. Native gRPC (HTTP/2 with
- * trailers) needs an HTTP/2 listener, which this runtime does not have; the Rust
- * pipeline serves both (⇄ `gatecast_proxy::transcode`).
+ * trailers) is not transcoded here yet — the listener serves HTTP/2, the stage
+ * does not; the Rust pipeline serves both (⇄ `gatecast_proxy::transcode`).
  */
 import type { IncomingMessage } from 'node:http';
 import { readFileSync } from 'node:fs';

@@ -1693,6 +1693,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "rustls 0.23.44",
+ "socket2 0.6.5",
  "tokio",
 ]
 
@@ -1774,6 +1775,7 @@ dependencies = [
  "gatecast-http3",
  "gatecast-proxy",
  "http 1.5.0",
+ "rcgen",
  "rustls 0.23.44",
  "rustls-pemfile",
  "serde",
