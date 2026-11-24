@@ -104,7 +104,7 @@ worth knowing:
 
 | Where | TypeScript | Rust | Why |
 |---|---|---|---|
-| ⚠ Failed authentication on a required route (HTTP request) | **403** | **401**, or **503** when the key supply is unreachable | **KNOWN, UNDECIDED** (found 2026-11-24): not chosen — pending a decision on aligning (see ROADMAP "Authentication status codes"). Until then a client sees a different status from each runtime |
+| 🔒 Failed authentication on a required route (HTTP request) | **401** no valid credential, **503** could not be checked (a method threw — e.g. JWKS unreachable), **403** only when the route's own `onAuthorize` refuses an authenticated caller | ✅ `AuthModule`: 401 / 503 | aligned 2026-11-24 (was 403 in TypeScript, Ryan's decision); pinned by `test/auth-status.test.ts` ⇄ `authenticated.rs` |
 | Kafka consumption | a consumer group per pod | every partition read directly from LATEST | same delivery; no disposable group left behind per pod |
 | SNS with verification OFF | delivery published, startup warning | still needs internal provenance | fail-closed: an unverified envelope proves nothing |
 | SNS verified delivery | publish endpoint ungated | the verified signature counts as provenance | SNS posts from AWS's public address space |

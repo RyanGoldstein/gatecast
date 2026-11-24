@@ -22,6 +22,23 @@ export function setPrincipal(req: IncomingMessage, principal: Principal): void {
   principals.set(req, principal);
 }
 
+/**
+ * Why authentication refused a request: no valid credential (`unauthenticated`,
+ * HTTP 401), or the credential could not be checked at all (`unavailable`, 503 —
+ * a key supply that cannot be reached is our outage, not a bad token). Absent
+ * when authentication was not what refused it.
+ */
+export type AuthFailure = 'unauthenticated' | 'unavailable';
+const failures = new WeakMap<IncomingMessage, AuthFailure>();
+
+export function setAuthFailure(req: IncomingMessage, failure: AuthFailure): void {
+  failures.set(req, failure);
+}
+
+export function getAuthFailure(req: IncomingMessage): AuthFailure | undefined {
+  return failures.get(req);
+}
+
 /** Read the verified principal for a request, if it was authenticated. */
 export function getPrincipal(req: IncomingMessage): Principal | undefined {
   return principals.get(req);

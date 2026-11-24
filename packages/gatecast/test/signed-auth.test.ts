@@ -76,9 +76,8 @@ describe('the signed method', () => {
     for (const auth of [undefined, `Signed ${await token(3600)}`, `Signed ${await token(300, 'elsewhere')}`, `Bearer ${await token(300)}`]) {
       const r = await send(auth);
       expect(r.principal, String(auth).slice(0, 12)).toBe('NOT FORWARDED');
-      // 403 here; the Rust pipeline answers 401 (and 503 when keys are unreachable) —
-      // an existing divergence on every required method, in ROADMAP for a decision.
-      expect(r.status, String(auth).slice(0, 12)).toBe(403);
+      // 401, as Rust: no valid credential (503 is reserved for "could not check").
+      expect(r.status, String(auth).slice(0, 12)).toBe(401);
     }
   });
 });

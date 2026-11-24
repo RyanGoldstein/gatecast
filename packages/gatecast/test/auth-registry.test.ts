@@ -124,7 +124,7 @@ describe('createAuthRuntime — authenticate', () => {
     expect(await auth.authenticate(fakeReq(), 'never')).toEqual({ ok: false });
   });
 
-  it('treats a throwing plugin as a rejection, not a server error', async () => {
+  it('treats a throwing plugin as UNAVAILABLE (503), never a server error', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       await writeStatic(
@@ -137,8 +137,9 @@ describe('createAuthRuntime — authenticate', () => {
         names: ['boom'],
         config: {},
       });
-      // A malformed credential is a client error; letting it escape would be a 500.
-      expect(await auth.authenticate(fakeReq(), 'boom')).toEqual({ ok: false });
+      // A throw means the method could not CHECK the credential: refused as
+      // unavailable (503 on the HTTP path), never escaping as a 500.
+      expect(await auth.authenticate(fakeReq(), 'boom')).toEqual({ ok: false, unavailable: true });
       expect(error).toHaveBeenCalled();
     } finally {
       error.mockRestore();

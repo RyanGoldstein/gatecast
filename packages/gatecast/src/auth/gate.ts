@@ -4,14 +4,16 @@ import { methodsOf, type AuthRuntime } from './registry.js';
 import type { RequestKind, SurfaceName } from './types.js';
 import type { AuthPathPolicy } from '../paths.js';
 import { connectionMetadata } from './connection.js';
-import { setPrincipal } from './principal.js';
+import { setAuthFailure, setPrincipal } from './principal.js';
 import { authKey, rememberAuth } from './memo.js';
 
 /**
  * The single authorization gate every entry point goes through — proxied HTTP
  * requests, SSE connections and WebSocket upgrades alike.
  *
- * Returns `true` to allow the request, `false` to reject it with 403.
+ * Returns `true` to allow the request, `false` to refuse it. Why it was refused is
+ * recorded on the request (`getAuthFailure`): the HTTP path answers 401 or 503
+ * for an authentication failure, 403 for a route's own `onAuthorize` saying no.
  */
 export type RequestAuthorizer = (
   req: IncomingMessage,
@@ -85,7 +87,10 @@ export function createAuthorizer(
       authKey(selector, route.authConfig, connection),
       () => auth.authenticate(req, selector, connection, route.authConfig),
     );
-    if (!outcome.ok) return false;
+    if (!outcome.ok) {
+      setAuthFailure(req, outcome.unavailable ? 'unavailable' : 'unauthenticated');
+      return false;
+    }
     if (outcome.principal) setPrincipal(req, outcome.principal);
     return Boolean(await route.onAuthorize(req));
   };

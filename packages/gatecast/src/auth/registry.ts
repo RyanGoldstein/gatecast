@@ -132,8 +132,14 @@ export interface AuthRuntimeOptions {
 
 /** The outcome of authenticating one request. */
 export interface AuthOutcome {
-  /** False when the request must be rejected with 403. */
+  /** False when the request must be refused. */
   ok: boolean;
+  /**
+   * Refused because a method could not CHECK the credential (it threw — e.g. an
+   * unreachable JWKS), not because the credential was bad: 503, not 401.
+   * ⇄ Rust's `Outcome::Unavailable` winning over `Rejected`.
+   */
+  unavailable?: boolean;
   /** The verified caller, when a plugin ran and accepted the credential. */
   principal?: Principal;
 }
@@ -289,6 +295,7 @@ export async function createAuthRuntime(
       const { methods, required } = normaliseAuth(routeAuth, defaultPlugin);
       if (methods.length === 0) return PASS_THROUGH;
 
+      let unavailable = false;
       for (const name of methods) {
         const entry = byName.get(name);
         if (!entry) {
@@ -307,10 +314,11 @@ export async function createAuthRuntime(
           if (principal) return { ok: true, principal: { via: entry.name, ...principal } };
           debug('[auth] %s did not authenticate %s', entry.name, req.url);
         } catch (err) {
-          // A throw means THIS method could not decide — a malformed credential,
-          // or an unreachable JWKS. With several methods configured that must not
-          // block the others, so it is logged and the next one is tried. If it
-          // was the only method, `required` still denies below.
+          // A throw means THIS method could not decide — an unreachable JWKS, an
+          // outage. (A bad credential is a null, never a throw.) With several
+          // methods configured that must not block the others, so it is logged
+          // and the next one is tried; if none verifies, the refusal is 503.
+          unavailable = true;
           console.error(`${pfx}: auth plugin "${name}" threw — trying the next method:`, err);
         }
       }
@@ -319,12 +327,13 @@ export async function createAuthRuntime(
       //
       // When authentication is OPTIONAL the request proceeds anonymously: the
       // route wanted an identity if one was available, not a closed door. When
-      // it is required this is a 403.
+      // it is required, the request is refused: 401, or 503 when a method could
+      // not check the credential at all.
       if (!required) {
         debug('[auth] no principal for %s; admitted (auth not required)', req.url);
         return PASS_THROUGH;
       }
-      return { ok: false };
+      return unavailable ? { ok: false, unavailable: true } : { ok: false };
     },
 
     async start(): Promise<void> {

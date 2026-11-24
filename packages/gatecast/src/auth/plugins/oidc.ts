@@ -140,6 +140,13 @@ function tokenOptions(ctx: AuthPluginContext<OidcConfig>): TokenSourceOptions {
   return options;
 }
 
+/** jose error codes that mean "this token is not acceptable" rather than "could not check". */
+const TOKEN_ERRORS = new Set([
+  'ERR_JWT_EXPIRED', 'ERR_JWT_CLAIM_VALIDATION_FAILED', 'ERR_JWT_INVALID', 'ERR_JWS_INVALID',
+  'ERR_JWS_SIGNATURE_VERIFICATION_FAILED', 'ERR_JWKS_NO_MATCHING_KEY', 'ERR_JWKS_MULTIPLE_MATCHING_KEYS',
+  'ERR_JOSE_ALG_NOT_ALLOWED', 'ERR_JOSE_NOT_SUPPORTED',
+]);
+
 const plugin: AuthPlugin<OidcConfig> = {
   name: 'oidc',
   description: 'JWT bearer authentication against a remote OIDC JWKS',
@@ -170,9 +177,17 @@ const plugin: AuthPlugin<OidcConfig> = {
     try {
       ({ payload } = await mod.jwtVerify(token, keys, { issuer, audience }));
     } catch (err) {
-      // Expected for expired or forged tokens — log without the token itself.
-      ctx.log.error('JWT verification failed:', err instanceof Error ? err.message : err);
-      return null;
+      // A token problem (expired, forged, wrong claims, no matching key) is a
+      // refusal: null → 401. Anything else — the JWKS timing out, failing to
+      // fetch, or answering with something that is not a key set — means the
+      // token could not be CHECKED: rethrown so the registry answers 503
+      // (⇄ Rust's Outcome::Unavailable). Logged without the token itself.
+      const code = (err as { code?: unknown }).code;
+      if (typeof code === 'string' && TOKEN_ERRORS.has(code)) {
+        ctx.log.error('JWT verification failed:', err instanceof Error ? err.message : err);
+        return null;
+      }
+      throw err;
     }
 
     const claim = ctx.config.userClaim ?? DEFAULT_USER_CLAIM;

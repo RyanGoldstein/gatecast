@@ -43,7 +43,7 @@ import { http3Ineligible } from './http3-eligible.js';
 import { assertFlow, next, reject, respond, type Context, type Flow, type Module } from './module.js';
 import type { ProxyResponseContext } from './hooks.js';
 import type { ResolvedRoute } from './proxy.js';
-import { getPrincipal } from './auth/principal.js';
+import { getAuthFailure, getPrincipal } from './auth/principal.js';
 import type { RequestAuthorizer } from './auth/gate.js';
 import type { PathFilter } from './paths.js';
 import { applyPrincipalHeader } from './principal-header.js';
@@ -114,7 +114,18 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
       const authorized = await authorize(req, route);
       if (!authorized) {
         getInstruments().httpUnauthorized.add(1);
-        return reject(403, 'unauthorized');
+        // ⇄ Rust's AuthModule: 401 for no valid credential, 503 when it could not
+        // be checked (our outage — never tell a caller a good token is bad), and
+        // 403 when authentication passed but the route's onAuthorize said no.
+        switch (getAuthFailure(req)) {
+          case 'unauthenticated':
+            return reject(401, 'unauthenticated');
+          case 'unavailable':
+            return respond(503, Buffer.from(JSON.stringify({ error: 'authentication is temporarily unavailable' })),
+              { 'content-type': 'application/json' });
+          default:
+            return reject(403, 'unauthorized');
+        }
       }
       getInstruments().httpAuthorized.add(1);
       ctx.principal = getPrincipal(req);

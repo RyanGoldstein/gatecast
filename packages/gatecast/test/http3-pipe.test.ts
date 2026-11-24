@@ -112,7 +112,7 @@ describe('HTTP/3 through the pipeline', () => {
     serveHttp3Pipe(proxy.server, outside, '8.8.8.8', 50000);
     outside.send('GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
     await until(() => outside.received().includes('\r\n\r\n'));
-    expect(outside.received()).toMatch(/^HTTP\/1\.1 403/);
+    expect(outside.received()).toMatch(/^HTTP\/1\.1 401/);
 
     const inside = fakePipe();
     serveHttp3Pipe(proxy.server, inside, '10.1.2.3', 50001);

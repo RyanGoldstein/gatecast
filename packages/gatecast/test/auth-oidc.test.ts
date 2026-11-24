@@ -234,7 +234,7 @@ describe('oidc plugin — verification', () => {
 
   it('rejects when verification fails', async () => {
     const oidc = await freshOidc();
-    jwtVerify.mockRejectedValue(new Error('signature verification failed'));
+    jwtVerify.mockRejectedValue(Object.assign(new Error('signature verification failed'), { code: 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED' }));
 
     const principal = await oidc.authenticate(
       fakeReq({ authorization: 'Bearer bad' }),
@@ -244,9 +244,16 @@ describe('oidc plugin — verification', () => {
     expect(principal).toBeNull();
   });
 
+  it('⚠ RETHROWS when the token could not be checked (JWKS unreachable) — 503, not a refusal', async () => {
+    const oidc = await freshOidc();
+    jwtVerify.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(oidc.authenticate(fakeReq({ authorization: 'Bearer fine' }), makeContext(CONFIG)))
+      .rejects.toThrow('fetch failed');
+  });
+
   it('does not log the token itself when verification fails', async () => {
     const oidc = await freshOidc();
-    jwtVerify.mockRejectedValue(new Error('expired'));
+    jwtVerify.mockRejectedValue(Object.assign(new Error('expired'), { code: 'ERR_JWT_EXPIRED' }));
     await oidc.authenticate(
       fakeReq({ authorization: 'Bearer super-secret-token' }),
       makeContext(CONFIG),
