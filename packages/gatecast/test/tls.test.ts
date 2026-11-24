@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../src/server.js';
 import {
-  resolveTls, readPem, describeTls, createListener, describeCertificate, watchTlsMaterial,
+  resolveTls, readPem, describeTls, createListener, describeCertificate, watchTlsMaterial, tlsForHttp2,
 } from '../src/tls.js';
 import type { Server } from 'node:http';
 
@@ -379,5 +379,61 @@ describe('watchTlsMaterial — rotation without a restart', () => {
     }, { intervalMs: 5 });
     stop();
     expect(calls).toBe(0);
+  });
+});
+
+describe('⚠ ALPN advertises only what the listener serves', () => {
+  async function negotiate(server: Server): Promise<string | false> {
+    const { connect } = await import('node:tls');
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    return new Promise<string | false>((resolve, reject) => {
+      const socket = connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ALPNProtocols: ['h2', 'http/1.1'] }, () => {
+        resolve(socket.alpnProtocol ?? false);
+        socket.end();
+      });
+      socket.on('error', reject);
+    });
+  }
+
+  it('negotiates h2 with a client that prefers it, and serves it', async () => {
+    const { connect } = await import('node:http2');
+    const material = selfSigned();
+    const server = createListener((_req, res) => res.end('ok'), { cert: material.cert, key: material.key });
+    try {
+      expect(await negotiate(server)).toBe('h2');
+      const port = (server.address() as { port: number }).port;
+      const session = connect(`https://127.0.0.1:${port}`, { rejectUnauthorized: false });
+      const body = await new Promise<string>((resolve, reject) => {
+        const stream = session.request({ ':path': '/' });
+        let text = '';
+        stream.on('data', (c: Buffer) => { text += c.toString(); });
+        stream.on('end', () => resolve(text));
+        stream.on('error', reject);
+      });
+      session.close();
+      expect(body).toBe('ok');
+    } finally {
+      server.close();
+      rmSync(material.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('with http2 off, negotiates http/1.1 even with a client that prefers h2', async () => {
+    const material = selfSigned();
+    const tls = tlsForHttp2({ cert: material.cert, key: material.key }, false)!;
+    const server = createListener((_req, res) => res.end('ok'), tls, false);
+    try {
+      // Advertising h2 without serving it fed HTTP/1.1 bytes to HTTP/2 clients.
+      expect(await negotiate(server)).toBe('http/1.1');
+    } finally {
+      server.close();
+      rmSync(material.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses tls.alpnProtocols with h2 when http2 is off, at start', () => {
+    expect(() => tlsForHttp2({ cert: 'c', key: 'k', alpnProtocols: ['h2', 'http/1.1'] }, false))
+      .toThrow(/"h2" is advertised but http2 is false/);
   });
 });

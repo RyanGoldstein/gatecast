@@ -35,7 +35,7 @@ export type {
 // Optional TLS termination in the proxy
 export {
   createListener, resolveTls, readPem, describeTls, describeCertificate,
-  watchTlsMaterial, TLS_RELOAD_INTERVAL_MS,
+  watchTlsMaterial, TLS_RELOAD_INTERVAL_MS, tlsForHttp2,
 } from './tls.js';
 export type { TlsOptions } from './tls.js';
 

@@ -20,9 +20,12 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 - the standalone binary passing the full conformance suite as a deployed process.
 
 ### HTTP/3
-In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). `Alt-Svc` advertisement is in place.
-- **End-to-end proof:** a browser negotiating HTTP/3 through a real deployment, not just the test harness.
-- **Deployment guide:** HTTP/3 needs UDP to the gateway and TLS material in the process; document the load-balancer patterns that allow it (UDP passthrough, health checks for the UDP path).
+In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). Shown in a real browser (2026-11-24, `scripts/h3-browser-check.mjs`): Chromium loads pages and fetches over `h3` from both runtimes, and on a returning visit races HTTP/3 from the remembered `Alt-Svc`.
+- **Dual-stack QUIC listener.** Both runtimes bind QUIC on `0.0.0.0` (IPv4 only). A client that resolves the host to IPv6 first (`localhost` → `::1`, dual-stack networks) gets nothing on UDP and stays on TCP. Proposal: bind `[::]` dual-stack, falling back to `0.0.0.0` where IPv6 is unavailable — needs a decision on the fallback.
+- **`gatecast-server` environment mode: `TLS_CERT`/`TLS_KEY` secure only QUIC** — TCP stays plaintext, so `Alt-Svc` (honoured only on HTTPS) never reaches a browser. The config file's `tls` block secures both. Document it, or apply TLS to TCP in environment mode too (environment mode is deprecated).
+- **Protocol version in telemetry** (both runtimes): neither records whether a request came over HTTP/1.1, HTTP/2 or HTTP/3 — a new attribute on `proxy.http.*` (`network.protocol.version`), added in both at once.
+- **WebSockets over HTTP/2** (RFC 8441, extended CONNECT), both runtimes: today browsers open an HTTP/1.1 connection for them.
+- **Through a real deployment:** the same check against a deployed gateway, and a load-balancer guide (UDP passthrough, health checks for the UDP path).
 
 ### gRPC and transcoding
 Code complete in both runtimes.

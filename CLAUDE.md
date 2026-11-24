@@ -59,6 +59,10 @@ npx -w gatecast vitest run test/cross-runtime/pubsub.parity.test.ts test/kafka-l
 
 `JAVA_TOOL_OPTIONS=-XX:UseSVE=0` works around the JVM crashing (SIGILL) on Apple M4 inside a Linux VM. Auto-creation is off on purpose: it is the case the topic-creation code exists for.
 
+## HTTP/3 in a real browser
+
+`node scripts/h3-browser-check.mjs --runtime ts|rust` (needs openssl and `npm install --no-save playwright`) makes a throwaway certificate, starts the gateway with TLS and HTTP/3, and reports the protocol Chromium used — forced over QUIC, and by `Alt-Svc` discovery across a relaunch. Chromium ignores `Alt-Svc` on a connection whose certificate error was waived, so discovery needs a trusted certificate: `H3_CERT`, `H3_KEY` and `H3_TRUSTED=1` with a CA you trusted (remove it afterwards). Use `127.0.0.1`, not `localhost` — QUIC binds IPv4 only (see ROADMAP).
+
 ## Releasing
 
 1. `scripts/version <x.y.z>` — every package.json, the npm pins between them, the Cargo workspace and internal crate versions, both lockfiles. The forks in `vendor/` keep their upstream versions.
