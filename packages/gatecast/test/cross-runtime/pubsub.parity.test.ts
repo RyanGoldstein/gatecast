@@ -343,4 +343,47 @@ describe.runIf(rustBuilt)('a mixed TypeScript + Rust fleet on one transport', ()
       await exchange(ts!.base, rust!.base, async () => { await new Promise((r) => setTimeout(r, 300)); });
     }, 20_000);
   });
+
+  // ── Live brokers: skipped unless the URL is set (as the Rust live tests) ──
+  // KAFKA_TEST_BROKERS / AMQP_TEST_URL / POSTGRES_TEST_URL, gatecast-server built
+  // with --features transports-all, and the optional client (kafkajs, amqplib,
+  // pg) installed. Fresh names per run, so earlier runs cannot interfere.
+  const run = Date.now().toString(36);
+  const live: Array<[string, string | undefined, (url: string) => { ts: object; rust: object }]> = [
+    ['kafka', process.env.KAFKA_TEST_BROKERS, (brokers) => {
+      const kafka = { brokers, topic: `gatecast-parity-${run}` };
+      return { ts: { kafka }, rust: { plugin: 'kafka', kafka } };
+    }],
+    ['amqp', process.env.AMQP_TEST_URL, (url) => {
+      const amqp = { url, exchange: `gatecast-parity-${run}` };
+      return { ts: { amqp }, rust: { plugin: 'amqp', amqp } };
+    }],
+    ['postgres', process.env.POSTGRES_TEST_URL, (url) => {
+      const postgres = { url, channel: `gatecast_parity_${run}` };
+      return { ts: { postgres }, rust: { plugin: 'postgres', postgres } };
+    }],
+  ];
+  for (const [name, url, configs] of live) {
+    describe.runIf(Boolean(url))(`${name} (LIVE broker)`, () => {
+      let ts: { server: StartServerResult; base: string } | undefined;
+      let rust: { proc: ChildProcess; base: string } | undefined;
+      beforeAll(async () => {
+        const { ts: tsConfig, rust: rustConfig } = configs(url!);
+        rust = await rustPod(rustConfig);
+        ts = await tsPod(name, tsConfig as Record<string, object>);
+      }, 30_000);
+      afterAll(async () => {
+        rust?.proc.kill();
+        await ts?.server.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+      });
+
+      it('⚠ delivers across runtimes, once, through a real broker', async () => {
+        // Consumers join asynchronously and read from LATEST, so anything sent
+        // before they are assigned is (correctly) never delivered. A new Kafka
+        // consumer group takes seconds to join; the others are quick.
+        const settle = name === 'kafka' ? 10_000 : 2_000;
+        await exchange(ts!.base, rust!.base, async () => { await new Promise((r) => setTimeout(r, settle)); });
+      }, 40_000);
+    });
+  }
 });

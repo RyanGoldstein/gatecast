@@ -62,9 +62,15 @@ interface KafkaProducer {
   disconnect(): Promise<void>;
   send(opts: { topic: string; messages: Array<{ key?: string; value: string }> }): Promise<unknown>;
 }
+interface KafkaAdmin {
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  createTopics(opts: { topics: Array<{ topic: string }>; waitForLeaders?: boolean }): Promise<boolean>;
+}
 interface KafkaClient {
   consumer(opts: { groupId: string }): KafkaConsumer;
   producer(): KafkaProducer;
+  admin(): KafkaAdmin;
 }
 interface KafkaModule {
   Kafka: new (opts: Record<string, unknown>) => KafkaClient;
@@ -114,6 +120,21 @@ const plugin: PubSubPlugin<KafkaConfig> = {
 
     const kafka = new Kafka(config);
     const topic = topicName(ctx);
+
+    // Create the topic when it does not exist, with the BROKER's defaults for
+    // partitions and replication (⇄ Rust's `ensure_topic`). Without it a fresh
+    // deployment depends on the broker's auto.create.topics.enable, and a broker
+    // that disables it drops every message. Already existing returns false, not
+    // an error; any other failure is logged and startup continues.
+    const admin = kafka.admin();
+    try {
+      await admin.connect();
+      if (await admin.createTopics({ topics: [{ topic }], waitForLeaders: true })) ctx.log.info(`created topic ${topic}`);
+    } catch (err) {
+      ctx.log.error(`cannot create topic ${topic}:`, err);
+    } finally {
+      await admin.disconnect().catch(() => {});
+    }
 
     producer = kafka.producer();
     await producer.connect();

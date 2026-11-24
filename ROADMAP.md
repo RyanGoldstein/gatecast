@@ -45,7 +45,7 @@ Built and published, off unless enabled.
 - **Investigate an adaptive transport for browser OpenTelemetry.** Measure first: if HTTP/3 to the collector route beats a WebSocket, there is nothing to build. The likely high-value piece is OTLP over gRPC-Web through the gateway.
 
 ### Pub-sub transports
-Kafka, AMQP and Postgres (and SNS's own AWS calls) are compiled and wire-pinned but have not run against a real service. Run the live suites (`KAFKA_TEST_BROKERS`, `AMQP_TEST_URL`, `POSTGRES_TEST_URL`) before relying on them.
+Kafka, AMQP and Postgres now run against real brokers in both runtimes and as a mixed fleet. **Open:** SNS's own AWS calls (subscribe, publish) have still never run against AWS.
 
 ### Documentation
 - `packages/gatecast/README.md` predates peer mesh, surfaces and the transport set — refresh it.

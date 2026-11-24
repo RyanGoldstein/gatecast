@@ -4,6 +4,8 @@ Interface changes per release, for both runtimes. "Interface" means anything a h
 
 ## Unreleased
 
+- **Kafka (both runtimes): the transport creates its topic when it does not exist**, with the broker's defaults for partitions and replication. Before, Rust dropped every message on a fresh broker ("topic … has no partitions"), and TypeScript worked only where the broker auto-creates topics. A broker that forbids topic creation still needs the topic made by its operator; the failure is logged at start.
+
 - **Redis channel names (both runtimes):** a `keyPrefix` ending in `:` no longer gets a second one — `app:env:` now gives `app:env:pubsub:<topic>` (was `app:env::pubsub:<topic>`). An empty `keyPrefix` now means the default in TypeScript too (was `:pubsub:<topic>`); Rust already did. ⚠ **Wire change** for deployments whose prefix ends in `:`: instances on either side of the upgrade use different channels, so cross-instance messages are lost during a rolling deploy with messaging on. Prefixes without a trailing `:` are unaffected. New exports: `redisKeyBase`, `redisChannel` from `gatecast` (TS); `gatecast_core::broadcast::{redis_key_base, redis_channel, REDIS_DEFAULT_PREFIX}` (Rust).
 
 ## 0.1.0

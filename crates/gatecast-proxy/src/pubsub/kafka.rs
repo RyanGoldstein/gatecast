@@ -70,6 +70,28 @@ async fn partitions(client: &Client, topic: &str) -> Result<Vec<i32>, String> {
     Ok(topics.into_iter().find(|t| t.name == topic).map(|t| t.partitions.into_iter().collect()).unwrap_or_default())
 }
 
+/// Create the topic when it does not exist, with the BROKER's defaults for
+/// partitions and replication (-1, -1). Without this a fresh deployment drops
+/// every message until someone creates the topic by hand — the consumer finds
+/// no partitions and publish has nowhere to go. TypeScript does the same with
+/// kafkajs's admin client. Already existing is success; any other failure is
+/// logged and left to the periodic refresh (a broker that forbids creation
+/// needs the topic made by its operator).
+async fn ensure_topic(client: &Client, topic: &str) {
+    if !partitions(client, topic).await.unwrap_or_default().is_empty() {
+        return;
+    }
+    let controller = match client.controller_client() {
+        Ok(c) => c,
+        Err(e) => return gatecast_core::dp_error!("gatecast-proxy [kafka]: cannot create topic {topic}: {e}"),
+    };
+    match controller.create_topic(topic, -1, -1, 5_000).await {
+        Ok(()) => gatecast_core::dp_info!("gatecast-proxy [kafka]: created topic {topic}"),
+        Err(rskafka::client::error::Error::ServerError { protocol_error: rskafka::client::error::ProtocolError::TopicAlreadyExists, .. }) => {}
+        Err(e) => gatecast_core::dp_error!("gatecast-proxy [kafka]: cannot create topic {topic}: {e}"),
+    }
+}
+
 /// One partition, from LATEST, forever.
 async fn consume(partition: PartitionClient, ctx: TransportContext) {
     let mut offset = match partition.get_offset(OffsetAt::Latest).await {
@@ -130,6 +152,7 @@ impl PubSubTransport for KafkaTransport {
         }
         let client = Arc::new(builder.build().await.map_err(|e| format!("kafka connect: {e}"))?);
         let topic = self.topic();
+        ensure_topic(&client, &topic).await;
         let (known, client2, ctx2, topic2) = (Arc::new(Mutex::new(Vec::<i32>::new())), Arc::clone(&client), ctx.clone(), topic.clone());
         let watched = Arc::clone(&known);
         // Every partition, picked up again on each refresh (new partitions
