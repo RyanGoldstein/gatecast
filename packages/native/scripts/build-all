@@ -17,7 +17,12 @@ set -euo pipefail
 # still fails here with `cargo: command not found`.
 export PATH="$HOME/.cargo/bin:$PATH"
 command -v cargo >/dev/null || { echo "✗ cargo not on PATH" >&2; exit 1; }
-command -v zig   >/dev/null || { echo "✗ zig not on PATH (brew install zig)" >&2; exit 1; }
+# zig (and cargo-zigbuild) are needed only for the Linux targets; darwin links
+# with Apple's toolchain.
+need_zig() {
+  command -v zig >/dev/null || { echo "✗ zig not on PATH (brew install zig)" >&2; exit 1; }
+  command -v cargo-zigbuild >/dev/null || { echo "✗ cargo-zigbuild not on PATH (cargo install cargo-zigbuild)" >&2; exit 1; }
+}
 
 cd "$(dirname "$0")/.."
 WORKSPACE="$(cd ../.. && pwd)"
@@ -52,7 +57,7 @@ for entry in "${TARGETS[@]}"; do
     # The host targets link with Apple's own toolchain; routing them through zig
     # buys nothing and risks a different set of quirks.
     *-apple-darwin) RUSTFLAGS="${flags[*]-}" cargo build --manifest-path "$WORKSPACE/Cargo.toml" --release -p gatecast-napi --target "$triple" ;;
-    *)             RUSTFLAGS="${flags[*]-}" cargo zigbuild --manifest-path "$WORKSPACE/Cargo.toml" --release -p gatecast-napi --target "$triple" ;;
+    *)             need_zig; RUSTFLAGS="${flags[*]-}" cargo zigbuild --manifest-path "$WORKSPACE/Cargo.toml" --release -p gatecast-napi --target "$triple" ;;
   esac
 
   case "$triple" in

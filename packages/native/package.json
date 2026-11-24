@@ -10,8 +10,7 @@
   "types": "index.d.ts",
   "files": [
     "index.js",
-    "index.d.ts",
-    "*.node"
+    "index.d.ts"
   ],
   "napi": {
     "name": "gatecast-native",
@@ -36,7 +35,6 @@
     "test:rust": "cargo test --workspace",
     "checks": "cargo test --workspace && npm run build:debug",
     "build:all": "./scripts/build-all",
-    "publish:ci": "node scripts/publish-if-new.mjs",
     "build:linux": "./scripts/build-all linux-x64-gnu && ./scripts/build-all linux-arm64-gnu && ./scripts/build-all linux-x64-musl && ./scripts/build-all linux-arm64-musl"
   },
   "devDependencies": {

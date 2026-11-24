@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Publish the crates to crates.io in dependency order, in one `cargo publish`.
+# The vendored forks keep upstream versions, so they are included only when
+# crates.io does not have that version yet. DRY RUN unless PUBLISH=1.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+on_crates_io() {
+  curl -fsS -o /dev/null -A 'gatecast-release (https://github.com/RyanGoldstein/gatecast)' \
+    "https://crates.io/api/v1/crates/$1/$2"
+}
+fork_version() { sed -n 's/^version = "\(.*\)"/\1/p' "vendor/$1/Cargo.toml" | head -1; }
+
+args=(--workspace --exclude gatecast-napi --exclude gatecast-wasm)
+on_crates_io gatecast-h3 "$(fork_version h3)" && args+=(--exclude gatecast-h3)
+on_crates_io gatecast-h3-quinn "$(fork_version h3-quinn)" && args+=(--exclude gatecast-h3-quinn)
+[ "${PUBLISH:-0}" = 1 ] || args+=(--dry-run)
+
+echo "cargo publish ${args[*]}"
+cargo publish "${args[@]}"

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    # Rust + TypeScript together: the conformance and cross-runtime suites need
+    # the freshly built addon and the gatecast-server binary from the same commit.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo test --workspace
+      - run: npm run clippy
+      - run: npm run build:debug -w @gatecast/native
+      - run: cargo build -p gatecast-server
+      - run: npm run checks -w gatecast

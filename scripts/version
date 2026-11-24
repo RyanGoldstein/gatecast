@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+// scripts/version <x.y.z> — set ONE version everywhere: every package.json, the
+// npm optionalDependencies pins between them, the Cargo workspace version and the
+// `version = "…"` on gatecast's internal crate dependencies. The vendored forks
+// (gatecast-h3, gatecast-h3-quinn) keep their upstream versions and are not touched.
+// Then refreshes Cargo.lock and package-lock.json. Commit, then tag v<x.y.z>.
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+
+const version = process.argv[2];
+if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version ?? '')) {
+  console.error('usage: scripts/version <x.y.z>');
+  process.exit(2);
+}
+const root = new URL('..', import.meta.url).pathname;
+const rel = (p) => join(root, p);
+
+const npmFiles = [
+  'packages/gatecast/package.json',
+  'packages/native/package.json',
+  ...readdirSync(rel('packages/native/npm')).map((p) => `packages/native/npm/${p}/package.json`),
+];
+for (const file of npmFiles) {
+  const pkg = JSON.parse(readFileSync(rel(file), 'utf8'));
+  pkg.version = version;
+  for (const dep of Object.keys(pkg.optionalDependencies ?? {})) {
+    if (dep.startsWith('@gatecast/')) pkg.optionalDependencies[dep] = version;
+  }
+  writeFileSync(rel(file), JSON.stringify(pkg, null, 2) + '\n');
+}
+
+const workspace = rel('Cargo.toml');
+let cargo = readFileSync(workspace, 'utf8');
+const before = cargo;
+cargo = cargo.replace(/(\[workspace\.package\][^[]*?\nversion = )"[^"]*"/, `$1"${version}"`);
+if (cargo === before && !before.includes(`version = "${version}"`)) {
+  console.error('✗ could not find [workspace.package] version in Cargo.toml');
+  process.exit(1);
+}
+writeFileSync(workspace, cargo);
+
+for (const crate of readdirSync(rel('crates'))) {
+  const file = rel(`crates/${crate}/Cargo.toml`);
+  const text = readFileSync(file, 'utf8').replace(
+    /(gatecast-(?:core|codec|http3|proxy|server|napi|wasm) = \{ path = "\.\.\/gatecast-[a-z0-9]+", version = )"[^"]*"/g,
+    `$1"${version}"`,
+  );
+  writeFileSync(file, text);
+}
+
+execFileSync('cargo', ['update', '--workspace'], { cwd: root, stdio: 'inherit' });
+execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
+console.log(`✓ every package is ${version}. Commit, then: git tag v${version}`);

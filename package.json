@@ -9,7 +9,10 @@
     "build": "npm run build:debug -w @gatecast/native && npm run build -w gatecast",
     "test": "cargo test --workspace && npm test -w gatecast",
     "checks": "cargo test --workspace && npm run clippy && npm run build:debug -w @gatecast/native && npm run checks -w gatecast",
-    "clippy": "cargo clippy --workspace --all-targets && cargo clippy -p gatecast-proxy -p gatecast-server --no-default-features --all-targets"
+    "clippy": "cargo clippy --workspace --all-targets && cargo clippy -p gatecast-proxy -p gatecast-server --no-default-features --all-targets",
+    "version:set": "scripts/version",
+    "publish:npm": "node scripts/publish-npm.mjs",
+    "publish:crates": "scripts/publish-crates"
   },
   "engines": {
     "node": ">=20"

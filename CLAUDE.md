@@ -32,6 +32,14 @@ npm run checks                            # + clippy (warnings are errors via [w
 
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
 
+## Releasing
+
+1. `scripts/version <x.y.z>` — every package.json, the npm pins between them, the Cargo workspace and internal crate versions, both lockfiles. The forks in `vendor/` keep their upstream versions.
+2. Commit, then `git tag v<x.y.z>` and push the tag.
+3. `.github/workflows/release.yml` re-runs the checks, builds the addon on six targets (macOS runners for darwin, zig cross-compiles for Linux), then publishes npm (platform packages → `@gatecast/native` → `gatecast`, with provenance) and crates.io (`cargo publish --workspace`; forks only if their version is new).
+
+⚠ Publishing is a **dry run** until the repository variable `PUBLISH` is `true`. Secrets: `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN`. Locally, `node scripts/publish-npm.mjs` and `scripts/publish-crates` dry-run the same steps.
+
 ## Layout
 
 | Path | What |
