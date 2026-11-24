@@ -1,7 +1,7 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
-import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem } from './tls.js';
+import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
 import { compileResponseHeaders, stampResponseHeaders } from './response-headers.js';
 import type { TlsOptions } from './tls.js';
 import { HttpHeaders } from './http.js';
@@ -280,6 +280,14 @@ export interface ServerOptions {
    * Falls back to `TLS_CERT` / `TLS_KEY` / `TLS_CLIENT_CA` from the environment.
    */
   tls?: TlsOptions;
+
+  /**
+   * HTTP/2 beside HTTP/1.1 on every listener (default `true`): by ALPN over
+   * TLS, and with prior knowledge (the HTTP/2 preface — what gRPC clients
+   * send) over plaintext. WebSockets stay on HTTP/1.1. `false` serves HTTP/1.1
+   * only. See `http2.ts`.
+   */
+  http2?: boolean;
 
   /**
    * Which implementation runs each pipeline stage — see `engine.ts`.
@@ -854,7 +862,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // combination that cannot work; an unavailable native addon degrades to "js".
   // Resolved before anything binds: a missing half of a certificate pair should
   // fail at startup, not at the first connection.
-  const tls = resolveTls(options.tls);
+  const http2 = options.http2 !== false;
+  const tls = tlsForHttp2(resolveTls(options.tls), http2);
 
   // ⚠ Derived from the two current configs rather than taken directly: the
   // legacy shape's `default` filled every unset stage, which under the current
@@ -1494,7 +1503,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       },
     );
-  }, tls);
+  }, tls, http2);
 
   // 6. WebSocket upgrade handling
   // HTTP/3 connections are served here (see the QUIC listener above).
@@ -1683,7 +1692,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           res.end(JSON.stringify({ error: 'Internal server error' }));
         }
       }
-    }, surfaceTls);
+    }, surfaceTls, http2);
     if (surfaceTls) {
       watchTlsMaterial(extra, surfaceTls, {
         log: (message) => console.log(`${logPrefix()}: :${port} ${message}`),

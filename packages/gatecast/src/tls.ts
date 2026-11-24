@@ -5,6 +5,7 @@ import type { Server } from 'node:http';
 import type { RequestListener } from 'node:http';
 import { X509Certificate, createHash } from 'node:crypto';
 import type { Server as TlsServer, SecureContextOptions } from 'node:tls';
+import { attachHttp2 } from './http2.js';
 
 /**
  * Optional TLS termination in the proxy.
@@ -84,12 +85,10 @@ export interface TlsOptions {
    */
   rejectUnauthorized?: boolean;
   /**
-   * ALPN protocols to advertise. Default: HTTP/1.1 only.
-   *
-   * ⚠ The TypeScript TCP listener serves HTTP/1.1 (Node's `https` server), so it
-   * must never advertise `h2`: a client that negotiates it — every browser —
-   * then receives HTTP/1.1 bytes and fails (ERR_HTTP2_PROTOCOL_ERROR). Asking
-   * for `h2` here is refused at start. The Rust listener serves both.
+   * ALPN protocols to advertise. Default: `h2`, `http/1.1` — both served
+   * (`http2.ts`). With `http2: false` the default is `http/1.1`, and asking for
+   * `h2` is refused at start: a client that negotiates what is not served —
+   * every browser — fails (ERR_HTTP2_PROTOCOL_ERROR).
    *
    * HTTP/3 is NOT here — it is negotiated over QUIC on its own listener, and
    * advertised to clients through `Alt-Svc` rather than ALPN on the TCP socket.
@@ -207,21 +206,31 @@ export function secureContext(tls: TlsOptions): SecureContextOptions & {
   };
 }
 
-/** What the listener advertises — and the refusal of what it cannot serve. */
+/** What the listener advertises: `h2` and `http/1.1` unless told otherwise. */
 export function tlsAlpn(tls: TlsOptions): string[] {
-  const alpn = tls.alpnProtocols ?? ['http/1.1'];
-  if (alpn.includes('h2')) {
-    throw new Error(
-      'tls.alpnProtocols: "h2" is not served by the TypeScript listener (HTTP/1.1 only) — ' +
-        'advertising it breaks every HTTP/2 client. Leave it out, or use the Rust listener.',
-    );
-  }
-  return alpn;
+  return tls.alpnProtocols ?? ['h2', 'http/1.1'];
 }
 
-export function createListener(handler: RequestListener, tls?: TlsOptions): Server {
-  if (!tls) return createHttpServer(handler);
-  return createHttpsServer(secureContext(tls), handler) as unknown as Server;
+/**
+ * The TLS options for a listener with or without HTTP/2 — applied once, where
+ * the options are resolved, so a certificate reload advertises the same ALPN.
+ * Advertising `h2` without serving it makes every HTTP/2 client (every
+ * browser) negotiate it and then fail, so that combination is refused.
+ */
+export function tlsForHttp2(tls: TlsOptions | undefined, http2: boolean): TlsOptions | undefined {
+  if (!tls || http2) return tls;
+  const alpn = tls.alpnProtocols ?? ['http/1.1'];
+  if (alpn.includes('h2')) {
+    throw new Error('tls.alpnProtocols: "h2" is advertised but http2 is false — leave it out, or turn http2 on');
+  }
+  return { ...tls, alpnProtocols: alpn };
+}
+
+/** The listener: HTTP/1.1, plus HTTP/2 unless `http2` is false (see `http2.ts`). */
+export function createListener(handler: RequestListener, tls?: TlsOptions, http2 = true): Server {
+  const server = tls ? (createHttpsServer(secureContext(tls), handler) as unknown as Server) : createHttpServer(handler);
+  if (http2) attachHttp2(server, handler);
+  return server;
 }
 
 /** Contents of every watched file, or undefined if any is unreadable right now. */
