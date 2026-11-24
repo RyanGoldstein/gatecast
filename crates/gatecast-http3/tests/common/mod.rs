@@ -19,8 +19,7 @@ pub fn test_cert() -> (
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("generate self-signed cert");
     let cert_der = certified.cert.der().clone();
-    let key_der =
-        rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+    let key_der = rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
     (vec![cert_der], key_der.into())
 }
 
@@ -49,8 +48,13 @@ pub async fn client_get(
         quinn::crypto::rustls::QuicClientConfig::try_from(tls).expect("quic client config"),
     ));
 
-    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap())
-        .expect("bind client endpoint");
+    // The client's family follows the target's (an IPv4 socket cannot reach `::1`).
+    let local: SocketAddr = if addr.is_ipv6() {
+        "[::1]:0".parse().unwrap()
+    } else {
+        "127.0.0.1:0".parse().unwrap()
+    };
+    let mut endpoint = quinn::Endpoint::client(local).expect("bind client endpoint");
     endpoint.set_default_client_config(client_config);
 
     let conn = endpoint
@@ -93,4 +97,3 @@ pub async fn client_get(
 
     (status, String::from_utf8(body).expect("utf8 body"))
 }
-

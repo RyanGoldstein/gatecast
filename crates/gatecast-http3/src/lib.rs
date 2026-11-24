@@ -131,26 +131,86 @@ impl Http3Server {
         certs: Vec<rustls::pki_types::CertificateDer<'static>>,
         key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut tls = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)?;
-
-        // Without this the handshake fails with no_application_protocol: a
-        // client offering only "h3" finds nothing in common. It is the single
-        // easiest thing to leave out and the error does not name it.
-        tls.alpn_protocols = vec![b"h3".to_vec()];
-
-        let quic_tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
-        let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_tls));
-
-        let endpoint = quinn::Endpoint::server(server_config, addr)?;
+        let endpoint = quinn::Endpoint::server(server_config(certs, key)?, addr)?;
         let local_addr = endpoint.local_addr()?;
         Ok(Http3Server {
             endpoint,
             local_addr,
         })
     }
+
+    /// Bind `port` on every address, IPv6 and IPv4: `[::]` dual-stack (IPv4
+    /// clients arrive as `::ffff:a.b.c.d`), or `0.0.0.0` where the host has no
+    /// IPv6. Binding `0.0.0.0` alone left a client that resolves the host to
+    /// IPv6 first (`localhost` → `::1`, dual-stack networks) with nothing on
+    /// UDP, so it never left TCP.
+    pub fn bind_any(
+        port: u16,
+        certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let config = server_config(certs, key)?;
+        let socket = match dual_stack_socket(port) {
+            Ok(socket) => socket,
+            // No IPv6 on this host: IPv4 only. Any other failure (the port in
+            // use, no permission) is the caller's to see, not to paper over.
+            Err(err) if ipv6_unavailable(&err) => std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))?,
+            Err(err) => return Err(err.into()),
+        };
+        let runtime = quinn::default_runtime().ok_or("no async runtime for QUIC")?;
+        let endpoint = quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(config), socket, runtime)?;
+        let local_addr = endpoint.local_addr()?;
+        Ok(Http3Server {
+            endpoint,
+            local_addr,
+        })
+    }
+}
+
+fn server_config(
+    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> Result<quinn::ServerConfig, Box<dyn std::error::Error + Send + Sync>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut tls = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+
+    // Without this the handshake fails with no_application_protocol: a
+    // client offering only "h3" finds nothing in common. It is the single
+    // easiest thing to leave out and the error does not name it.
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+
+    let quic_tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
+    Ok(quinn::ServerConfig::with_crypto(Arc::new(quic_tls)))
+}
+
+/// `[::]:port` with IPV6_V6ONLY off, so one socket takes IPv4 too — set
+/// explicitly, since the OS default varies (Linux `bindv6only`, BSD sysctls).
+fn dual_stack_socket(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    socket.set_only_v6(false)?;
+    socket.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+    Ok(socket.into())
+}
+
+fn ipv6_unavailable(err: &std::io::Error) -> bool {
+    matches!(err.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported)
+        || err.raw_os_error().is_some_and(|code| code == libc_eafnosupport())
+}
+
+/// EAFNOSUPPORT (WSAEAFNOSUPPORT on Windows).
+const fn libc_eafnosupport() -> i32 {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        97
+    } else if cfg!(windows) {
+        10047
+    } else {
+        47
+    }
+}
+
+impl Http3Server {
 
     /// The address actually bound — resolves port 0 to the assigned port.
     pub fn local_addr(&self) -> SocketAddr {

@@ -185,11 +185,9 @@ impl Http3Listener {
                 Ok(vec![pipe, address, port])
             })?;
 
-        let addr: std::net::SocketAddr = format!("0.0.0.0:{}", options.port)
-            .parse()
-            .map_err(|err| Error::from_reason(format!("port: {err}")))?;
-        let server = gatecast_http3::Http3Server::bind(addr, certs, key)
-            .map_err(|err| Error::from_reason(format!("bind udp/{addr}: {err}")))?;
+        let port = options.port;
+        let server = gatecast_http3::Http3Server::bind_any(port, certs, key)
+            .map_err(|err| Error::from_reason(format!("bind udp/{port}: {err}")))?;
         let port = server.local_addr().port();
 
         let drain = gatecast_http3::DrainOptions {
