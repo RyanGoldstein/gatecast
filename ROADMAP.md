@@ -27,7 +27,6 @@ In both runtimes, off by default (`http3` feature in the Rust crates; TLS termin
 
 ### gRPC and transcoding
 Code complete in both runtimes.
-- **`x-grpc-streaming: server|client|bidi`** OpenAPI extension, since OpenAPI cannot express streaming.
 - **Route transcoding, next steps** (v1 serves a REST backend to unary gRPC-Web clients in both runtimes and native gRPC clients in Rust, `docs/TRANSCODING.md`): `expose: 'rest'` (a gRPC backend served to REST clients); native gRPC in TypeScript (the listener serves HTTP/2 now; the stage still answers gRPC-Web only); streaming rpcs; compressed messages.
 - **Exit criterion:** a golden corpus round-trips identically through both engines.
 
