@@ -75,7 +75,9 @@ use std::sync::Arc;
 use std::collections::HashMap;
 
 use gatecast_core::config::{build_policy, parse_backends, RawConfig};
-use gatecast_proxy::{Backend, H3Proxy, Http3Server, HttpServer, ProxyConfig};
+use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
+#[cfg(feature = "http3")]
+use gatecast_proxy::{H3Proxy, Http3Server};
 
 fn env(name: &str) -> Option<String> {
     // Empty must mean unset. A rendered config Secret carries a key for every
@@ -91,6 +93,7 @@ fn env_u16(name: &str, default: u16) -> u16 {
     env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+#[cfg_attr(not(feature = "http3"), allow(dead_code))]
 type TlsMaterial = (
     Vec<rustls::pki_types::CertificateDer<'static>>,
     rustls::pki_types::PrivateKeyDer<'static>,
@@ -102,6 +105,7 @@ type TlsMaterial = (
 /// env path could load TLS, a config file's `tls` block parsed, validated, and
 /// was then silently ignored — the JSON path served plaintext while its
 /// configuration said otherwise, which is the worst way to be wrong about TLS.
+#[cfg_attr(not(feature = "http3"), allow(dead_code))]
 fn parse_tls(cert_pem: &str, key_pem: &str, source: &str) -> Option<TlsMaterial> {
     let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
@@ -115,6 +119,7 @@ fn parse_tls(cert_pem: &str, key_pem: &str, source: &str) -> Option<TlsMaterial>
     Some((certs, key))
 }
 
+#[cfg_attr(not(feature = "http3"), allow(dead_code))]
 fn load_tls() -> Option<TlsMaterial> {
     parse_tls(&env("TLS_CERT")?, &env("TLS_KEY")?, "TLS_CERT")
 }
@@ -520,8 +525,15 @@ async fn main() {
     // H3 MANDATES TLS — there is no plaintext mode to fall back to. That is why
     // adopting it moves TLS termination into the proxy rather than leaving it at
     // the ingress, and why this is a capability decision rather than a flag.
+    #[cfg_attr(not(feature = "http3"), allow(unused_mut))]
     let mut h3_started = None;
+    #[cfg(feature = "http3")]
     let mut pending_h3: Option<Http3Server> = None;
+    #[cfg(not(feature = "http3"))]
+    if h3_port.is_some() {
+        gatecast_core::dp_error!("gatecast-server: H3_PORT is set but this build has no `http3` feature — the QUIC listener was not started");
+    }
+    #[cfg(feature = "http3")]
     if let Some(h3_port) = h3_port {
         match load_tls() {
             Some((certs, key)) => {
@@ -569,6 +581,7 @@ async fn main() {
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
     let shared = Arc::new(config);
+    #[cfg(feature = "http3")]
     if let Some(h3) = pending_h3 {
         tokio::spawn(h3.serve(Arc::new(H3Proxy::shared(Arc::clone(&shared)))));
     }
@@ -844,7 +857,15 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             }
         }
     }
+    #[cfg(not(feature = "http3"))]
+    if config.tls.as_ref().is_some_and(|t| t.http3_port.is_some()) {
+        // Fatal, as a failed bind is: the config ASKED for HTTP/3.
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — tls.http3Port is set but this build has no `http3` feature");
+        std::process::exit(2);
+    }
+    #[cfg(feature = "http3")]
     let mut pending_h3 = None;
+    #[cfg(feature = "http3")]
     if let Some(tls) = config.tls.as_ref().filter(|t| t.http3_port.is_some()) {
         match parse_tls(&gatecast_proxy::tls::read_pem(&tls.cert).unwrap_or_default(), &gatecast_proxy::tls::read_pem(&tls.key).unwrap_or_default(), "tls.cert") {
             Some((certs, key)) => {
@@ -920,6 +941,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         gatecast_proxy::pubsub::build(&config.pubsub.unwrap_or_default().into_config()),
     );
     let shared = Arc::new(proxy);
+    #[cfg(feature = "http3")]
     if let Some((h3, h3_shutdown, h3_drain)) = pending_h3 {
         tokio::spawn(h3.serve_with_shutdown(
             Arc::new(H3Proxy::shared(Arc::clone(&shared))),

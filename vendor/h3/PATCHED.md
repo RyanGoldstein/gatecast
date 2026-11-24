@@ -1,19 +1,26 @@
-# Vendored h3 0.0.8 — one patch
+# gatecast-h3 — hyperium/h3 0.0.8 with one patch
 
-`hyperium/h3` 0.0.8 (MIT, see LICENSE), unchanged except `src/ext.rs` (and a
-`[lints.rust] warnings = "allow"` in `Cargo.toml` — its warnings are upstream's):
-`Protocol::WEBSOCKET` / `"websocket"` added to the `:protocol` pseudo-header
-(RFC 9220, WebSockets over HTTP/3). Without it a WebSocket extended CONNECT is a
-header parse error.
+`hyperium/h3` 0.0.8 (MIT, see LICENSE), published as **`gatecast-h3`** with its
+library still named `h3`. Unchanged except:
 
-Wired by `[patch.crates-io]` in the workspace `Cargo.toml`.
+- `src/ext.rs`: `Protocol::WEBSOCKET` / `"websocket"` added to the `:protocol`
+  pseudo-header (RFC 9220, WebSockets over HTTP/3). Without it a WebSocket
+  extended CONNECT is a header parse error.
+- `Cargo.toml`: renamed; upstream's integration tests, dev-dependencies and
+  doc tests dropped (they need upstream's repository layout); lints set to
+  allow, since upstream's warnings are upstream's. Its in-module unit tests still
+  run with the workspace.
 
-⚠ A `[patch]` binds only the workspace that declares it. Every OTHER workspace
-that depends on gatecast-proxy or gatecast-http3 (an application's own Rust workspace) must repeat it,
-pointing here — otherwise gatecast-proxy fails to compile (`no associated item named
-WEBSOCKET`). A direct path dependency is not an alternative: h3-quinn depends on
-h3 too, and two h3 crates do not share types.
+`vendor/h3-quinn` is **`gatecast-h3-quinn`**: hyperium/h3-quinn 0.0.10 unchanged
+except that it depends on `gatecast-h3` (two h3 crates do not share types, so the
+QUIC glue has to be built against the fork too) and drops the `datagram` feature
+(`h3-datagram` depends on upstream h3).
 
-To drop: when a
-released h3 accepts `:protocol: websocket`, bump `h3` in `crates/gatecast-http3`,
-delete this directory and the patch entries (here and in each consumer), and run `cargo test -p gatecast-http3`.
+Dependents name the forks directly —
+`h3 = { package = "gatecast-h3", version = "0.0.8" }` — so code keeps writing
+`h3::…` and nobody downstream needs a `[patch]`.
+
+**To retire both forks:** once a released `h3` accepts `:protocol: websocket`,
+point `gatecast-http3` and `gatecast-proxy` back at upstream `h3` and `h3-quinn`,
+delete `vendor/`, and run `cargo test --workspace`. The upstream change is one
+enum variant plus its string mapping.

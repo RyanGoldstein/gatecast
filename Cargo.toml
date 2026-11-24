@@ -1,11 +1,12 @@
 [workspace]
-members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm"]
+members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm", "vendor/h3", "vendor/h3-quinn"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+authors = ["Xylin"]
 repository = "https://github.com/RyanGoldstein/gatecast"
 homepage = "https://github.com/RyanGoldstein/gatecast"
 publish = false
@@ -23,6 +24,14 @@ publish = false
 # `off` drops line-level DWARF from dev binaries — panic locations and test
 # assertions still print `file:line` (that comes from `Location::caller`, not
 # debuginfo). Use `packed` locally if you need `lldb` variables.
+# Warnings are errors in gatecast's own crates (each opts in with `[lints] workspace = true`);
+# the vendored forks keep upstream's code and lints untouched.
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
 [profile.dev]
 split-debuginfo = "off"
 
@@ -31,9 +40,3 @@ lto = true
 codegen-units = 1
 strip = "symbols"
 
-# ⚠ h3 0.0.8 (the latest release) knows only `webtransport` and `connect-udp`
-# for `:protocol`, so an RFC 9220 WebSocket (`:protocol: websocket`) cannot even
-# be parsed. vendor/h3 is 0.0.8 verbatim plus that one variant — see
-# vendor/h3/PATCHED.md. Drop this when upstream adds it.
-[patch.crates-io]
-h3 = { path = "vendor/h3" }

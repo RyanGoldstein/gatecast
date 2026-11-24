@@ -3,13 +3,20 @@ name = "gatecast-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+homepage.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Standalone gatecast realtime edge gateway server."
 
 [[bin]]
 name = "gatecast-server"
 path = "src/main.rs"
 
 [features]
+# HTTP/3 listener (QUIC). On by default.
+default = ["http3"]
+http3 = ["gatecast-proxy/http3", "dep:gatecast-http3"]
 # Every pub-sub transport (each off by default in gatecast-proxy).
 transports-all = ["gatecast-proxy/transports-all"]
 transport-multicast = ["gatecast-proxy/transport-multicast"]
@@ -17,10 +24,13 @@ transport-multicast = ["gatecast-proxy/transport-multicast"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gatecast-core = { path = "../gatecast-core" }
-gatecast-proxy = { path = "../gatecast-proxy" }
-gatecast-http3 = { path = "../gatecast-http3" }
+gatecast-core = { path = "../gatecast-core", version = "0.1.0" }
+gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0", default-features = false }
+gatecast-http3 = { path = "../gatecast-http3", version = "0.1.0", optional = true }
 http = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+
+[lints]
+workspace = true

@@ -3,7 +3,11 @@ name = "gatecast-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+homepage.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Pure decision functions of the gatecast gateway: routing, hosts, auth, topics, peer mesh, STUN."
 
 [lib]
 crate-type = ["lib"]
@@ -35,3 +39,6 @@ serde_json = "1"
 getrandom = "0.2"
 sha1 = "0.10"
 sha2 = "0.10"
+
+[lints]
+workspace = true

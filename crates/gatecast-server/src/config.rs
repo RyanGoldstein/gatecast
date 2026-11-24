@@ -579,6 +579,7 @@ pub struct TlsConfig {
     pub http3_port: Option<u16>,
     /// Seconds clients may cache the HTTP/3 advertisement.
     #[serde(default = "default_alt_svc_max_age")]
+    #[cfg_attr(not(feature = "http3"), allow(dead_code))]
     pub alt_svc_max_age: u32,
     /// CAs that may issue client certificates (PEM or paths) — turns on mTLS.
     #[serde(default)]

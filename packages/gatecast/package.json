@@ -131,5 +131,6 @@
   },
   "optionalDependencies": {
     "@gatecast/native": "0.1.0"
-  }
+  },
+  "author": "Xylin"
 }

@@ -1,3 +1,4 @@
+#![cfg(feature = "http3")]
 //! HTTP/3 traffic reaching a real backend.
 //!
 //! The transport itself is covered in `gatecast-http3`; this is about the hop after

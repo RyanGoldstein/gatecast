@@ -1,3 +1,4 @@
+#![cfg(feature = "http3")]
 //! The native forwarder learning that a backend speaks HTTP/3.
 //!
 //! ⚠ Parity with the TypeScript forwarder, which gained this first. Without it

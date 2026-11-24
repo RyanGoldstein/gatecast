@@ -14,16 +14,16 @@ crate-type = ["cdylib"]
 [dependencies]
 serde_json = "1"
 base64 = "0.22"
-gatecast-core = { path = "../gatecast-core" }
-gatecast-codec = { path = "../gatecast-codec" }
+gatecast-core = { path = "../gatecast-core", version = "0.1.0" }
+gatecast-codec = { path = "../gatecast-codec", version = "0.1.0" }
 # The embedded listener. Purely additive: a process that never constructs one
 # behaves exactly as it did before.
-gatecast-proxy = { path = "../gatecast-proxy" }
+gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0" }
 # The QUIC listener. ⚠ Adds quinn/rustls to the addon's link set, which is why
 # it is here rather than behind a feature: an addon that builds on one platform
 # and not another is worse than one that is simply bigger, and the six
 # cross-compiled targets all already link rustls through gatecast-proxy.
-gatecast-http3 = { path = "../gatecast-http3" }
+gatecast-http3 = { path = "../gatecast-http3", version = "0.1.0" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
 bytes = "1"
@@ -35,3 +35,6 @@ napi-derive = "2"
 
 [build-dependencies]
 napi-build = "2"
+
+[lints]
+workspace = true

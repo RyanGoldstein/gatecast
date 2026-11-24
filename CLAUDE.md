@@ -27,7 +27,7 @@ npm install
 npm run build:debug -w @gatecast/native   # after ANY Rust change, before the TS suites
 cargo build -p gatecast-server            # the cross-runtime suites run this binary
 npm test                                  # cargo test --workspace + vitest
-npm run checks                            # + clippy -D warnings, addon build, TS build and typecheck
+npm run checks                            # + clippy (warnings are errors via [workspace.lints]; also without `http3`), addon build, TS build and typecheck
 ```
 
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
@@ -44,7 +44,7 @@ npm run checks                            # + clippy -D warnings, addon build, T
 | `crates/gatecast-napi`, `crates/gatecast-wasm` | addon and wasm builds (not published to crates.io) |
 | `packages/gatecast` | the TypeScript library |
 | `packages/native` | the addon loader + one npm package per platform (`npm/<platform>`) |
-| `vendor/h3` | h3 0.0.8 + RFC 9220 `:protocol: websocket`, published as `gatecast-h3` (see `vendor/h3/PATCHED.md`) |
+| `vendor/h3`, `vendor/h3-quinn` | forks published as `gatecast-h3` (h3 0.0.8 + RFC 9220 `:protocol: websocket`) and `gatecast-h3-quinn` (built on it); see `vendor/h3/PATCHED.md` |
 
 ## Conventions and landmines
 

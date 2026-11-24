@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 rust-version = "1.70"
-name = "h3"
+name = "gatecast-h3"
 version = "0.0.8"
 authors = [
     "Sean McArthur <sean@seanmonstar.com>",
@@ -24,7 +24,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "An async HTTP/3 implementation."
+description = "Fork of hyperium/h3 0.0.8 with RFC 9220 (`:protocol: websocket`) support, for gatecast. Retired once upstream accepts it."
 documentation = "https://docs.rs/h3"
 readme = "README.md"
 keywords = [
@@ -38,7 +38,7 @@ categories = [
     "web-programming::http-server",
 ]
 license = "MIT"
-repository = "https://github.com/hyperium/h3"
+repository = "https://github.com/RyanGoldstein/gatecast"
 
 [features]
 i-implement-a-third-party-backend-and-opt-into-breaking-changes = []
@@ -46,6 +46,7 @@ tracing = ["dep:tracing"]
 
 [lib]
 name = "h3"
+doctest = false
 path = "src/lib.rs"
 
 [dependencies.bytes]
@@ -74,68 +75,13 @@ features = ["sync"]
 version = "0.1.40"
 optional = true
 
-[dev-dependencies.assert_matches]
-version = "1.5.0"
-
-[dev-dependencies.futures]
-version = "0.3.28"
-
-[dev-dependencies.futures-util]
-version = "0.3"
-features = ["io"]
-default-features = false
-
-[dev-dependencies.proptest]
-version = "1"
-
-[dev-dependencies.quinn]
-version = "0.11"
-features = [
-    "runtime-tokio",
-    "rustls",
-    "ring",
-]
-default-features = false
-
-[dev-dependencies.quinn-proto]
-version = "0.11"
-default-features = false
-
-[dev-dependencies.rcgen]
-version = "0.13"
-
-[dev-dependencies.rustls]
-version = "0.23"
-features = [
-    "logging",
-    "ring",
-    "std",
-]
-default-features = false
-
-[dev-dependencies.tokio]
-version = "1"
-features = [
-    "rt",
-    "macros",
-    "io-util",
-    "io-std",
-]
-
-[dev-dependencies.tokio-util]
-version = "0.7.9"
-
-[dev-dependencies.tracing-subscriber]
-version = "0.3"
-features = [
-    "fmt",
-    "ansi",
-    "env-filter",
-    "time",
-    "tracing-log",
-]
-default-features = false
-
-# Vendored verbatim (see PATCHED.md): its own warnings are upstream's, not ours.
 [lints.rust]
 warnings = "allow"
+
+[dev-dependencies]
+assert_matches = "1.5.0"
+proptest = "1"
+
+# Upstream code: its lints are upstream's (see vendor/h3/PATCHED.md).
+[lints.clippy]
+all = { level = "allow", priority = -1 }

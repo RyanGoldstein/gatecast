@@ -3,7 +3,11 @@ name = "gatecast-codec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+homepage.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "gRPC and REST transcoding for the gatecast gateway."
 
 [dependencies]
 prost-types = "0.13"
@@ -12,3 +16,6 @@ prost-reflect = { version = "0.14", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 serde_json = "1"
+
+[lints]
+workspace = true

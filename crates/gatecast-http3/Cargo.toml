@@ -3,13 +3,17 @@ name = "gatecast-http3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+homepage.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "HTTP/3 (QUIC) server and client for the gatecast gateway."
 
 [dependencies]
-gatecast-core = { path = "../gatecast-core", default-features = false }
+gatecast-core = { path = "../gatecast-core", version = "0.1.0", default-features = false }
 bytes = "1"
-h3 = "0.0.8"
-h3-quinn = "0.0.10"
+h3 = { package = "gatecast-h3", version = "0.0.8", path = "../../vendor/h3" }
+h3-quinn = { package = "gatecast-h3-quinn", version = "0.0.10", path = "../../vendor/h3-quinn" }
 http = "1"
 quinn = "0.11"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
@@ -17,3 +21,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"]
 
 [dev-dependencies]
 rcgen = "0.13"
+
+[lints]
+workspace = true

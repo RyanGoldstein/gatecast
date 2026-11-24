@@ -24,5 +24,6 @@
     "type": "git",
     "url": "git+https://github.com/RyanGoldstein/gatecast.git",
     "directory": "packages/native"
-  }
+  },
+  "author": "Xylin"
 }

@@ -13,4 +13,7 @@ crate-type = ["cdylib"]
 # this crate exposes is pure Rust from the same `gatecast-core` the native addon uses,
 # so the two cannot drift.
 [dependencies]
-gatecast-core = { path = "../gatecast-core", default-features = false }
+gatecast-core = { path = "../gatecast-core", version = "0.1.0", default-features = false }
+
+[lints]
+workspace = true

@@ -29,6 +29,7 @@ pub mod auth;
 pub mod chunks;
 pub mod client_message;
 pub mod control;
+#[cfg(feature = "http3")]
 pub mod h3_bridge;
 pub mod log;
 pub mod handler;
@@ -55,7 +56,16 @@ use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 use tokio_stream::StreamExt;
 
+#[cfg(feature = "http3")]
 pub use gatecast_http3::{Http3Server, Reply};
+
+/// The upstream HTTP/3 client. Without the `http3` feature this is an empty
+/// type that can never be constructed, so `ProxyConfig::http3` is always `None`
+/// and every caller compiles unchanged.
+#[cfg(feature = "http3")]
+pub type Http3Client = gatecast_http3::Http3Client;
+#[cfg(not(feature = "http3"))]
+pub enum Http3Client {}
 
 /// Where requests are forwarded.
 #[derive(Clone, Debug)]
@@ -142,7 +152,7 @@ pub struct ProxyConfig {
     /// ⚠ `None` means the upgrade never happens however many backends
     /// advertise — discovery still records what it learned, so "which backends
     /// WOULD upgrade" stays answerable without acting on the answer.
-    pub http3: Option<Arc<gatecast_http3::Http3Client>>,
+    pub http3: Option<Arc<Http3Client>>,
     /// Which forwarding headers to emit — see `gatecast_core::forwarded`.
     ///
     /// ⚠ Defaults to BOTH, matching the TypeScript. Emitting only `Forwarded`
@@ -1616,6 +1626,9 @@ async fn forward_upstream_inner(
         _ => None,
     };
 
+    #[cfg(not(feature = "http3"))]
+    let _ = h3_target;
+    #[cfg(feature = "http3")]
     if let Some((name, target)) = h3_target {
         let client3 = config.http3.as_ref().expect("checked above");
         // Bounded: the same limit the eligibility check enforces, applied again
@@ -2480,6 +2493,7 @@ pub struct HttpServer {
 /// Serve one connection that did not come from the TCP listener (an
 /// in-memory one carrying HTTP/3) exactly as an accepted socket is served:
 /// the same service, upgrades included, with `peer` as the client.
+#[cfg_attr(not(feature = "http3"), allow(dead_code))]
 pub(crate) fn serve_io<I>(
     io: I,
     config: Arc<ProxyConfig>,
@@ -2740,4 +2754,5 @@ impl HttpServer {
 /// would tie the `Handler` trait to `h3`'s types — a change worth making when
 /// something needs it, not before.
 /// HTTP/3 for the Rust runtime — see [`h3_bridge`].
+#[cfg(feature = "http3")]
 pub type H3Proxy = h3_bridge::H3Bridge<h3_bridge::LocalOpener>;
