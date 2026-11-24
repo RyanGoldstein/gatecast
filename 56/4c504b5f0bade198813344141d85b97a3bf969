@@ -1,0 +1,37 @@
+packages/gatecast/test/http2.test.ts
+  s_c839e404d51af9::t_37f5585fcbdc68 1-228
+  s_c839e404d51af9::t_bcc625fe073ce3 229-231
+  s_c839e404d51af9::t_66d7b7bbee5365 232-265
+packages/gatecast/test/cross-runtime/http2.parity.test.ts
+  s_c839e404d51af9::t_7677ae835b7696 1-126
+packages/gatecast/src/http2.ts
+  s_c839e404d51af9::t_0840fdd093e2a9 1-171
+CHANGELOG.md
+  s_c839e404d51af9::t_aef47b79c1d507 7-8
+ROADMAP.md
+  s_c839e404d51af9::t_a02a824608b67d 27-28
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_af8dabe2536dc7 38
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_16ebf5e56a888b 4,284-291,865-866,1506,1695
+packages/gatecast/src/tls.ts
+  s_c839e404d51af9::t_d13d7df211ba92 8,88-91,209,211-221,224,226,229-233
+packages/gatecast/test/tls.test.ts
+  s_c839e404d51af9::t_65b4af766d63cf 11,386,390-402,404-412,414-415,422,424-425,427-428,430,434-438
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "564c504b5f0bade198813344141d85b97a3bf969",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
