@@ -149,7 +149,8 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
 
         let mut route = Route::new(&name, should_handle);
         route.backend = string_field(object, "backend");
-        route.auth = string_field(object, "auth");
+        route.auth = crate::auth::AuthSelector::from_json(object.get("auth"))
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         // Default-deny: absent is false, and `true` must be the boolean, not a
         // string. `"messaging": "false"` is truthy in JavaScript and would have
         // opened the capability while reading as closed.
@@ -459,5 +460,29 @@ mod tests {
     fn no_routes_is_legitimate_and_yields_NotFound() {
         let policy = build_policy(&RawConfig::default()).unwrap();
         assert_eq!(policy.decide(&head("/anything")), crate::pipeline::Decision::NotFound);
+    }
+
+    #[test]
+    fn ROUTES_auth_takes_every_selector_form() {
+        let routes = parse_routes(
+            r#"[{"name":"a","path":"/a","auth":"oidc"},
+                {"name":"b","path":"/b","auth":["mtls","oidc"]},
+                {"name":"c","path":"/c","auth":{"methods":["oidc"],"required":false}},
+                {"name":"d","path":"/d","auth":false},
+                {"name":"e","path":"/e"}]"#,
+        )
+        .unwrap();
+        let auth: Vec<_> = routes.iter().map(|r| r.auth.clone()).collect();
+        assert_eq!(auth[0], Some(crate::auth::AuthSelector::required("oidc")));
+        assert_eq!(auth[1].as_ref().map(|a| a.methods.len()), Some(2));
+        assert_eq!(auth[2], Some(crate::auth::AuthSelector::optional(&["oidc"])));
+        assert_eq!(auth[3], Some(crate::auth::AuthSelector::none()));
+        assert_eq!(auth[4], None);
+    }
+
+    #[test]
+    fn ROUTES_an_unreadable_auth_is_an_ERROR_naming_the_route() {
+        let error = parse_routes(r#"[{"name":"x","path":"/x","auth":{"methods":"oidc"}}]"#).unwrap_err();
+        assert!(error.0.contains("ROUTES[0] (x)"), "{}", error.0);
     }
 }

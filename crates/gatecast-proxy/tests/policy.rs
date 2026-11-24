@@ -191,7 +191,7 @@ async fn a_route_REQUIRING_AUTH_is_refused_rather_than_served() {
     // the configuration says otherwise.
     let (backend_addr, reached) = start_backend().await;
     let mut protected = Route::new("protected", ShouldHandle::path("/"));
-    protected.auth = Some("oidc".into());
+    protected.auth = Some(gatecast_core::auth::AuthSelector::required("oidc"));
     protected.backend = Some("primary".into());
 
     let proxy = start_proxy(

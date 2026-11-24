@@ -104,7 +104,7 @@ async fn proxy(
 ) -> SocketAddr {
     let mut route = Route::new("secure", ShouldHandle::path("/"));
     route.backend = Some("api".into());
-    route.auth = Some("mtls".into());
+    route.auth = Some(gatecast_core::auth::AuthSelector::required("mtls"));
     let mut config = ProxyConfig::new(Backend::http(upstream.to_string()));
     config.policy = Some(Arc::new(PolicySet {
         filter: PathFilter::default(),

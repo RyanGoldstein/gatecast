@@ -298,7 +298,7 @@ async fn an_http3_request_is_ROUTED_FILTERED_and_AUTHENTICATED_like_tcp() {
     api.backend = Some("api".into());
     let mut secure = Route::new("secure", ShouldHandle::path("/secure"));
     secure.backend = Some("api".into());
-    secure.auth = Some("internal".into());
+    secure.auth = Some(gatecast_core::auth::AuthSelector::required("internal"));
     let mut config = ProxyConfig::new(Backend::http("127.0.0.1:1"));
     config
         .backends

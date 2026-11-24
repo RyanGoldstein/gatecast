@@ -55,7 +55,7 @@ async fn start_with(bundles: bool, origins: &[&str]) -> SocketAddr {
     let plain = Route::new("plain", ShouldHandle::path("/plain"));
     let mut secure = Route::new("secure", ShouldHandle::path("/secure"));
     secure.messaging = true;
-    secure.auth = Some("oidc".into());
+    secure.auth = Some(gatecast_core::auth::AuthSelector::required("oidc"));
 
     let mut policy = PolicySet {
         filter: PathFilter::default(),

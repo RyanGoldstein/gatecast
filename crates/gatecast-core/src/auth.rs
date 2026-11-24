@@ -54,6 +54,52 @@ impl AuthSelector {
         AuthSelector { methods: Vec::new(), required: false }
     }
 
+    /// A route's or surface's `auth` as configuration writes it — TypeScript's
+    /// `normaliseAuth` forms: `"oidc"` (that method, required), `["mtls",
+    /// "oidc"]` (each in order, required), `false` (none), or `{ "methods": […],
+    /// "required": false }` (`required` defaults to true). Absent or `null` is
+    /// `Ok(None)`: the caller's default applies. Anything else is an error, never
+    /// a silent "unauthenticated".
+    pub fn from_json(value: Option<&crate::json::Value>) -> Result<Option<Self>, String> {
+        use crate::json::Value;
+        let list = |items: &[Value]| -> Result<Vec<String>, String> {
+            items
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) if !s.is_empty() => Ok(s.clone()),
+                    _ => Err("auth methods must be non-empty strings".to_string()),
+                })
+                .collect()
+        };
+        match value {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(false)) => Ok(Some(AuthSelector::none())),
+            Some(Value::String(s)) if !s.is_empty() => Ok(Some(AuthSelector::required(s))),
+            Some(Value::Array(items)) => Ok(Some(AuthSelector { methods: list(items)?, required: true })),
+            Some(Value::Object(spec)) => {
+                let methods = match spec.get("methods") {
+                    Some(Value::Array(items)) => list(items)?,
+                    _ => return Err("auth { methods } must be an array of method names".to_string()),
+                };
+                let required = match spec.get("required") {
+                    None => true,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err("auth { required } must be a boolean".to_string()),
+                };
+                Ok(Some(AuthSelector { methods, required }))
+            }
+            Some(_) => Err("auth must be a method name, a list of names, false, or { methods, required }".to_string()),
+        }
+    }
+
+    /// For logs: `oidc`, `mtls|oidc`, `oidc?` (optional), `NONE`.
+    pub fn describe(&self) -> String {
+        if self.methods.is_empty() {
+            return "NONE".to_string();
+        }
+        format!("{}{}", self.methods.join("|"), if self.required { "" } else { "?" })
+    }
+
     /// Nothing to try, so nothing can succeed.
     pub fn is_unauthenticated(&self) -> bool {
         self.methods.is_empty()
@@ -442,5 +488,45 @@ mod tests {
         let contradictory = AuthSelector { methods: Vec::new(), required: true };
         assert!(contradictory.is_unauthenticated());
         assert_eq!(conclude(&contradictory, None), AuthOutcome::PassThrough);
+    }
+
+    fn parsed(json: &str) -> Result<Option<AuthSelector>, String> {
+        AuthSelector::from_json(crate::json::parse(json).as_ref())
+    }
+
+    #[test]
+    fn from_json_reads_every_form_typescript_accepts() {
+        assert_eq!(parsed(r#""oidc""#), Ok(Some(AuthSelector::required("oidc"))));
+        assert_eq!(
+            parsed(r#"["mtls","oidc"]"#),
+            Ok(Some(AuthSelector { methods: vec!["mtls".into(), "oidc".into()], required: true }))
+        );
+        assert_eq!(parsed("false"), Ok(Some(AuthSelector::none())));
+        assert_eq!(
+            parsed(r#"{"methods":["oidc"],"required":false}"#),
+            Ok(Some(AuthSelector::optional(&["oidc"])))
+        );
+        assert_eq!(parsed("null"), Ok(None));
+        assert_eq!(AuthSelector::from_json(None), Ok(None));
+    }
+
+    #[test]
+    fn from_json_REQUIRED_defaults_to_true_forgetting_it_must_not_open_a_route() {
+        assert_eq!(parsed(r#"{"methods":["oidc"]}"#), Ok(Some(AuthSelector::required("oidc"))));
+    }
+
+    #[test]
+    fn from_json_REFUSES_what_it_cannot_read_never_unauthenticated() {
+        for bad in [r#""""#, "true", "5", r#"[""]"#, r#"["oidc",5]"#, r#"{"required":false}"#,
+                    r#"{"methods":"oidc"}"#, r#"{"methods":["oidc"],"required":"no"}"#] {
+            assert!(parsed(bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn describe_names_methods_and_marks_optional() {
+        assert_eq!(AuthSelector::none().describe(), "NONE");
+        assert_eq!(AuthSelector::required("oidc").describe(), "oidc");
+        assert_eq!(AuthSelector::optional(&["mtls", "oidc"]).describe(), "mtls|oidc?");
     }
 }
