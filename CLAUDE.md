@@ -30,6 +30,8 @@ npm test                                  # cargo test --workspace + vitest
 npm run checks                            # + clippy (warnings are errors via [workspace.lints]; also without `http3`), addon build, TS build and typecheck
 ```
 
+`cargo run -p gatecast-codec --example gen_google_api` regenerates the vendored `google.api.http` descriptors (`crates/gatecast-codec/data/google-api.binpb` and its TypeScript twin) — never edit those by hand.
+
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
 
 ## Releasing

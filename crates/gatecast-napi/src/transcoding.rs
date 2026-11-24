@@ -31,6 +31,14 @@ pub struct CompiledOpenApi {
 }
 
 /// `compileOpenApi`, from JSON text. Throws where TypeScript throws.
+/// `gatecast_codec::annotate::annotate_http_rules`, for the conformance suite:
+/// both runtimes annotate the SAME input and must produce the same bytes.
+#[napi]
+pub fn annotate_http_rules_native(set: Buffer, rules: String) -> napi::Result<Buffer> {
+    let rules: Vec<gatecast_codec::transcode::HttpRule> = serde_json::from_str(&rules).map_err(reason)?;
+    Ok(gatecast_codec::annotate::annotate_http_rules(&set, &rules).into())
+}
+
 #[napi]
 pub fn compile_open_api_native(
     doc: String,
