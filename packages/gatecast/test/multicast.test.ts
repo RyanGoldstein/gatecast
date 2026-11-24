@@ -12,6 +12,10 @@ import type { MulticastConfig } from '../src/pubsub/plugins/multicast.js';
 
 const GROUP = '239.255.42.211';
 const PORT = 41999;
+/** Loopback, as the cross-runtime suite does. Left unset, membership and sends
+ *  use the default interface (Wi-Fi on a laptop), where delivery can stall for
+ *  seconds — the cause of this file's intermittent failures in full runs. */
+const IFACE = '127.0.0.1';
 
 const delivered: Array<{ topic: string; message: Record<string, unknown> }> = [];
 const logged: string[] = [];
@@ -23,6 +27,7 @@ function context(
   const values: MulticastConfig = {
     address: GROUP,
     port: PORT,
+    interfaceAddress: IFACE,
     ...config,
   };
   return {
@@ -160,6 +165,29 @@ describe('multicast plugin — delivery between instances', () => {
   });
 });
 
+const REJECTED = 'failed signature verification';
+const rejections = () => logged.filter((m) => m.includes(REJECTED)).length;
+
+/** Send a raw datagram to the group until the receiver reports rejecting it.
+ *  A rejection test that sleeps and then asserts nothing arrived passes when
+ *  the datagram was simply late or dropped; waiting for the rejection proves
+ *  it arrived AND was refused. */
+async function sendUntilRejected(datagram: Buffer, attempts = 20): Promise<void> {
+  const before = rejections();
+  const raw = createSocket({ type: 'udp4', reuseAddr: true });
+  await new Promise<void>((resolve) => raw.bind(0, IFACE, () => resolve()));
+  raw.setMulticastInterface(IFACE);
+  try {
+    for (let i = 0; i < attempts && rejections() === before; i += 1) {
+      raw.send(datagram, PORT, GROUP);
+      await waitForDelivery(() => rejections() > before, 150);
+    }
+  } finally {
+    raw.close();
+  }
+  expect(rejections()).toBeGreaterThan(before);
+}
+
 describe('multicast plugin — signed datagrams', () => {
   const SECRET = 'shared-secret';
 
@@ -187,16 +215,11 @@ describe('multicast plugin — signed datagrams', () => {
     await receiver.start!(receiverCtx);
     started.push({ stop: () => receiver.stop!(receiverCtx) });
 
-    const raw = createSocket({ type: 'udp4', reuseAddr: true });
-    raw.send(
+    await sendUntilRejected(
       Buffer.from(JSON.stringify({ topic: 'user.alice', message: { spoofed: true }, _source: 'x' })),
-      PORT, GROUP,
     );
-    await settle();
-    raw.close();
 
     expect(delivered).toEqual([]);
-    expect(logged.join(' ')).toContain('failed signature verification');
   });
 
   it('discards a datagram signed with the wrong secret', async () => {
@@ -208,10 +231,7 @@ describe('multicast plugin — signed datagrams', () => {
     const payload = JSON.stringify({ topic: 'user.alice', message: { spoofed: true }, _source: 'x' });
     const mac = createHmac('sha256', 'wrong-secret').update(payload, 'utf8').digest();
 
-    const raw = createSocket({ type: 'udp4', reuseAddr: true });
-    raw.send(Buffer.concat([mac, Buffer.from(payload, 'utf8')]), PORT, GROUP);
-    await settle();
-    raw.close();
+    await sendUntilRejected(Buffer.concat([mac, Buffer.from(payload, 'utf8')]));
 
     expect(delivered).toEqual([]);
   });
@@ -222,10 +242,7 @@ describe('multicast plugin — signed datagrams', () => {
     await receiver.start!(receiverCtx);
     started.push({ stop: () => receiver.stop!(receiverCtx) });
 
-    const raw = createSocket({ type: 'udp4', reuseAddr: true });
-    raw.send(Buffer.from('short'), PORT, GROUP);
-    await settle();
-    raw.close();
+    await sendUntilRejected(Buffer.from('short'));
 
     expect(delivered).toEqual([]);
   });
