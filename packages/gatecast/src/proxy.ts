@@ -11,6 +11,8 @@ import type { PathFilter } from './paths.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
 import { authorizeStage, forwardStage, hookStage, pathFilterStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
+import { transcodeStage } from './route-transcode.js';
+
 
 // The backend-facing half lives in `upstream.ts`; re-exported here because
 // this is where consumers have always imported it from.
@@ -37,6 +39,8 @@ export interface ResolvedRoute extends ProxyHooks {
   messaging?: boolean;
   /** Stable route identifier — see `RouteHandler.name`. */
   name?: string;
+  /** The compiled `transcode` option, when the route has one. */
+  transcode?: import('./route-transcode.js').RouteTranscode;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
   authConfig?: Readonly<Record<string, object>>;
   /** Which engine runs this route's stages — see `RouteHandler.engine`. */
@@ -161,6 +165,8 @@ export function createProxyHandler(
         authorizeStage(req, route, authorize),
         ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
         hookStage(route),
+        // gRPC-Web ⇄ REST, last before the wire: hooks see what the client sent.
+        ...(route.transcode ? [transcodeStage(req, route.transcode)] : []),
         forwardStage(req, route, config, { initialSpec, initialResolved, parsedBackends }, forwarderFor(route)),
       ];
       await new Pipeline(route.name ?? 'route', stages).run(ctx);

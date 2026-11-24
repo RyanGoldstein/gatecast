@@ -1,4 +1,5 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
+import { compileTranscode, setRouteTranscode } from './route-transcode.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem } from './tls.js';
@@ -1045,6 +1046,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const fallbackRoute = resolveFallback(options.fallback);
     const handlersDir = resolveHandlersDir(options.handlersDir);
     routeEntries = handlersDir ? await loadHandlerEntries(handlersDir, pfx) : [];
+    // `transcode` specs compile HERE, before anything listens: a spec that does
+    // not compile fails startServer, naming the route.
+    for (const entry of routeEntries) {
+      if (entry.handler.transcode) {
+        setRouteTranscode(entry.handler, compileTranscode(entry.handler.name ?? entry.file, entry.handler.transcode));
+      }
+    }
     routeAuthNames = routeEntries.map((entry) => entry.handler.auth);
     routePubSub = routeEntries
       .map((entry) => entry.handler.pubsub)

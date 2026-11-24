@@ -10,6 +10,8 @@ import { timeStageAsync } from './telemetry.js';
 import { nativeBindings } from './native.js';
 import { ResolvedRoute } from './proxy.js';
 import { logPrefix } from './log.js';
+import { routeTranscode } from './route-transcode.js';
+
 
 /**
  * Glob matching for the `router` stage, dispatched on the active engine.
@@ -134,6 +136,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     engine: handler.engine,
     pubsub: handler.pubsub,
     rpc: handler.rpc,
+    transcode: routeTranscode(handler),
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable
     // downstream.

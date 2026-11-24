@@ -257,6 +257,7 @@ pub(crate) async fn on_response(
         status: http::StatusCode::from_u16(reply.0).unwrap_or(http::StatusCode::BAD_GATEWAY),
         headers: reply.1,
         body: Some(reply.2),
+        trailers: None,
     });
     ctx.responded_by = Some("forward".to_string());
     match handler.on_response(&mut ctx).await {

@@ -182,6 +182,9 @@ pub struct ResponseParts {
     /// carries the stream itself (`bodyStream`); a stream does not marshal, so
     /// here its absence is the signal.
     pub body: Option<Bytes>,
+    /// HTTP trailers sent after a held `body` — native gRPC's `grpc-status`.
+    /// Ignored when the response streams from the forwarder.
+    pub trailers: Option<HeaderMap>,
 }
 
 /// Where a request body comes from, read at most once.
@@ -473,6 +476,7 @@ fn materialize(ctx: &mut Context, module: &str, flow: &Flow) {
                 status: *status,
                 headers: headers.clone(),
                 body: Some(body.clone()),
+                trailers: None,
             });
         }
         Flow::Reject { status, reason } => {
@@ -493,6 +497,7 @@ fn materialize(ctx: &mut Context, module: &str, flow: &Flow) {
                 status: *status,
                 headers,
                 body: Some(Bytes::from_static(REJECT_BODY)),
+                trailers: None,
             });
         }
     }

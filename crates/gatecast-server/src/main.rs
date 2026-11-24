@@ -79,6 +79,19 @@ use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
 #[cfg(feature = "http3")]
 use gatecast_proxy::{H3Proxy, Http3Server};
 
+/// A route's `transcode` block: `{ "spec": "<path to OpenAPI JSON>", "expose":
+/// "grpc", "packageName"?, "serviceName"?, "maxBodyBytes"? }`.
+fn compile_route_transcode(route: &str, option: &serde_json::Value) -> Result<gatecast_proxy::transcode::RouteTranscode, String> {
+    let field = |name: &str| option.get(name).and_then(|v| v.as_str()).map(str::to_string);
+    if field("expose").as_deref() != Some("grpc") {
+        return Err(format!("route {route}: transcode.expose must be \"grpc\""));
+    }
+    let path = field("spec").ok_or_else(|| format!("route {route}: transcode.spec (a path to an OpenAPI JSON file) is required"))?;
+    let spec = std::fs::read_to_string(&path).map_err(|e| format!("route {route}: transcode.spec {path}: {e}"))?;
+    let max_body = option.get("maxBodyBytes").and_then(|v| v.as_u64()).map(|n| n as usize);
+    gatecast_proxy::transcode::compile_transcode(route, &spec, field("packageName"), field("serviceName"), max_body)
+}
+
 fn env(name: &str) -> Option<String> {
     // Empty must mean unset. A rendered config Secret carries a key for every
     // declared knob, so an unconfigured one arrives as "" — and treating that as
@@ -637,6 +650,20 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                 std::process::exit(2);
             }
         };
+        // `transcode` on a route: compiled HERE, before anything listens — a
+        // spec that does not compile refuses the start, naming the route.
+        for (raw, route) in config.routes.iter().zip(&routes) {
+            let Some(option) = raw.get("transcode") else { continue };
+            match compile_route_transcode(&route.name, option) {
+                Ok(compiled) => {
+                    proxy.transcodes.insert(route.name.clone(), std::sync::Arc::new(compiled));
+                }
+                Err(why) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                    std::process::exit(2);
+                }
+            }
+        }
 
         fn borrow(values: &[String]) -> Vec<&str> {
             values.iter().map(String::as_str).collect()
