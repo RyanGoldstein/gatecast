@@ -1,0 +1,21 @@
+ROADMAP.md
+  s_c839e404d51af9::t_7915512b8ca65e 1-69
+CHANGELOG.md
+  s_c839e404d51af9::t_b317ae6ee5c14d 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d71ce7313f8258c34a466557f3a379f6948fbc2",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
