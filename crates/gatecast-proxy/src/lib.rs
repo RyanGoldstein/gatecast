@@ -1065,7 +1065,11 @@ async fn forward(
                         admit(&mut parts, &config, policy, route, chosen, wants_ws, peer).await,
                     );
                 }
-                if chosen.required && !chosen.is_unauthenticated() {
+                // Any route with methods authenticates — an OPTIONAL one too,
+                // so an offered credential is verified and its principal
+                // forwarded (TypeScript's "verify if offered, admit either
+                // way"). `AuthModule` admits anonymously when it is optional.
+                if !chosen.is_unauthenticated() {
                     selector = Some(chosen);
                 }
                 if let Some(found) = policy.route(route) {

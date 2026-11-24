@@ -365,7 +365,7 @@ async fn main() {
                 "gatecast-server:   route {} backend={} auth={} js_only={}",
                 route.name,
                 route.backend.as_deref().unwrap_or("<default>"),
-                route.auth.as_deref().unwrap_or("NONE"),
+                route.auth.as_ref().map_or_else(|| "NONE".to_string(), |a| a.describe()),
                 route.js_only,
             );
         }

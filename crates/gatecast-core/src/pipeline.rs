@@ -151,10 +151,7 @@ pub fn decide(policy: &Policy, request: &RequestHead) -> Decision {
     }
 
     // ── 5. Path verdict → selector ────────────────────────────────────
-    let declared = match &route.auth {
-        Some(method) => AuthSelector::required(method),
-        None => AuthSelector::none(),
-    };
+    let declared = route.auth.clone().unwrap_or_else(AuthSelector::none);
     let verdict = policy.auth_paths.decide(request.path, Some(&route.name));
     let selector = apply_path_verdict(&declared, verdict, policy.default_method);
 
@@ -384,7 +381,7 @@ mod tests {
         let filter = PathFilter::default();
         let paths = AuthPathPolicy::new(&[], &["/health"]);
         let mut route = Route::new("api", ShouldHandle::path("/"));
-        route.auth = Some("oidc".into());
+        route.auth = Some(AuthSelector::required("oidc"));
         let router = routes(vec![route]);
         let p = policy(&filter, &paths, &router, &[]);
 
@@ -399,7 +396,7 @@ mod tests {
         let filter = PathFilter::default();
         let paths = AuthPathPolicy::default();
         let mut route = Route::new("api", ShouldHandle::path("/"));
-        route.auth = Some("mtls".into());
+        route.auth = Some(AuthSelector::required("mtls"));
         let router = routes(vec![route]);
         let p = policy(&filter, &paths, &router, &[]);
 

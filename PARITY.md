@@ -23,6 +23,7 @@ Legend: ✅ parity · 🔶 partial · ❌ absent in Rust · 🔒 security-releva
 | Where a client connects | the route's own path: SSE (`Accept: text/event-stream`) or WebSocket upgrade | ✅ same (`lib.rs::admit`); SSE is never proxied upstream |
 | 🔒 `messaging` gate | 404 before auth | ✅ 404 before auth |
 | 🔒 Connect-time authentication | route's auth scheme; 403 on failure | ✅ route's selector via `auth::authenticate` (OIDC); 403; optional auth admits anonymously |
+| 🔒 Route auth selector on HTTP requests: one method, several, or optional (`{ methods, required: false }`) | `normaliseAuth`; optional verifies if offered, admits anonymously otherwise | ✅ `Route.auth: Option<AuthSelector>`, `AuthSelector::from_json` for config; `AuthModule` admits anonymously when optional (was: Rust routes held one required method, ran only required selectors, and read a non-string `auth` in ROUTES as none). Pinned by `tests/authenticated.rs` `OPTIONAL_*` ⇄ `test/optional-route-auth.test.ts` |
 | Connection record | route, principal (claims incl. `exp`), transport | ✅ `Admission`: route, handler, principal, selector |
 | Connection details | `{connectionId, callbackUrl, messageUrl}`, absolute URLs | ✅ absolute (`X-Forwarded-Proto`/TLS + `Host`) |
 | `{prefix}/client`, `/worker` | serve the browser bundles | ✅ serve them when configured (`clientBundle`/`workerBundle`), else 404 — never a connection |

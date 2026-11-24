@@ -175,8 +175,9 @@ pub struct Route {
     pub priority: i32,
     /// WebSocket and SSE. **Default-deny**; see the module docs.
     pub messaging: bool,
-    /// Named auth scheme, or `None` for unauthenticated.
-    pub auth: Option<String>,
+    /// How the route authenticates — any [`AuthSelector`](crate::auth::AuthSelector)
+    /// form (one method, several, optional). `None` is unauthenticated, as before.
+    pub auth: Option<crate::auth::AuthSelector>,
     /// Named backend, or `None` for a route that answers directly.
     pub backend: Option<String>,
     /// True when this route needs JavaScript — a predicate `shouldHandle`, a

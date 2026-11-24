@@ -161,6 +161,13 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// The full selector — several methods, or optional (`required: false`).
+    /// Defaults to [`auth`](Self::auth) as one required method, so handlers
+    /// that only name a scheme need not change.
+    fn auth_selector(&self) -> Option<gatecast_core::auth::AuthSelector> {
+        self.auth().map(gatecast_core::auth::AuthSelector::required)
+    }
+
     /// ⚠ May this route hold a realtime connection? **Default false**, matching
     /// `RouteHandler.messaging` in TypeScript and for the same reason: a route
     /// carrying `auth: false` must never also mean "unauthenticated anyone may
@@ -339,7 +346,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
         .map(|handler| {
             let mut route = gatecast_core::route::Route::new(handler.name(), handler.should_handle());
             route.backend = handler.backend().map(str::to_string);
-            route.auth = handler.auth().map(str::to_string);
+            route.auth = handler.auth_selector();
             route.messaging = handler.messaging();
             route
         })

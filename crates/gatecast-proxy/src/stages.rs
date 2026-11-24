@@ -206,6 +206,14 @@ impl Module for AuthModule {
         )
         .await;
         let i = crate::telemetry::instruments();
+        // Optional (`required: false`): nothing verified — rejected or
+        // unavailable alike — admits the caller anonymously, as TypeScript's
+        // registry does. Only a method this pipeline cannot run still answers.
+        if !self.selector.required
+            && matches!(outcome, Outcome::Rejected(_) | Outcome::Unavailable(_))
+        {
+            return Flow::Next;
+        }
         match &outcome {
             Outcome::Authenticated(_) => i.http_authorized.add(1, &[]),
             Outcome::Rejected(_) => i.http_unauthorized.add(1, &[]),

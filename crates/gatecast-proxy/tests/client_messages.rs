@@ -112,7 +112,7 @@ async fn proxy(backend: SocketAddr, max_in_flight: u32, timeout_ms: u32) -> Sock
     rooms.messaging = true;
     rooms.backend = Some("api".into());
     // Authenticated by provenance, so the connection HAS a principal.
-    rooms.auth = Some("internal".into());
+    rooms.auth = Some(gatecast_core::auth::AuthSelector::required("internal"));
     let mut redirect = Route::new("redirect", ShouldHandle::path("/redirect"));
     redirect.messaging = true;
     redirect.backend = Some("api".into());

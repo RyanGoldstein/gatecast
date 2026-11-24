@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
+use gatecast_core::auth::AuthSelector;
 use gatecast_core::jwks::CachePolicy;
 use gatecast_core::oidc::OidcPolicy;
 use gatecast_core::paths::{AuthPathPolicy, PathFilter};
@@ -128,9 +129,19 @@ fn jwks_body() -> String {
 }
 
 async fn start_proxy(jwks_uri: String, backend: SocketAddr, policy: OidcPolicy) -> SocketAddr {
+    start_proxy_auth(jwks_uri, backend, policy, AuthSelector::required("oidc")).await
+}
+
+/// A route authenticated by any selector form — several methods, optional.
+async fn start_proxy_auth(
+    jwks_uri: String,
+    backend: SocketAddr,
+    policy: OidcPolicy,
+    selector: AuthSelector,
+) -> SocketAddr {
     let mut route = Route::new("secure", ShouldHandle::path("/"));
     route.backend = Some("primary".into());
-    route.auth = Some("oidc".into());
+    route.auth = Some(selector);
 
     let set = PolicySet {
         filter: PathFilter::default(),
@@ -421,7 +432,7 @@ async fn start_internal_proxy_with(
     internal: gatecast_proxy::auth::InternalAuthConfig,
 ) -> SocketAddr {
     let mut route = Route::new("svc", ShouldHandle::path("/"));
-    route.auth = Some("internal".into());
+    route.auth = Some(gatecast_core::auth::AuthSelector::required("internal"));
     let set = PolicySet {
         filter: PathFilter::default(),
         auth_paths: AuthPathPolicy::default(),
@@ -497,7 +508,7 @@ async fn a_MESSAGE_without_the_routes_credential_is_refused_with_403() {
     let (jwks_uri, _hits) = start_jwks(jwks_body()).await;
     let mut route = Route::new("live", ShouldHandle::path("/live"));
     route.messaging = true;
-    route.auth = Some("oidc".into());
+    route.auth = Some(gatecast_core::auth::AuthSelector::required("oidc"));
     let set = PolicySet {
         filter: PathFilter::default(),
         auth_paths: AuthPathPolicy::default(),
@@ -537,3 +548,87 @@ async fn a_MESSAGE_without_the_routes_credential_is_refused_with_403() {
     assert_eq!(client.request(post(None)).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(client.request(post(Some(bearer("valid")))).await.unwrap().status(), StatusCode::OK);
 }
+
+// ── OPTIONAL authentication on a route (`{ methods, required: false }`) ──
+//
+// TypeScript's "verify if offered, admit either way": an offered credential is
+// verified and its principal forwarded; nothing verified — absent, forged, or
+// a key supply that cannot be reached — admits the caller ANONYMOUSLY, never
+// with a principal it did not prove. Until 0.1.x the Rust HTTP path only ran
+// required selectors, so an optional route never forwarded a principal at all.
+
+fn optional_oidc() -> AuthSelector {
+    AuthSelector::optional(&["oidc"])
+}
+
+#[tokio::test]
+async fn OPTIONAL_a_valid_token_is_verified_and_its_principal_forwarded() {
+    let (backend_addr, seen) = start_backend().await;
+    let (jwks_uri, _) = start_jwks(jwks_body()).await;
+    let proxy = start_proxy_auth(jwks_uri, backend_addr, lenient(), optional_oidc()).await;
+    assert_eq!(get(proxy, &[("authorization", &bearer("valid"))]).await, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[Some("user-42".to_string())]);
+}
+
+#[tokio::test]
+async fn OPTIONAL_no_credential_is_admitted_with_NO_principal() {
+    let (backend_addr, seen) = start_backend().await;
+    let (jwks_uri, _) = start_jwks(jwks_body()).await;
+    let proxy = start_proxy_auth(jwks_uri, backend_addr, lenient(), optional_oidc()).await;
+    assert_eq!(get(proxy, &[]).await, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[None]);
+}
+
+#[tokio::test]
+async fn OPTIONAL_a_FORGED_token_is_admitted_anonymously_never_as_its_claim() {
+    let (backend_addr, seen) = start_backend().await;
+    let (jwks_uri, _) = start_jwks(jwks_body()).await;
+    let proxy = start_proxy_auth(jwks_uri, backend_addr, lenient(), optional_oidc()).await;
+    assert_eq!(
+        get(proxy, &[("authorization", &bearer("tampered_payload"))]).await,
+        StatusCode::OK
+    );
+    assert_eq!(seen.lock().unwrap().as_slice(), &[None], "\"escalated\" must never reach the backend");
+}
+
+#[tokio::test]
+async fn OPTIONAL_a_caller_supplied_principal_header_is_STRIPPED() {
+    let (backend_addr, seen) = start_backend().await;
+    let (jwks_uri, _) = start_jwks(jwks_body()).await;
+    let proxy = start_proxy_auth(jwks_uri, backend_addr, lenient(), optional_oidc()).await;
+    assert_eq!(
+        get(proxy, &[(gatecast_proxy::auth::PRINCIPAL_HEADER, "admin")]).await,
+        StatusCode::OK
+    );
+    assert_eq!(seen.lock().unwrap().as_slice(), &[None]);
+}
+
+#[tokio::test]
+async fn OPTIONAL_an_unreachable_key_supply_admits_anonymously_NOT_503() {
+    let (backend_addr, seen) = start_backend().await;
+    // Nothing listens here: the key supply cannot be reached.
+    let proxy = start_proxy_auth(
+        "http://127.0.0.1:9/jwks".into(),
+        backend_addr,
+        lenient(),
+        optional_oidc(),
+    )
+    .await;
+    assert_eq!(get(proxy, &[("authorization", &bearer("valid"))]).await, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[None]);
+}
+
+#[tokio::test]
+async fn SEVERAL_methods_required_the_first_that_verifies_wins() {
+    let (backend_addr, seen) = start_backend().await;
+    let (jwks_uri, _) = start_jwks(jwks_body()).await;
+    // mtls cannot verify on a plaintext connection, so oidc must carry it.
+    let selector = AuthSelector { methods: vec!["mtls".into(), "oidc".into()], required: true };
+    let proxy = start_proxy_auth(jwks_uri.clone(), backend_addr, lenient(), selector.clone()).await;
+    assert_eq!(get(proxy, &[("authorization", &bearer("valid"))]).await, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[Some("user-42".to_string())]);
+    // …and still required: nothing verified is refused.
+    let proxy = start_proxy_auth(jwks_uri, backend_addr, lenient(), selector).await;
+    assert_eq!(get(proxy, &[]).await, StatusCode::UNAUTHORIZED);
+}
+
