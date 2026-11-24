@@ -1,0 +1,43 @@
+scripts/gen-transcode-golden.mjs
+  s_c839e404d51af9::t_d546efb4d01003 1-83
+crates/gatecast-codec/tests/golden.rs
+  s_c839e404d51af9::t_d7119387c65254 1-80
+CHANGELOG.md
+  s_c839e404d51af9::t_2e5982f55d55c9 7-12
+CLAUDE.md
+  s_c839e404d51af9::t_b79f9dc8884d3f 35-36
+Cargo.lock
+  s_c839e404d51af9::t_b822fa4b2e3c31 3870
+crates/gatecast-codec/Cargo.toml
+  s_c839e404d51af9::t_244d400710febe 18-20
+crates/gatecast-codec/src/lib.rs
+  s_c839e404d51af9::t_96f34b338f635a 79,85-94,120-248,250-251
+crates/gatecast-codec/src/transcode.rs
+  s_c839e404d51af9::t_fed94afa90e42d 171-190,210,256-259
+packages/gatecast/src/schema/codec.ts
+  s_c839e404d51af9::t_b0de0cb6160980 136-145,427-581
+packages/gatecast/src/schema/transcode.ts
+  s_c839e404d51af9::t_185c1aa4952003 216-230,255,329-332
+packages/gatecast/test/fixtures/transcode-golden/corpus.json
+  s_c839e404d51af9::t_f63a228e8402a1 1-370
+packages/gatecast/test/fixtures/transcode-golden/spec.json
+  s_c839e404d51af9::t_3873d2c25b67ba 1-59
+packages/gatecast/test/transcode-golden.test.ts
+  s_c839e404d51af9::t_2764435ad5d6af 1-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69ffe2a4cc721efb8f3f4307f539aad4e6f7525f",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
