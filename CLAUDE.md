@@ -30,6 +30,8 @@ npm test                                  # cargo test --workspace + vitest
 npm run checks                            # + clippy (warnings are errors via [workspace.lints]; also without `http3`), addon build, TS build and typecheck
 ```
 
+`node scripts/bench-gateways.mjs` measures each engine setup's overhead (see `docs/PERFORMANCE.md`).
+
 `scripts/version <x.y.z>` sets one version everywhere (every package.json and the Cargo workspace).
 
 ## Releasing
