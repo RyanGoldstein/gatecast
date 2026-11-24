@@ -774,6 +774,7 @@ async fn serve_request(
         .unwrap_or("/")
         .to_string();
     let method = req.method().to_string();
+    let protocol = crate::telemetry::protocol_version(&req);
     let is_sse = req
         .headers()
         .get(http::header::ACCEPT)
@@ -811,11 +812,13 @@ async fn serve_request(
             KeyValue::new("http.method", method.clone()),
             KeyValue::new("http.url", url.clone()),
             KeyValue::new("http.route_type", route_type),
+            KeyValue::new("network.protocol.version", protocol),
         ])
         .start_with_context(&tracer, &parent);
     let cx = parent.with_span(span);
     let mut record = crate::telemetry::RequestRecord {
         route_type,
+        protocol,
         method,
         started: std::time::Instant::now(),
         status: 500,
@@ -2524,7 +2527,9 @@ pub(crate) fn serve_io<I>(
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     tokio::spawn(async move {
-        let service = hyper::service::service_fn(move |req| {
+        let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+            // Only HTTP/3 arrives here; telemetry records it as such.
+            req.extensions_mut().insert(crate::telemetry::ViaHttp3);
             crate::tls::PEER_CERT.scope(
                 cert.clone(),
                 serve(

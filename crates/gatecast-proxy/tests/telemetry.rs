@@ -198,6 +198,7 @@ async fn the_proxy_records_TypeScripts_instruments_and_one_connected_trace() {
         vec![(
             attrs(&[
                 ("method", "GET"),
+                ("network.protocol.version", "1.1"),
                 ("route_type", "proxy"),
                 ("status_code", "200")
             ]),
@@ -206,7 +207,7 @@ async fn the_proxy_records_TypeScripts_instruments_and_one_connected_trace() {
     );
     assert_eq!(
         points(latest, "proxy.http.request.duration"),
-        vec![(attrs(&[("method", "GET"), ("route_type", "proxy")]), 1.0)]
+        vec![(attrs(&[("method", "GET"), ("network.protocol.version", "1.1"), ("route_type", "proxy")]), 1.0)]
     );
     assert_eq!(
         points(latest, "proxy.http.in_flight"),

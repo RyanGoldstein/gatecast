@@ -78,6 +78,18 @@ export class Http3PipeSocket extends Duplex {
 }
 
 /**
+ * `network.protocol.version` (OpenTelemetry semantic conventions) for a
+ * request: `3` when it came through an HTTP/3 pipe — which reaches Node as
+ * HTTP/1.1 — else what the parser saw (`2` for HTTP/2, `1.1`, `1.0`). Read
+ * from the socket, so a client cannot claim it.
+ */
+export function protocolVersion(req: { socket?: unknown; httpVersion?: string; httpVersionMajor?: number }): string {
+  if (req.socket instanceof Http3PipeSocket) return '3';
+  if (req.httpVersionMajor === 2) return '2';
+  return req.httpVersion ?? '1.1';
+}
+
+/**
  * Serve one HTTP/3 pipe on `server`, as the QUIC client at `remoteAddress`.
  *
  * ⚠ An `https` server serves HTTP on `secureConnection`; its `connection`

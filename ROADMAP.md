@@ -21,7 +21,6 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 
 ### HTTP/3
 In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). Shown in a real browser (2026-11-24, `scripts/h3-browser-check.mjs`): Chromium loads pages and fetches over `h3` from both runtimes, and on a returning visit races HTTP/3 from the remembered `Alt-Svc`.
-- **Protocol version in telemetry** (both runtimes): neither records whether a request came over HTTP/1.1, HTTP/2 or HTTP/3 — a new attribute on `proxy.http.*` (`network.protocol.version`), added in both at once.
 - **WebSockets over HTTP/2** (RFC 8441, extended CONNECT), both runtimes: today browsers open an HTTP/1.1 connection for them.
 - **Through a real deployment:** the same check against a deployed gateway, and a load-balancer guide (UDP passthrough, health checks for the UDP path).
 
