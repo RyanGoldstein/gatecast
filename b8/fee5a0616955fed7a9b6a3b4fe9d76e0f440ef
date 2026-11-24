@@ -1,0 +1,27 @@
+docs/PEER-MESH.md
+  s_c839e404d51af9::t_c31b64ae779b7d 1-88
+examples/peer-mesh/handlers/app.js
+  s_c839e404d51af9::t_3eff3fe1aecf3b 1-8
+examples/peer-mesh/index.html
+  s_c839e404d51af9::t_064b76ee04b0d3 1-53
+examples/peer-mesh/server.mjs
+  s_c839e404d51af9::t_6f7da416d39401 1-32
+packages/gatecast/README.md
+  s_c839e404d51af9::t_2cd8808b256707 18,225-227,600,1359-1360,2018,2023,2521-2522
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8fee5a0616955fed7a9b6a3b4fe9d76e0f440ef",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
