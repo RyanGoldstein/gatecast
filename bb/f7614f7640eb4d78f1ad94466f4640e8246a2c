@@ -1,0 +1,23 @@
+docs/PERFORMANCE.md
+  s_c839e404d51af9::t_6b6324fcca6b38 1-48
+CLAUDE.md
+  s_c839e404d51af9::t_103bac2d70f82f 33-34
+scripts/bench-gateways.mjs
+  s_c839e404d51af9::t_0361836b6406db 1-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bbf7614f7640eb4d78f1ad94466f4640e8246a2c",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
