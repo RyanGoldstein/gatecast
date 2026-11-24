@@ -16,7 +16,7 @@
 //! (all of an SSE client's POST headers, an RPC request's `headers`), which on
 //! a route with no principal let a client name its own identity to the backend.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -206,7 +206,7 @@ impl MessageForwarder {
 /// Response headers as Node presents them: lower-case names, `set-cookie`
 /// an array, other repeats joined with `, `.
 pub(crate) fn headers_json(headers: &http::HeaderMap) -> Value {
-    let mut out: BTreeMap<String, Value> = BTreeMap::new();
+    let mut out: gatecast_core::json::Map = gatecast_core::json::Map::new();
     for name in headers.keys() {
         let values: Vec<String> = headers
             .get_all(name)
@@ -274,7 +274,7 @@ pub(crate) async fn on_response(
 }
 
 fn unknown_backend(name: &str) -> String {
-    let mut o = BTreeMap::new();
+    let mut o = gatecast_core::json::Map::new();
     o.insert(
         "error".to_string(),
         Value::String(format!("Unknown backend: {name}")),

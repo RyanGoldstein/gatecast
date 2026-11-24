@@ -2147,7 +2147,7 @@ async fn serve_config(
             .expect("config reply builds")
     };
     let error = |status: StatusCode, message: String| {
-        let mut o = std::collections::BTreeMap::new();
+        let mut o = gatecast_core::json::Map::new();
         o.insert("error".to_string(), Value::String(message));
         json(status, Value::Object(o))
     };
@@ -2166,12 +2166,12 @@ async fn serve_config(
             .and_then(|k| k.lock().ok().map(|mut k| k.live_backends(now)))
             .unwrap_or_default();
         let overrides = config.overrides.lock().expect("overrides lock").snapshot();
-        let mut runtime = std::collections::BTreeMap::new();
+        let mut runtime = gatecast_core::json::Map::new();
         runtime.insert(
             "http3Backends".to_string(),
             Value::Array(live.into_iter().map(Value::String).collect()),
         );
-        let mut o = std::collections::BTreeMap::new();
+        let mut o = gatecast_core::json::Map::new();
         o.insert("overrides".to_string(), overrides);
         o.insert("runtime".to_string(), Value::Object(runtime));
         return json(StatusCode::OK, Value::Object(o));
@@ -2357,7 +2357,7 @@ async fn serve_message(
     match crate::client_message::forward(control, &id, outbound, false).await {
         Ok(()) => json(StatusCode::ACCEPTED, r#"{"ok":true}"#.to_string()),
         Err((_, why)) => {
-            let mut o = std::collections::BTreeMap::new();
+            let mut o = gatecast_core::json::Map::new();
             o.insert("error".to_string(), gatecast_core::json::Value::String(why));
             let frame = gatecast_core::json::Value::Object(o).to_string();
             control.push(&id, frame.as_bytes());

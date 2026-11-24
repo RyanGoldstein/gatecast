@@ -14,7 +14,6 @@
 //! the subscriber (reconnects forever with backoff, re-subscribing each time)
 //! and the publisher (reconnected on the next publish after a failure).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -112,7 +111,7 @@ pub fn channel_for(prefix: &str, topic: &str) -> String {
 
 /// The wire payload: the message with `_source` set — TypeScript's
 /// `JSON.stringify({ ...message, _source })`.
-pub fn encode(message: &BTreeMap<String, Value>, instance_id: &str) -> String {
+pub fn encode(message: &gatecast_core::json::Map, instance_id: &str) -> String {
     let mut out = message.clone();
     out.insert("_source".into(), Value::String(instance_id.into()));
     Value::Object(out).to_string()
@@ -126,7 +125,7 @@ pub fn decode(
     payload: &str,
     prefix: &str,
     instance_id: &str,
-) -> Option<(String, BTreeMap<String, Value>)> {
+) -> Option<(String, gatecast_core::json::Map)> {
     let topic = channel.strip_prefix(&format!("{prefix}:pubsub:"))?;
     let Some(Value::Object(mut message)) = gatecast_core::json::parse(payload) else {
         gatecast_core::dp_error!("gatecast-proxy [redis]: received invalid JSON on {channel}");
@@ -135,7 +134,7 @@ pub fn decode(
     if message.get("_source") == Some(&Value::String(instance_id.into())) {
         return None;
     }
-    message.remove("_source");
+    message.shift_remove("_source");
     Some((topic.to_string(), message))
 }
 
@@ -425,7 +424,7 @@ impl PubSubTransport for RedisTransport {
     async fn publish(
         &self,
         topic: &str,
-        message: &BTreeMap<String, Value>,
+        message: &gatecast_core::json::Map,
         ctx: &TransportContext,
     ) {
         let channel = channel_for(&self.prefix, topic);
@@ -497,14 +496,14 @@ mod tests {
 
     #[test]
     fn the_wire_format_is_TypeScripts_and_the_echo_is_dropped() {
-        let mut m = BTreeMap::new();
+        let mut m = gatecast_core::json::Map::new();
         m.insert("data".into(), Value::Number("1".into()));
         assert_eq!(
             channel_for("proxy:connections", "doc.1"),
             "proxy:connections:pubsub:doc.1"
         );
         let wire = encode(&m, "me");
-        assert_eq!(wire, r#"{"_source":"me","data":1}"#);
+        assert_eq!(wire, r#"{"data":1,"_source":"me"}"#);
         assert_eq!(
             decode(
                 "proxy:connections:pubsub:doc.1",

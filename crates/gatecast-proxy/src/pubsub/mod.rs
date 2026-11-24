@@ -19,10 +19,8 @@
 //! Every hook is fire-and-forget, as in TypeScript: a slow broker must never
 //! hold up the client's reply.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use gatecast_core::json::Value;
 
 use crate::control::ControlPlane;
 
@@ -84,7 +82,7 @@ impl TransportContext {
     /// Fan a message received from elsewhere out to local subscribers and
     /// topic handlers — TypeScript's `publishToSubscribers`. Returns the
     /// recipient count; 0 once the server has gone.
-    pub fn deliver(&self, topic: &str, message: BTreeMap<String, Value>) -> usize {
+    pub fn deliver(&self, topic: &str, message: gatecast_core::json::Map) -> usize {
         self.plane
             .upgrade()
             .map(|plane| plane.deliver_external(topic, message))
@@ -108,7 +106,7 @@ pub trait PubSubTransport: Send + Sync {
 
     /// A message published on THIS instance — local fan-out has already
     /// happened. Carries it to subscribers on other instances.
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext);
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext);
 
     /// A local client subscribed. Only a directed transport needs it.
     async fn on_subscribe(

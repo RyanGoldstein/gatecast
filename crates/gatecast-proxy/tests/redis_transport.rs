@@ -146,7 +146,7 @@ async fn a_publish_on_one_pod_reaches_the_others_subscriber_ONCE_and_survives_a_
     let mut on_a = open(&a, "a1");
     let _publisher = open(&b, "b1");
     a.subscribe_action("a1", "doc.1", None).await;
-    let mut message = std::collections::BTreeMap::new();
+    let mut message = gatecast_core::json::Map::new();
     message.insert("data".to_string(), gatecast_core::json::Value::Number("1".into()));
     b.publish_action("b1", "doc.1", None, &message).await;
     let got = next(&mut on_a).await;

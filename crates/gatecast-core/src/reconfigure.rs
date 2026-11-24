@@ -11,7 +11,7 @@
 //! caller's. Pinned against TypeScript by
 //! `test/conformance/reconfigure.conformance.test.ts`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::json::Value;
 
@@ -25,7 +25,7 @@ pub struct Overrides {
 impl Overrides {
     /// `{"http3OptOut": [...sorted]}`.
     pub fn snapshot(&self) -> Value {
-        let mut o = BTreeMap::new();
+        let mut o = crate::json::Map::new();
         o.insert(
             "http3OptOut".to_string(),
             Value::Array(self.opted_out.iter().cloned().map(Value::String).collect()),
@@ -41,7 +41,7 @@ pub enum Action {
     Allow(String),
 }
 
-fn names(request: &BTreeMap<String, Value>, key: &str) -> Result<Vec<String>, String> {
+fn names(request: &crate::json::Map, key: &str) -> Result<Vec<String>, String> {
     match request.get(key) {
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => items
@@ -95,7 +95,7 @@ pub fn reconfigure(
         applied.push(Value::String(format!("http3Allow:{backend}")));
         actions.push(Action::Allow(backend));
     }
-    let mut body = BTreeMap::new();
+    let mut body = crate::json::Map::new();
     body.insert("applied".to_string(), Value::Array(applied));
     body.insert("overrides".to_string(), overrides.snapshot());
     Ok((actions, Value::Object(body)))

@@ -91,7 +91,7 @@ impl SnsTransport {
     }
 
     /// TypeScript's `verifySnsSignature`: `Err(reason)` on any failure.
-    pub async fn verify(&self, message: &BTreeMap<String, Value>) -> Result<(), String> {
+    pub async fn verify(&self, message: &gatecast_core::json::Map) -> Result<(), String> {
         let text = |k: &str| match message.get(k) {
             Some(Value::String(s)) => Some(s.clone()),
             _ => None,
@@ -192,7 +192,7 @@ impl PubSubTransport for SnsTransport {
         }
     }
 
-    async fn publish(&self, _topic: &str, message: &BTreeMap<String, Value>, _ctx: &TransportContext) {
+    async fn publish(&self, _topic: &str, message: &gatecast_core::json::Map, _ctx: &TransportContext) {
         // The topic travels inside the message body; decode reads it back out.
         let body = Value::Object(message.clone()).to_string();
         if let Err(e) = self

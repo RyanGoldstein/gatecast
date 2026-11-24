@@ -89,7 +89,7 @@ transcripts.
 | Connectionless publish with NO surface auth | served, startup warning | ⚠ refused without provenance — deliberate, fail-closed |
 | Callback hooks + content-type wrapping, `delivered:false` | yes | ✅ `serve_callback`: `on_request`, signature (403 `Invalid signature`), `on_message` remap, 404, signal eligibility (202 `delivered:false`), `on_response`, `format_for_push` |
 | Publish endpoint per-subscriber `onResponse` + content-type wrapping | yes | ✅ `ControlPlane::publish_endpoint`. The `decodePublishMessage` decoder is n/a (only SNS decodes; not ported) |
-| Byte-level JSON key order inside a WRAPPED (base64) push | insertion order | ⚠ sorted (`gatecast_core::json::Value`); decodes to the same JSON |
+| Byte-level JSON key order (frames, envelopes, wrapped pushes) | `JSON.stringify` order | ✅ the same: `gatecast_core::json::Map` keeps insertion order and writes array-index keys first; pinned byte for byte by `messaging.parity.test.ts` and `json.rs`'s `key_order` test |
 | Telemetry (whole proxy) | 37 instruments + spans | ✅ same names/kinds/units (`telemetry.conformance.test.ts`) and attributes, recorded via the OpenTelemetry API (`gatecast_proxy::telemetry`, `tests/telemetry.rs`); the embedding application's binary installs the SDK + OTLP (`tests/telemetry_export.rs`). `transcode*` via `TranscodeTelemetry` (a `Transcoder` observer), `reconfigurations` by the `config` endpoint, HTTP/3 server requests through the pipeline (see "Beyond messaging" below) |
 
 ## Beyond messaging — whole-proxy parity (closed 2026-10-04)

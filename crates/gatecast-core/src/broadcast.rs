@@ -5,14 +5,13 @@
 //! `pubsub-wire.conformance.test.ts`: a fleet mixing the two runtimes shares a
 //! broker only if every byte here agrees.
 
-use std::collections::BTreeMap;
 
 use crate::json::Value;
 
 /// `{"topic":…,"message":…,"_source":instanceId}` — the publisher's id is how
 /// a broker's echo back to its sender is recognised and dropped.
-pub fn encode_broadcast(topic: &str, message: &BTreeMap<String, Value>, instance_id: &str) -> String {
-    let mut envelope = BTreeMap::new();
+pub fn encode_broadcast(topic: &str, message: &crate::json::Map, instance_id: &str) -> String {
+    let mut envelope = crate::json::Map::new();
     envelope.insert("topic".to_string(), Value::String(topic.to_string()));
     envelope.insert("message".to_string(), Value::Object(message.clone()));
     envelope.insert("_source".to_string(), Value::String(instance_id.to_string()));
@@ -38,7 +37,7 @@ pub fn decode_broadcast(
     raw: &[u8],
     instance_id: &str,
     fallback_topic: Option<&str>,
-) -> Result<(String, BTreeMap<String, Value>), Undeliverable> {
+) -> Result<(String, crate::json::Map), Undeliverable> {
     let Some(Value::Object(parsed)) = crate::json::parse(&String::from_utf8_lossy(raw)) else {
         return Err(Undeliverable::Invalid);
     };
@@ -232,7 +231,7 @@ pub fn multicast_verify(datagram: &[u8], secret: &str) -> Option<String> {
 
 /// The string AWS signed: each present field as `Name\nValue\n`, in AWS's
 /// order for the message type. `Err` for a type AWS does not sign.
-pub fn sns_string_to_sign(message: &BTreeMap<String, Value>) -> Result<String, String> {
+pub fn sns_string_to_sign(message: &crate::json::Map) -> Result<String, String> {
     let kind = match message.get("Type") {
         None | Some(Value::Null) => String::new(),
         Some(v) => js_string(v),
@@ -336,7 +335,7 @@ pub fn sns_cert_host_trusted(host: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn msg(json: &str) -> BTreeMap<String, Value> {
+    fn msg(json: &str) -> crate::json::Map {
         match crate::json::parse(json) {
             Some(Value::Object(m)) => m,
             _ => panic!("not an object"),

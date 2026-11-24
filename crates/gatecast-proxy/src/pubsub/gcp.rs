@@ -9,13 +9,11 @@
 //! Credentials: Application Default Credentials (`gcp_auth`), as TypeScript's
 //! SDK; `emulator_host` talks plaintext to the emulator with none.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use gatecast_core::broadcast::{encode_broadcast, gcp_subscription_name};
-use gatecast_core::json::Value;
 use serde_json::json;
 use tokio::sync::Mutex;
 
@@ -160,7 +158,7 @@ impl PubSubTransport for GcpTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some((api, path)) = self.state.lock().await.as_ref().map(|s| (s.api.clone(), format!("{}:publish", s.topic))) else {
             return;
         };

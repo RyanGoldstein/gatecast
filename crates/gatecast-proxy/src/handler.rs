@@ -606,11 +606,11 @@ pub trait ServerHooks: Send + Sync {
     /// A client unsubscribed.
     async fn on_client_unsubscribe(&self, _topic: &str, _info: &ConnectionInfo) {}
     /// A client published — the message as the client sent it.
-    async fn on_client_publish(&self, _message: &std::collections::BTreeMap<String, gatecast_core::json::Value>, _info: &ConnectionInfo) {}
+    async fn on_client_publish(&self, _message: &gatecast_core::json::Map, _info: &ConnectionInfo) {}
     /// WRAPS the transport for a client publish: call `next.run()` to send
     /// it to other instances, or don't. Mesh signals never come here — they
     /// are routing, and this hook is for content that may be stored.
-    async fn on_publish(&self, _topic: &str, _message: &std::collections::BTreeMap<String, gatecast_core::json::Value>, next: PublishNext) {
+    async fn on_publish(&self, _topic: &str, _message: &gatecast_core::json::Map, next: PublishNext) {
         next.run().await
     }
 }

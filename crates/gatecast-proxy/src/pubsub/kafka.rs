@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gatecast_core::broadcast::{encode_broadcast, kafka_partition};
-use gatecast_core::json::Value;
 use rskafka::client::partition::{Compression, OffsetAt, PartitionClient, UnknownTopicHandling};
 use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
 use rskafka::record::Record;
@@ -192,7 +191,7 @@ impl PubSubTransport for KafkaTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(state) = self.state.lock().await.clone() else { return };
         let mut list = state.partitions.lock().await.clone();
         if list.is_empty() {

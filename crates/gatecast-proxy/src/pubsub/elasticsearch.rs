@@ -10,7 +10,6 @@
 //! stored pattern uses THIS plugin's glob (`*` stops at `/`, `**` does not) —
 //! the TypeScript plugin's `globToRegExp`, not the proxy's topic matcher.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -212,7 +211,7 @@ pub fn matching_hits(response: &Value, topic: &str) -> Vec<Hit> {
     let Some(Value::Array(hits)) = hits else {
         return Vec::new();
     };
-    let field = |o: &BTreeMap<String, Value>, k: &str| match o.get(k) {
+    let field = |o: &gatecast_core::json::Map, k: &str| match o.get(k) {
         Some(Value::String(v)) => Some(v.clone()),
         _ => None,
     };
@@ -561,7 +560,7 @@ impl PubSubTransport for ElasticsearchTransport {
     async fn publish(
         &self,
         topic: &str,
-        message: &BTreeMap<String, Value>,
+        message: &gatecast_core::json::Map,
         ctx: &TransportContext,
     ) {
         let max = self

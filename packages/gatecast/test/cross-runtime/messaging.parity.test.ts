@@ -244,5 +244,8 @@ describe.skipIf(!rustBuilt)('realtime messaging — the same session against Typ
     const fromRust = await session(rustBase);
     if (process.env.PARITY_DUMP) console.log(JSON.stringify(fromTs, null, 0));
     expect(fromRust).toEqual(fromTs);
+    // …and in the same KEY ORDER, byte for byte once ids are normalized:
+    // `toEqual` ignores order, `JSON.parse` keeps the order frames arrived in.
+    expect(JSON.stringify(fromRust)).toBe(JSON.stringify(fromTs));
   }, 20_000);
 });

@@ -28,7 +28,6 @@
 //!   in-flight accounting that lives in the JavaScript pipeline; a frame that
 //!   is not a pub-sub envelope gets an error naming that, not a dropped message.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -172,7 +171,7 @@ pub(crate) fn accept(
 /// connection, with ABSOLUTE URLs as TypeScript sends (`base_url` is the
 /// request's `scheme://host`). Built through the JSON writer.
 pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base: &str, base_url: &str) -> String {
-    let mut fields = BTreeMap::new();
+    let mut fields = gatecast_core::json::Map::new();
     fields.insert("connectionId".to_string(), Value::String(id.to_string()));
     fields.insert("callbackUrl".to_string(), Value::String(control.callback_url(callback_base, id)));
     fields.insert("messageUrl".to_string(), Value::String(control.message_url(base_url, id)));
@@ -395,7 +394,7 @@ async fn signal_reply(
     match control.signal(id, topic, to, data).await {
         SignalOutcome::Joined { connection_id, writer, recipients } => {
             let mesh = control.peer_mesh().expect("joined implies a mesh");
-            let mut fields = BTreeMap::new();
+            let mut fields = gatecast_core::json::Map::new();
             fields.insert("connectionId".to_string(), Value::String(connection_id));
             fields.insert("writer".to_string(), Value::Bool(writer));
             fields.insert("iceServers".to_string(), mesh.ice_servers.clone());
@@ -404,13 +403,13 @@ async fn signal_reply(
             envelope(topic, "signaled", reference, Some(Value::Object(fields)))
         }
         SignalOutcome::Sent { recipients } => {
-            let mut fields = BTreeMap::new();
+            let mut fields = gatecast_core::json::Map::new();
             fields.insert("recipients".to_string(), number(recipients));
             envelope(topic, "signaled", reference, Some(Value::Object(fields)))
         }
         SignalOutcome::Left => envelope(topic, "signaled", reference, None),
         SignalOutcome::Refused(reason, retry_after_ms) => {
-            let mut fields = BTreeMap::new();
+            let mut fields = gatecast_core::json::Map::new();
             fields.insert("topic".to_string(), Value::String(topic.to_string()));
             fields.insert("action".to_string(), Value::String("error".into()));
             if let Some(reference) = reference {
@@ -431,7 +430,7 @@ async fn signal_reply(
 /// The topic is whatever the client sent, so interpolating it into a string
 /// would let a quote in a topic name forge the rest of the frame.
 fn envelope(topic: &str, action: &str, reference: Option<&str>, data: Option<Value>) -> String {
-    let mut fields = BTreeMap::new();
+    let mut fields = gatecast_core::json::Map::new();
     fields.insert("topic".to_string(), Value::String(topic.to_string()));
     fields.insert("action".to_string(), Value::String(action.to_string()));
     if let Some(reference) = reference {

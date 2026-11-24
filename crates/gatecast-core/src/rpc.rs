@@ -93,10 +93,10 @@ pub fn parse_envelope(body: &[u8]) -> Option<RpcEnvelope> {
 /// The failure frame — `rpcErrorFrame`: `{"_ref","error":{"status","message"}}`.
 pub fn error_frame(reference: &str, status: u16, message: &str) -> String {
     use crate::json::Value;
-    let mut error = std::collections::BTreeMap::new();
+    let mut error = crate::json::Map::new();
     error.insert("status".to_string(), Value::Number(status.to_string()));
     error.insert("message".to_string(), Value::String(message.to_string()));
-    let mut frame = std::collections::BTreeMap::new();
+    let mut frame = crate::json::Map::new();
     frame.insert("_ref".to_string(), Value::String(reference.to_string()));
     frame.insert("error".to_string(), Value::Object(error));
     Value::Object(frame).to_string()
@@ -127,16 +127,16 @@ pub fn response_frame(reference: &str, status: u16, headers: &crate::json::Value
     } else if ct.starts_with("text/") || ct.is_empty() {
         Value::String(text())
     } else {
-        let mut wrapped = std::collections::BTreeMap::new();
+        let mut wrapped = crate::json::Map::new();
         wrapped.insert("contentType".to_string(), Value::String(ct.to_string()));
         wrapped.insert("data".to_string(), Value::String(crate::base64::encode(body)));
         Value::Object(wrapped)
     };
-    let mut response = std::collections::BTreeMap::new();
+    let mut response = crate::json::Map::new();
     response.insert("status".to_string(), Value::Number(status.to_string()));
     response.insert("headers".to_string(), headers.clone());
     response.insert("body".to_string(), payload);
-    let mut frame = std::collections::BTreeMap::new();
+    let mut frame = crate::json::Map::new();
     frame.insert("_ref".to_string(), Value::String(reference.to_string()));
     frame.insert("response".to_string(), Value::Object(response));
     Value::Object(frame).to_string()
@@ -149,7 +149,7 @@ pub fn format_for_push(content_type: Option<&str>, body: &[u8]) -> String {
     match content_type {
         Some(ct) if ct.contains("application/json") => String::from_utf8_lossy(body).into_owned(),
         _ => {
-            let mut wrapped = std::collections::BTreeMap::new();
+            let mut wrapped = crate::json::Map::new();
             wrapped.insert("contentType".to_string(), Value::String(content_type.unwrap_or("application/octet-stream").to_string()));
             wrapped.insert("data".to_string(), Value::String(crate::base64::encode(body)));
             Value::Object(wrapped).to_string()

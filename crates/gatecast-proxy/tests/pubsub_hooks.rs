@@ -7,7 +7,6 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,7 +29,7 @@ impl PubSubTransport for Recorder {
     async fn publish(
         &self,
         topic: &str,
-        message: &BTreeMap<String, Value>,
+        message: &gatecast_core::json::Map,
         _ctx: &TransportContext,
     ) {
         self.events.lock().unwrap().push(format!(
@@ -96,7 +95,7 @@ async fn events(recorder: &Recorder, n: usize) -> Vec<String> {
     got
 }
 
-fn object(json: &str) -> BTreeMap<String, Value> {
+fn object(json: &str) -> gatecast_core::json::Map {
     gatecast_core::json::parse(json)
         .unwrap()
         .as_object()
@@ -159,7 +158,7 @@ async fn a_client_PUBLISH_and_mesh_SIGNALS_go_out_and_a_close_is_announced() {
     plane.close("a");
     let got = events(&recorder, 6).await;
     assert!(
-        got.contains(&r#"publish doc.1 {"data":1,"topic":"doc.1"}"#.to_string()),
+        got.contains(&r#"publish doc.1 {"topic":"doc.1","data":1}"#.to_string()),
         "{got:?}"
     );
     assert!(

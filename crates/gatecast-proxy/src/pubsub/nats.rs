@@ -4,10 +4,8 @@
 //! `<prefix>.<topic>` (wildcards escaped), filters locally. The subject is a
 //! fallback topic only — the envelope's is authoritative.
 
-use std::collections::BTreeMap;
 
 use gatecast_core::broadcast::{encode_broadcast, fallback_topic, nats_subject};
-use gatecast_core::json::Value;
 use tokio_stream::StreamExt;
 use tokio::sync::Mutex;
 
@@ -77,7 +75,7 @@ impl PubSubTransport for NatsTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(client) = self.state.lock().await.as_ref().map(|(c, _)| c.clone()) else { return };
         let payload = encode_broadcast(topic, message, &ctx.instance_id);
         if let Err(e) = client.publish(nats_subject(self.prefix(), topic), payload.into()).await {

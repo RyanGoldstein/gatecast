@@ -204,7 +204,7 @@ async fn the_routes_ON_TOPIC_AUTH_decides_subscriptions_over_the_wire() {
     let denied = socket.next().await.unwrap().unwrap().into_text().unwrap();
     assert_eq!(
         denied,
-        r#"{"_ref":"a","action":"error","data":"Forbidden","topic":"secret.1"}"#
+        r#"{"topic":"secret.1","action":"error","_ref":"a","data":"Forbidden"}"#
     );
     socket
         .send(Message::Text(
@@ -215,7 +215,7 @@ async fn the_routes_ON_TOPIC_AUTH_decides_subscriptions_over_the_wire() {
     let allowed = socket.next().await.unwrap().unwrap().into_text().unwrap();
     assert_eq!(
         allowed,
-        r#"{"_ref":"b","action":"subscribed","topic":"open.1"}"#
+        r#"{"topic":"open.1","action":"subscribed","_ref":"b"}"#
     );
 }
 
@@ -240,7 +240,7 @@ async fn an_SSE_client_subscribes_through_the_MESSAGE_endpoint_and_receives_publ
     let reply = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(
         reply,
-        Bytes::from(r#"{"_ref":"s","action":"subscribed","topic":"open.room"}"#)
+        Bytes::from(r#"{"topic":"open.room","action":"subscribed","_ref":"s"}"#)
     );
     // Pushed to the connection too, as TypeScript does.
     assert!(next_event(&mut body).await.contains("subscribed"));
@@ -257,7 +257,7 @@ async fn an_SSE_client_subscribes_through_the_MESSAGE_endpoint_and_receives_publ
         .unwrap();
     assert_eq!(
         next_event(&mut body).await,
-        "data: {\"body\":\"hello\",\"topic\":\"open.room\"}\n\n"
+        "data: {\"topic\":\"open.room\",\"body\":\"hello\"}\n\n"
     );
 
     let get_request = Request::builder()

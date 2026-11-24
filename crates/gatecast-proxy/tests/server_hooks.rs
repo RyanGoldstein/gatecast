@@ -5,7 +5,6 @@
 
 #![allow(non_snake_case)]
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,14 +32,14 @@ impl ServerHooks for Hooks {
             .unwrap()
             .push(format!("unsubscribe {topic} {}", info.connection_id));
     }
-    async fn on_client_publish(&self, message: &BTreeMap<String, Value>, info: &ConnectionInfo) {
+    async fn on_client_publish(&self, message: &gatecast_core::json::Map, info: &ConnectionInfo) {
         self.0.lock().unwrap().push(format!(
             "client-publish {} {}",
             Value::Object(message.clone()).to_string(),
             info.connection_id
         ));
     }
-    async fn on_publish(&self, topic: &str, _message: &BTreeMap<String, Value>, next: PublishNext) {
+    async fn on_publish(&self, topic: &str, _message: &gatecast_core::json::Map, next: PublishNext) {
         self.0.lock().unwrap().push(format!("on-publish {topic}"));
         if !topic.starts_with("private.") {
             next.run().await;
@@ -55,7 +54,7 @@ impl PubSubTransport for Recording {
     fn name(&self) -> &str {
         "recorder"
     }
-    async fn publish(&self, topic: &str, _m: &BTreeMap<String, Value>, _c: &TransportContext) {
+    async fn publish(&self, topic: &str, _m: &gatecast_core::json::Map, _c: &TransportContext) {
         self.0.lock().unwrap().push(format!("transport {topic}"));
     }
 }
@@ -111,8 +110,8 @@ async fn hooks_fire_and_ON_PUBLISH_decides_what_leaves_the_pod_but_never_sees_si
     assert_eq!(
         got,
         vec![
-            r#"client-publish {"data":1,"topic":"doc.1"} a"#,
-            r#"client-publish {"data":1,"topic":"private.1"} a"#,
+            r#"client-publish {"topic":"doc.1","data":1} a"#,
+            r#"client-publish {"topic":"private.1","data":1} a"#,
             "on-publish doc.1",
             "on-publish private.1",
             "subscribe doc.1 a",
