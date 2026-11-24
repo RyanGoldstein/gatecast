@@ -77,7 +77,11 @@ export type HooksInput = ResolvedRoute | ((req: IncomingMessage) => ResolvedRout
 function deliverTo(res: ServerResponse): NonNullable<Context['deliver']> {
   return async (response) => {
     res.writeHead(response.status, response.headers);
-    if (response.body !== undefined) {
+    if (response.trailers !== undefined) {
+      if (response.body !== undefined) res.write(response.body);
+      res.addTrailers(response.trailers);
+      res.end();
+    } else if (response.body !== undefined) {
       res.end(response.body);
     } else if (response.bodyStream !== undefined) {
       await pipeline(response.bodyStream, res);

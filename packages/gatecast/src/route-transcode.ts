@@ -1,5 +1,5 @@
 /**
- * Route-level transcoding: a REST backend served to gRPC-Web clients.
+ * Route-level transcoding: a REST backend served to gRPC and gRPC-Web clients.
  *
  * A route with `transcode: { spec, expose: 'grpc' }` compiles its OpenAPI
  * document ONCE at start-up (a bad spec fails the start, naming the route). On
@@ -9,23 +9,44 @@
  * that is not gRPC-Web passes through untouched, so the same route serves REST
  * clients and gRPC-Web clients against one backend.
  *
- * Unary only: a streaming rpc answers UNIMPLEMENTED. Native gRPC (HTTP/2 with
- * trailers) is not transcoded here yet — the listener serves HTTP/2, the stage
- * does not; the Rust pipeline serves both (⇄ `gatecast_proxy::transcode`).
+ * Native gRPC (`application/grpc`, HTTP/2 with the status in trailers) is
+ * served the same way: a framed message and `grpc-status: 0` in trailers, or —
+ * for an error — a trailers-only answer with the status in the headers.
+ *
+ * Unary only: a streaming rpc answers UNIMPLEMENTED (⇄ `gatecast_proxy::transcode`).
  */
 import type { IncomingMessage } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { compileOpenApi } from './schema/openapi.js';
-import { GrpcStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
+import { frameGrpcMessage, GrpcStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import { buildResponse, decodeText, encodeText, grpcWebContentType, parseGrpcWebContentType, type GrpcWebEncoding } from './schema/grpc-web.js';
 import type { HttpRule } from './schema/types.js';
 import { next, respond, type Module } from './module.js';
+
+/** How the call arrived: gRPC-Web (binary or text), or native gRPC. */
+type Wire = { kind: 'web'; encoding: GrpcWebEncoding } | { kind: 'native' };
+
+function wireOf(contentType: string | undefined): Wire | undefined {
+  const encoding = parseGrpcWebContentType(contentType);
+  if (encoding) return { kind: 'web', encoding };
+  const base = contentType?.split(';')[0]?.trim().toLowerCase();
+  return base === 'application/grpc' || base === 'application/grpc+proto' ? { kind: 'native' } : undefined;
+}
+
+/** `grpc-message` is percent-encoded (gRPC over HTTP/2) — as Rust's `percent_encode`. */
+function percentEncode(text: string): string {
+  let out = '';
+  for (const byte of Buffer.from(text, 'utf8')) {
+    out += byte >= 0x20 && byte < 0x7f && byte !== 0x25 ? String.fromCharCode(byte) : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
 
 /** A route's `transcode` option. */
 export interface TranscodeOption {
   /** The OpenAPI 3 document: an object, or a path to a JSON file. */
   spec: string | Record<string, unknown>;
-  /** What clients see. `grpc`: gRPC-Web clients, a REST backend. */
+  /** What clients see. `grpc`: gRPC and gRPC-Web clients, a REST backend. */
   expose: 'grpc';
   /** Proto package for the generated service. Default: `openapi`. */
   packageName?: string;
@@ -103,48 +124,58 @@ function readBounded(req: IncomingMessage, limit: number): Promise<Buffer | 'too
   });
 }
 
-function grpcWebAnswer(encoding: GrpcWebEncoding, messages: Buffer[], status: GrpcStatus, message?: string) {
-  const body = buildResponse(messages, status, message);
-  return {
-    body: encoding === 'text' ? Buffer.from(encodeText(body)) : body,
-    headers: { 'content-type': grpcWebContentType(encoding) },
-  };
+/** The answer to a call in its wire form. */
+function answer(wire: Wire, message: Buffer | undefined, status: GrpcStatus, text?: string):
+  { body: Buffer; headers: Record<string, string>; trailers?: Record<string, string> } {
+  if (wire.kind === 'web') {
+    const body = buildResponse(message ? [message] : [], status, text);
+    return {
+      body: wire.encoding === 'text' ? Buffer.from(encodeText(body)) : body,
+      headers: { 'content-type': grpcWebContentType(wire.encoding) },
+    };
+  }
+  const statusHeaders: Record<string, string> = { 'grpc-status': String(status) };
+  if (text !== undefined) statusHeaders['grpc-message'] = percentEncode(text);
+  // A message, then trailers; an error is trailers-only — the status rides in the headers.
+  return message
+    ? { body: frameGrpcMessage(message), headers: { 'content-type': 'application/grpc' }, trailers: statusHeaders }
+    : { body: Buffer.alloc(0), headers: { 'content-type': 'application/grpc', ...statusHeaders } };
 }
 
-/** The pipeline stage: gRPC-Web in → REST to the backend → gRPC-Web out. */
+/** The pipeline stage: gRPC in → REST to the backend → gRPC out. */
 export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode): Module {
-  let call: { rule: HttpRule; encoding: GrpcWebEncoding } | undefined;
-  const fail = (encoding: GrpcWebEncoding, status: GrpcStatus, message: string) => {
-    const answer = grpcWebAnswer(encoding, [], status, message);
-    return respond(200, answer.body, answer.headers);
+  let call: { rule: HttpRule; wire: Wire } | undefined;
+  const fail = (wire: Wire, status: GrpcStatus, message: string) => {
+    const reply = answer(wire, undefined, status, message);
+    return respond(200, reply.body, reply.headers);
   };
   return {
     name: 'transcode',
     engine: 'js',
     hasResponsePhase: true,
     async onRequest(ctx) {
-      const encoding = parseGrpcWebContentType(req.headers['content-type']);
-      if (!encoding) return next;   // a REST client: untouched
+      const wire = wireOf(req.headers['content-type']);
+      if (!wire) return next;   // a REST client: untouched
       const rule = transcode.byPath.get(ctx.path.split('?')[0]);
-      if (!rule) return fail(encoding, GrpcStatus.UNIMPLEMENTED, `unknown method ${ctx.path}`);
-      if (rule.streaming !== 'none') return fail(encoding, GrpcStatus.UNIMPLEMENTED, 'streaming rpcs are not transcoded');
+      if (!rule) return fail(wire, GrpcStatus.UNIMPLEMENTED, `unknown method ${ctx.path}`);
+      if (rule.streaming !== 'none') return fail(wire, GrpcStatus.UNIMPLEMENTED, 'streaming rpcs are not transcoded');
       const raw = await readBounded(req, transcode.maxBodyBytes);
-      if (raw === 'too-large') return fail(encoding, GrpcStatus.RESOURCE_EXHAUSTED, 'request too large');
-      const frame = encoding === 'text' ? decodeText(raw.toString('latin1')) : raw;
+      if (raw === 'too-large') return fail(wire, GrpcStatus.RESOURCE_EXHAUSTED, 'request too large');
+      const frame = wire.kind === 'web' && wire.encoding === 'text' ? decodeText(raw.toString('latin1')) : raw;
       if (frame.length >= 1 && (frame[0] & 1) === 1) {
-        return fail(encoding, GrpcStatus.UNIMPLEMENTED, 'compressed messages are not supported');
+        return fail(wire, GrpcStatus.UNIMPLEMENTED, 'compressed messages are not supported');
       }
       let rest;
       try {
         rest = transcode.transcoder.grpcToRest_request(rule.rpc, frame);
       } catch (err) {
-        return fail(encoding, GrpcStatus.INVALID_ARGUMENT, err instanceof Error ? err.message : 'invalid request');
+        return fail(wire, GrpcStatus.INVALID_ARGUMENT, err instanceof Error ? err.message : 'invalid request');
       }
-      call = { rule, encoding };
+      call = { rule, wire };
       ctx.method = rest.method;
       ctx.path = rest.path;
       const headers = { ...ctx.headers };
-      for (const name of ['content-type', 'content-length', 'accept', 'te', 'x-grpc-web', 'x-user-agent', 'grpc-timeout']) delete headers[name];
+      for (const name of ['content-type', 'content-length', 'accept', 'te', 'x-grpc-web', 'x-user-agent', 'grpc-timeout', 'grpc-accept-encoding', 'grpc-encoding']) delete headers[name];
       headers['content-type'] = 'application/json';
       headers['accept'] = 'application/json';
       ctx.headers = headers;
@@ -169,25 +200,26 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
       } else {
         body = response.body ?? Buffer.alloc(0);
       }
-      let answer;
+      let reply;
       if (response.status >= 200 && response.status < 300) {
         try {
           const json = body.length ? JSON.parse(body.toString('utf8')) as unknown : {};
           // The compiler wraps a schema'd answer as `<Rpc>Response { result }`
           // (an answer without a schema is a bare Struct).
           const wrapped = call.rule.responseType.endsWith(`.${call.rule.rpc}Response`) ? { result: json } : json;
-          // restToGrpcResponse returns a FRAMED message; buildResponse frames its own.
+          // restToGrpcResponse returns a FRAMED message; `answer` frames its own.
           const message = unframeGrpcMessage(transcode.transcoder.restToGrpcResponse(call.rule.rpc, wrapped)).message;
-          answer = grpcWebAnswer(call.encoding, [message], GrpcStatus.OK);
+          reply = answer(call.wire, message, GrpcStatus.OK);
         } catch (err) {
-          answer = grpcWebAnswer(call.encoding, [], GrpcStatus.INTERNAL, `backend answer not transcodable: ${err instanceof Error ? err.message : String(err)}`);
+          reply = answer(call.wire, undefined, GrpcStatus.INTERNAL, `backend answer not transcodable: ${err instanceof Error ? err.message : String(err)}`);
         }
       } else {
-        answer = grpcWebAnswer(call.encoding, [], httpToGrpcStatus(response.status), `backend answered HTTP ${response.status}`);
+        reply = answer(call.wire, undefined, httpToGrpcStatus(response.status), `backend answered HTTP ${response.status}`);
       }
       response.status = 200;
-      response.headers = answer.headers;
-      response.body = answer.body;
+      response.headers = reply.headers;
+      response.body = reply.body;
+      response.trailers = reply.trailers;
       return next;
     },
   };
