@@ -15,7 +15,7 @@ A lightweight Node.js reverse proxy with lifecycle hooks, route handlers, persis
 > `messaging: true`, and the control endpoints that exist are derived from what
 > the loaded routes actually need.
 >
-> See **[MIGRATION-3.0.md](MIGRATION-3.0.md)** before upgrading. Every `*_ENV`
+> See **[CHANGELOG.md](../../CHANGELOG.md)** before upgrading. Every `*_ENV`
 > variable this README mentions is now something **your application** reads and
 > passes in — the names are kept because they are what most consumers will still
 > call their own settings.
@@ -222,9 +222,9 @@ startServer({
 
 ## Configuration
 
-Configuration is passed in. The library reads no environment — see
-[MIGRATION-3.0.md §1](MIGRATION-3.0.md) for why, and for what to do with the
-`BACKENDS`/`PORT`/`STRIP_PREFIX` variables your deployment probably still uses.
+Configuration is passed in. The library reads no environment: the host
+application maps its own settings (`BACKENDS`, `PORT`, `STRIP_PREFIX`, …) to
+these options.
 
 | Option | Required | Default | Description |
 |---|---|---|---|
@@ -597,7 +597,7 @@ a single upstream. Note that an `AUTH_PATHS` rule still answers 403 before the
 > browser-facing on the untrusted surface, backend-facing on the one declared
 > `trusted`. A surface that names its own `endpoints` opts the whole deployment
 > out of that derivation, and then has to be kept in step with the handlers by
-> hand. See [MIGRATION-3.0.md §2](MIGRATION-3.0.md).
+> hand.
 >
 > ```ts
 > surfaces: {
@@ -1356,7 +1356,8 @@ The lower-level functions `addTopicHandler`, `removeTopicHandler`, `dispatchToTo
 ## Peer Mesh (direct browser-to-browser messages)
 
 Browsers subscribed to the same topic can talk **directly** over WebRTC data
-channels, with the proxy as signaling channel and fallback relay. The proxy
+channels, with the proxy as signaling channel and fallback relay. A runnable
+example and a deployment guide are in [docs/PEER-MESH.md](../../docs/PEER-MESH.md). The proxy
 already relays every message (the TURN role, at the application layer); the
 mesh lets peers stop needing it when they can reach each other.
 
@@ -1512,7 +1513,6 @@ built. Import types freely; import runtime values from this package not at all.
 > Config is keyed by plugin name; a plugin with no entry gets `{}` and, if it
 > needs configuration to run, is simply never activated. Parsing belongs to the
 > host — numbers arrive as numbers and booleans as booleans.
-> See [MIGRATION-3.0.md §1](MIGRATION-3.0.md).
 
 The pub-sub *core* — the topic registry, client subscribe/unsubscribe, local
 fan-out and the `{prefix}/publish/{topic}` ingress — is built in and always
@@ -1801,7 +1801,6 @@ contract, but named, discoverable, and testable on its own.
 > Config is keyed by plugin name; a plugin with no entry gets `{}` and, if it
 > needs configuration to run, is simply never activated. Parsing belongs to the
 > host — numbers arrive as numbers and booleans as booleans.
-> See [MIGRATION-3.0.md §1](MIGRATION-3.0.md).
 
 `onAuthorize` answers a yes/no question and nothing more, which is why consumers
 that needed the caller's *identity* had to smuggle it out of the hook through a
@@ -2016,12 +2015,12 @@ off(); // unsubscribe
 
 ## Browser Client Library
 
-The proxy serves a browser client library at `/_proxy/client` (or `/_proxy/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so `MessageClient.init()` works without arguments:
+The proxy serves a browser client library at `/_proxy/client` (or `/_proxy/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so the path needs no configuration — but `baseUrl` does: `connect()` without one only logs a warning.
 
 ```html
 <script src="/_proxy/client.js"></script>
 <script>
-  var client = MessageClient.init({ transport: 'sse' });
+  var client = MessageClient.init({ baseUrl: location.origin, transport: 'sse' });
   client.onConnect(function (info) { console.log('Connected:', info.connectionId); });
   client.onMessage(function (data) { console.log('Message:', data); });
   client.connect();
@@ -2519,7 +2518,8 @@ gatecast/
 
 | Document | What it covers |
 |---|---|
-| [MIGRATION-3.0.md](MIGRATION-3.0.md) | Breaking changes from 2.x, and the invariants a reimplementation must preserve |
+| [CHANGELOG.md](../../CHANGELOG.md) | Interface changes per release |
+| [PARITY.md](../../PARITY.md) | How the TypeScript and Rust implementations are kept in step |
 | [`bench/`](bench) | Benchmarks for the hot paths — `glob`, `codec`, `fanout`, `pipeline` |
 | [`load/`](load) | Load driver and latency harness |
 | `src/engine.ts` | Per-stage selection between the JS and native implementations; the startup summary reports which is live |

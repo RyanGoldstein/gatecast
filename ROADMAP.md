@@ -31,12 +31,6 @@ Code complete in both runtimes.
 - **`x-grpc-streaming: server|client|bidi`** OpenAPI extension, since OpenAPI cannot express streaming.
 - **Exit criteria:** a golden corpus round-trips identically through both engines, and one real OpenAPI spec serves both a REST and a gRPC client against a single backend.
 
-### Peer mesh and STUN
-Built and published, off unless enabled.
-- **Client adoption:** examples and a guide for `client.mesh(topic)`, including relay-only readers.
-- **Candidate policy guidance:** `lan` (default; no public IP leaves a browser) vs `all` (direct connections across the internet, but members learn each other's public IPs). A privacy decision for each deployment, so the docs must say so plainly.
-- **STUN deployment guide** (a UDP listener reachable by browsers).
-
 ### Telemetry intake
 - **Optional authentication** exists (`{ methods, required: false }`). Open:
   - carry the principal to the collector as an attribute, so telemetry can be attributed per user without requiring sign-in;

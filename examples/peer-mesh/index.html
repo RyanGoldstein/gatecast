@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peer mesh example</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; height: 90vh; }
+  .peer { position: fixed; width: 12px; height: 12px; border-radius: 50%; background: #3b82f6; pointer-events: none; }
+  #log { white-space: pre; font-family: ui-monospace, monospace; font-size: 12px; }
+</style>
+<p>Open this page in another tab and move the mouse. Each dot is another tab; the log says whether its messages arrive <b>direct</b> (WebRTC) or by <b>relay</b> (through the gateway).</p>
+<div id="log"></div>
+<script src="/_proxy/client.js"></script>
+<script>
+  const TOPIC = 'example.room';
+  const log = (line) => { document.getElementById('log').textContent += line + '\n'; };
+  const dots = new Map();
+  window.received = [];   // for automated checks
+
+  // One connection PER TAB, so each tab is its own mesh member. MessageClient.init()
+  // shares one connection across a browser's tabs (a SharedWorker) — right for an
+  // app, but then every tab is the same member.
+  const client = new MessageClient({ baseUrl: location.origin, transport: 'websocket' });
+  client.onConnect(async (info) => {
+    log('connected as ' + info.connectionId);
+    await client.subscribe(TOPIC);
+    const mesh = client.mesh(TOPIC);
+    window.mesh = mesh;
+    await mesh.join();
+    log('joined the mesh' + (mesh.writer ? '' : ' (read-only)'));
+
+    mesh.on('peer', ({ connectionId, state }) => {
+      log(connectionId.slice(0, 8) + ' ' + state);
+      if (state === 'left') { dots.get(connectionId)?.remove(); dots.delete(connectionId); }
+    });
+    mesh.on('message', ({ data, from, via }) => {
+      window.received.push({ data, from, via });
+      let dot = dots.get(from);
+      if (!dot) { dot = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'peer' })); dots.set(from, dot); }
+      dot.style.left = data.x + 'px';
+      dot.style.top = data.y + 'px';
+      dot.title = via;
+    });
+
+    let pending = null;
+    document.addEventListener('mousemove', (e) => {
+      if (pending) return;   // at most one cursor update per animation frame
+      pending = requestAnimationFrame(() => { pending = null; if (mesh.writer) mesh.send({ x: e.clientX, y: e.clientY }); });
+    });
+  });
+  client.connect();
+</script>
+</html>
