@@ -4,8 +4,7 @@ import type { OutgoingHttpHeaders, ServerResponse } from 'node:http';
 /**
  * Headers the proxy sets on EVERY response it writes — `ServerOptions.responseHeaders`.
  *
- * The host application's own identity on the wire (the host application stamps its build as
- * `fd-build-version`). Same contract as gatecast-native's
+ * The host application's own identity on the wire (e.g. a build-version header). Same contract as gatecast-native's
  * `ServerOptions::response_headers`: every response — forwarded, answered by a
  * route, a control endpoint, a refusal, the last-resort 500 — carries them, and
  * a same-named header from a backend or a route is REPLACED, not merged.

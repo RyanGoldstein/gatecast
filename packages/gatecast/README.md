@@ -15,7 +15,7 @@ A lightweight Node.js reverse proxy with lifecycle hooks, route handlers, persis
 > `messaging: true`, and the control endpoints that exist are derived from what
 > the loaded routes actually need.
 >
-> See **[MIGRATION-3.0.md](MIGRATION-3.0.md)** before upgrading. Every `*_ENV`
+> See **[CHANGELOG.md](../../CHANGELOG.md)** before upgrading. Every `*_ENV`
 > variable this README mentions is now something **your application** reads and
 > passes in — the names are kept because they are what most consumers will still
 > call their own settings.
@@ -174,6 +174,16 @@ interface ServerOptions {
 }
 ```
 
+### Response Headers
+
+`responseHeaders` sets headers on **every** response, replacing any same-named header a backend or route sends — the usual use is naming the build that answered:
+
+```typescript
+startServer({ responseHeaders: { 'build-version': process.env.BUILD_VERSION! } });
+```
+
+Names and values are validated at start; an invalid one fails `startServer` rather than being dropped silently. The Rust runtime has the same option (`ServerOptions::response_headers`).
+
 ### Control Endpoint Placement
 
 By default every control endpoint shares the `_proxy` prefix on the main server.
@@ -212,9 +222,9 @@ startServer({
 
 ## Configuration
 
-Configuration is passed in. The library reads no environment — see
-[MIGRATION-3.0.md §1](MIGRATION-3.0.md) for why, and for what to do with the
-`BACKENDS`/`PORT`/`STRIP_PREFIX` variables your deployment probably still uses.
+Configuration is passed in. The library reads no environment: the host
+application maps its own settings (`BACKENDS`, `PORT`, `STRIP_PREFIX`, …) to
+these options.
 
 | Option | Required | Default | Description |
 |---|---|---|---|
@@ -587,7 +597,7 @@ a single upstream. Note that an `AUTH_PATHS` rule still answers 403 before the
 > browser-facing on the untrusted surface, backend-facing on the one declared
 > `trusted`. A surface that names its own `endpoints` opts the whole deployment
 > out of that derivation, and then has to be kept in step with the handlers by
-> hand. See [MIGRATION-3.0.md §2](MIGRATION-3.0.md).
+> hand.
 >
 > ```ts
 > surfaces: {
@@ -707,6 +717,38 @@ wants. `StartServerResult.backendServer` / `.frontendServer` went with it; use
 > removed option told the server where to *put* them. A sweep that removed all
 > three on the strength of this section would break every browser client while
 > the server kept working — so the failure would surface far from its cause.
+
+## TLS, mTLS and HTTP/3
+
+By default the gateway serves plaintext and a load balancer in front of it holds the certificate. Terminating TLS in the gateway buys the two things a layer-4 load balancer cannot do — **client certificates (mTLS)** and **HTTP/3**:
+
+```typescript
+startServer({
+  tls: {
+    cert: '/etc/tls/tls.crt',
+    key: '/etc/tls/tls.key',
+    clientCa: '/etc/tls/clients.pem',   // trust anchors for client certificates
+    clientCert: 'optional',             // 'none' | 'optional' | 'required'
+  },
+  listener: { http3: true },            // QUIC beside HTTPS; implies the native listener
+});
+```
+
+`tls` falls back to `TLS_CERT` / `TLS_KEY` / `TLS_CLIENT_CA` from the environment, and the certificate files are re-read every five minutes, so a rotated Secret takes effect without a restart. With a client CA, the `mtls` auth method identifies callers by certificate (see [Authentication Plugins](#authentication-plugins)).
+
+HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it with `Alt-Svc` on its HTTP/1.1 and HTTP/2 responses, so a browser discovers and upgrades on its own; `listener.http3Port` sets the UDP port (default: the TCP port — same number, different protocol); `listener.http3BindPort` binds a different one when a load balancer maps ports. Requests over HTTP/3 go through the same routes, path policy and authentication as TCP ones, including WebSockets (RFC 9220). Upstream, the gateway also upgrades to HTTP/3 for backends that advertise it.
+
+## Runtime Reconfiguration
+
+A small set of settings can change on a running gateway, through the `config` control endpoint — for an operator who cannot wait for a release:
+
+```bash
+curl http://127.0.0.1:3001/_proxy/config                       # what is overridden now
+curl -X POST http://127.0.0.1:3001/_proxy/config \
+  -d '{"http3OptOut":["payments"]}'                              # stop upgrading a backend to HTTP/3
+```
+
+Every override is **in memory only** and gone on restart; configuration stays the source of truth. Backends, authentication and TLS are deliberately not reconfigurable. The endpoint exists only on a surface that lists `config` in its endpoints — it is in no default list, so a deployment has to place it somewhere private on purpose (see [Surfaces](#surfaces)).
 
 ## Route Handlers
 
@@ -1314,7 +1356,8 @@ The lower-level functions `addTopicHandler`, `removeTopicHandler`, `dispatchToTo
 ## Peer Mesh (direct browser-to-browser messages)
 
 Browsers subscribed to the same topic can talk **directly** over WebRTC data
-channels, with the proxy as signaling channel and fallback relay. The proxy
+channels, with the proxy as signaling channel and fallback relay. A runnable
+example and a deployment guide are in [docs/PEER-MESH.md](../../docs/PEER-MESH.md). The proxy
 already relays every message (the TURN role, at the application layer); the
 mesh lets peers stop needing it when they can reach each other.
 
@@ -1398,6 +1441,24 @@ real source address. AWS NLB UDP target groups always preserve it; anything
 that SNATs UDP makes every client learn the SNAT address, and direct
 connections quietly fail.
 
+## gRPC and REST Transcoding
+
+An OpenAPI 3 document compiles to a protobuf descriptor and HTTP rules, which let one backend serve REST and gRPC clients — in either direction:
+
+```typescript
+import { compileOpenApi, Transcoder } from 'gatecast';
+
+const { descriptorSet, httpRules, diagnostics } = compileOpenApi(openApiDoc, {
+  packageName: 'shop',
+  serviceName: 'Orders',
+});
+const transcoder = Transcoder.from(descriptorSet, httpRules);
+
+const match = transcoder.match('GET', '/v1/orders/42');      // which rpc, which path params
+```
+
+`restToGrpc` / `grpcToRest` convert a request or response between JSON and gRPC frames; `gRPC-Web` and streaming helpers are exported beside them. OpenAPI cannot express streaming, so an operation declares it with `x-grpc-streaming: server | client | bidi` — a server stream is bridged to SSE, client and bidirectional streams to the WebSocket request/response envelope. Status codes map both ways and are deliberately **not** round-trip lossless. The Rust runtime's `gatecast-codec` produces byte-identical output, pinned by conformance tests.
+
 ## Plugins
 
 Three things in this package are collections of interchangeable parts: route
@@ -1452,7 +1513,6 @@ built. Import types freely; import runtime values from this package not at all.
 > Config is keyed by plugin name; a plugin with no entry gets `{}` and, if it
 > needs configuration to run, is simply never activated. Parsing belongs to the
 > host — numbers arrive as numbers and booleans as booleans.
-> See [MIGRATION-3.0.md §1](MIGRATION-3.0.md).
 
 The pub-sub *core* — the topic registry, client subscribe/unsubscribe, local
 fan-out and the `{prefix}/publish/{topic}` ingress — is built in and always
@@ -1741,7 +1801,6 @@ contract, but named, discoverable, and testable on its own.
 > Config is keyed by plugin name; a plugin with no entry gets `{}` and, if it
 > needs configuration to run, is simply never activated. Parsing belongs to the
 > host — numbers arrive as numbers and booleans as booleans.
-> See [MIGRATION-3.0.md §1](MIGRATION-3.0.md).
 
 `onAuthorize` answers a yes/no question and nothing more, which is why consumers
 that needed the caller's *identity* had to smuggle it out of the hook through a
@@ -1774,6 +1833,17 @@ export default { shouldHandle: { host: /metrics\./ }, auth: false };
 
 startServer({ auth: 'oidc' });  // default for routes that name nothing
 ```
+
+`auth` takes four forms — the same in the Rust runtime and in `gatecast-server`'s `ROUTES`:
+
+| Form | Meaning |
+|---|---|
+| `'oidc'` | that method, required |
+| `['mtls', 'oidc']` | each in order, the first that verifies wins; required |
+| `{ methods: ['oidc'], required: false }` | **optional**: verify if offered, admit either way |
+| `false` | no authentication |
+
+Optional authentication is for routes that want an identity when one is available — a public telemetry endpoint that should attribute signed-in users without turning anyone away. A verified caller's principal is forwarded to the backend in the principal header; a caller with no credential, a forged one, or one that cannot be checked right now is admitted **anonymously**, never with a principal it did not prove. It is attribution, not a boundary: a caller can always decline to present a credential.
 
 There is no automatic selection: an authentication scheme is never something to
 infer from whichever environment variables happen to be set. A route is
@@ -1945,12 +2015,12 @@ off(); // unsubscribe
 
 ## Browser Client Library
 
-The proxy serves a browser client library at `/_proxy/client` (or `/_proxy/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so `MessageClient.init()` works without arguments:
+The proxy serves a browser client library at `/_proxy/client` (or `/_proxy/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so the path needs no configuration — but `baseUrl` does: `connect()` without one only logs a warning.
 
 ```html
 <script src="/_proxy/client.js"></script>
 <script>
-  var client = MessageClient.init({ transport: 'sse' });
+  var client = MessageClient.init({ baseUrl: location.origin, transport: 'sse' });
   client.onConnect(function (info) { console.log('Connected:', info.connectionId); });
   client.onMessage(function (data) { console.log('Message:', data); });
   client.connect();
@@ -2448,7 +2518,8 @@ gatecast/
 
 | Document | What it covers |
 |---|---|
-| [MIGRATION-3.0.md](MIGRATION-3.0.md) | Breaking changes from 2.x, and the invariants a reimplementation must preserve |
+| [CHANGELOG.md](../../CHANGELOG.md) | Interface changes per release |
+| [PARITY.md](../../PARITY.md) | How the TypeScript and Rust implementations are kept in step |
 | [`bench/`](bench) | Benchmarks for the hot paths — `glob`, `codec`, `fanout`, `pipeline` |
 | [`load/`](load) | Load driver and latency harness |
 | `src/engine.ts` | Per-stage selection between the JS and native implementations; the startup summary reports which is live |

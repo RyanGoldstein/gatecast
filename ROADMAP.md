@@ -30,12 +30,6 @@ Code complete in both runtimes.
 - **`x-grpc-streaming: server|client|bidi`** OpenAPI extension, since OpenAPI cannot express streaming.
 - **Exit criteria:** a golden corpus round-trips identically through both engines, and one real OpenAPI spec serves both a REST and a gRPC client against a single backend.
 
-### Peer mesh and STUN
-Built and published, off unless enabled.
-- **Client adoption:** examples and a guide for `client.mesh(topic)`, including relay-only readers.
-- **Candidate policy guidance:** `lan` (default; no public IP leaves a browser) vs `all` (direct connections across the internet, but members learn each other's public IPs). A privacy decision for each deployment, so the docs must say so plainly.
-- **STUN deployment guide** (a UDP listener reachable by browsers).
-
 ### Telemetry intake
 - **Optional authentication** works on routes in both runtimes (`{ methods, required: false }`): a signed-in caller's principal reaches the collector in the principal header, anyone else is admitted anonymously. Open:
   - put the principal *inside* the telemetry (e.g. OTLP `enduser.id`), for collectors that ignore request headers — needs a decision on rewriting request bodies per format;
@@ -45,9 +39,6 @@ Built and published, off unless enabled.
 
 ### Pub-sub transports
 Kafka, AMQP and Postgres now run against real brokers in both runtimes and as a mixed fleet. **Open:** SNS's own AWS calls (subscribe, publish) have still never run against AWS.
-
-### Documentation
-- `packages/gatecast/README.md` predates peer mesh, surfaces and the transport set — refresh it.
 
 ## Decisions
 

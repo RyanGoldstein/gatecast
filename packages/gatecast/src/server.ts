@@ -342,7 +342,7 @@ export interface ServerOptions {
 
   /**
    * Headers set on EVERY response, replacing any same-named header a backend
-   * or route sends — e.g. `{ 'fd-build-version': '3.1.0-42' }`. Validated at
+   * or route sends — e.g. `{ 'build-version': '1.4.2' }`. Validated at
    * start: an invalid name or value fails `startServer`. Mirrors
    * gatecast-native's `ServerOptions::response_headers`; see
    * `response-headers.ts`. Default: none.
