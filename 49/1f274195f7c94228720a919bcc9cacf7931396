@@ -1,0 +1,36 @@
+packages/gatecast/test/kafka-live.test.ts
+  s_c839e404d51af9::t_ef25704ecdce97 1-38
+  s_c839e404d51af9::t_fbe443bf5e08c2 39-44
+CHANGELOG.md
+  s_c839e404d51af9::t_9f7204dee3dc5e 7-8
+CLAUDE.md
+  s_c839e404d51af9::t_97233ce2e613b2 35-57
+PARITY.md
+  s_c839e404d51af9::t_64eea93f1a2dc7 114-121
+ROADMAP.md
+  s_c839e404d51af9::t_32353c358b945f 48
+crates/gatecast-proxy/src/pubsub/kafka.rs
+  s_c839e404d51af9::t_9eca4b24855f7a 73-94,155
+crates/gatecast-proxy/tests/transports.rs
+  s_c839e404d51af9::t_68c7f46cd20ca3 526
+packages/gatecast/src/pubsub/plugins/kafka.ts
+  s_c839e404d51af9::t_eba30869a0f8c0 65-69,73,124-138
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_e5dbe3f922eda7 346-388
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "491f274195f7c94228720a919bcc9cacf7931396",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
