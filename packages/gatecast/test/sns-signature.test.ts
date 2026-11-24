@@ -17,7 +17,7 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 20
 /** A self-signed certificate is not needed: verify() accepts a public key PEM. */
 const CERT_PEM = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const CERT_URL = 'https://sns.us-west-2.amazonaws.com/SimpleNotificationService-abc.pem';
-const TOPIC_ARN = 'arn:aws:sns:us-west-2:123456789012:fd-messages';
+const TOPIC_ARN = 'arn:aws:sns:us-west-2:123456789012:app-messages';
 
 const fetchCert = vi.fn(async () => CERT_PEM);
 

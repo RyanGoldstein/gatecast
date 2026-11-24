@@ -47,9 +47,6 @@ Built and published, off unless enabled.
 ### Pub-sub transports
 Kafka, AMQP and Postgres (and SNS's own AWS calls) are compiled and wire-pinned but have not run against a real service. Run the live suites (`KAFKA_TEST_BROKERS`, `AMQP_TEST_URL`, `POSTGRES_TEST_URL`) before relying on them.
 
-### Documentation
-- `packages/gatecast/README.md` predates peer mesh, surfaces and the transport set — refresh it.
-
 ## Decisions
 
 - **Runtime (dynamic) plugins: deferred.** No need while every plugin is first-party (`docs/dynamic-plugins.md`). If it returns: WebAssembly components (wasmtime + WIT) for hooks and auth, cargo features for transports — never native dynamic libraries.
