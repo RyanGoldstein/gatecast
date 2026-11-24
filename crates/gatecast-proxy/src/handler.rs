@@ -161,6 +161,14 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// Serve this route's REST backend to gRPC clients — TypeScript's
+    /// `transcode` route option; see [`crate::transcode`]. Compiled by
+    /// `start_server` before it listens; a spec that does not compile is an
+    /// error naming the route.
+    fn transcode(&self) -> Option<TranscodeOption> {
+        None
+    }
+
     /// ⚠ May this route hold a realtime connection? **Default false**, matching
     /// `RouteHandler.messaging` in TypeScript and for the same reason: a route
     /// carrying `auth: false` must never also mean "unauthenticated anyone may
@@ -327,6 +335,16 @@ impl PathPolicyConfig {
     }
 }
 
+/// A route's `transcode` option (`expose` is gRPC): the OpenAPI spec as JSON
+/// text, and the names and limit TypeScript's `TranscodeOption` carries.
+#[derive(Debug, Clone, Default)]
+pub struct TranscodeOption {
+    pub spec_json: String,
+    pub package_name: Option<String>,
+    pub service_name: Option<String>,
+    pub max_body_bytes: Option<usize>,
+}
+
 /// The routes a set of handlers describes, for the router.
 ///
 /// ⚠ A handler whose `should_handle` the Rust router cannot express is marked
@@ -361,6 +379,21 @@ pub async fn start_server(
     shutdown: impl std::future::Future<Output = ()> + Send,
 ) -> std::io::Result<()> {
     let handlers: Vec<Arc<dyn RouteHandler>> = options.handlers;
+    // `transcode` options compile before anything listens.
+    let mut transcodes = std::collections::HashMap::new();
+    for handler in &handlers {
+        if let Some(option) = handler.transcode() {
+            let compiled = crate::transcode::compile_transcode(
+                handler.name(),
+                &option.spec_json,
+                option.package_name,
+                option.service_name,
+                option.max_body_bytes,
+            )
+            .map_err(std::io::Error::other)?;
+            transcodes.insert(handler.name().to_string(), Arc::new(compiled));
+        }
+    }
     let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
 
     // Which surface hosts which endpoint: the shared resolution, so this
@@ -430,6 +463,7 @@ pub async fn start_server(
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     config.mtls = options.mtls.clone();
+    config.transcodes = transcodes;
     if let Some(tls) = &options.tls {
         let reloading = crate::tls::ReloadingTls::new(tls.clone()).map_err(|e| invalid(e.to_string()))?;
         let built = reloading.current();

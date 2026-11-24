@@ -125,9 +125,14 @@ impl Module for RespondModule {
         };
         // ⚠ Buffer XOR stream, never both — see `ResponseParts.body`. A body a
         // module holds wins; otherwise the forwarder's stream, if there is one.
-        let body: ProxyBody = match parts.body {
-            Some(bytes) => Full::new(bytes).map_err(|never| match never {}).boxed(),
-            None => self
+        let body: ProxyBody = match (parts.body, parts.trailers) {
+            // A held body with trailers — native gRPC's message, then grpc-status.
+            (Some(bytes), Some(trailers)) => Full::new(bytes)
+                .map_err(|never| match never {})
+                .with_trailers(async move { Some(Ok(trailers)) })
+                .boxed(),
+            (Some(bytes), None) => Full::new(bytes).map_err(|never| match never {}).boxed(),
+            (None, _) => self
                 .stream
                 .lock()
                 .ok()
@@ -387,6 +392,7 @@ impl Module for ForwardModule {
             status: parts.status,
             headers: parts.headers,
             body: None,
+            trailers: None,
         });
         ctx.responded_by = Some(FORWARD.to_string());
         if let Ok(mut slot) = self.stream.lock() {

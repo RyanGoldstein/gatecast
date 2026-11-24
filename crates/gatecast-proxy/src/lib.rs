@@ -40,6 +40,7 @@ pub mod pubsub;
 pub mod stages;
 pub mod telemetry;
 pub mod tls;
+pub mod transcode;
 pub mod websocket;
 
 use std::net::SocketAddr;
@@ -251,6 +252,8 @@ pub struct ProxyConfig {
     pub client_certs: crate::tls::ClientCertCheck,
     /// The `mtls` auth method — TypeScript's `MtlsConfig`.
     pub mtls: crate::auth::MtlsSettings,
+    /// Compiled `transcode` options, by route name — see [`transcode`].
+    pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Reloadable TLS: when set, each new connection takes its material (and
     /// client-certificate check) from here, so rotated certificates are
     /// served without a restart. Overrides `tls` / `client_certs`.
@@ -337,6 +340,7 @@ impl ProxyConfig {
             rpc_limits: gatecast_core::rpc::RpcLimits::default(),
             client_certs: crate::tls::ClientCertCheck::None,
             mtls: crate::auth::MtlsSettings::default(),
+            transcodes: std::collections::HashMap::new(),
             overrides: Arc::default(),
             fallback_to_default: false,
             tls_reload: None,
@@ -1110,6 +1114,11 @@ async fn forward(
         {
             modules.push(crate::stages::HookModule::new(handler));
         }
+    }
+    // gRPC ⇄ REST, last before the wire, as TypeScript: hooks see what the
+    // client sent.
+    if let Some(transcode) = config.transcodes.get(&route_name) {
+        modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode)));
     }
     modules.push(crate::stages::ForwardModule::new(
         Arc::clone(&shared),
@@ -2081,6 +2090,7 @@ async fn serve_callback(
             status: StatusCode::OK,
             headers: reply_headers.clone(),
             body: Some(message.clone()),
+            trailers: None,
         });
         match handler.on_response(&mut ctx).await {
             crate::module::Flow::Respond { headers, body, .. } => {

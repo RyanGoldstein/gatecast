@@ -50,7 +50,7 @@ fn route(ctx: &mut Context) {
     ctx.backend = Some("api".into());
 }
 fn forward(ctx: &mut Context) {
-    ctx.response = Some(gatecast_proxy::module::ResponseParts { status: http::StatusCode::OK, headers: HeaderMap::new(), body: None });
+    ctx.response = Some(gatecast_proxy::module::ResponseParts { status: http::StatusCode::OK, headers: HeaderMap::new(), body: None, trailers: None });
 }
 
 fn ctx() -> Context {

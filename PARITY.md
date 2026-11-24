@@ -109,6 +109,7 @@ worth knowing:
 | Connectionless publish, no surface auth | served, startup warning | refused without provenance | fail-closed |
 | Console → OpenTelemetry | `initTelemetry({ overrideConsole })` patches `console.*` on the global provider | `gatecast_proxy::log::override_console(&provider, …)` — the Rust API has no global logger provider, so the host passes one; lines go through `gatecast_core::dp_info!/dp_warn!/dp_error!` | API-only library; the host picks the SDK and exporter |
 | Optional transports | optional npm peer dependencies, loaded on demand | cargo features `transport-*`, OFF by default and never in the napi addon | a native addon cannot grow by a broker client |
+| Route transcoding, native gRPC | gRPC-Web only | gRPC-Web and native gRPC (HTTP/2, trailers) | the TypeScript listener has no HTTP/2 |
 | `mtls` field split | `field()` splits an ESCAPED comma (`CN=Smith\, John` → `Smith\`) | the same | shared quirk, kept identical rather than fixed in one |
 
 **Compiled and wire-pinned, but not exercised against a real service here**
