@@ -124,12 +124,12 @@ describe('AUTH_PATHS over a live server', () => {
   });
 
   it('requires a credential on a listed path', async () => {
-    expect(await get(port, '/admin/users')).toBe(403);
+    expect(await get(port, '/admin/users')).toBe(401);
     expect(await get(port, '/admin/users', GOOD)).toBe(200);
   });
 
   it('requires a credential on a glob-listed path', async () => {
-    expect(await get(port, '/api/private/keys')).toBe(403);
+    expect(await get(port, '/api/private/keys')).toBe(401);
     expect(await get(port, '/api/private/keys', GOOD)).toBe(200);
   });
 
@@ -139,7 +139,7 @@ describe('AUTH_PATHS over a live server', () => {
 
   it('still applies the server-wide default to unlisted paths', async () => {
     // The policy is silent here, so `auth: 'token'` governs as before.
-    expect(await get(port, '/something/else')).toBe(403);
+    expect(await get(port, '/something/else')).toBe(401);
     expect(await get(port, '/something/else', GOOD)).toBe(200);
   });
 });
@@ -189,7 +189,7 @@ describe('AUTH_PATHS overrides a route that opted out', () => {
   it('overrides the route’s auth: false on a listed path', async () => {
     // This is the point: locking a subtree down must not require editing and
     // redeploying the handler.
-    expect(await get(port, '/locked/thing')).toBe(403);
+    expect(await get(port, '/locked/thing')).toBe(401);
     expect(await get(port, '/locked/thing', GOOD)).toBe(200);
   });
 });

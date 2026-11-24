@@ -167,6 +167,7 @@ async fn start() -> Fixture {
         response_headers: Vec::new(),
         tls: None,
         mtls: Default::default(),
+        signed: None,
     };
     tokio::spawn(async move {
         let _ = start_server(options, std::future::pending::<()>()).await;
@@ -274,6 +275,7 @@ async fn start_with_rewrapping() -> SocketAddr {
         response_headers: Vec::new(),
         tls: None,
         mtls: Default::default(),
+        signed: None,
     };
     tokio::spawn(async move { let _ = start_server(options, std::future::pending::<()>()).await; });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;

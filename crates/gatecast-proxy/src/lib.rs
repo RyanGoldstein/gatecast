@@ -251,6 +251,8 @@ pub struct ProxyConfig {
     pub client_certs: crate::tls::ClientCertCheck,
     /// The `mtls` auth method — TypeScript's `MtlsConfig`.
     pub mtls: crate::auth::MtlsSettings,
+    /// The `signed` auth method — TypeScript's `SignedConfig`. `None` refuses it.
+    pub signed: Option<crate::auth::SignedSettings>,
     /// Reloadable TLS: when set, each new connection takes its material (and
     /// client-certificate check) from here, so rotated certificates are
     /// served without a restart. Overrides `tls` / `client_certs`.
@@ -337,6 +339,7 @@ impl ProxyConfig {
             rpc_limits: gatecast_core::rpc::RpcLimits::default(),
             client_certs: crate::tls::ClientCertCheck::None,
             mtls: crate::auth::MtlsSettings::default(),
+            signed: None,
             overrides: Arc::default(),
             fallback_to_default: false,
             tls_reload: None,
@@ -991,6 +994,7 @@ async fn forward(
                         internal_cidrs: &config.internal_cidrs,
                         internal: &config.internal_auth,
                         mtls: &config.mtls,
+                        signed: config.signed.as_ref(),
                     };
                     match crate::auth::authenticate_at(
                         gate,
@@ -1201,6 +1205,7 @@ async fn admit(
             internal_cidrs: &config.internal_cidrs,
             internal: &config.internal_auth,
             mtls: &config.mtls,
+            signed: config.signed.as_ref(),
         };
         match crate::auth::authenticate_at(
             &chosen,
@@ -2262,6 +2267,7 @@ async fn serve_message(
             internal_cidrs: &config.internal_cidrs,
             internal: &config.internal_auth,
             mtls: &config.mtls,
+            signed: config.signed.as_ref(),
         };
         let outcome = crate::auth::authenticate_at(
             &selector,

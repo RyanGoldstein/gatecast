@@ -84,6 +84,7 @@ transcripts.
 | 🔒 `ALLOW_PATHS` / `DENY_PATHS` / `AUTH_PATHS` / `PUBLIC_PATHS` / `DISABLED_PATH_STATUS` | yes | ✅ `ServerOptions.paths` (`PathPolicyConfig`), mapped by the embedding application; kill switch tested through the binary (`tests/kill_switch.rs`) |
 | 🔒 Control-surface auth (`surfaceAllows`, `publishAuth`) | yes | ✅ each surface's `auth` (`ResolvedSurface.auth`) ahead of its control endpoints (405 before it, 403 on a required miss); gatecast-server `control.auth` / `CONTROL_AUTH` |
 | 🔒 `internal` auth method (provenance; `x-internal-principal` / `x-internal-claims`) | yes | ✅ `gatecast_core::net::internal_principal`, on routes, connections and surfaces; pinned by `internal-auth.conformance.test.ts` |
+| 🔒 `signed` auth method (application-minted EdDSA tokens) | `src/auth/plugins/signed.ts` (`verifySigned`, jose) | ✅ `gatecast_core::oidc::verify_signed` + `auth::SIGNED_METHOD`; same verdict on every jose-minted fixture (`signed.conformance.test.ts`, mutation-checked), lifetime boundary pinned |
 | Trusted second surface (`surfaces.internal`, e.g. an `INTERNAL_PORT` setting) | yes | ✅ `ServerOptions.surfaces` — any number now, see "Beyond messaging" below |
 | Connectionless publish with NO surface auth | served, startup warning | ⚠ refused without provenance — deliberate, fail-closed |
 | Callback hooks + content-type wrapping, `delivered:false` | yes | ✅ `serve_callback`: `on_request`, signature (403 `Invalid signature`), `on_message` remap, 404, signal eligibility (202 `delivered:false`), `on_response`, `format_for_push` |
@@ -104,6 +105,7 @@ worth knowing:
 
 | Where | TypeScript | Rust | Why |
 |---|---|---|---|
+| 🔒 Failed authentication on a required route (HTTP request) | **401** no valid credential, **503** could not be checked (a method threw — e.g. JWKS unreachable), **403** only when the route's own `onAuthorize` refuses an authenticated caller | ✅ `AuthModule`: 401 / 503 | aligned 2026-11-24 (was 403 in TypeScript, Ryan's decision); pinned by `test/auth-status.test.ts` ⇄ `authenticated.rs` |
 | Kafka consumption | a consumer group per pod | every partition read directly from LATEST | same delivery; no disposable group left behind per pod |
 | SNS with verification OFF | delivery published, startup warning | still needs internal provenance | fail-closed: an unverified envelope proves nothing |
 | SNS verified delivery | publish endpoint ungated | the verified signature counts as provenance | SNS posts from AWS's public address space |

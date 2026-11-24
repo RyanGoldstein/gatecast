@@ -31,8 +31,7 @@ Code complete in both runtimes.
 
 ### Telemetry intake
 - **Optional authentication** works on routes in both runtimes (`{ methods, required: false }`): a signed-in caller's principal reaches the collector in the principal header, anyone else is admitted anonymously. Open:
-  - put the principal *inside* the telemetry (e.g. OTLP `enduser.id`), for collectors that ignore request headers — needs a decision on rewriting request bodies per format;
-  - a signed, short-lived token for unauthenticated pages — issued by the application, verifiable by the gateway, no user identity needed.
+  - put the principal *inside* the telemetry (e.g. OTLP `enduser.id`), for collectors that ignore request headers — needs a decision on rewriting request bodies per format.
   - ⚠ An optional credential is not a security boundary: it improves attribution, it does not prevent anonymous submission.
 - **Investigate an adaptive transport for browser OpenTelemetry.** Measure first: if HTTP/3 to the collector route beats a WebSocket, there is nothing to build. The likely high-value piece is OTLP over gRPC-Web through the gateway.
 

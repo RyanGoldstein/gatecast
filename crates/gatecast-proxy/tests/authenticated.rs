@@ -632,3 +632,68 @@ async fn SEVERAL_methods_required_the_first_that_verifies_wins() {
     assert_eq!(get(proxy, &[]).await, StatusCode::UNAUTHORIZED);
 }
 
+// ── `signed`: application-minted EdDSA tokens, through the request path ───
+//
+// The key below is a throwaway generated for this test; it signs nothing real.
+
+const SIGNED_TEST_KEY_DER_B64: &str = "MC4CAQAwBQYDK2VwBCIEIMGvGCqE/5lPelE+S3mfQ6jQW4a9NAcejBT7ZeLwjIDL";
+const SIGNED_TEST_X: &str = "BiWwgksZSmNmDW9sPvJ3BjU9HOPdbwkWrUtADWFMDpI";
+
+fn signed_token(lifetime: u64, aud: &str) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let claims = serde_json::json!({ "aud": aud, "iat": now, "exp": now + lifetime, "sub": "page:/pricing" });
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    header.kid = Some("test-ed".into());
+    use base64::Engine;
+    let der = base64::engine::general_purpose::STANDARD.decode(SIGNED_TEST_KEY_DER_B64).unwrap();
+    let key = jsonwebtoken::EncodingKey::from_ed_der(&der);
+    jsonwebtoken::encode(&header, &claims, &key).unwrap()
+}
+
+async fn start_signed_proxy(backend: SocketAddr) -> SocketAddr {
+    let mut route = Route::new("telemetry", ShouldHandle::path("/"));
+    route.backend = Some("primary".into());
+    route.auth = Some(gatecast_core::auth::AuthSelector::required("signed"));
+    let set = PolicySet {
+        filter: PathFilter::default(),
+        auth_paths: AuthPathPolicy::default(),
+        router: Router::new(vec![route]),
+        surfaces: Vec::new(),
+        default_method: None,
+    };
+    let mut config = ProxyConfig::new(Backend::http(backend.to_string()));
+    config.policy = Some(Arc::new(set));
+    config.backends = HashMap::from([("primary".to_string(), Backend::http(backend.to_string()))]);
+    config.signed = Some(gatecast_proxy::auth::SignedSettings {
+        jwks_json: serde_json::json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": SIGNED_TEST_X, "kid": "test-ed", "alg": "EdDSA" }] }).to_string(),
+        policy: gatecast_core::oidc::SignedPolicy { audience: "gateway".into(), max_lifetime_secs: 300, leeway_secs: 5 },
+    });
+    let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config).await.unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    addr
+}
+
+#[tokio::test]
+async fn SIGNED_a_valid_token_is_the_ANONYMOUS_principal() {
+    let (backend_addr, seen) = start_backend().await;
+    let proxy = start_signed_proxy(backend_addr).await;
+    let token = format!("Signed {}", signed_token(300, "gateway"));
+    assert_eq!(get(proxy, &[("authorization", &token)]).await, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[Some("anonymous:gateway".to_string())]);
+}
+
+#[tokio::test]
+async fn SIGNED_required_refuses_no_token_a_long_lived_one_and_another_audience() {
+    let (backend_addr, seen) = start_backend().await;
+    let proxy = start_signed_proxy(backend_addr).await;
+    assert_eq!(get(proxy, &[]).await, StatusCode::UNAUTHORIZED);
+    let long = format!("Signed {}", signed_token(3600, "gateway"));
+    assert_eq!(get(proxy, &[("authorization", &long)]).await, StatusCode::UNAUTHORIZED);
+    let other = format!("Signed {}", signed_token(300, "elsewhere"));
+    assert_eq!(get(proxy, &[("authorization", &other)]).await, StatusCode::UNAUTHORIZED);
+    // A Bearer token is not a Signed one, however valid its signature.
+    let bearer = format!("Bearer {}", signed_token(300, "gateway"));
+    assert_eq!(get(proxy, &[("authorization", &bearer)]).await, StatusCode::UNAUTHORIZED);
+    assert!(seen.lock().unwrap().is_empty(), "nothing reached the backend");
+}

@@ -820,6 +820,22 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             allowed_issuers: config.mtls.allowed_issuers.clone(),
         },
     };
+    if let Some(signed) = &config.signed {
+        // A key set with nothing to check, or no audience, would refuse every
+        // token while looking configured — say so at start instead.
+        if signed.keys.is_empty() || signed.audience.is_empty() {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — signed needs keys and an audience");
+            std::process::exit(2);
+        }
+        proxy.signed = Some(gatecast_proxy::auth::SignedSettings {
+            jwks_json: serde_json::json!({ "keys": signed.keys }).to_string(),
+            policy: gatecast_core::oidc::SignedPolicy {
+                audience: signed.audience.clone(),
+                max_lifetime_secs: signed.max_lifetime_sec.unwrap_or(gatecast_core::oidc::SIGNED_DEFAULT_LIFETIME_SECS),
+                leeway_secs: signed.leeway_sec.unwrap_or(60),
+            },
+        });
+    }
     if let Some(tls) = &config.tls {
         // TLS on the TCP listener — TypeScript's `tls` option, client
         // certificates included.

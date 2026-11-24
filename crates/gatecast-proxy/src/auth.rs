@@ -242,6 +242,17 @@ pub enum Outcome {
 /// The provenance method — TypeScript's `internal` plugin.
 pub const INTERNAL_METHOD: &str = "internal";
 
+/// The `signed` method: short-lived EdDSA tokens minted by the application —
+/// TypeScript's `signed` plugin. See `gatecast_core::oidc::verify_signed`.
+pub const SIGNED_METHOD: &str = "signed";
+
+/// The `signed` method's keys (an Ed25519 JWKS, public keys only) and rules.
+#[derive(Debug, Clone)]
+pub struct SignedSettings {
+    pub jwks_json: String,
+    pub policy: gatecast_core::oidc::SignedPolicy,
+}
+
 /// Where a request arrived — TypeScript's `ConnectionMetadata`, the part the
 /// `internal` method decides on.
 #[derive(Debug, Clone, Copy)]
@@ -258,6 +269,8 @@ pub struct Connection<'a> {
     pub internal: &'a InternalAuthConfig,
     /// The `mtls` method's settings.
     pub mtls: &'a MtlsSettings,
+    /// The `signed` method, when configured.
+    pub signed: Option<&'a SignedSettings>,
 }
 
 impl Connection<'static> {
@@ -270,6 +283,7 @@ impl Connection<'static> {
         internal_cidrs: &[],
         internal: &InternalAuthConfig::DEFAULT,
         mtls: &MtlsSettings::DEFAULT,
+        signed: None,
     };
 }
 
@@ -315,7 +329,7 @@ pub async fn authenticate_at(
     if let Some(other) = selector
         .methods
         .iter()
-        .find(|m| m.as_str() != OIDC_METHOD && m.as_str() != INTERNAL_METHOD && m.as_str() != MTLS_METHOD)
+        .find(|m| ![OIDC_METHOD, INTERNAL_METHOD, MTLS_METHOD, SIGNED_METHOD].contains(&m.as_str()))
     {
         return Outcome::Unsupported(format!(
             "auth method {other:?} needs the JavaScript pipeline"
@@ -354,6 +368,8 @@ pub async fn authenticate_at(
             }
         } else if method == MTLS_METHOD {
             authenticate_mtls(connection, header)
+        } else if method == SIGNED_METHOD {
+            authenticate_signed(connection, header("authorization"), now)
         } else {
             authenticate_oidc(settings, jwks, url, headers, now).await
         };
@@ -409,6 +425,27 @@ fn authenticate_mtls<'h>(connection: &Connection<'_>, header: impl Fn(&str) -> O
                 internal: false,
             }))
         }
+    }
+}
+
+/// `Authorization: Signed <token>` against the configured keys and rules.
+fn authenticate_signed(connection: &Connection<'_>, authorization: Option<&str>, now: u64) -> Outcome {
+    let Some(settings) = connection.signed else {
+        return Outcome::Unsupported("signed is required but no keys are configured".into());
+    };
+    let token = authorization
+        .and_then(|h| h.get(..7).filter(|s| s.eq_ignore_ascii_case("signed ")).map(|_| h[7..].trim()));
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return Outcome::Rejected("no credential presented".into());
+    };
+    match oidc::verify_signed(token, &settings.jwks_json, &settings.policy, now) {
+        Ok(principal) => Outcome::Authenticated(Box::new(crate::module::Principal {
+            id: principal.id,
+            claims: principal.claims,
+            token: None,
+            internal: false,
+        })),
+        Err(rejection) => Outcome::Rejected(rejection.to_string()),
     }
 }
 

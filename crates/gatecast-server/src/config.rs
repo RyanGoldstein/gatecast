@@ -82,6 +82,21 @@ pub struct ServerConfig {
     pub connection_metadata: ConnectionMetadataConfig,
     #[serde(default)]
     pub mtls: MtlsFileConfig,
+    /// The `signed` auth method — TypeScript's `SignedConfig`.
+    #[serde(default)]
+    pub signed: Option<SignedFileConfig>,
+}
+
+/// `signed` — Ed25519 public keys (JWKs) and the rules tokens must meet.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SignedFileConfig {
+    pub keys: Vec<serde_json::Value>,
+    pub audience: String,
+    #[serde(default)]
+    pub max_lifetime_sec: Option<u64>,
+    #[serde(default)]
+    pub leeway_sec: Option<u64>,
 }
 
 /// `connectionMetadata` — `{ headers: [...] }`, an allowlist.

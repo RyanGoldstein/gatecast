@@ -250,12 +250,12 @@ describe('plugins are discovered from the configured directories', () => {
 describe('auth plugins gate proxied requests', () => {
   it('rejects a request with no credential', async () => {
     const res = await get(proxyPort, '/secure');
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(401);
   });
 
   it('rejects a request with a bad credential', async () => {
     const res = await get(proxyPort, '/secure', { authorization: 'Bearer nope' });
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(401);
   });
 
   it('forwards a request with a valid credential', async () => {

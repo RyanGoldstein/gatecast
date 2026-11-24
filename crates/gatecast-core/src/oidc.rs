@@ -95,6 +95,10 @@ pub enum Rejection {
     WrongAudience,
     /// Verified, but carrying no usable principal.
     NoUsableClaim,
+    /// A `signed` token without numeric `exp` and `iat`.
+    MissingTimeClaims,
+    /// A `signed` token whose own lifetime (`exp − iat`) exceeds the policy's.
+    LifetimeTooLong,
 }
 
 impl std::fmt::Display for Rejection {
@@ -110,6 +114,8 @@ impl std::fmt::Display for Rejection {
             Rejection::WrongIssuer => "unexpected issuer",
             Rejection::WrongAudience => "unexpected audience",
             Rejection::NoUsableClaim => "no usable principal claim",
+            Rejection::MissingTimeClaims => "token has no numeric exp and iat",
+            Rejection::LifetimeTooLong => "token lifetime exceeds the policy",
         };
         f.write_str(text)
     }
@@ -209,6 +215,89 @@ pub fn verify(
     }
 
     Ok(Principal { id: id.to_string(), claims: claims.to_string(), token: Some(token.to_string()) })
+}
+
+// ── `signed`: short-lived tokens from the application, no user ───────────
+
+/// The `signed` method's rules — TypeScript's `signed` plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedPolicy {
+    /// Required `aud`: the gateway this token is for.
+    pub audience: String,
+    /// The longest lifetime (`exp − iat`) a token may declare.
+    pub max_lifetime_secs: u64,
+    pub leeway_secs: u64,
+}
+
+/// Default `max_lifetime_secs`: five minutes, with the page refreshing.
+pub const SIGNED_DEFAULT_LIFETIME_SECS: u64 = 300;
+
+/// Verify a `signed` token: an EdDSA (Ed25519) JWT minted by the application
+/// for a page with no signed-in user. It proves "came from our page", not who —
+/// so the principal is `anonymous:<audience>`, never a user. Replay within the
+/// token's lifetime is accepted by design (no shared state between instances).
+///
+/// ⚠ EdDSA only, against public keys only: the gateway can verify but never
+/// mint, so a leaked gateway configuration cannot forge provenance. The rules
+/// beyond the signature: `exp` and `iat` required, the declared lifetime
+/// `exp − iat` at most `max_lifetime_secs`, not expired, not issued in the
+/// future, `nbf` honoured, `aud` must name the policy's audience.
+pub fn verify_signed(
+    token: &str,
+    jwks_json: &str,
+    policy: &SignedPolicy,
+    now_secs: u64,
+) -> Result<Principal, Rejection> {
+    let (header_b64, payload_b64, signature_b64) = split(token)?;
+    let header: serde_json::Value = decode_json(header_b64)?;
+    let header_alg = header.get("alg").and_then(|v| v.as_str()).ok_or(Rejection::Malformed)?;
+    if header_alg != "EdDSA" {
+        return Err(Rejection::UnsupportedAlgorithm);
+    }
+    let kid = header.get("kid").and_then(|v| v.as_str());
+    let jwk = select_key(jwks_json, kid, header_alg)?;
+    if !algorithms_for(&jwk)?.contains(&Algorithm::EdDSA) {
+        return Err(Rejection::UnsupportedAlgorithm);
+    }
+    let key = DecodingKey::from_jwk(&jwk).map_err(|_| Rejection::UnknownKey)?;
+    let message = format!("{header_b64}.{payload_b64}");
+    match jsonwebtoken::crypto::verify(signature_b64, message.as_bytes(), &key, Algorithm::EdDSA) {
+        Ok(true) => {}
+        _ => return Err(Rejection::BadSignature),
+    }
+
+    let claims: serde_json::Value = decode_json(payload_b64)?;
+    let exp = claims.get("exp").and_then(serde_json::Value::as_u64);
+    let iat = claims.get("iat").and_then(serde_json::Value::as_u64);
+    let (Some(exp), Some(iat)) = (exp, iat) else { return Err(Rejection::MissingTimeClaims) };
+    if exp <= iat || exp - iat > policy.max_lifetime_secs {
+        return Err(Rejection::LifetimeTooLong);
+    }
+    if now_secs.saturating_sub(policy.leeway_secs) >= exp {
+        return Err(Rejection::Expired);
+    }
+    if now_secs.saturating_add(policy.leeway_secs) < iat {
+        return Err(Rejection::NotYetValid);
+    }
+    if let Some(nbf) = claims.get("nbf").and_then(serde_json::Value::as_u64) {
+        if now_secs.saturating_add(policy.leeway_secs) < nbf {
+            return Err(Rejection::NotYetValid);
+        }
+    }
+    if !audience_contains(claims.get("aud"), &policy.audience) {
+        return Err(Rejection::WrongAudience);
+    }
+
+    let mut principal_claims = serde_json::Map::new();
+    principal_claims.insert("via".into(), serde_json::Value::String("signed".into()));
+    if let Some(sub) = claims.get("sub").and_then(|v| v.as_str()) {
+        principal_claims.insert("sub".into(), serde_json::Value::String(sub.into()));
+    }
+    Ok(Principal {
+        id: format!("anonymous:{}", policy.audience),
+        claims: serde_json::Value::Object(principal_claims).to_string(),
+        token: None,
+    })
 }
 
 /// `aud` is a string OR an array of strings (RFC 7519 §4.1.3).
@@ -759,5 +848,57 @@ mod tests {
             verify(&token("tampered_payload"), &rsa(), &policy, now()),
             Err(Rejection::BadSignature)
         );
+    }
+
+    // ── signed ───────────────────────────────────────────────────────────
+    const SIGNED: &str = include_str!("../tests/fixtures/signed.json");
+
+    fn signed_verdict(name: &str) -> Result<Principal, Rejection> {
+        let f: serde_json::Value = serde_json::from_str(SIGNED).unwrap();
+        let policy = SignedPolicy {
+            audience: f["policy"]["audience"].as_str().unwrap().into(),
+            max_lifetime_secs: f["policy"]["maxLifetimeSec"].as_u64().unwrap(),
+            leeway_secs: f["policy"]["leewaySec"].as_u64().unwrap(),
+        };
+        verify_signed(f["tokens"][name].as_str().unwrap(), &f["jwks"].to_string(), &policy, f["now"].as_u64().unwrap())
+    }
+
+    #[test]
+    fn SIGNED_valid_tokens_are_anonymous_never_a_user() {
+        for name in ["valid", "aud_array", "no_sub", "lifetime_exactly_max"] {
+            let p = signed_verdict(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(p.id, "anonymous:gateway", "{name}");
+            assert!(p.token.is_none());
+            assert!(p.claims.contains("\"via\":\"signed\""), "{name}");
+        }
+        assert!(signed_verdict("valid").unwrap().claims.contains("page:/pricing"));
+    }
+
+    #[test]
+    fn SIGNED_every_other_fixture_is_refused_for_ITS_reason() {
+        let cases = [
+            ("expired", Rejection::Expired),
+            ("lifetime_too_long", Rejection::LifetimeTooLong),
+            ("lifetime_one_over", Rejection::LifetimeTooLong),
+            ("exp_before_iat", Rejection::LifetimeTooLong),
+            ("missing_iat", Rejection::MissingTimeClaims),
+            ("missing_exp", Rejection::MissingTimeClaims),
+            ("future_iat", Rejection::NotYetValid),
+            ("nbf_future", Rejection::NotYetValid),
+            ("wrong_aud", Rejection::WrongAudience),
+            ("no_aud", Rejection::WrongAudience),
+            ("signed_by_stranger", Rejection::BadSignature),
+            ("unknown_kid", Rejection::UnknownKey),
+            ("es256", Rejection::UnsupportedAlgorithm),
+            ("hs256_confusion", Rejection::UnsupportedAlgorithm),
+            ("alg_none", Rejection::UnsupportedAlgorithm),
+            ("tampered_payload", Rejection::BadSignature),
+            ("garbage", Rejection::Malformed),
+            ("two_segments", Rejection::Malformed),
+            ("four_segments", Rejection::Malformed),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(signed_verdict(name).err(), Some(expected.clone()), "{name}");
+        }
     }
 }

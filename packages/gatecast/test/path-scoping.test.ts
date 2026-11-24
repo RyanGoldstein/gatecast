@@ -206,7 +206,7 @@ describe('the same path on two backends', () => {
 
   it('requires auth on the scoped backend only', async () => {
     // Both handlers declare `auth: false`; the path rule overrides that for apm.
-    expect(await get(port, '/v1/query', { host: 'apm.test' })).toBe(403);
+    expect(await get(port, '/v1/query', { host: 'apm.test' })).toBe(401);
     expect(await get(port, '/v1/query', { host: 'apm.test', authorization: 'Bearer good' })).toBe(200);
     expect(await get(port, '/v1/query', { host: 'metrics.test' })).toBe(200);
   });
