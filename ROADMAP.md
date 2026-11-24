@@ -17,7 +17,6 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 ### The Rust standalone server
 `gatecast-server` passes the conformance suites but has never carried production traffic. Exit criteria:
 - a production soak at parity with the TypeScript gateway;
-- published latency numbers per hook-mask class (which stages run native vs JavaScript);
 - the standalone binary passing the full conformance suite as a deployed process.
 
 ### HTTP/3
