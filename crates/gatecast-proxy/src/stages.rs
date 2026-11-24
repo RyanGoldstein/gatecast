@@ -194,6 +194,7 @@ impl Module for AuthModule {
             internal_cidrs: &self.config.internal_cidrs,
             internal: &self.config.internal_auth,
             mtls: &self.config.mtls,
+            signed: self.config.signed.as_ref(),
         };
         let outcome = crate::auth::authenticate_at(
             &self.selector,

@@ -743,6 +743,29 @@ pub fn oidc_verify(
     }
 }
 
+/// `gatecast_core::oidc::verify_signed`, for the `signed` conformance suite —
+/// `now_secs` supplied for the same reason as `oidc_verify`.
+#[napi]
+pub fn signed_verify(
+    token: String,
+    jwks_json: String,
+    audience: String,
+    max_lifetime_secs: u32,
+    leeway_secs: u32,
+    now_secs: i64,
+) -> String {
+    use gatecast_core::oidc::{verify_signed, SignedPolicy};
+    let policy = SignedPolicy {
+        audience,
+        max_lifetime_secs: u64::from(max_lifetime_secs),
+        leeway_secs: u64::from(leeway_secs),
+    };
+    match verify_signed(&token, &jwks_json, &policy, now_secs.max(0) as u64) {
+        Ok(principal) => format!("ok:{}", principal.id),
+        Err(rejection) => format!("reject:{rejection}"),
+    }
+}
+
 // ── Peer mesh + STUN — conformance surface ──────────────────────────────
 //
 // Exposed so `test/conformance/{stun,peer-mesh}.conformance.test.ts` can hold

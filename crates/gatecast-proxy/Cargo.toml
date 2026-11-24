@@ -80,6 +80,8 @@ ring = "0.17"
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace", "logs"] }
 
 [dev-dependencies]
+# Mints `signed` tokens at test time (the fixtures are pinned to a fixed instant).
+jsonwebtoken = { version = "9", default-features = false }
 # In-memory exporters, so tests read what was recorded.
 opentelemetry_sdk = { version = "0.33", features = ["metrics", "trace", "logs", "testing"] }
 rcgen = "0.13"

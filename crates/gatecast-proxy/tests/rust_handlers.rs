@@ -196,6 +196,7 @@ async fn start_with(backend: SocketAddr, calls: Arc<AtomicUsize>, response_heade
         response_headers,
         tls: None,
         mtls: Default::default(),
+        signed: None,
     };
     tokio::spawn(async move {
         let _ = start_server(options, std::future::pending::<()>()).await;
@@ -344,6 +345,7 @@ async fn an_invalid_response_header_is_refused_at_start() {
         response_headers: vec![("bad header".into(), "x".into())],
         tls: None,
         mtls: Default::default(),
+        signed: None,
     };
     let err = start_server(options, std::future::pending::<()>()).await.expect_err("refused");
     assert!(err.to_string().contains("bad header"), "{err}");

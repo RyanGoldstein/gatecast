@@ -83,6 +83,7 @@ transcripts.
 | 🔒 `ALLOW_PATHS` / `DENY_PATHS` / `AUTH_PATHS` / `PUBLIC_PATHS` / `DISABLED_PATH_STATUS` | yes | ✅ `ServerOptions.paths` (`PathPolicyConfig`), mapped by the embedding application; kill switch tested through the binary (`tests/kill_switch.rs`) |
 | 🔒 Control-surface auth (`surfaceAllows`, `publishAuth`) | yes | ✅ each surface's `auth` (`ResolvedSurface.auth`) ahead of its control endpoints (405 before it, 403 on a required miss); gatecast-server `control.auth` / `CONTROL_AUTH` |
 | 🔒 `internal` auth method (provenance; `x-internal-principal` / `x-internal-claims`) | yes | ✅ `gatecast_core::net::internal_principal`, on routes, connections and surfaces; pinned by `internal-auth.conformance.test.ts` |
+| 🔒 `signed` auth method (application-minted EdDSA tokens) | `src/auth/plugins/signed.ts` (`verifySigned`, jose) | ✅ `gatecast_core::oidc::verify_signed` + `auth::SIGNED_METHOD`; same verdict on every jose-minted fixture (`signed.conformance.test.ts`, mutation-checked), lifetime boundary pinned |
 | Trusted second surface (`surfaces.internal`, e.g. an `INTERNAL_PORT` setting) | yes | ✅ `ServerOptions.surfaces` — any number now, see "Beyond messaging" below |
 | Connectionless publish with NO surface auth | served, startup warning | ⚠ refused without provenance — deliberate, fail-closed |
 | Callback hooks + content-type wrapping, `delivered:false` | yes | ✅ `serve_callback`: `on_request`, signature (403 `Invalid signature`), `on_message` remap, 404, signal eligibility (202 `delivered:false`), `on_response`, `format_for_push` |

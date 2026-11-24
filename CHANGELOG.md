@@ -4,6 +4,8 @@ Interface changes per release, for both runtimes. "Interface" means anything a h
 
 ## Unreleased
 
+- **New auth method `signed` (both runtimes):** short-lived EdDSA (Ed25519) JWTs minted by the application, sent as `Authorization: Signed <token>`, verified against public keys only. Principal `anonymous:<audience>`, claims `{ via: 'signed', sub? }`. TypeScript: `authConfig.signed = { keys, audience, maxLifetimeSec?, leewaySec? }`. Rust: `ProxyConfig.signed` and `ServerOptions.signed` (`SignedSettings`; a `ServerOptions` struct literal needs `signed: None`), `gatecast_core::oidc::verify_signed`, and a `signed` block in `gatecast-server`'s config file. See `docs/SIGNED-TOKENS.md`.
+
 - **Redis channel names (both runtimes):** a `keyPrefix` ending in `:` no longer gets a second one — `app:env:` now gives `app:env:pubsub:<topic>` (was `app:env::pubsub:<topic>`). An empty `keyPrefix` now means the default in TypeScript too (was `:pubsub:<topic>`); Rust already did. ⚠ **Wire change** for deployments whose prefix ends in `:`: instances on either side of the upgrade use different channels, so cross-instance messages are lost during a rolling deploy with messaging on. Prefixes without a trailing `:` are unaffected. New exports: `redisKeyBase`, `redisChannel` from `gatecast` (TS); `gatecast_core::broadcast::{redis_key_base, redis_channel, REDIS_DEFAULT_PREFIX}` (Rust).
 
 ## 0.1.0

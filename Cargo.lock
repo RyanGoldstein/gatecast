@@ -1741,6 +1741,7 @@ dependencies = [
  "hyper 1.11.1",
  "hyper-rustls 0.27.10",
  "hyper-util",
+ "jsonwebtoken",
  "lapin",
  "opentelemetry",
  "opentelemetry_sdk",

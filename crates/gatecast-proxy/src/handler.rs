@@ -292,6 +292,8 @@ pub struct ServerOptions {
     pub tls: Option<crate::tls::TlsOptions>,
     /// The `mtls` auth method — TypeScript's `MtlsConfig`.
     pub mtls: crate::auth::MtlsSettings,
+    /// The `signed` auth method — TypeScript's `SignedConfig`. `None` refuses it.
+    pub signed: Option<crate::auth::SignedSettings>,
 }
 
 /// The path rules, typed — what the host application's `policy()` produces.
@@ -430,6 +432,7 @@ pub async fn start_server(
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     config.mtls = options.mtls.clone();
+    config.signed = options.signed.clone();
     if let Some(tls) = &options.tls {
         let reloading = crate::tls::ReloadingTls::new(tls.clone()).map_err(|e| invalid(e.to_string()))?;
         let built = reloading.current();

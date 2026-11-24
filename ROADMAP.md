@@ -37,10 +37,12 @@ Built and published, off unless enabled.
 - **Candidate policy guidance:** `lan` (default; no public IP leaves a browser) vs `all` (direct connections across the internet, but members learn each other's public IPs). A privacy decision for each deployment, so the docs must say so plainly.
 - **STUN deployment guide** (a UDP listener reachable by browsers).
 
+### Authentication status codes
+**Unrecorded divergence, found 2026-11-24:** when a required route's authentication fails on an ordinary HTTP request, TypeScript answers **403**; Rust answers **401** (and **503** when the key supply cannot be reached, so a working token is never reported as bad). Rust's split is the more correct HTTP — but changing TypeScript changes what clients see. Decision needed: align TypeScript on 401/503, or record 403 as deliberate in `PARITY.md`.
+
 ### Telemetry intake
 - **Optional authentication** exists (`{ methods, required: false }`). Open:
   - carry the principal to the collector as an attribute, so telemetry can be attributed per user without requiring sign-in;
-  - a signed, short-lived token for unauthenticated pages — issued by the application, verifiable by the gateway, no user identity needed.
   - ⚠ An optional credential is not a security boundary: it improves attribution, it does not prevent anonymous submission.
 - **Investigate an adaptive transport for browser OpenTelemetry.** Measure first: if HTTP/3 to the collector route beats a WebSocket, there is nothing to build. The likely high-value piece is OTLP over gRPC-Web through the gateway.
 
