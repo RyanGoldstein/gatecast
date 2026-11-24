@@ -1,0 +1,19 @@
+packages/gatecast/test/multicast.test.ts
+  s_c839e404d51af9::t_96081f72a2fad9 15-18,30,168-190,218,234,245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6f60381bdd854f854da3a8fa2e46c07c487dd574",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
