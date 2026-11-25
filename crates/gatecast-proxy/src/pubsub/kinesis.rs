@@ -15,7 +15,6 @@ use aws_sdk_kinesis::primitives::Blob;
 use aws_sdk_kinesis::types::ShardIteratorType;
 use aws_sdk_kinesis::Client;
 use gatecast_core::broadcast::encode_broadcast;
-use gatecast_core::json::Value;
 use tokio::sync::Mutex;
 
 use super::{KinesisConfig, PubSubTransport, TransportContext};
@@ -116,7 +115,7 @@ impl PubSubTransport for KinesisTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(client) = self.state.lock().await.as_ref().map(|(c, _)| Arc::clone(c)) else { return };
         let data = encode_broadcast(topic, message, &ctx.instance_id);
         if let Err(e) = client

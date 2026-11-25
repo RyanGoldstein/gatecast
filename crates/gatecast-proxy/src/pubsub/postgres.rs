@@ -6,12 +6,10 @@
 //! message is dropped with an error, never truncated. TLS per the URL's
 //! `sslmode` (rustls, web PKI roots).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gatecast_core::broadcast::{encode_broadcast, postgres_channel, POSTGRES_MAX_PAYLOAD};
-use gatecast_core::json::Value;
 use tokio::sync::Mutex;
 use tokio_postgres::AsyncMessage;
 
@@ -97,7 +95,7 @@ impl PubSubTransport for PostgresTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(notifier) = self.state.lock().await.as_ref().map(|(n, _)| Arc::clone(n)) else { return };
         let payload = encode_broadcast(topic, message, &ctx.instance_id);
         if payload.len() > POSTGRES_MAX_PAYLOAD {

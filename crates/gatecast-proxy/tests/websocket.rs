@@ -296,18 +296,18 @@ async fn a_client_may_PUBLISH_over_its_own_socket() {
     send(&mut listener, r#"{"topic":"room","action":"subscribe"}"#).await;
     assert_eq!(
         next_text(&mut listener).await,
-        r#"{"action":"subscribed","topic":"room"}"#
+        r#"{"topic":"room","action":"subscribed"}"#
     );
 
     send(&mut publisher, r#"{"topic":"room","body":"hi"}"#).await;
     assert_eq!(
         next_text(&mut publisher).await,
-        r#"{"action":"published","data":{"recipients":1},"topic":"room"}"#
+        r#"{"topic":"room","action":"published","data":{"recipients":1}}"#
     );
     // The routed topic stamped on, as TypeScript's `{...parsed, topic}`.
     assert_eq!(
         next_text(&mut listener).await,
-        r#"{"body":"hi","topic":"room"}"#
+        r#"{"topic":"room","body":"hi"}"#
     );
 }
 
@@ -324,7 +324,7 @@ async fn a_publisher_does_not_receive_its_OWN_message() {
     // The only reply is the receipt — the message itself did not come back.
     assert_eq!(
         next_text(&mut socket).await,
-        r#"{"action":"published","data":{"recipients":0},"topic":"room"}"#
+        r#"{"topic":"room","action":"published","data":{"recipients":0}}"#
     );
 }
 
@@ -341,13 +341,13 @@ async fn an_UNSUBSCRIBED_client_stops_receiving() {
     send(&mut listener, r#"{"topic":"room","action":"unsubscribe"}"#).await;
     assert_eq!(
         next_text(&mut listener).await,
-        r#"{"action":"unsubscribed","topic":"room"}"#
+        r#"{"topic":"room","action":"unsubscribed"}"#
     );
 
     send(&mut publisher, r#"{"topic":"room","body":"hi"}"#).await;
     assert_eq!(
         next_text(&mut publisher).await,
-        r#"{"action":"published","data":{"recipients":0},"topic":"room"}"#
+        r#"{"topic":"room","action":"published","data":{"recipients":0}}"#
     );
 }
 
@@ -362,7 +362,7 @@ async fn a_topic_containing_a_QUOTE_cannot_forge_the_reply() {
     send(&mut socket, r#"{"topic":"a\"b","action":"subscribe"}"#).await;
     assert_eq!(
         next_text(&mut socket).await,
-        r#"{"action":"subscribed","topic":"a\"b"}"#
+        r#"{"topic":"a\"b","action":"subscribed"}"#
     );
 }
 
@@ -379,7 +379,7 @@ async fn a_REF_is_carried_back_so_a_caller_can_correlate() {
     .await;
     assert_eq!(
         next_text(&mut socket).await,
-        r#"{"_ref":"42","action":"subscribed","topic":"room"}"#
+        r#"{"topic":"room","action":"subscribed","_ref":"42"}"#
     );
 }
 
@@ -451,17 +451,17 @@ async fn a_publish_from_a_WEBSOCKET_reaches_an_SSE_subscriber() {
 
     assert_eq!(
         next_text(&mut publisher).await,
-        r#"{"action":"published","data":{"recipients":2},"topic":"room"}"#,
+        r#"{"topic":"room","action":"published","data":{"recipients":2}}"#,
         "one publish, both transports"
     );
     // The SAME message, framed two different ways.
     assert_eq!(
         next_text(&mut ws_listener).await,
-        r#"{"body":"cross-transport","topic":"room"}"#
+        r#"{"topic":"room","body":"cross-transport"}"#
     );
     assert_eq!(
         next_event(&mut body).await,
-        "data: {\"body\":\"cross-transport\",\"topic\":\"room\"}\n\n"
+        "data: {\"topic\":\"room\",\"body\":\"cross-transport\"}\n\n"
     );
 }
 
@@ -518,7 +518,7 @@ async fn a_frame_cannot_PUBLISH_as_another_connection() {
 
     assert_eq!(
         next_text(&mut attacker).await,
-        r#"{"action":"published","data":{"recipients":1},"topic":"room"}"#,
+        r#"{"topic":"room","action":"published","data":{"recipients":1}}"#,
         "the claim was ignored: the author is the socket the frame arrived on"
     );
     assert!(next_text(&mut victim).await.contains("\"topic\":\"room\""));
@@ -548,7 +548,7 @@ async fn a_frame_cannot_SUBSCRIBE_another_connection_to_a_topic() {
     send(&mut victim, r#"{"topic":"room","body":"x"}"#).await;
     assert_eq!(
         next_text(&mut victim).await,
-        r#"{"action":"published","data":{"recipients":1},"topic":"room"}"#,
+        r#"{"topic":"room","action":"published","data":{"recipients":1}}"#,
         "the attacker is on the topic, not the connection it named"
     );
     assert!(next_text(&mut attacker).await.contains("\"body\":\"x\""));

@@ -6,11 +6,9 @@
 //! disconnect each other. Re-subscribes on every (re)connect, the session
 //! being clean.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gatecast_core::broadcast::{encode_broadcast, fallback_topic, mqtt_qos, mqtt_topic};
-use gatecast_core::json::Value;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, Transport};
 use tokio::sync::Mutex;
 
@@ -107,7 +105,7 @@ impl PubSubTransport for MqttTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(client) = self.state.lock().await.as_ref().map(|(c, _)| c.clone()) else { return };
         let payload = encode_broadcast(topic, message, &ctx.instance_id);
         if let Err(e) = client.publish(mqtt_topic(self.prefix(), topic), qos(&self.config), false, payload).await {

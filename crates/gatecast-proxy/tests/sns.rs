@@ -7,7 +7,6 @@
 #![cfg(feature = "transport-sns")]
 #![allow(non_snake_case)]
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -62,8 +61,8 @@ fn iso(secs: i64) -> String {
 }
 
 /// A signed SNS envelope of `kind`, with `fields` overriding the defaults.
-fn envelope(keys: &Keys, kind: &str, fields: &[(&str, &str)], version: &str) -> BTreeMap<String, Value> {
-    let mut m: BTreeMap<String, Value> = [
+fn envelope(keys: &Keys, kind: &str, fields: &[(&str, &str)], version: &str) -> gatecast_core::json::Map {
+    let mut m: gatecast_core::json::Map = [
         ("Type", kind),
         ("MessageId", "m-1"),
         ("TopicArn", ARN),
@@ -127,7 +126,7 @@ fn headers(kind: &str) -> http::HeaderMap {
     h
 }
 
-fn body(m: &BTreeMap<String, Value>) -> Vec<u8> {
+fn body(m: &gatecast_core::json::Map) -> Vec<u8> {
     Value::Object(m.clone()).to_string().into_bytes()
 }
 
@@ -159,7 +158,7 @@ async fn a_signed_notification_is_VERIFIED_and_every_forgery_refused() {
     let old = iso(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - 7200);
     let mut stale = envelope(&keys, "Notification", &[("Timestamp", &old)], "2");
     assert_eq!(sns.verify(&stale).await.unwrap_err(), "message too old");
-    stale.remove("Signature");
+    stale.shift_remove("Signature");
     assert_eq!(sns.verify(&stale).await.unwrap_err(), "missing Signature");
 }
 

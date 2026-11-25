@@ -852,7 +852,7 @@ pub fn messaging_decision_replay(capacity: u32, ops: Vec<String>) -> Vec<String>
             let Some(o) = parsed.as_object() else {
                 return r#"{"error":"bad op"}"#.to_string();
             };
-            let mut out = std::collections::BTreeMap::new();
+            let mut out = gatecast_core::json::Map::new();
             match text(o.get("op")).as_deref() {
                 Some("get") => {
                     let hit = cache.get(
@@ -900,7 +900,7 @@ pub fn messaging_refusal(unavailable: bool, retry_after_ms: Option<u32>) -> Stri
     use gatecast_core::json::Value;
     let (data, retry) =
         gatecast_core::messaging_rules::refusal_data(unavailable, retry_after_ms.map(u64::from));
-    let mut out = std::collections::BTreeMap::new();
+    let mut out = gatecast_core::json::Map::new();
     out.insert("data".to_string(), Value::String(data.to_string()));
     if let Some(r) = retry {
         out.insert("retryAfterMs".to_string(), Value::Number(r.to_string()));
@@ -995,7 +995,7 @@ pub fn telemetry_instruments() -> String {
         gatecast_core::telemetry::INSTRUMENTS
             .iter()
             .map(|s| {
-                let mut o = std::collections::BTreeMap::new();
+                let mut o = gatecast_core::json::Map::new();
                 o.insert("key".to_string(), Value::String(s.key.into()));
                 o.insert("name".to_string(), Value::String(s.name.into()));
                 o.insert("kind".to_string(), Value::String(s.kind.as_str().into()));
@@ -1021,7 +1021,7 @@ pub fn telemetry_route_type(url: String, is_sse: bool, prefix: String, endpoints
 pub fn mtls_identity_from_header(raw: String) -> Option<String> {
     use gatecast_core::json::Value;
     let id = gatecast_proxy::mtls::identity_from_header(&raw)?;
-    let mut o = std::collections::BTreeMap::new();
+    let mut o = gatecast_core::json::Map::new();
     o.insert("subject".to_string(), Value::String(id.subject));
     o.insert("issuer".to_string(), Value::String(id.issuer));
     o.insert("fingerprint".to_string(), Value::String(id.fingerprint));
@@ -1043,7 +1043,7 @@ pub fn reconfigure_replay(requests: String, known: Vec<String>) -> String {
         steps
             .iter()
             .map(|request| {
-                let mut o = std::collections::BTreeMap::new();
+                let mut o = gatecast_core::json::Map::new();
                 match gatecast_core::reconfigure::reconfigure(request, &known, &mut overrides) {
                     Ok((_, body)) => o.insert("ok".to_string(), body),
                     Err(why) => o.insert("error".to_string(), Value::String(why)),

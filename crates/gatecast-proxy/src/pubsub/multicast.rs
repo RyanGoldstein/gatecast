@@ -7,7 +7,6 @@
 //! are HMAC-signed (`gatecast_core::broadcast::multicast_sign`) and unsigned ones
 //! discarded; without one, anything on the segment may publish.
 
-use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -15,7 +14,6 @@ use gatecast_core::broadcast::{
     encode_broadcast, multicast_sign, multicast_verify, MULTICAST_DEFAULT_ADDRESS, MULTICAST_DEFAULT_MAX_BYTES,
     MULTICAST_DEFAULT_PORT,
 };
-use gatecast_core::json::Value;
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 
@@ -134,7 +132,7 @@ impl PubSubTransport for MulticastTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(socket) = self.socket.lock().await.as_ref().map(|(s, _)| Arc::clone(s)) else { return };
         let payload = encode_broadcast(topic, message, &ctx.instance_id);
         let datagram = match &self.config.secret {

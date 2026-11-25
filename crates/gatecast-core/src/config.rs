@@ -171,7 +171,7 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
 }
 
 fn string_field(
-    object: &std::collections::BTreeMap<String, Value>,
+    object: &crate::json::Map,
     key: &str,
 ) -> Option<String> {
     match object.get(key) {

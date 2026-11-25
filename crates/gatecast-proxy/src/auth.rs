@@ -407,7 +407,7 @@ fn authenticate_mtls<'h>(connection: &Connection<'_>, header: impl Fn(&str) -> O
         }
         Ok(p) => {
             // TypeScript's claims; an absent field is absent, as JSON.stringify drops undefined.
-            let mut claims = std::collections::BTreeMap::new();
+            let mut claims = gatecast_core::json::Map::new();
             let mut put = |k: &str, v: Option<String>| {
                 if let Some(v) = v {
                     claims.insert(k.to_string(), Value::String(v));

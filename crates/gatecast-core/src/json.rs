@@ -9,7 +9,10 @@
 //! ⚠ It must agree with `JSON.parse` on what is VALID, because the envelope
 //! check decides which pipeline a message belongs to. That agreement is fuzzed
 //! by `test/conformance/rpc.conformance.test.ts` over a 2,000-case corpus.
-use std::collections::BTreeMap;
+/// A JSON object: keys in insertion order, as JavaScript keeps them. A
+/// repeated key keeps its first position and takes the last value, as
+/// `JSON.parse` does. Equality ignores order.
+pub type Map = indexmap::IndexMap<String, Value>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -18,19 +21,21 @@ pub enum Value {
     Number(String),
     String(String),
     Array(Vec<Value>),
-    Object(BTreeMap<String, Value>),
+    Object(Map),
 }
 
 impl Value {
-    pub fn as_object(&self) -> Option<&BTreeMap<String, Value>> {
+    pub fn as_object(&self) -> Option<&Map> {
         match self {
             Value::Object(map) => Some(map),
             _ => None,
         }
     }
 
-    /// Re-serialise. Key order is the map's, which is why the conformance
-    /// suite compares PARSED values rather than these strings.
+    /// Re-serialise, in `JSON.stringify`'s key order: array-index keys
+    /// (`"0"`…`"4294967294"`) first, ascending, then the rest in insertion
+    /// order — so a message re-encoded here is byte-identical to one
+    /// re-encoded by the TypeScript runtime.
     ///
     /// Inherent rather than a `Display` impl: this is a JSON writer, not a
     /// human-readable rendering, and making it `Display` would let a `Value`
@@ -46,15 +51,33 @@ impl Value {
                 "[{}]",
                 items.iter().map(Value::to_string).collect::<Vec<_>>().join(",")
             ),
-            Value::Object(map) => format!(
-                "{{{}}}",
-                map.iter()
-                    .map(|(k, v)| format!("\"{}\":{}", escape(k), v.to_string()))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
+            Value::Object(map) => {
+                let mut indices: Vec<(u32, &String, &Value)> =
+                    map.iter().filter_map(|(k, v)| array_index(k).map(|i| (i, k, v))).collect();
+                indices.sort_by_key(|(i, _, _)| *i);
+                let rest = map.iter().filter(|(k, _)| array_index(k).is_none());
+                format!(
+                    "{{{}}}",
+                    indices
+                        .into_iter()
+                        .map(|(_, k, v)| (k, v))
+                        .chain(rest)
+                        .map(|(k, v)| format!("\"{}\":{}", escape(k), v.to_string()))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            }
         }
     }
+}
+
+/// An ECMAScript array index: the canonical decimal form of 0..=2^32-2.
+/// Objects list these keys first, ascending, whatever order they arrived in.
+fn array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|n| *n != u32::MAX)
 }
 
 fn escape(s: &str) -> String {
@@ -115,7 +138,7 @@ fn literal(b: &[char], i: &mut usize, word: &str) -> bool {
 
 fn parse_object(b: &[char], i: &mut usize) -> Option<Value> {
     *i += 1; // `{`
-    let mut map = BTreeMap::new();
+    let mut map = Map::new();
     skip_ws(b, i);
     if b.get(*i) == Some(&'}') {
         *i += 1;
@@ -215,4 +238,25 @@ fn parse_number(b: &[char], i: &mut usize) -> Option<Value> {
     // Must actually be a number, not merely number-shaped characters.
     text.parse::<f64>().ok()?;
     Some(Value::Number(text))
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod key_order {
+    use super::parse;
+
+    /// Each pair: input, and `JSON.stringify(JSON.parse(input))` from Node.
+    const NODE: &[(&str, &str)] = &[
+        (r#"{"b":1,"a":2}"#, r#"{"b":1,"a":2}"#),
+        (r#"{"b":1,"10":2,"a":3,"2":4}"#, r#"{"2":4,"10":2,"b":1,"a":3}"#),
+        (r#"{"a":1,"b":2,"a":3}"#, r#"{"a":3,"b":2}"#),
+        (r#"{"01":1,"1":2,"4294967295":3,"4294967294":4}"#, r#"{"1":2,"4294967294":4,"01":1,"4294967295":3}"#),
+    ];
+
+    #[test]
+    fn re_encoding_matches_JSON_stringify_byte_for_byte() {
+        for (input, node) in NODE {
+            assert_eq!(parse(input).unwrap().to_string(), *node, "{input}");
+        }
+    }
 }

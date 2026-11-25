@@ -6,10 +6,8 @@
 //! `<prefix>.<topic>`, wildcards escaped; consumed with no-ack — live fan-out,
 //! not a work queue.
 
-use std::collections::BTreeMap;
 
 use gatecast_core::broadcast::{amqp_routing_key, encode_broadcast, fallback_topic};
-use gatecast_core::json::Value;
 use lapin::options::{
     BasicConsumeOptions, BasicPublishOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
@@ -99,7 +97,7 @@ impl PubSubTransport for AmqpTransport {
         }
     }
 
-    async fn publish(&self, topic: &str, message: &BTreeMap<String, Value>, ctx: &TransportContext) {
+    async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext) {
         let Some(channel) = self.state.lock().await.as_ref().map(|(_, c, _)| c.clone()) else { return };
         let payload = encode_broadcast(topic, message, &ctx.instance_id);
         if let Err(e) = channel

@@ -28,7 +28,7 @@
 //! slowest subscriber, which turns one stalled browser into a stalled backend.
 //! The cap that matters is on connections, not on queue depth per connection.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -384,7 +384,7 @@ impl ControlPlane {
     /// handlers, `{...message, topic}` — TypeScript's `publishToSubscribers`.
     /// A mesh signal goes to eligible members only, never to handlers, and is
     /// never forwarded again.
-    pub fn deliver_external(&self, topic: &str, mut message: BTreeMap<String, Value>) -> usize {
+    pub fn deliver_external(&self, topic: &str, mut message: gatecast_core::json::Map) -> usize {
         message.insert("topic".to_string(), Value::String(topic.to_string()));
         let value = Value::Object(message);
         let payload = Bytes::from(value.to_string());
@@ -761,7 +761,7 @@ impl ControlPlane {
         id: &str,
         topic: &str,
         reference: Option<&str>,
-        message: &BTreeMap<String, Value>,
+        message: &gatecast_core::json::Map,
     ) -> String {
         let mut span = action_span("proxy.pubsub.publish", id, topic);
         if !self.exists(id) {
@@ -799,7 +799,7 @@ impl ControlPlane {
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_publish(&raw_message, &info).await });
         self.dispatch_topic(topic, &stamped_value);
         self.forward_content(topic, stamped_value);
-        let mut data = BTreeMap::new();
+        let mut data = gatecast_core::json::Map::new();
         data.insert("recipients".to_string(), Value::Number(delivered.to_string()));
         reply_envelope(topic, "published", reference, Some(Value::Object(data)))
     }
@@ -854,7 +854,7 @@ impl ControlPlane {
         }
         self.arm_expiry(id);
         let expires_at = self.inner.lock().expect("control plane lock").meta.get(id).and_then(|m| m.expires_at_ms);
-        let mut data = BTreeMap::new();
+        let mut data = gatecast_core::json::Map::new();
         data.insert("id".to_string(), Value::String(principal.id));
         if let Some(at) = expires_at {
             data.insert("expiresAt".to_string(), Value::Number(at.to_string()));
@@ -901,7 +901,7 @@ impl ControlPlane {
                 .add(1, &[opentelemetry::KeyValue::new("transport", meta.transport.as_str())]);
         }
         inner.registry.set_principal(id, None);
-        let mut fields = BTreeMap::new();
+        let mut fields = gatecast_core::json::Map::new();
         fields.insert("action".to_string(), Value::String("expired".into()));
         fields.insert("data".to_string(), Value::String(rules::EXPIRED_DATA.into()));
         if let Some(tx) = inner.senders.get(id) {
@@ -1020,7 +1020,7 @@ impl ControlPlane {
         let joined = signal_type == "hello";
         if joined {
             let raw = Value::Object({
-                let mut f = BTreeMap::new();
+                let mut f = gatecast_core::json::Map::new();
                 f.insert("topic".to_string(), Value::String(topic.to_string()));
                 f.insert("action".to_string(), Value::String("signal".into()));
                 if let Some(d) = data {
@@ -1285,7 +1285,7 @@ fn not_found(topic: &str, reference: Option<&str>) -> String {
 /// The refusal for a decision that was not allowed (`rules::refusal_data`).
 fn refusal_reply(topic: &str, reference: Option<&str>, decision: &TopicAuthDecision) -> String {
     let (data, retry) = rules::refusal_data(decision.unavailable(), decision.retry_after_ms());
-    let mut fields = BTreeMap::new();
+    let mut fields = gatecast_core::json::Map::new();
     fields.insert("topic".to_string(), Value::String(topic.to_string()));
     fields.insert("action".to_string(), Value::String("error".into()));
     if let Some(reference) = reference {
@@ -1301,7 +1301,7 @@ fn refusal_reply(topic: &str, reference: Option<&str>, decision: &TopicAuthDecis
 /// A pub-sub reply, built through the JSON writer — never `format!`, since the
 /// topic is client-supplied.
 pub(crate) fn reply_envelope(topic: &str, action: &str, reference: Option<&str>, data: Option<Value>) -> String {
-    let mut fields = BTreeMap::new();
+    let mut fields = gatecast_core::json::Map::new();
     fields.insert("topic".to_string(), Value::String(topic.to_string()));
     fields.insert("action".to_string(), Value::String(action.to_string()));
     if let Some(reference) = reference {
@@ -1355,7 +1355,7 @@ fn as_signal(body: &[u8]) -> Option<SignalRoute> {
 /// topic and data are client-supplied. `writer` is omitted on the proxy's own
 /// `bye`, as in TypeScript.
 fn signal_value(topic: &str, from: &str, sender: Option<&str>, writer: Option<bool>, to: Option<&str>, data: Value) -> Value {
-    let mut fields = BTreeMap::new();
+    let mut fields = gatecast_core::json::Map::new();
     fields.insert("topic".to_string(), Value::String(topic.to_string()));
     fields.insert("action".to_string(), Value::String("signal".into()));
     fields.insert("from".to_string(), Value::String(from.to_string()));
@@ -1392,7 +1392,7 @@ fn leave_and_announce(inner: &mut Inner, id: &str, topic: &str, reason: &str) ->
         return None;
     }
     let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
-    let mut data = BTreeMap::new();
+    let mut data = gatecast_core::json::Map::new();
     data.insert("type".to_string(), Value::String("bye".into()));
     data.insert("reason".to_string(), Value::String(reason.to_string()));
     let value = signal_value(topic, id, principal.as_deref(), None, None, Value::Object(data));
@@ -1818,7 +1818,7 @@ mod tests {
         )
     }
 
-    fn obj(json: &str) -> BTreeMap<String, Value> {
+    fn obj(json: &str) -> gatecast_core::json::Map {
         gatecast_core::json::parse(json).unwrap().as_object().unwrap().clone()
     }
 
@@ -1827,10 +1827,10 @@ mod tests {
         let plane = Arc::new(plane());
         let h = Arc::new(Authz::new(|ctx| (ctx.topic == "doc.ok").into()));
         let _rx = admitted(&plane, "a", Some("alice"), "{}", h.clone());
-        assert_eq!(plane.subscribe_action("a", "doc.no", Some("r1")).await, r#"{"_ref":"r1","action":"error","data":"Forbidden","topic":"doc.no"}"#);
-        assert_eq!(plane.subscribe_action("a", "doc.ok", Some("r2")).await, r#"{"_ref":"r2","action":"subscribed","topic":"doc.ok"}"#);
+        assert_eq!(plane.subscribe_action("a", "doc.no", Some("r1")).await, r#"{"topic":"doc.no","action":"error","_ref":"r1","data":"Forbidden"}"#);
+        assert_eq!(plane.subscribe_action("a", "doc.ok", Some("r2")).await, r#"{"topic":"doc.ok","action":"subscribed","_ref":"r2"}"#);
         assert_eq!(h.calls.lock().unwrap().as_slice(), ["subscribe|doc.no|alice|ws|false", "subscribe|doc.ok|alice|ws|false"]);
-        assert_eq!(plane.unsubscribe_action("ghost", "doc.ok", None).await, r#"{"action":"error","data":"Connection not found","topic":"doc.ok"}"#);
+        assert_eq!(plane.unsubscribe_action("ghost", "doc.ok", None).await, r#"{"topic":"doc.ok","action":"error","data":"Connection not found"}"#);
     }
 
     #[tokio::test]
@@ -1839,7 +1839,7 @@ mod tests {
         let h = Arc::new(Authz::new(|_| TopicAuthDecision::Unavailable { retry_after_ms: Some(1500) }));
         let _rx = admitted(&plane, "a", Some("alice"), "{}", h.clone());
         let reply = plane.subscribe_action("a", "doc.1", None).await;
-        assert_eq!(reply, r#"{"action":"error","data":"Unavailable","retryAfterMs":1500,"topic":"doc.1"}"#);
+        assert_eq!(reply, r#"{"topic":"doc.1","action":"error","data":"Unavailable","retryAfterMs":1500}"#);
         plane.subscribe_action("a", "doc.1", None).await;
         assert_eq!(h.calls.lock().unwrap().len(), 2, "asked again: an outage is not an answer");
     }
@@ -1874,7 +1874,7 @@ mod tests {
         plane.subscribe_action("b", "doc.no", None).await;
         let forged = obj(r#"{"topic":"doc.ok","sender":"mallory","data":{"x":1}}"#);
         let reply = plane.publish_action("a", "doc.ok", Some("p1"), &forged).await;
-        assert_eq!(reply, r#"{"_ref":"p1","action":"published","data":{"recipients":1},"topic":"doc.ok"}"#);
+        assert_eq!(reply, r#"{"topic":"doc.ok","action":"published","_ref":"p1","data":{"recipients":1}}"#);
         let got = String::from_utf8(b.recv().await.unwrap().to_vec()).unwrap();
         assert!(got.contains(r#""sender":"alice""#) && !got.contains("mallory"), "{got}");
         assert!(plane.publish_action("a", "doc.no", None, &obj(r#"{"topic":"doc.no"}"#)).await.contains("Forbidden"));
@@ -1913,8 +1913,8 @@ mod tests {
         let n = plane.revoke(&["doc.1".to_string(), "doc.1.**".to_string()], Some("bob"), None);
         assert_eq!(n, 2);
         let told: Vec<String> = drain(&mut b);
-        assert!(told.contains(&r#"{"action":"revoked","topic":"doc.1"}"#.to_string()), "{told:?}");
-        assert!(told.contains(&r#"{"action":"revoked","topic":"doc.1.notes"}"#.to_string()), "{told:?}");
+        assert!(told.contains(&r#"{"topic":"doc.1","action":"revoked"}"#.to_string()), "{told:?}");
+        assert!(told.contains(&r#"{"topic":"doc.1.notes","action":"revoked"}"#.to_string()), "{told:?}");
         assert!(drain(&mut a).iter().any(|m| m.contains(r#""reason":"revoked""#)), "alice's mesh was told bob left");
         let before = h.calls.lock().unwrap().len();
         plane.subscribe_action("b", "doc.1", None).await;
@@ -1940,7 +1940,7 @@ mod tests {
         let plane = Arc::new(plane());
         let _rx = admitted(&plane, "a", Some("alice"), "{}", Arc::new(Authz::new(|_| true.into())));
         let token = Value::String("eyJ.x.y".into());
-        assert_eq!(plane.reauthenticate("a", Some(&token), Some("t")).await, r#"{"_ref":"t","action":"error","data":"Unsupported","topic":""}"#);
+        assert_eq!(plane.reauthenticate("a", Some(&token), Some("t")).await, r#"{"topic":"","action":"error","_ref":"t","data":"Unsupported"}"#);
         plane.set_authenticator(Authenticator { settings: None, jwks: Arc::new(crate::jwks::JwksCache::new(gatecast_core::jwks::CachePolicy::default())) });
         // Admitted on a route with no auth selector: nothing to verify against.
         assert!(plane.reauthenticate("a", Some(&token), None).await.contains("Forbidden"));

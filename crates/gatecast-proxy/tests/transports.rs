@@ -45,8 +45,8 @@ async fn pod(transport: Arc<dyn PubSubTransport>) -> Pod {
     Pod { plane, transport, ctx, seen }
 }
 
-fn message(text: &str) -> BTreeMap<String, Value> {
-    BTreeMap::from([("text".to_string(), Value::String(text.into()))])
+fn message(text: &str) -> gatecast_core::json::Map {
+    gatecast_core::json::Map::from([("text".to_string(), Value::String(text.into()))])
 }
 
 async fn eventually(seen: &Seen, want: usize) -> Vec<(String, String)> {

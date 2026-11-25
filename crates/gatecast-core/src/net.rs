@@ -223,7 +223,7 @@ pub fn internal_principal(
     }
     let declared = read(principal_header);
 
-    let mut claims = std::collections::BTreeMap::new();
+    let mut claims = crate::json::Map::new();
     let mut ignored_claims = false;
     if let Some(raw) = read(claims_header).filter(|v| !v.is_empty()) {
         match parse(raw) {
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(surface.id, "internal:internal");
         assert_eq!(
             surface.claims,
-            r#"{"matchedBy":"surface","remoteAddress":"8.8.8.8","surface":"internal"}"#
+            r#"{"surface":"internal","remoteAddress":"8.8.8.8","matchedBy":"surface"}"#
         );
         let network = internal_principal(
             "main",
@@ -289,7 +289,7 @@ mod tests {
         // Declared claims first; the provenance facts overwrite them.
         assert_eq!(
             network.claims,
-            r#"{"matchedBy":"network","onBehalfOf":"alice","remoteAddress":"10.1.2.3","role":"svc","surface":"main"}"#
+            r#"{"role":"svc","surface":"main","remoteAddress":"10.1.2.3","matchedBy":"network","onBehalfOf":"alice"}"#
         );
         let bad = internal_principal("main", true, None, &[], None, Some("[1]")).unwrap();
         assert!(bad.ignored_claims);

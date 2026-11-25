@@ -468,7 +468,7 @@ async fn a_WEBSOCKET_over_http3_is_the_same_realtime_connection() {
     }
     assert_eq!(
         texts[0],
-        r#"{"_ref":"s","action":"subscribed","topic":"room"}"#
+        r#"{"topic":"room","action":"subscribed","_ref":"s"}"#
     );
 }
 

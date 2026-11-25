@@ -35,6 +35,8 @@ hmac = "0.12"
 # crate would be the worst trade available; the POLICY around it is ours.
 jsonwebtoken = { version = "9", default-features = false, optional = true }
 serde_json = "1"
+# JSON objects keep their keys in insertion order, as JavaScript's do.
+indexmap = "2"
 # Connection ids and the per-process signing secret. 0.2 is already in the tree.
 getrandom = "0.2"
 sha1 = "0.10"

@@ -143,10 +143,10 @@ pub fn refusal_data(unavailable: bool, retry_after_ms: Option<u64>) -> (&'static
 /// VERIFIED principal as `sender`, overwriting the client's. With no principal
 /// the client's `sender` is left as sent.
 pub fn stamp_publish(
-    message: &BTreeMap<String, Value>,
+    message: &crate::json::Map,
     topic: &str,
     principal_id: Option<&str>,
-) -> BTreeMap<String, Value> {
+) -> crate::json::Map {
     let mut out = message.clone();
     out.insert("topic".to_string(), Value::String(topic.to_string()));
     if let Some(id) = principal_id {
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn stamping_OVERWRITES_a_client_sender_only_when_there_is_a_principal() {
-        let mut m = BTreeMap::new();
+        let mut m = crate::json::Map::new();
         m.insert("sender".to_string(), Value::String("mallory".into()));
         m.insert("topic".to_string(), Value::String("elsewhere".into()));
         let stamped = stamp_publish(&m, "doc.1", Some("alice"));
