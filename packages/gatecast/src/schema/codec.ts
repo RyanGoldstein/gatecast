@@ -133,7 +133,16 @@ export class DescriptorCodec {
     const renamed = this.toProtoShape(type, json);
     const err = type.verify(renamed as Record<string, unknown>);
     if (err) throw new Error(`${typeName}: ${err}`);
-    return Buffer.from(type.encode(type.fromObject(renamed as Record<string, unknown>)).finish());
+    return canonical(type, Buffer.from(type.encode(type.fromObject(renamed as Record<string, unknown>)).finish()));
+  }
+
+  /**
+   * The kind of the field a REST key names on `typeName`, and whether it
+   * repeats — for query values, which arrive as text (⇄ Rust `Codec::field_shape`).
+   */
+  fieldShape(typeName: string, key: string): { bool: boolean; repeated: boolean } | undefined {
+    const field = this.protoField(this.lookup(typeName), key);
+    return field ? { bool: field.type === 'bool', repeated: field.repeated } : undefined;
   }
 
   /** protobuf wire bytes → REST JSON. */
@@ -415,3 +424,158 @@ const THIRTY_TWO_BIT = new Set(['int32', 'uint32', 'sint32', 'fixed32', 'sfixed3
 
 /** Protobuf types whose canonical JSON form is a STRING, not a number. */
 const SIXTY_FOUR_BIT = new Set(['int64', 'uint64', 'sint64', 'fixed64', 'sfixed64']);
+
+// ── Deterministic serialization ──────────────────────────────────────────
+
+function varint(buf: Buffer, at: number): [bigint, number] {
+  let value = 0n;
+  let shift = 0n;
+  for (;;) {
+    if (at >= buf.length) throw new Error('truncated varint');
+    const byte = buf[at++];
+    value |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return [value, at];
+    shift += 7n;
+  }
+}
+
+function writeVarint(value: bigint): Buffer {
+  const out: number[] = [];
+  let v = value;
+  do {
+    let byte = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v !== 0n) byte |= 0x80;
+    out.push(byte);
+  } while (v !== 0n);
+  return Buffer.from(out);
+}
+
+/** A map key, ordered as protobuf's deterministic mode orders them (⇄ Rust `SortKey`). */
+function sortKey(keyType: string, entry: Buffer): bigint | Buffer {
+  let scalar = 0n;
+  let payload: Buffer = Buffer.alloc(0);
+  for (let at = 0; at < entry.length;) {
+    const [tag, next] = varint(entry, at);
+    at = next;
+    const number = tag >> 3n;
+    let value = 0n;
+    let bytes: Buffer = Buffer.alloc(0);
+    switch (Number(tag & 7n)) {
+      case 0: [value, at] = varint(entry, at); break;
+      case 1: value = entry.readBigUInt64LE(at); at += 8; break;
+      case 5: value = BigInt(entry.readUInt32LE(at)); at += 4; break;
+      case 2: { const [len, from] = varint(entry, at); bytes = entry.subarray(from, from + Number(len)); at = from + Number(len); break; }
+      default: throw new Error('unsupported wire type in a map entry');
+    }
+    if (number === 1n) { scalar = value; payload = bytes; }
+  }
+  switch (keyType) {
+    case 'string': case 'bytes': return payload;
+    case 'int32': case 'int64': case 'sfixed64': return BigInt.asIntN(64, scalar);
+    case 'sint32': case 'sint64': return (scalar >> 1n) ^ -(scalar & 1n);
+    case 'sfixed32': return BigInt.asIntN(32, scalar);
+    default: return scalar;
+  }
+}
+
+function compareKeys(a: bigint | Buffer, b: bigint | Buffer): number {
+  if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
+  return Buffer.compare(a as Buffer, b as Buffer);
+}
+
+/**
+ * Deterministic serialization: every map's entries sorted by key, at every
+ * depth, everything else copied as encoded. protobufjs writes a map in object
+ * key order — insertion order, except that JavaScript puts integer-like keys
+ * first — and the Rust codec in hash order, so the same message could encode
+ * differently; both canonicalize the same way (⇄ Rust `canonical`).
+ */
+function canonical(type: protobuf.Type, bytes: Buffer): Buffer {
+  const out: Buffer[] = [];
+  let run: { number: bigint; entries: { key: bigint | Buffer; bytes: Buffer }[] } | undefined;
+  const flush = () => {
+    if (!run) return;
+    run.entries.sort((a, b) => compareKeys(a.key, b.key));
+    for (const entry of run.entries) out.push(writeVarint((run.number << 3n) | 2n), writeVarint(BigInt(entry.bytes.length)), entry.bytes);
+    run = undefined;
+  };
+  for (let at = 0; at < bytes.length;) {
+    const start = at;
+    const [tag, next] = varint(bytes, at);
+    at = next;
+    const number = tag >> 3n;
+    const field = type.fieldsById[Number(number)];
+    const wire = Number(tag & 7n);
+    if (wire === 2) {
+      const [len, from] = varint(bytes, at);
+      const payload = bytes.subarray(from, from + Number(len));
+      at = from + Number(len);
+      // A map: a MapField, or — as a descriptor set loads one — a repeated
+      // field of a nested entry message marked `map_entry`.
+      const entryType = field?.resolvedType instanceof protobuf.Type
+        && (field.resolvedType.options as Record<string, unknown> | undefined)?.map_entry === true
+        ? field.resolvedType
+        : undefined;
+      const mapField = field instanceof protobuf.MapField ? field : undefined;
+      if (mapField || entryType) {
+        const entry = entryType ? canonical(entryType, payload) : canonicalEntry(mapField!, payload);
+        const keyType = entryType ? entryType.fieldsById[1].type : mapField!.keyType;
+        if (run && run.number !== number) flush();
+        run ??= { number, entries: [] };
+        run.entries.push({ key: sortKey(keyType, entry), bytes: entry });
+        continue;
+      }
+      // A message field, singular or repeated (one element per occurrence).
+      if (field && field.resolvedType instanceof protobuf.Type) {
+        flush();
+        const inner = canonical(field.resolvedType, payload);
+        out.push(writeVarint(tag), writeVarint(BigInt(inner.length)), inner);
+        continue;
+      }
+    } else if (wire === 0) {
+      [, at] = varint(bytes, at);
+    } else if (wire === 1) {
+      at += 8;
+    } else if (wire === 5) {
+      at += 4;
+    } else {
+      throw new Error(`wire type ${wire} is not supported`);
+    }
+    flush();
+    out.push(bytes.subarray(start, at));
+  }
+  flush();
+  return Buffer.concat(out);
+}
+
+/** A map entry with its message value (if any) canonicalized. */
+function canonicalEntry(field: protobuf.MapField, entry: Buffer): Buffer {
+  const valueType = field.resolvedType instanceof protobuf.Type ? field.resolvedType : undefined;
+  if (!valueType) return entry;
+  const out: Buffer[] = [];
+  for (let at = 0; at < entry.length;) {
+    const start = at;
+    const [tag, next] = varint(entry, at);
+    at = next;
+    const wire = Number(tag & 7n);
+    if (wire === 2) {
+      const [len, from] = varint(entry, at);
+      const payload = entry.subarray(from, from + Number(len));
+      at = from + Number(len);
+      if (tag >> 3n === 2n) {
+        const inner = canonical(valueType, payload);
+        out.push(writeVarint(tag), writeVarint(BigInt(inner.length)), inner);
+        continue;
+      }
+    } else if (wire === 0) {
+      [, at] = varint(entry, at);
+    } else if (wire === 1) {
+      at += 8;
+    } else if (wire === 5) {
+      at += 4;
+    }
+    out.push(entry.subarray(start, at));
+  }
+  return Buffer.concat(out);
+}

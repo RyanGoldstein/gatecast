@@ -27,7 +27,6 @@ In both runtimes, off by default (`http3` feature in the Rust crates; TLS termin
 ### gRPC and transcoding
 Code complete in both runtimes.
 - **Route transcoding, next steps** (v1 serves a REST backend to unary gRPC and gRPC-Web clients in both runtimes, `docs/TRANSCODING.md`): `expose: 'rest'` (a gRPC backend served to REST clients); streaming rpcs; compressed messages.
-- **Exit criterion:** a golden corpus round-trips identically through both engines.
 
 ### Telemetry intake
 - **Optional authentication** works on routes in both runtimes (`{ methods, required: false }`): a signed-in caller's principal reaches the collector in the principal header, anyone else is admitted anonymously. Open:

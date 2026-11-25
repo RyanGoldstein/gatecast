@@ -76,13 +76,22 @@ impl Codec {
         let mut value: serde_json::Value =
             serde_json::from_str(json).map_err(|err| CodecError::Decode(err.to_string()))?;
         strip_nulls(&descriptor, &mut value);
-        let message = DynamicMessage::deserialize(descriptor, value)
+        let message = DynamicMessage::deserialize(descriptor.clone(), value)
             .map_err(|err| CodecError::Decode(err.to_string()))?;
 
         let mut buf = Vec::new();
         prost::Message::encode(&message, &mut buf)
             .map_err(|err| CodecError::Encode(err.to_string()))?;
-        Ok(buf)
+        canonical(&descriptor, &buf).map_err(CodecError::Encode)
+    }
+
+    /// The kind of the field a REST key names on `type_name` — `(is bool,
+    /// repeats)` — for query values, which arrive as text (⇄ TypeScript
+    /// `DescriptorCodec.fieldShape`).
+    pub fn field_shape(&self, type_name: &str, key: &str) -> Option<(bool, bool)> {
+        let message = self.pool.get_message_by_name(type_name)?;
+        let field = message.get_field_by_name(key).or_else(|| message.get_field_by_json_name(key))?;
+        Some((matches!(field.kind(), prost_reflect::Kind::Bool), field.is_list()))
     }
 
     /// protobuf wire bytes → REST JSON.
@@ -108,9 +117,138 @@ impl Codec {
             .serialize_with_options(&mut serializer, &options)
             .map_err(|err| CodecError::Encode(err.to_string()))?;
 
-        String::from_utf8(serializer.into_inner())
-            .map_err(|err| CodecError::Encode(err.to_string()))
+        let text = String::from_utf8(serializer.into_inner())
+            .map_err(|err| CodecError::Encode(err.to_string()))?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|err| CodecError::Encode(err.to_string()))?;
+        js_numbers(&mut value);
+        Ok(value.to_string())
     }
+}
+
+/// Write an integer-valued double as `JSON.stringify` does: `0`, not `0.0`
+/// (and `-0` as `0`). Below 1e19, where it fits an `i64`/`u64` exactly.
+fn js_numbers(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Number(n) if n.is_f64() => {
+            if let Some(f) = n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && f.abs() < 1e19) {
+                *value = if f >= 0.0 { serde_json::Value::from(f as u64) } else { serde_json::Value::from(f as i64) };
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(js_numbers),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(js_numbers),
+        _ => {}
+    }
+}
+
+/// How map entries sort: by key, as protobuf's deterministic mode does —
+/// strings by their UTF-8 bytes, integers by value.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Signed(i64),
+    Unsigned(u64),
+    Bytes(Vec<u8>),
+}
+
+fn sort_key(entry: &prost_reflect::MessageDescriptor, bytes: &[u8]) -> Result<SortKey, String> {
+    use prost_reflect::Kind;
+    let kind = entry.get_field(1).map(|f| f.kind()).ok_or("map entry without a key")?;
+    let mut buf = bytes;
+    let mut raw: Option<(u64, &[u8])> = None;
+    while !buf.is_empty() {
+        let tag = prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())?;
+        let (number, wire) = (tag >> 3, tag & 7);
+        let (scalar, payload): (u64, &[u8]) = match wire {
+            0 => (prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())?, &[]),
+            1 => { let (v, rest) = buf.split_at_checked(8).ok_or("truncated")?; buf = rest; (u64::from_le_bytes(v.try_into().unwrap()), &[]) }
+            5 => { let (v, rest) = buf.split_at_checked(4).ok_or("truncated")?; buf = rest; (u64::from(u32::from_le_bytes(v.try_into().unwrap())), &[]) }
+            2 => {
+                let len = prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())? as usize;
+                let (v, rest) = buf.split_at_checked(len).ok_or("truncated")?;
+                buf = rest;
+                (0, v)
+            }
+            other => return Err(format!("wire type {other} in a map entry")),
+        };
+        if number == 1 {
+            raw = Some((scalar, payload));
+        }
+    }
+    let (n, payload) = raw.unwrap_or((0, &[]));
+    Ok(match kind {
+        Kind::String | Kind::Bytes => SortKey::Bytes(payload.to_vec()),
+        Kind::Int32 | Kind::Int64 => SortKey::Signed(n as i64),
+        Kind::Sint32 | Kind::Sint64 => SortKey::Signed(((n >> 1) as i64) ^ -((n & 1) as i64)),
+        Kind::Sfixed32 => SortKey::Signed(i64::from(n as u32 as i32)),
+        Kind::Sfixed64 => SortKey::Signed(n as i64),
+        _ => SortKey::Unsigned(n),
+    })
+}
+
+/// Consecutive entries of one map field: (field number, (sort key, entry bytes)).
+type MapRun = (u64, Vec<(SortKey, Vec<u8>)>);
+
+/// Deterministic serialization: every map's entries sorted by key, at every
+/// depth. `prost-reflect` writes a map in hash order, so one message could
+/// encode two ways; TypeScript canonicalizes the same way (`codec.ts`
+/// `canonical`), so both write the same bytes. Everything else is copied as
+/// encoded.
+fn canonical(desc: &prost_reflect::MessageDescriptor, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use prost_reflect::Kind;
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut run: Option<MapRun> = None;
+    let flush = |run: &mut Option<MapRun>, out: &mut Vec<u8>| {
+        if let Some((number, mut entries)) = run.take() {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, entry) in entries {
+                prost::encoding::encode_varint((number << 3) | 2, out);
+                prost::encoding::encode_varint(entry.len() as u64, out);
+                out.extend_from_slice(&entry);
+            }
+        }
+    };
+    let mut buf = bytes;
+    while !buf.is_empty() {
+        let start = buf;
+        let tag = prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())?;
+        let (number, wire) = (tag >> 3, tag & 7);
+        let field = u32::try_from(number).ok().and_then(|n| desc.get_field(n));
+        match wire {
+            2 => {
+                let len = prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())? as usize;
+                let (payload, rest) = buf.split_at_checked(len).ok_or("truncated")?;
+                buf = rest;
+                match field.as_ref().map(|f| (f.is_map(), f.kind())) {
+                    Some((true, Kind::Message(entry))) => {
+                        let canon = canonical(&entry, payload)?;
+                        let key = sort_key(&entry, &canon)?;
+                        if run.as_ref().is_some_and(|(n, _)| *n != number) {
+                            flush(&mut run, &mut out);
+                        }
+                        run.get_or_insert_with(|| (number, Vec::new())).1.push((key, canon));
+                        continue;
+                    }
+                    Some((false, Kind::Message(inner))) => {
+                        flush(&mut run, &mut out);
+                        let canon = canonical(&inner, payload)?;
+                        prost::encoding::encode_varint(tag, &mut out);
+                        prost::encoding::encode_varint(canon.len() as u64, &mut out);
+                        out.extend_from_slice(&canon);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            0 => { prost::encoding::decode_varint(&mut buf).map_err(|e| e.to_string())?; }
+            1 => buf = buf.get(8..).ok_or("truncated")?,
+            5 => buf = buf.get(4..).ok_or("truncated")?,
+            other => return Err(format!("wire type {other} is not supported")),
+        }
+        flush(&mut run, &mut out);
+        out.extend_from_slice(&start[..start.len() - buf.len()]);
+    }
+    flush(&mut run, &mut out);
+    Ok(out)
 }
 
 /// `null` is ABSENT — as Google's reference parsers and the TypeScript codec
