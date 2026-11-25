@@ -230,6 +230,8 @@ pub fn inject(cx: &Context) -> Option<(String, Option<String>)> {
 /// with its status — TypeScript's `finally` around the request handler.
 pub(crate) struct RequestRecord {
     pub route_type: &'static str,
+    /// `network.protocol.version`: `1.0`, `1.1`, `2` or `3`.
+    pub protocol: &'static str,
     pub method: String,
     pub started: Instant,
     pub status: u16,
@@ -250,6 +252,7 @@ impl Drop for RequestRecord {
                 KeyValue::new("route_type", self.route_type),
                 KeyValue::new("method", self.method.clone()),
                 KeyValue::new("status_code", i64::from(self.status)),
+                KeyValue::new("network.protocol.version", self.protocol),
             ],
         );
         i.http_request_duration.record(
@@ -257,11 +260,32 @@ impl Drop for RequestRecord {
             &[
                 KeyValue::new("route_type", self.route_type),
                 KeyValue::new("method", self.method.clone()),
+                KeyValue::new("network.protocol.version", self.protocol),
             ],
         );
         let span = self.cx.span();
         span.set_attribute(KeyValue::new("http.status_code", i64::from(self.status)));
         span.end();
+    }
+}
+
+/// Set on a request that arrived over HTTP/3 (`serve_io`, the bridge's
+/// in-memory connection), which reaches the pipeline as HTTP/1.1. An
+/// extension, not a header: a client cannot claim it.
+#[derive(Clone, Copy)]
+pub(crate) struct ViaHttp3;
+
+/// `network.protocol.version` (OpenTelemetry semantic conventions).
+pub(crate) fn protocol_version<B>(req: &http::Request<B>) -> &'static str {
+    if req.extensions().get::<ViaHttp3>().is_some() {
+        return "3";
+    }
+    match req.version() {
+        http::Version::HTTP_2 => "2",
+        http::Version::HTTP_3 => "3",
+        http::Version::HTTP_10 => "1.0",
+        http::Version::HTTP_09 => "0.9",
+        _ => "1.1",
     }
 }
 

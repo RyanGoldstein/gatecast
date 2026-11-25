@@ -72,7 +72,7 @@ import { buildBrowserBundles } from './browser-bundle.js';
 import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
-import { serveHttp3Pipe, type Http3Pipe } from './h3-socket.js';
+import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
 import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
 import { createAuthRuntime, type AuthRuntime, type AuthSelector } from './auth/registry.js';
@@ -1382,6 +1382,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const requestStart = performance.now();
     const url = req.url ?? '/';
     const method = req.method ?? 'GET';
+    const protocol = protocolVersion(req);
     const isSSE = isSSERequest(req);
     const routeType = classifyRoute(url, isSSE, mainSurfaces);
     // Saturation, not volume: this is what separates "the proxy is queueing"
@@ -1404,6 +1405,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         span.setAttribute('http.method', method);
         span.setAttribute('http.url', url);
         span.setAttribute('http.route_type', routeType);
+        span.setAttribute('network.protocol.version', protocol);
         debug('[server] %s %s route_type=%s', method, url, routeType);
 
         try {
@@ -1505,8 +1507,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           const elapsed = performance.now() - requestStart;
           getInstruments().httpInFlight.add(-1, { route_type: routeType });
           recordBytes('out', 'http', Number(res.getHeader('content-length')) || undefined);
-          getInstruments().httpRequests.add(1, { route_type: routeType, method, status_code: statusCode });
-          getInstruments().httpRequestDuration.record(elapsed, { route_type: routeType, method });
+          getInstruments().httpRequests.add(1, { route_type: routeType, method, status_code: statusCode, 'network.protocol.version': protocol });
+          getInstruments().httpRequestDuration.record(elapsed, { route_type: routeType, method, 'network.protocol.version': protocol });
           debug('[server] completed %s %s status=%d elapsed=%sms', method, url, statusCode, elapsed.toFixed(2));
         }
       },
