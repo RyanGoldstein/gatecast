@@ -153,6 +153,12 @@ export interface Context {
     headers: HttpHeaders;
     body?: Buffer;
     bodyStream?: NodeJS.ReadableStream;
+    /**
+     * Trailers sent after the body — native gRPC's `grpc-status`. Over HTTP/2
+     * a trailing HEADERS frame; over HTTP/1.1 a chunked trailer. (⇄ Rust
+     * `ResponseParts.trailers`.)
+     */
+    trailers?: Record<string, string>;
   };
 
   /**

@@ -9,6 +9,8 @@ import { compileOpenApi } from '../src/schema/openapi.js';
 import { DescriptorCodec } from '../src/schema/codec.js';
 import { frameGrpcMessage, GrpcStatus } from '../src/schema/transcode.js';
 import { decodeText, encodeText, parseResponse } from '../src/schema/grpc-web.js';
+import { connect, type IncomingHttpHeaders } from 'node:http2';
+import { unframeGrpcMessage } from '../src/schema/transcode.js';
 
 /**
  * 33-7's exit test: ONE OpenAPI spec, ONE REST backend, and through one route
@@ -132,6 +134,54 @@ describe('one spec, one REST backend, two kinds of client', () => {
     expect((await grpcWeb('WatchPets', 'petstore.WatchPetsRequest', {}, 'petstore.Pet')).status).toBe(GrpcStatus.UNIMPLEMENTED);
     expect((await grpcWeb('Nope', 'petstore.WatchPetsRequest', {}, 'petstore.Pet')).status).toBe(GrpcStatus.UNIMPLEMENTED);
     expect(seen.length).toBe(before);
+  });
+});
+
+/** A native gRPC call over HTTP/2 (prior knowledge), headers and trailers kept apart. */
+async function nativeGrpc(method: string, frame: Buffer) {
+  const session = connect(`http://127.0.0.1:${port}`);
+  try {
+    return await new Promise<{ headers: IncomingHttpHeaders; trailers: IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+      const stream = session.request({ ':method': 'POST', ':path': `/petstore.PetStore/${method}`, 'content-type': 'application/grpc', te: 'trailers' }, { endStream: false });
+      let headers: IncomingHttpHeaders = {};
+      let trailers: IncomingHttpHeaders = {};
+      const chunks: Buffer[] = [];
+      stream.on('response', (h) => { headers = h; });
+      stream.on('trailers', (t) => { trailers = t; });
+      stream.on('data', (c: Buffer) => chunks.push(c));
+      stream.on('end', () => resolve({ headers, trailers, body: Buffer.concat(chunks) }));
+      stream.on('error', reject);
+      stream.end(frame);
+    });
+  } finally {
+    session.close();
+  }
+}
+
+describe('native gRPC over HTTP/2 (status in trailers)', () => {
+  it('CreatePet → POST /pets → a framed message, then grpc-status 0 in TRAILERS', async () => {
+    const r = await nativeGrpc('CreatePet', frameGrpcMessage(codec.encode('petstore.CreatePetRequest', { id: 12, name: 'Kit' })));
+    expect(r.headers[':status']).toBe(200);
+    expect(r.headers['content-type']).toBe('application/grpc');
+    expect(r.headers['grpc-status']).toBeUndefined();
+    expect(r.trailers['grpc-status']).toBe('0');
+    expect(codec.decode('petstore.CreatePetResponse', unframeGrpcMessage(r.body).message)).toMatchObject({ result: { id: '12', name: 'Kit' } });
+    expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/pets' });
+  });
+
+  it('an error is TRAILERS-ONLY: the status in the headers, no body', async () => {
+    const before = seen.length;
+    const r = await nativeGrpc('Nope', frameGrpcMessage(Buffer.alloc(0)));
+    expect(r.headers['grpc-status']).toBe(String(GrpcStatus.UNIMPLEMENTED));
+    expect(r.headers['grpc-message']).toBe('unknown method /petstore.PetStore/Nope');
+    expect(r.body.length).toBe(0);
+    expect(seen.length).toBe(before);
+  });
+
+  it('a backend 404 is NOT_FOUND, trailers-only', async () => {
+    const r = await nativeGrpc('ShowPetById', frameGrpcMessage(codec.encode('petstore.ShowPetByIdRequest', { petId: '404' })));
+    expect(r.headers['grpc-status']).toBe(String(GrpcStatus.NOT_FOUND));
+    expect(r.headers['grpc-message']).toBe('backend answered HTTP 404');
   });
 });
 
