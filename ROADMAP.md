@@ -19,6 +19,13 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 - a production soak at parity with the TypeScript gateway;
 - the standalone binary passing the full conformance suite as a deployed process.
 
+### The native listener
+Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
+- **Authenticated routes:** pass OIDC, `internal`, `signed` and `mtls` settings to Rust so a route with `auth` need not be handed over.
+- **`stripPrefix` and `upstreamTls`** in Rust, so they stop turning native serving off.
+- **Spans and the in-flight gauge** for requests served in Rust, bridged to the host's SDK as the request metrics are.
+- **HTTP/3 through exchanges**, replacing its HTTP/1.1-over-a-pipe bridge.
+
 ### HTTP/3
 In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). Shown in a real browser (2026-11-24, `scripts/h3-browser-check.mjs`): Chromium loads pages and fetches over `h3` from both runtimes, and on a returning visit races HTTP/3 from the remembered `Alt-Svc`.
 - **WebSockets over HTTP/2** (RFC 8441, extended CONNECT), both runtimes: today browsers open an HTTP/1.1 connection for them.

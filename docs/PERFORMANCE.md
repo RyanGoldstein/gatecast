@@ -12,6 +12,8 @@ What each engine setup adds to a request, measured — not inferred from microbe
 | `ts-js` | TypeScript gateway, every stage in JavaScript (`fallback: false`: a plain forwarder) |
 | `ts-rust` | TypeScript gateway with the forwarder in the native addon (`engine: { forwarder: 'native' }`) |
 | `rust` | `gatecast-server`, the Rust standalone, no routes (a plain forwarder) |
+| `ts-native` | TypeScript gateway with the native listener (`listener: { engine: 'native' }`) and one plain route — served in Rust |
+| `ts-native-handover` | the same listener with no route Rust may serve — every request handed to JavaScript as data |
 
 Latency is **in-flight** — from the moment a request is sent to the moment its response completes. The driver also reports latency from when a request was *due*, but on one machine the driver's own scheduling lateness is the same size as the overhead being measured, so it is not the comparison. **Overhead** is a setup's percentile minus the `direct` percentile at the same rate. Release builds throughout. Reproduce with:
 
@@ -42,6 +44,30 @@ In-flight latency in milliseconds, overhead over `direct` in brackets:
 - **The gateway costs a fraction of a millisecond at the median** in every setup: about 0.2 ms for the TypeScript gateway, 0.1–0.2 ms for the Rust standalone.
 - **The Rust standalone has the tightest tail:** at 2,000 requests/s its p99 overhead was 0.2–0.4 ms, against 2.4–3.7 ms for the TypeScript gateway.
 - **The native forwarder under the TypeScript gateway does not pay for itself at these rates.** It was slightly slower than all-JavaScript at the median in both runs, and its tail was worse; run 1's 36.6 ms p99 at 2,000/s did not repeat (5.8 ms in run 2), so treat it as a sign of variance under load rather than a fixed cost. This matches the earlier microbenchmarks: crossing the JavaScript ↔ Rust boundary per request costs about what the Rust code saves. The addon's value is in the stages it accelerates in bulk, not per-request forwarding.
+
+## The native listener — 2026-11-24
+
+Same machine and method, two runs, with the two native-listener setups added. ⚠ The machine was busier than for the table above (other work running): the `direct` baseline itself was 0.44–0.52 ms at the median, against 0.15–0.22 ms there, so compare rows within this table, not across tables.
+
+In-flight latency in milliseconds, overhead over `direct` in brackets:
+
+| Setup | Rate | p50 run 1 | p50 run 2 | p99 run 1 | p99 run 2 |
+|---|---|---|---|---|---|
+| direct | 500/s | 0.50 | 0.52 | 1.50 | 1.46 |
+| direct | 2000/s | 0.50 | 0.44 | 2.43 | 1.99 |
+| ts-js | 500/s | 0.84 (+0.33) | 0.86 (+0.34) | 2.37 (+0.87) | 2.67 (+1.21) |
+| ts-js | 2000/s | 0.59 (+0.09) | 0.57 (+0.13) | 3.01 (+0.58) | 2.44 (+0.45) |
+| ts-rust | 500/s | 0.92 (+0.42) | 0.82 (+0.30) | 3.25 (+1.75) | 2.95 (+1.48) |
+| ts-rust | 2000/s | 0.62 (+0.12) | 0.63 (+0.19) | 2.67 (+0.24) | 2.80 (+0.81) |
+| ts-native | 500/s | 0.80 (+0.29) | 0.81 (+0.28) | 2.26 (+0.76) | 2.51 (+1.05) |
+| ts-native | 2000/s | 0.57 (+0.07) | 0.66 (+0.22) | 2.69 (+0.27) | 2.03 (+0.03) |
+| ts-native-handover | 500/s | 0.92 (+0.42) | 1.23 (+0.70) | 3.08 (+1.58) | 2.42 (+0.95) |
+| ts-native-handover | 2000/s | 0.77 (+0.28) | 0.80 (+0.36) | 2.73 (+0.30) | 2.32 (+0.33) |
+| rust | 500/s | 0.77 (+0.27) | 0.78 (+0.26) | 2.08 (+0.58) | 1.83 (+0.37) |
+| rust | 2000/s | 0.56 (+0.06) | 0.69 (+0.26) | 2.64 (+0.22) | 1.59 (−0.41) |
+
+- **A route served by the native listener costs what the Rust standalone costs**, within run-to-run noise, and is level with or slightly faster than all-JavaScript at the median. On an otherwise idle loopback the latency gain is small; what it buys is that those requests never enter the JavaScript event loop, which matters when that loop is also running hooks, messaging and telemetry.
+- **Handing a request over costs about 0.2–0.4 ms at the median** on top of all-JavaScript — the head and body crossing as data, and the response coming back. Routes with hooks pay it; plain routes do not. A deployment whose traffic is mostly hooked or messaging gains nothing from the native listener and should leave it off.
 
 ## Limits
 

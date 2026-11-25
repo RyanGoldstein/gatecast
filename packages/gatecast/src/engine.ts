@@ -246,9 +246,10 @@ export function warnAboutEngineCost(
     .join('; ');
   return [
     `engine: listener runs on "native" while ${hooked.length} route(s) declare ` +
-      `JavaScript hooks — ${detail}. Each declared hook is one FFI crossing per ` +
-      'request on that route. Routes declaring none never enter the JS event ' +
-      'loop at all, which is where the gain is.',
+      `JavaScript hooks — ${detail}. Requests on those routes are handed to ` +
+      'JavaScript as data, about 0.2–0.4 ms each (docs/PERFORMANCE.md); routes ' +
+      'Rust can serve never enter the JS event loop, which is where the gain is ' +
+      '(docs/NATIVE-LISTENER.md).',
   ];
 }
 

@@ -73,6 +73,7 @@ import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
+import { nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
 import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
 import { createAuthRuntime, type AuthRuntime, type AuthSelector } from './auth/registry.js';
@@ -865,6 +866,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // fail at startup, not at the first connection.
   const http2 = options.http2 !== false;
   const tls = tlsForHttp2(resolveTls(options.tls), http2);
+  // `listener: { engine: 'native' }`: the TCP socket (and TLS) in Rust, this
+  // server serving only what it hands over — see native-tcp.ts.
+  const nativeTcpBindings = ((): NativeTcpBindings | undefined => {
+    if (options.listener?.engine !== 'native') return undefined;
+    const bindings = nativeBindings() as unknown as Partial<NativeTcpBindings> | null;
+    return bindings?.NativeListener && bindings.ExchangeHandler ? bindings as NativeTcpBindings : undefined;
+  })();
+  let nativeTcp: NativeTcp | undefined;
 
   // ⚠ Derived from the two current configs rather than taken directly: the
   // legacy shape's `default` filled every unset stage, which under the current
@@ -1513,7 +1522,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       },
     );
-  }, tls, http2);
+  }, nativeTcpBindings ? undefined : tls, http2);
 
   // 6. WebSocket upgrade handling
   // HTTP/3 connections are served here (see the QUIC listener above).
@@ -1581,9 +1590,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // mounted Secret and ops-ca republishes its trust bundle, both of which change
   // files that Node has already read. Without this the pod serves whatever it
   // started with until something restarts it.
-  if (tls) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
+  // Under the native listener, Rust holds the certificate and reloads it.
+  if (tls && !nativeTcpBindings) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
 
-  server.listen(config.port, () => {
+  const onListening = (): void => {
     const backendNames = Object.keys(config.backends).join(', ');
     console.log(`${logPrefix()} listening on :${config.port} -> [${backendNames}]`);
 
@@ -1674,7 +1684,39 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     pubsub.start().catch((err) => {
       console.error(`${logPrefix()}: pub-sub start error:`, err);
     });
-  });
+  };
+
+  if (nativeTcpBindings) {
+    const prefixes = new Set(mainSurfaces.map((surface) => surface.prefix));
+    const blocker = nativeServingBlocker(options) ?? (prefixes.size > 1 ? 'more than one control prefix on this port' : undefined);
+    const plan = planNativeRoutes(routeEntries, config.backends, blocker);
+    nativeTcp = await startNativeTcp(nativeTcpBindings, server, {
+      port: config.port,
+      plan,
+      backends: config.backends,
+      tls,
+      allowPaths: options.allowPaths,
+      denyPaths: options.denyPaths,
+      publicPaths: options.publicPaths,
+      disabledPathStatus: options.disabledPathStatus,
+      controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,
+      controlEndpoints: [...new Set(mainSurfaces.flatMap((surface) => [...surface.endpoints]))],
+      responseHeaders: options.responseHeaders,
+      forwarded: options.forwarded,
+      altSvc: options.listener?.http3 === true && nativeAvailable()
+        ? { port: options.listener.http3Port ?? DEFAULT_HTTPS_PORT, maxAge: options.listener.altSvcMaxAge ?? DEFAULT_ALT_SVC_MAX_AGE }
+        : undefined,
+      // The pre-stop window is applied by `stop()`, which may shorten it.
+      preStopMs: 0,
+      drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
+    });
+    console.log(`${logPrefix()}: native listener on tcp/${nativeTcp.port}${tls ? ' (TLS)' : ''} — `
+      + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
+        : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`));
+    onListening();
+  } else {
+    server.listen(config.port, onListening);
+  }
 
   // ── Servers for surfaces bound to their own ports ───────────────────
   const extraServers = new Map<number, Server>();
@@ -1792,6 +1834,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         // careful about HTTP/1.1 for fifteen seconds — which is the bug this
         // whole mechanism exists to prevent, on the other socket.
         http3Listener?.stop();
+        // The native TCP listener keeps accepting through the same pre-stop
+        // window, then drains; the requests it handed over finish inside it.
+        const preStop = stopOptions?.preStopDelayMs ?? readIntEnv('DRAIN_PRE_STOP_MS', DEFAULT_PRE_STOP_DELAY_MS);
+        const nativeStopped = nativeTcp
+          ? new Promise((resolve) => setTimeout(resolve, preStop)).then(() => nativeTcp!.stop())
+          : undefined;
         // STUN holds no connections — there is nothing to drain.
         void stunServer?.stop();
         configurePeerMesh(undefined);
@@ -1802,6 +1850,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           log: (message) => console.log(`${logPrefix()}: ${message}`),
           ...stopOptions,
         });
+        await nativeStopped;
         // Last, deliberately: the drain is the part worth having spans for, and
         // flushing first would lose exactly the window that explains a bad
         // rollout.

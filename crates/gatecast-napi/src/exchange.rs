@@ -201,11 +201,19 @@ fn handlers() -> &'static Mutex<std::collections::HashMap<u32, Arc<JsDelegate>>>
 
 #[napi]
 impl ExchangeHandler {
-    /// `onExchange(exchange)` is called once per handed-over request.
+    /// `onExchange(exchange)` is called once per handed-over request;
+    /// `onRequestDone(done)`, if given, once per request the listener served
+    /// itself — so the host's metrics count it (see `RequestDone`).
     #[napi(constructor)]
-    pub fn new(on_exchange: JsFunction) -> Result<Self> {
+    pub fn new(on_exchange: JsFunction, on_request_done: Option<JsFunction>) -> Result<Self> {
         let id = NEXT_HANDLER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let delegate = Arc::new(JsDelegate::new(on_exchange)?);
+        let mut delegate = JsDelegate::new(on_exchange)?;
+        if let Some(function) = on_request_done {
+            let tsfn: ThreadsafeFunction<RequestDone, ErrorStrategy::Fatal> = function
+                .create_threadsafe_function(0, |ctx: ThreadSafeCallContext<RequestDone>| Ok(vec![ctx.value]))?;
+            delegate.on_done = Mutex::new(Some(tsfn));
+        }
+        let delegate = Arc::new(delegate);
         handlers().lock().map_err(|_| Error::from_reason("poisoned"))?.insert(id, delegate);
         Ok(ExchangeHandler { id })
     }
@@ -226,6 +234,9 @@ impl ExchangeHandler {
                 if let Some(function) = delegate.on_exchange.lock().ok().and_then(|mut f| f.take()) {
                     let _ = function.abort();
                 }
+                if let Some(function) = delegate.on_done.lock().ok().and_then(|mut f| f.take()) {
+                    let _ = function.abort();
+                }
             }
         }
     }
@@ -239,6 +250,42 @@ pub(crate) fn handler(id: u32) -> Option<Arc<JsDelegate>> {
 /// Hands each request to a JavaScript function as an [`Exchange`].
 pub(crate) struct JsDelegate {
     on_exchange: Mutex<Option<ThreadsafeFunction<Exchange, ErrorStrategy::Fatal>>>,
+    on_done: Mutex<Option<ThreadsafeFunction<RequestDone, ErrorStrategy::Fatal>>>,
+}
+
+/// A request the native listener served itself, for the host's metrics.
+#[napi(object)]
+pub struct RequestDone {
+    pub route_type: String,
+    pub method: String,
+    pub status: u32,
+    /// `1.1`, `2`, `3`.
+    pub protocol: String,
+    pub duration_ms: f64,
+    pub bytes_out: Option<f64>,
+}
+
+impl JsDelegate {
+    /// The observer for `ProxyConfig.request_observer`, when JavaScript gave one.
+    pub(crate) fn observer(self: &Arc<Self>) -> Option<gatecast_proxy::telemetry::RequestObserver> {
+        self.on_done.lock().ok()?.as_ref()?;
+        let delegate = Arc::clone(self);
+        Some(Arc::new(move |done: gatecast_proxy::telemetry::RequestDone| {
+            if let Some(function) = delegate.on_done.lock().ok().and_then(|f| f.clone()) {
+                function.call(
+                    RequestDone {
+                        route_type: done.route_type.to_string(),
+                        method: done.method,
+                        status: u32::from(done.status),
+                        protocol: done.protocol.to_string(),
+                        duration_ms: done.duration_ms,
+                        bytes_out: done.bytes_out.map(|b| b as f64),
+                    },
+                    ThreadsafeFunctionCallMode::NonBlocking,
+                );
+            }
+        }))
+    }
 }
 
 impl JsDelegate {
@@ -247,7 +294,7 @@ impl JsDelegate {
             .create_threadsafe_function(0, |ctx: ThreadSafeCallContext<Exchange>| {
                 Ok(vec![ctx.value.into_instance(ctx.env)?.as_object(ctx.env).into_unknown()])
             })?;
-        Ok(JsDelegate { on_exchange: Mutex::new(Some(on_exchange)) })
+        Ok(JsDelegate { on_exchange: Mutex::new(Some(on_exchange)), on_done: Mutex::new(None) })
     }
 }
 

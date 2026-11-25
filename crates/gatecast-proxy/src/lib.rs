@@ -203,6 +203,9 @@ pub struct ProxyConfig {
     /// `delegate` — the in-process native listener's JavaScript pipeline.
     /// Takes precedence over `delegate`. See [`exchange`].
     pub delegate_exchange: Option<Arc<dyn exchange::Delegate>>,
+    /// Told of each request served here, for a host that records metrics with
+    /// its own SDK (see [`telemetry::RequestDone`]).
+    pub request_observer: Option<crate::telemetry::RequestObserver>,
     /// How a credential is found and checked. `None` means a route requiring
     /// authentication is refused rather than served.
     pub oidc: Option<crate::auth::OidcSettings>,
@@ -356,6 +359,7 @@ impl ProxyConfig {
             handlers: Vec::new(),
             delegate: None,
             delegate_exchange: None,
+            request_observer: None,
             oidc: None,
             jwks: Arc::new(crate::jwks::JwksCache::new(
                 gatecast_core::jwks::CachePolicy::default(),
@@ -824,6 +828,7 @@ async fn serve_request(
     let cx = parent.with_span(span);
     let mut record = crate::telemetry::RequestRecord {
         counted: true,
+        observer: config.request_observer.clone(),
         route_type,
         protocol,
         method,
@@ -950,6 +955,12 @@ async fn forward(
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
                 return Ok(error_response(status, "not found"));
+            }
+            // A control endpoint this listener has no control plane for: the
+            // receiving pipeline owns the connections (native listener).
+            gatecast_core::pipeline::Decision::Control { .. } if config.delegate_exchange.is_some() && config.control.is_none() => {
+                let delegate = config.delegate_exchange.as_ref().expect("checked");
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
             }
             gatecast_core::pipeline::Decision::NotFound if config.delegate_exchange.is_some() => {
                 let delegate = config.delegate_exchange.as_ref().expect("checked");
