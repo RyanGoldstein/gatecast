@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { connect, type IncomingHttpHeaders } from 'node:http2';
@@ -119,6 +119,7 @@ describe.skipIf(!rustBuilt)('route transcoding — the same calls against TypeSc
     rust?.kill();
     await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
     backend?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
   const frames = {

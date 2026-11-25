@@ -17,6 +17,14 @@ impl Drop for Server {
     }
 }
 
+/// A scratch directory, removed when the test ends.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -27,14 +35,14 @@ fn free_port() -> u16 {
 
 /// A self-signed `localhost` certificate, written to files (the variables take
 /// a path or inline PEM; the path is the deployed shape).
-fn material(tag: &str) -> (PathBuf, PathBuf, String) {
+fn material(tag: &str) -> (PathBuf, PathBuf, String, Scratch) {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let dir = std::env::temp_dir().join(format!("gatecast-env-tls-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
     std::fs::write(&cert, certified.cert.pem()).unwrap();
     std::fs::write(&key, certified.key_pair.serialize_pem()).unwrap();
-    (cert, key, certified.cert.pem())
+    (cert, key, certified.cert.pem(), Scratch(dir))
 }
 
 fn start(port: u16, env: &[(&str, &str)]) -> Server {
@@ -100,7 +108,7 @@ fn tls_get(port: u16, cert_pem: &str) -> Result<String, std::io::Error> {
 
 #[test]
 fn tls_material_alone_leaves_tcp_plaintext() {
-    let (cert, key, pem) = material("plain");
+    let (cert, key, pem, _scratch) = material("plain");
     let port = free_port();
     let _server = start(
         port,
@@ -121,7 +129,7 @@ fn tls_material_alone_leaves_tcp_plaintext() {
 
 #[test]
 fn tls_tcp_secures_the_tcp_listener() {
-    let (cert, key, pem) = material("tls");
+    let (cert, key, pem, _scratch) = material("tls");
     let port = free_port();
     let _server = start(
         port,

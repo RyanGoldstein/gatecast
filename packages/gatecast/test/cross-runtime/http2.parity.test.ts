@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { connect, type IncomingHttpHeaders } from 'node:http2';
@@ -60,6 +60,7 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
   let rust: ChildProcess;
   let tsBase: string;
   let rustBase: string;
+  let dir: string | undefined;
 
   beforeAll(async () => {
     echo = createHttpServer((req, res) => {
@@ -87,7 +88,7 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
 
     const port = await freePort();
-    const dir = mkdtempSync(join(tmpdir(), 'gatecast-h2-parity-'));
+    dir = mkdtempSync(join(tmpdir(), 'gatecast-h2-parity-'));
     const config = join(dir, 'proxy.json');
     writeFileSync(config, JSON.stringify({ port, backend: `127.0.0.1:${echoPort}` }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -105,6 +106,7 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
     rust?.kill();
     await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
     echo?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
   const cases: Array<[string, Record<string, string>, Buffer | undefined]> = [

@@ -16,6 +16,14 @@ impl Drop for Server {
     }
 }
 
+/// A scratch directory, removed when the test ends.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
@@ -30,8 +38,8 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// Writes a certificate and a config file; returns (config path, cert PEM).
-fn config(tag: &str, port: u16, tls: impl FnOnce(&str, &str) -> serde_json::Value) -> (PathBuf, String) {
+/// Writes a certificate and a config file; returns (config path, cert PEM, the directory's guard).
+fn config(tag: &str, port: u16, tls: impl FnOnce(&str, &str) -> serde_json::Value) -> (PathBuf, String, Scratch) {
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let dir = scratch(tag);
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
@@ -40,7 +48,7 @@ fn config(tag: &str, port: u16, tls: impl FnOnce(&str, &str) -> serde_json::Valu
     let path = dir.join("proxy.json");
     let body = serde_json::json!({ "port": port, "backend": "127.0.0.1:9", "tls": tls(cert.to_str().unwrap(), key.to_str().unwrap()) });
     std::fs::write(&path, body.to_string()).unwrap();
-    (path, certified.cert.pem())
+    (path, certified.cert.pem(), Scratch(dir))
 }
 
 fn spawn(config: &PathBuf) -> Server {
@@ -98,7 +106,7 @@ fn tls_get(port: u16, cert_pem: &str) -> Result<String, std::io::Error> {
 #[test]
 fn the_tls_block_secures_tcp_by_default() {
     let port = free_port();
-    let (path, pem) = config("default", port, |cert, key| serde_json::json!({ "cert": cert, "key": key }));
+    let (path, pem, _scratch) = config("default", port, |cert, key| serde_json::json!({ "cert": cert, "key": key }));
     let _server = spawn(&path);
     wait_listening(port);
     assert!(tls_get(port, &pem).expect("TLS on TCP").starts_with("HTTP/1.1 "));
@@ -108,7 +116,7 @@ fn the_tls_block_secures_tcp_by_default() {
 fn tcp_false_leaves_tcp_plaintext_and_secures_http3_only() {
     let port = free_port();
     let h3 = free_udp_port();
-    let (path, pem) = config("quic-only", port, |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": h3, "tcp": false }));
+    let (path, pem, _scratch) = config("quic-only", port, |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": h3, "tcp": false }));
     let _server = spawn(&path);
     wait_listening(port);
     assert!(plain_get(port).starts_with("HTTP/1.1 "), "plaintext TCP");
@@ -130,13 +138,13 @@ fn exits_with_2(path: &PathBuf) {
 
 #[test]
 fn tcp_false_without_http3_refuses_to_start() {
-    let (path, _) = config("nothing", free_port(), |cert, key| serde_json::json!({ "cert": cert, "key": key, "tcp": false }));
+    let (path, _, _scratch) = config("nothing", free_port(), |cert, key| serde_json::json!({ "cert": cert, "key": key, "tcp": false }));
     exits_with_2(&path);
 }
 
 #[test]
 fn tcp_false_with_client_certificates_refuses_to_start() {
     let h3 = free_udp_port();
-    let (path, _) = config("mtls", free_port(), |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": h3, "tcp": false, "clientCa": [cert] }));
+    let (path, _, _scratch) = config("mtls", free_port(), |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": h3, "tcp": false, "clientCa": [cert] }));
     exits_with_2(&path);
 }
