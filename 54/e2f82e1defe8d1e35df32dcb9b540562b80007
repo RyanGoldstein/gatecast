@@ -1,0 +1,25 @@
+crates/gatecast-server/tests/config_tls.rs
+  s_c839e404d51af9::t_5095dd02eb0c50 19-26,41-42,51,109,119,141,148
+crates/gatecast-server/tests/env_tls.rs
+  s_c839e404d51af9::t_eff497962ba769 20-27,38,45,111,132
+packages/gatecast/test/cross-runtime/http2.parity.test.ts
+  s_c839e404d51af9::t_31d51fd0932213 11,63,91,109
+packages/gatecast/test/cross-runtime/transcode.parity.test.ts
+  s_c839e404d51af9::t_3a4e22754e0707 11,122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "54e2f82e1defe8d1e35df32dcb9b540562b80007",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
