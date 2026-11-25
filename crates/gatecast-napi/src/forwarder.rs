@@ -58,6 +58,7 @@ pub struct NativeForwarderOptions {
 
 /// One header, as a pair — repeated headers are repeated pairs.
 #[napi(object)]
+#[derive(Clone)]
 pub struct HeaderPair {
     pub name: String,
     pub value: String,

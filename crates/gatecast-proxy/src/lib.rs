@@ -31,6 +31,7 @@ pub mod client_message;
 pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
+pub mod exchange;
 pub mod log;
 pub mod handler;
 pub mod jwks;
@@ -198,6 +199,10 @@ pub struct ProxyConfig {
     ///
     /// `None` restores the standalone behaviour: refuse what cannot be served.
     pub delegate: Option<Backend>,
+    /// Hand delegated requests over as DATA instead of forwarding them to
+    /// `delegate` — the in-process native listener's JavaScript pipeline.
+    /// Takes precedence over `delegate`. See [`exchange`].
+    pub delegate_exchange: Option<Arc<dyn exchange::Delegate>>,
     /// How a credential is found and checked. `None` means a route requiring
     /// authentication is refused rather than served.
     pub oidc: Option<crate::auth::OidcSettings>,
@@ -350,6 +355,7 @@ impl ProxyConfig {
             connection_headers: Vec::new(),
             handlers: Vec::new(),
             delegate: None,
+            delegate_exchange: None,
             oidc: None,
             jwks: Arc::new(crate::jwks::JwksCache::new(
                 gatecast_core::jwks::CachePolicy::default(),
@@ -817,6 +823,7 @@ async fn serve_request(
         .start_with_context(&tracer, &parent);
     let cx = parent.with_span(span);
     let mut record = crate::telemetry::RequestRecord {
+        counted: true,
         route_type,
         protocol,
         method,
@@ -829,6 +836,8 @@ async fn serve_request(
         Ok(response) => {
             record.status = response.status().as_u16();
             record.content_length = crate::telemetry::content_length(response.headers());
+            // Handed over: the receiving pipeline counts it.
+            record.counted = response.extensions().get::<exchange::Delegated>().is_none();
             Ok(response.map(|body| {
                 crate::telemetry::Measured {
                     inner: body,
@@ -853,6 +862,9 @@ async fn forward(
     peer: Option<std::net::SocketAddr>,
 ) -> Result<Response<ProxyBody>, hyper::Error> {
     let (mut parts, body) = req.into_parts();
+    // The head as the CLIENT sent it, for a hand-over: before this hop adds
+    // its forwarding headers, which the receiving pipeline adds itself.
+    let original_head = config.delegate_exchange.as_ref().map(|_| exchange::head_of(&parts, peer));
 
     // ⚠ LISTENER facts, applied before anything else runs — the peer address,
     // the protocol this socket terminated, and the Host the CLIENT asked for.
@@ -938,6 +950,14 @@ async fn forward(
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
                 return Ok(error_response(status, "not found"));
+            }
+            gatecast_core::pipeline::Decision::NotFound if config.delegate_exchange.is_some() => {
+                let delegate = config.delegate_exchange.as_ref().expect("checked");
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+            }
+            gatecast_core::pipeline::Decision::Delegate { .. } if config.delegate_exchange.is_some() => {
+                let delegate = config.delegate_exchange.as_ref().expect("checked");
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
             }
             gatecast_core::pipeline::Decision::NotFound => match config.delegate.as_ref() {
                 // The JavaScript router may match what this one could not —
@@ -2752,11 +2772,16 @@ impl HttpServer {
                 None => (config.tls.clone(), config.client_certs.clone()),
             };
 
+            let local = stream.local_addr().ok();
             tokio::spawn(async move {
-                let service_for = |cert: Option<Arc<gatecast_core::mtls::CertificateIdentity>>| {
+                let service_for = |cert: Option<Arc<gatecast_core::mtls::CertificateIdentity>>,
+                                   tls_facts: Option<crate::exchange::TlsFacts>| {
                     let config = Arc::clone(&config);
                     let client = client.clone();
-                    hyper::service::service_fn(move |req| {
+                    let accepted = crate::exchange::Accepted { local, tls: tls_facts };
+                    hyper::service::service_fn(move |mut req: Request<Incoming>| {
+                        // What this connection is, for a hand-over (`exchange`).
+                        req.extensions_mut().insert(accepted.clone());
                         // The connection's verified client certificate, for the
                         // `mtls` auth method — per request, over HTTP/2 too.
                         crate::tls::PEER_CERT.scope(
@@ -2785,10 +2810,11 @@ impl HttpServer {
                                 let cert =
                                     crate::tls::verified_peer(&client_certs, stream.get_ref().1)
                                         .map(Arc::new);
+                                let facts = crate::exchange::tls_facts(stream.get_ref().1, cert.is_some());
                                 auto::Builder::new(TokioExecutor::new())
                                     .serve_connection_with_upgrades(
                                         TokioIo::new(stream),
-                                        service_for(cert),
+                                        service_for(cert, Some(facts)),
                                     )
                                     .await
                             }
@@ -2807,7 +2833,7 @@ impl HttpServer {
                     // network fault.
                     None => {
                         auto::Builder::new(TokioExecutor::new())
-                            .serve_connection_with_upgrades(TokioIo::new(stream), service_for(None))
+                            .serve_connection_with_upgrades(TokioIo::new(stream), service_for(None, None))
                             .await
                     }
                 };

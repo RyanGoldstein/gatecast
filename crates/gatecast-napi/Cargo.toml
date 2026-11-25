@@ -28,6 +28,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pemfile = "2"
 bytes = "1"
 http = "1"
+# The upgrade handle of a handed-over request (`exchange.rs`).
+hyper = "1"
 http-body-util = "0.1"
 tokio = { version = "1", features = ["rt", "sync", "time", "io-util"] }
 napi = { version = "2", default-features = false, features = ["napi4", "tokio_rt", "async"] }

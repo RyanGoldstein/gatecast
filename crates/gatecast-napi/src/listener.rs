@@ -43,6 +43,20 @@ pub struct NativeListenerOptions {
     /// that dropped unmatched requests would turn "the port moved" into
     /// "traffic vanished".
     pub delegate: String,
+    /// An `ExchangeHandler`'s `id`: hand what this listener will not serve to
+    /// JavaScript as DATA — every connection fact included — instead of
+    /// forwarding it to `delegate` over TCP (see `exchange.rs`).
+    pub exchange_handler: Option<u32>,
+    /// TLS on the listener: PEM certificate chain and key (inline or paths).
+    /// Rotated files are picked up without a restart.
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
+    /// CAs that may issue client certificates (each PEM or a path).
+    pub tls_client_ca: Option<Vec<String>>,
+    /// `none` | `optional` | `required`. Default: optional with a CA, else none.
+    pub tls_client_cert: Option<String>,
+    /// ALPN. Default `h2`, `http/1.1`.
+    pub tls_alpn: Option<Vec<String>>,
     /// JSON array of routes — `gatecast_core::config::parse_routes`.
     pub routes: Option<String>,
     /// JSON object of named backends.
@@ -89,6 +103,35 @@ impl NativeListener {
         let delegate = gatecast_proxy::Backend::parse(&options.delegate.clone());
         let mut config = gatecast_proxy::ProxyConfig::new(delegate.clone());
         config.delegate = Some(delegate);
+        if let (Some(cert), Some(key)) = (options.tls_cert.clone(), options.tls_key.clone()) {
+            use gatecast_proxy::tls::ClientCertMode;
+            let client_cert = match options.tls_client_cert.as_deref() {
+                None => None,
+                Some("none") => Some(ClientCertMode::None),
+                Some("optional") => Some(ClientCertMode::Optional),
+                Some("required") => Some(ClientCertMode::Required),
+                Some(other) => return Err(Error::from_reason(format!("tlsClientCert: {other:?} (none | optional | required)"))),
+            };
+            let reloading = gatecast_proxy::tls::ReloadingTls::new(gatecast_proxy::tls::TlsOptions {
+                cert,
+                key,
+                client_ca: options.tls_client_ca.clone().unwrap_or_default(),
+                client_cert,
+                alpn: options.tls_alpn.clone(),
+            })
+            .map_err(|why| Error::from_reason(format!("tls: {why}")))?;
+            let built = reloading.current();
+            reloading.watch(gatecast_proxy::tls::RELOAD_INTERVAL);
+            config.tls_reload = Some(reloading);
+            config.tls = Some(built.config);
+            config.client_certs = built.client_certs;
+        } else if options.tls_cert.is_some() || options.tls_key.is_some() {
+            return Err(Error::from_reason("tlsCert and tlsKey are set together"));
+        }
+        if let Some(id) = options.exchange_handler {
+            let handler = crate::exchange::handler(id).ok_or_else(|| Error::from_reason("exchangeHandler: unknown or released"))?;
+            config.delegate_exchange = Some(handler);
+        }
 
         if let Some(routes) = options.routes.as_deref() {
             let parsed = gatecast_core::config::parse_routes(routes)
