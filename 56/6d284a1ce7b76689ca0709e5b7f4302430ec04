@@ -1,0 +1,56 @@
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_a6249c8ab7ca93 41-42
+crates/gatecast-proxy/tests/exchange.rs
+  s_c839e404d51af9::t_578b8989dca77b 1-186
+crates/gatecast-napi/src/listener.rs
+  s_c839e404d51af9::t_140aa2eed9af68 134
+  s_c839e404d51af9::t_4349557be0e36f 46-49,131-133
+  s_c839e404d51af9::t_807b9a9b0eaba1 50-59,106-130
+packages/gatecast/src/exchange.ts
+  s_c839e404d51af9::t_1eaa205770b0e3 1-104,108,110-115,117-124,126,128-163,165,167,169-172,175-177,180-204,209-318
+  s_c839e404d51af9::t_7424c2070aee3f 206-208
+  s_c839e404d51af9::t_06bc1d61647f1e 168,205
+  s_c839e404d51af9::t_479fa23eb02c43 116,164,166,173-174,178-179
+  s_c839e404d51af9::t_ae22ecb15c0327 105-107,109,125,127
+crates/gatecast-napi/src/exchange.rs
+  s_c839e404d51af9::t_4349557be0e36f 91-93,107,187-223,228-238,299-300
+  s_c839e404d51af9::t_0ef77e4d3ae585 1-90,94-106,108-186,239-240,242-249,251-298,301-307,312-326
+  s_c839e404d51af9::t_223cd9456ba4da 224-227,241,250,308-311
+crates/gatecast-proxy/src/exchange.rs
+  s_c839e404d51af9::t_97a974158fe221 139-189,195-266
+  s_c839e404d51af9::t_d482e56c3730e2 1-138
+  s_c839e404d51af9::t_140aa2eed9af68 190-194
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_54734ee776304a 232-233,250-255,287-296,299
+crates/gatecast-napi/src/forwarder.rs
+  s_c839e404d51af9::t_4349557be0e36f 61
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_487996004b07c3 2775,2777-2778,2781-2784,2813,2817,2836
+  s_c839e404d51af9::t_54734ee776304a 34,202-205,358,826,839-840,865-867,954-961
+crates/gatecast-napi/Cargo.toml
+  s_c839e404d51af9::t_140aa2eed9af68 31-32
+packages/gatecast/test/native-exchange.test.ts
+  s_c839e404d51af9::t_7203f16033a308 1-9,16-20,22-74,76-122,191-192
+  s_c839e404d51af9::t_29746ae6b6cafd 10-15,21,123-190
+  s_c839e404d51af9::t_7f6409ff254cc7 75
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_140aa2eed9af68 13
+Cargo.lock
+  s_c839e404d51af9::t_f4ce7cfef434bd 1713,1744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "566d284a1ce7b76689ca0709e5b7f4302430ec04",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
