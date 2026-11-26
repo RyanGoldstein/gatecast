@@ -42,17 +42,30 @@ export interface UseTopicResult {
  * it. `onMessage` may be a new function every render; the latest is called.
  * Pass `null` as the topic to hold off (e.g. until an id is known).
  */
-export function useTopic(topic: string | null, onMessage?: (message: IMessage) => void): UseTopicResult {
+export function useTopic(
+  topic: string | null,
+  onMessage?: (message: IMessage) => void,
+  options?: {
+    /**
+     * After a reconnect the topic resumed with a GAP — more was missed than
+     * the gateway keeps (docs/REPLAY.md). Reload this topic's state.
+     */
+    onGap?: () => void;
+  },
+): UseTopicResult {
   const { client, isConnected } = useMessageClient();
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const handler = useRef(onMessage);
   handler.current = onMessage;
+  const gapHandler = useRef(options?.onGap);
+  gapHandler.current = options?.onGap;
 
   useEffect(() => {
     if (!client || !isConnected || !topic) return;
     let live = true;
     const off = client.on('topic', topic, (message: IMessage) => handler.current?.(message));
+    const offGap = client.on('gap', (gapTopic: string) => { if (gapTopic === topic) gapHandler.current?.(); });
     if (hold(client, topic)) {
       client.subscribe(topic).then(
         () => { if (live) { setIsSubscribed(true); setError(null); } },
@@ -64,6 +77,7 @@ export function useTopic(topic: string | null, onMessage?: (message: IMessage) =
     return () => {
       live = false;
       off();
+      offGap();
       setIsSubscribed(false);
       if (release(client, topic)) void client.unsubscribe(topic).catch(() => {});
     };

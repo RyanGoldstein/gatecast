@@ -41,6 +41,8 @@ export interface ResolvedRoute extends ProxyHooks {
   name?: string;
   /** The compiled `transcode` option, when the route has one. */
   transcode?: import('./route-transcode.js').RouteTranscode;
+  /** `replay` as configured: its connections may resume (see replay.ts). */
+  replay?: import('./replay.js').ReplayOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
   authConfig?: Readonly<Record<string, object>>;
   /** Which engine runs this route's stages — see `RouteHandler.engine`. */

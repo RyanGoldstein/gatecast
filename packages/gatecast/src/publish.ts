@@ -1,3 +1,4 @@
+import { recordForReplay } from './replay.js';
 import { findSubscribers } from './topics.js';
 import { deliverSignal, isSignal } from './peer-mesh.js';
 import { dispatchToTopicHandlers } from './topic-handlers.js';
@@ -14,7 +15,9 @@ export function publishToSubscribers(topic: string, message: Record<string, unkn
   if (isSignal(message)) return deliverSignal({ ...message, topic });
 
   const subscribers = findSubscribers(topic);
-  const payload = JSON.stringify({ ...message, topic });
+  // Recorded for replay (an id appended, or the one another instance gave it).
+  const recorded = recordForReplay(topic, { ...message, topic });
+  const payload = JSON.stringify(recorded);
 
   for (const subscriber of subscribers) {
     subscriber.push(payload);

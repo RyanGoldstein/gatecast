@@ -137,6 +137,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     pubsub: handler.pubsub,
     rpc: handler.rpc,
     transcode: routeTranscode(handler),
+    replay: handler.replay,
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable
     // downstream.

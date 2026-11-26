@@ -50,6 +50,8 @@ export interface MessageOptions {
 // ── Instance interfaces ─────────────────────────────────────────────────
 
 export interface IMessage {
+  /** The gateway's replay id, on a message from a topic it records (docs/REPLAY.md). */
+  id?: string;
   topic: string;
   action?: string;
   sender?: string;
@@ -97,6 +99,8 @@ export interface IMessageClient {
   on(event: 'message', handler: (data: unknown) => void): () => void;
   on(event: 'topic', handler: (msg: IMessage) => void): () => void;
   on(event: 'topic', pattern: string | RegExp, handler: (msg: IMessage) => void): () => void;
+  /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
+  on(event: 'gap', handler: (topic: string) => void): () => void;
   addEventListener: IMessageClient['on'];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void;

@@ -273,6 +273,43 @@ function _createMatcher(pattern: string | RegExp): (topic: string) => boolean {
   return (topic) => topic === pattern;
 }
 
+/**
+ * Where each topic was left, for resuming after a reconnect (docs/REPLAY.md):
+ * the last replay id received, sent as `since` on the next subscribe; and the
+ * recent ids, so a message delivered both live and replayed is seen once.
+ */
+class ReplayCursor {
+  private readonly last = new Map<string, string>();
+  private readonly recent = new Map<string, string[]>();
+
+  /** False when this id was already delivered on this topic. */
+  accept(topic: string, id: unknown): boolean {
+    if (typeof id !== 'string') return true;
+    const seen = this.recent.get(topic) ?? [];
+    if (seen.includes(id)) return false;
+    seen.push(id);
+    if (seen.length > 256) seen.shift();
+    this.recent.set(topic, seen);
+    this.last.set(topic, id);
+    return true;
+  }
+
+  since(topic: string): string | undefined {
+    return this.last.get(topic);
+  }
+}
+
+/** A subscribe frame, resuming where the topic was left when there is a place. */
+function subscribeFrame(topic: string, cursor: ReplayCursor): Message | Record<string, unknown> {
+  const since = cursor.since(topic);
+  return since ? { topic, action: 'subscribe', since } : new Message(topic, { action: 'subscribe' });
+}
+
+/** The reply said the resume could not be exact: the app must reload the topic. */
+function isGap(ack: unknown): boolean {
+  return Boolean(ack && typeof ack === 'object' && (ack as { data?: { gap?: unknown } }).data?.gap === true);
+}
+
 /** Replies to a pub-sub request — on a shared connection, possibly another tab's. */
 const SHARED_REPLY_ACTIONS = new Set(['subscribed', 'unsubscribed', 'published', 'error']);
 
@@ -301,6 +338,8 @@ class Message {
   sender?: string;
   data?: unknown;
   _ref?: string;
+  /** The gateway's replay id, on a message from a topic it records (docs/REPLAY.md). */
+  id?: string;
 
   constructor(topic: string, action?: string, options?: { sender?: string; data?: unknown; _ref?: string });
   constructor(topic: string, options?: { action?: string; sender?: string; data?: unknown; _ref?: string });
@@ -333,8 +372,10 @@ class Message {
     return new Message(topic, { data });
   }
 
-  static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string }): Message {
-    return new Message(obj.topic, obj);
+  static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string; id?: unknown }): Message {
+    const message = new Message(obj.topic, obj);
+    if (typeof obj.id === 'string') message.id = obj.id;
+    return message;
   }
 
   isSubscribe(): boolean {
@@ -428,6 +469,8 @@ class MessageClient {
   private _onExpiredCbs: Array<() => void> = [];
   private _onRevokedCbs: Array<(topic: string) => void> = [];
   private _onTopicMessageCbs: TopicCallbackEntry[] = [];
+  private _onGapCbs: Callback[] = [];
+  private _cursor = new ReplayCursor();
   private _pendingPubSub: Record<string, PendingPubSub> = {};
   _pendingRpc: Record<string, PendingRpc> = {};
   _rpcSeq = 0;
@@ -616,7 +659,8 @@ class MessageClient {
   /** Subscribe to a topic. Returns a Promise that resolves when the server acknowledges. */
   subscribe(topic: string): Promise<unknown> {
     log.debug('subscribe', topic);
-    return this._sendPubSub(new Message(topic, { action: 'subscribe' })).then((ack) => {
+    return this._sendPubSub(subscribeFrame(topic, this._cursor)).then((ack) => {
+      if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
     });
@@ -741,6 +785,9 @@ class MessageClient {
       case 'revoked':
         this._onRevokedCbs.push(handler);
         return () => { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); };
+      case 'gap':
+        this._onGapCbs.push(handler);
+        return () => { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); };
       case 'topic': {
         const entry: TopicCallbackEntry = pattern !== undefined
           ? { cb: handler, match: _createMatcher(pattern) }
@@ -762,6 +809,7 @@ class MessageClient {
       case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
       case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
       case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
+      case 'gap': { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); break; }
       case 'topic': {
         const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
         if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
@@ -958,7 +1006,7 @@ class MessageClient {
     if (data && typeof data === 'object' && typeof data.topic === 'string') {
       log.debug('topic message', data.topic);
       const msg = Message.from(data as { topic: string });
-      _emitTopicMessage(this._onTopicMessageCbs, msg);
+      if (this._cursor.accept(msg.topic, msg.id)) _emitTopicMessage(this._onTopicMessageCbs, msg);
     }
 
     // Decode base64-wrapped non-JSON responses
@@ -1089,6 +1137,8 @@ class SharedConnection {
   private _onDisconnectCbs: Callback[] = [];
   private _onErrorCbs: Callback[] = [];
   private _onTopicMessageCbs: TopicCallbackEntry[] = [];
+  private _onGapCbs: Callback[] = [];
+  private _cursor = new ReplayCursor();
   private _onExpiredCbs: Callback[] = [];
   /** This tab's publishes, by `_ref`: their echo is for the OTHER tabs. */
   private _ownPublishes = new Set<string>();
@@ -1179,7 +1229,8 @@ class SharedConnection {
             }
             // Incoming topic message
             if (msg.data && typeof msg.data.topic === 'string') {
-              _emitTopicMessage(this._onTopicMessageCbs, Message.from(msg.data));
+              const topicMessage = Message.from(msg.data);
+              if (this._cursor.accept(topicMessage.topic, topicMessage.id)) _emitTopicMessage(this._onTopicMessageCbs, topicMessage);
             }
             // on('message') — direct messages only (no topic field)
             if (!(msg.data && typeof msg.data.topic === 'string')) {
@@ -1382,6 +1433,9 @@ class SharedConnection {
       case 'revoked':
         this._onRevokedCbs.push(handler);
         return () => { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); };
+      case 'gap':
+        this._onGapCbs.push(handler);
+        return () => { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); };
       case 'message':
         this._onDirectMessageCbs.push(handler);
         return () => { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); };
@@ -1406,6 +1460,7 @@ class SharedConnection {
       case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
       case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
       case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
+      case 'gap': { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); break; }
       case 'topic': {
         const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
         if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
@@ -1418,7 +1473,8 @@ class SharedConnection {
   addEventListener = this.on.bind(this);
 
   subscribe(topic: string): Promise<unknown> {
-    return this._sendPubSub(new Message(topic, { action: 'subscribe' })).then((ack) => {
+    return this._sendPubSub(subscribeFrame(topic, this._cursor)).then((ack) => {
+      if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
     });

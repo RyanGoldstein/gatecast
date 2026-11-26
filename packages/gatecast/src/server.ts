@@ -74,6 +74,8 @@ import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
+import { configureReplay, recordForReplay, replayRules } from './replay.js';
+import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
 import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
 import { createAuthRuntime, type AuthRuntime, type AuthSelector } from './auth/registry.js';
@@ -1154,6 +1156,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // ── Plugin layers ───────────────────────────────────────────────────
   const instanceId = options.instanceId ?? randomUUID();
 
+  // Replay: the routes' settings, in the router's precedence (the fall-through
+  // route last), as one policy; the app's Redis when it has one.
+  {
+    const redisConfig = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
+    configureReplay({
+      rules: [...routeEntries.flatMap((entry) => replayRules(entry.handler.replay)), ...replayRules(options.hooks?.replay)],
+      instanceId,
+      redis: redisConfig?.url ? { url: redisConfig.url, keyBase: redisKeyBase(redisConfig.keyPrefix) } : undefined,
+    });
+  }
+
   // Set before the server accepts an upgrade: the WebSocket handshake reads this
   // to decide which offered subprotocol to echo, and getting no echo makes a
   // browser drop the connection.
@@ -2215,7 +2228,8 @@ async function handlePublishMessage(
     return;
   }
 
-  const messageBuffer = Buffer.from(JSON.stringify(message));
+  // Recorded for replay before it is sent (an id appended, or kept).
+  const messageBuffer = Buffer.from(JSON.stringify(recordForReplay(effectiveTopic, message)));
 
   const subscribers = findSubscribers(effectiveTopic);
   debug('[server] publish fan-out topic=%s recipients=%d', effectiveTopic, subscribers.length);
