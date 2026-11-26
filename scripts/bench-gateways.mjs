@@ -8,6 +8,10 @@
 //   ts-js    TypeScript gateway, every stage in JavaScript (fallback: false —
 //            a plain forwarder, as gatecast-server is with no ROUTES)
 //   ts-rust  TypeScript gateway, forwarder in the native addon
+//   ts-native           TypeScript gateway, native listener (listener: { engine:
+//                       'native' }) with one plain route — served in Rust
+//   ts-native-handover  the same listener with no route Rust may serve — every
+//                       request handed to JavaScript as data (the exchange cost)
 //   rust     gatecast-server, the Rust standalone (hook-free routes only)
 //
 // Prerequisites (release builds, so the numbers are what ships):
@@ -18,9 +22,10 @@
 // Usage: node scripts/bench-gateways.mjs [--rates 500,2000] [--duration 20] [--json out.json]
 // Local processes on loopback only; nothing leaves the machine.
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createConnection } from 'node:net';
-import { cpus, totalmem, release, platform, arch } from 'node:os';
+import { cpus, totalmem, release, platform, arch, tmpdir } from 'node:os';
 
 const root = new URL('..', import.meta.url).pathname;
 const arg = (name, fallback) => {
@@ -84,10 +89,20 @@ const gatewayScript = (engine) => `
   await startServer({ port: ${GATEWAY_PORT}, backends: { default: 'http://127.0.0.1:${BACKEND_PORT}' },
     handlersDir: false, fallback: false, logPrefix: 'bench', engine: ${JSON.stringify(engine)} });`;
 
+// One plain route the native listener serves itself.
+const routesDir = mkdtempSync(join(tmpdir(), 'gatecast-bench-routes-'));
+writeFileSync(join(routesDir, 'all.js'), "export default { name: 'all', shouldHandle: '/', backend: 'default', auth: false };");
+const nativeScript = (handlersDir) => `
+  const { startServer } = await import(${JSON.stringify(root + 'packages/gatecast/dist/index.js')});
+  await startServer({ port: ${GATEWAY_PORT}, backends: { default: 'http://127.0.0.1:${BACKEND_PORT}' },
+    handlersDir: ${JSON.stringify(handlersDir)}, fallback: false, logPrefix: 'bench', listener: { engine: 'native' } });`;
+
 const SETUPS = {
   direct: null,
   'ts-js': () => start(process.execPath, ['--input-type=module', '-e', gatewayScript({})]),
   'ts-rust': () => start(process.execPath, ['--input-type=module', '-e', gatewayScript({ forwarder: 'native' })]),
+  'ts-native': () => start(process.execPath, ['--input-type=module', '-e', nativeScript(routesDir)]),
+  'ts-native-handover': () => start(process.execPath, ['--input-type=module', '-e', nativeScript(false)]),
   rust: () => start(`${root}target/release/gatecast-server`, [], { BACKEND: `127.0.0.1:${BACKEND_PORT}`, PORT: String(GATEWAY_PORT) }),
 };
 
@@ -112,11 +127,12 @@ for (const [name, launch] of Object.entries(SETUPS)) {
       serviceP50: s.service.p50, serviceP99: s.service.p99, throughput: s.throughputPerSec,
     };
     results.push(row);
-    console.error(`${name.padEnd(8)} ${String(rate).padStart(5)}/s  p50=${row.p50.toFixed(2)}ms p99=${row.p99.toFixed(2)}ms errors=${row.errors} late=${row.late} maxLate=${row.maxLatenessMs.toFixed(1)}ms ${JSON.stringify(row.statuses)}`);
+    console.error(`${name.padEnd(19)} ${String(rate).padStart(5)}/s  p50=${row.p50.toFixed(2)}ms p99=${row.p99.toFixed(2)}ms errors=${row.errors} late=${row.late} maxLate=${row.maxLatenessMs.toFixed(1)}ms ${JSON.stringify(row.statuses)}`);
   }
   if (gateway) await stop(gateway);
 }
 await stop(backend);
+rmSync(routesDir, { recursive: true, force: true });
 
 const machine = {
   cpu: cpus()[0]?.model, cores: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30),

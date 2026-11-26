@@ -10,6 +10,7 @@ use napi_derive::napi;
 
 pub mod bridge;
 pub mod chunks;
+pub mod exchange;
 pub mod forwarder;
 pub mod h3client;
 pub mod http3;

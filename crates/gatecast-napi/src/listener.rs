@@ -43,6 +43,28 @@ pub struct NativeListenerOptions {
     /// that dropped unmatched requests would turn "the port moved" into
     /// "traffic vanished".
     pub delegate: String,
+    /// An `ExchangeHandler`'s `id`: hand what this listener will not serve to
+    /// JavaScript as DATA — every connection fact included — instead of
+    /// forwarding it to `delegate` over TCP (see `exchange.rs`).
+    pub exchange_handler: Option<u32>,
+    /// TLS on the listener: PEM certificate chain and key (inline or paths).
+    /// Rotated files are picked up without a restart.
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
+    /// CAs that may issue client certificates (each PEM or a path).
+    pub tls_client_ca: Option<Vec<String>>,
+    /// `none` | `optional` | `required`. Default: optional with a CA, else none.
+    pub tls_client_cert: Option<String>,
+    /// ALPN. Default `h2`, `http/1.1`.
+    pub tls_alpn: Option<Vec<String>>,
+    /// Headers set on every response this listener serves itself — the
+    /// TypeScript `responseHeaders`.
+    pub response_headers: Option<Vec<crate::forwarder::HeaderPair>>,
+    /// `both` (default) | `standard` | `legacy` | `none`.
+    pub forwarded: Option<String>,
+    /// Advertise HTTP/3 on this UDP port (`Alt-Svc`), for `maxAge` seconds.
+    pub alt_svc_port: Option<u16>,
+    pub alt_svc_max_age: Option<u32>,
     /// JSON array of routes — `gatecast_core::config::parse_routes`.
     pub routes: Option<String>,
     /// JSON object of named backends.
@@ -74,6 +96,8 @@ pub struct NativeListenerOptions {
 pub struct NativeListener {
     port: u16,
     shutdown: Arc<Notify>,
+    /// Set and notified when serving has ended — the drain included.
+    closed: Arc<(std::sync::atomic::AtomicBool, Notify)>,
 }
 
 #[napi]
@@ -89,6 +113,49 @@ impl NativeListener {
         let delegate = gatecast_proxy::Backend::parse(&options.delegate.clone());
         let mut config = gatecast_proxy::ProxyConfig::new(delegate.clone());
         config.delegate = Some(delegate);
+        if let (Some(cert), Some(key)) = (options.tls_cert.clone(), options.tls_key.clone()) {
+            use gatecast_proxy::tls::ClientCertMode;
+            let client_cert = match options.tls_client_cert.as_deref() {
+                None => None,
+                Some("none") => Some(ClientCertMode::None),
+                Some("optional") => Some(ClientCertMode::Optional),
+                Some("required") => Some(ClientCertMode::Required),
+                Some(other) => return Err(Error::from_reason(format!("tlsClientCert: {other:?} (none | optional | required)"))),
+            };
+            let reloading = gatecast_proxy::tls::ReloadingTls::new(gatecast_proxy::tls::TlsOptions {
+                cert,
+                key,
+                client_ca: options.tls_client_ca.clone().unwrap_or_default(),
+                client_cert,
+                alpn: options.tls_alpn.clone(),
+            })
+            .map_err(|why| Error::from_reason(format!("tls: {why}")))?;
+            let built = reloading.current();
+            reloading.watch(gatecast_proxy::tls::RELOAD_INTERVAL);
+            config.tls_reload = Some(reloading);
+            config.tls = Some(built.config);
+            config.client_certs = built.client_certs;
+        } else if options.tls_cert.is_some() || options.tls_key.is_some() {
+            return Err(Error::from_reason("tlsCert and tlsKey are set together"));
+        }
+        for pair in options.response_headers.clone().unwrap_or_default() {
+            let name = http::HeaderName::from_bytes(pair.name.as_bytes()).map_err(|e| Error::from_reason(format!("responseHeaders: {e}")))?;
+            let value = http::HeaderValue::from_str(&pair.value).map_err(|e| Error::from_reason(format!("responseHeaders: {e}")))?;
+            config.response_headers.push((name, value));
+        }
+        if let Some(mode) = options.forwarded.as_deref() {
+            config.forwarded = gatecast_core::forwarded::ForwardedMode::parse(mode)
+                .ok_or_else(|| Error::from_reason(format!("forwarded: {mode:?} (both | standard | legacy | none)")))?;
+        }
+        config.advertise_h3_port = options.alt_svc_port;
+        if let Some(age) = options.alt_svc_max_age {
+            config.alt_svc_max_age = age;
+        }
+        if let Some(id) = options.exchange_handler {
+            let handler = crate::exchange::handler(id).ok_or_else(|| Error::from_reason("exchangeHandler: unknown or released"))?;
+            config.request_observer = handler.observer();
+            config.delegate_exchange = Some(handler);
+        }
 
         if let Some(routes) = options.routes.as_deref() {
             let parsed = gatecast_core::config::parse_routes(routes)
@@ -145,13 +212,17 @@ impl NativeListener {
         // Spawned on napi's tokio runtime, which lives as long as the process —
         // so the listener survives this function returning, and `stop()` is the
         // only thing that ends it.
+        let closed = Arc::new((std::sync::atomic::AtomicBool::new(false), Notify::new()));
+        let done = Arc::clone(&closed);
         tokio::spawn(async move {
             server
                 .serve_with_drain(async move { signal.notified().await }, drain)
                 .await;
+            done.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            done.1.notify_waiters();
         });
 
-        Ok(NativeListener { port, shutdown })
+        Ok(NativeListener { port, shutdown, closed })
     }
 
     /// The bound port. Meaningful when `0` was requested.
@@ -172,6 +243,20 @@ impl NativeListener {
     #[napi]
     pub fn stop(&self) {
         self.shutdown.notify_waiters();
+    }
+
+    /// Resolves once serving has ended: after `stop()`, the pre-stop window
+    /// and the drain of in-flight connections — handed-over requests included.
+    #[napi]
+    pub async fn closed(&self) {
+        let closed = Arc::clone(&self.closed);
+        loop {
+            let notified = closed.1.notified();
+            if closed.0.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 

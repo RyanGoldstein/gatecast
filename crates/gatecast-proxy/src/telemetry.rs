@@ -228,7 +228,26 @@ pub fn inject(cx: &Context) -> Option<(String, Option<String>)> {
 /// `proxy.http.in_flight` released, `proxy.http.requests`,
 /// `proxy.http.request.duration`, outbound bytes, and the server span ended
 /// with its status — TypeScript's `finally` around the request handler.
+/// One request this pipeline served, as the HTTP instruments record it —
+/// for a host whose metrics live elsewhere (the TypeScript gateway hosting the
+/// native listener records it with its own SDK).
+#[derive(Debug, Clone)]
+pub struct RequestDone {
+    pub route_type: &'static str,
+    pub method: String,
+    pub status: u16,
+    pub protocol: &'static str,
+    pub duration_ms: f64,
+    pub bytes_out: Option<u64>,
+}
+
+/// Told of every request this pipeline served (not one it handed over).
+pub type RequestObserver = std::sync::Arc<dyn Fn(RequestDone) + Send + Sync>;
+
 pub(crate) struct RequestRecord {
+    /// `false` for a request handed to another pipeline, which counts it.
+    pub counted: bool,
+    pub observer: Option<RequestObserver>,
     pub route_type: &'static str,
     /// `network.protocol.version`: `1.0`, `1.1`, `2` or `3`.
     pub protocol: &'static str,
@@ -245,6 +264,22 @@ impl Drop for RequestRecord {
         let i = instruments();
         i.http_in_flight
             .add(-1, &[KeyValue::new("route_type", self.route_type)]);
+        let span = self.cx.span();
+        if !self.counted {
+            span.set_attribute(KeyValue::new("gatecast.delegated", true));
+            span.end();
+            return;
+        }
+        if let Some(observer) = &self.observer {
+            observer(RequestDone {
+                route_type: self.route_type,
+                method: self.method.clone(),
+                status: self.status,
+                protocol: self.protocol,
+                duration_ms: ms_since(self.started),
+                bytes_out: self.content_length,
+            });
+        }
         record_bytes("out", "http", self.content_length);
         i.http_requests.add(
             1,
@@ -263,7 +298,6 @@ impl Drop for RequestRecord {
                 KeyValue::new("network.protocol.version", self.protocol),
             ],
         );
-        let span = self.cx.span();
         span.set_attribute(KeyValue::new("http.status_code", i64::from(self.status)));
         span.end();
     }
@@ -277,10 +311,19 @@ pub(crate) struct ViaHttp3;
 
 /// `network.protocol.version` (OpenTelemetry semantic conventions).
 pub(crate) fn protocol_version<B>(req: &http::Request<B>) -> &'static str {
-    if req.extensions().get::<ViaHttp3>().is_some() {
+    version_name(req.extensions().get::<ViaHttp3>().is_some(), req.version())
+}
+
+/// [`protocol_version`] of a request already split into parts.
+pub(crate) fn protocol_version_of(parts: &http::request::Parts) -> &'static str {
+    version_name(parts.extensions.get::<ViaHttp3>().is_some(), parts.version)
+}
+
+fn version_name(via_http3: bool, version: http::Version) -> &'static str {
+    if via_http3 {
         return "3";
     }
-    match req.version() {
+    match version {
         http::Version::HTTP_2 => "2",
         http::Version::HTTP_3 => "3",
         http::Version::HTTP_10 => "1.0",
