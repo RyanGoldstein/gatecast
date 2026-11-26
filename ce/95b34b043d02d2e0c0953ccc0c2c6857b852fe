@@ -1,0 +1,53 @@
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_7b6b81efb5cfb7 276-312,341-342,375-378,472-473,662-663,788-790,812,1009,1140-1141,1232-1233,1436-1438,1463,1476-1477
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_78514bcdc26424 26,83-84
+packages/gatecast/test/replay-redis-live.test.ts
+  s_c839e404d51af9::t_1cbbe92402c96e 28,31,47-48,53-61,63-65,71-78
+  s_c839e404d51af9::t_61539274ab0194 66-70
+  s_c839e404d51af9::t_721ea85e9f0812 1-27,29-30,32-46,49-52,62,79-80
+packages/gatecast/src/publish.ts
+  s_c839e404d51af9::t_be89844aa457c9 1,18-20
+packages/gatecast/src/replay.ts
+  s_c839e404d51af9::t_b052ffdf128d93 1-74,77,87-90,94-127,129-157,164,173-175,177-178,187-197,201,203-209,211,213-264
+  s_c839e404d51af9::t_c8164cce96015b 75-76,78-86,165-172,176,179-186,198-200,202,210,212
+  s_c839e404d51af9::t_51e4f7a15b3b0b 91-93,128,158-163
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_be89844aa457c9 1,202,226,252-264,276,413-414,422
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_be89844aa457c9 44-45
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_be89844aa457c9 140
+packages/gatecast/test/replay.test.ts
+  s_c839e404d51af9::t_17e15e2b72979b 123,131-132
+  s_c839e404d51af9::t_6df0fdc72d6a12 1-122,124-130,133-166
+docs/REPLAY.md
+  s_c839e404d51af9::t_ab5b5b2f1be35f 1-56
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_be89844aa457c9 422-427
+  s_c839e404d51af9::t_f8d2ff0a71b9c4 421
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_78514bcdc26424 77,2231-2232
+  s_c839e404d51af9::t_a136796f8ff1eb 78,1159-1168
+  s_c839e404d51af9::t_5ef474b986fca7 1169
+packages/gatecast/src/react/hooks/useTopic.ts
+  s_c839e404d51af9::t_1e43200c4f1fab 45-55,61-62,68,80
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_1e43200c4f1fab 53-54,102-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce95b34b043d02d2e0c0953ccc0c2c6857b852fe",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
