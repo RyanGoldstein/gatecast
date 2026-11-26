@@ -10,9 +10,6 @@ const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PRE
 declare const __DEFAULT_PATH__: string;
 const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
 
-// Force TypeScript to treat this file as a module (avoids redeclaration errors
-// with worker.ts). esbuild strips `export {}` for IIFE output.
-export {};
 
 import { PeerMesh, type MeshOptions } from './peer-mesh';
 
@@ -57,6 +54,12 @@ type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none';
 interface MessageClientOptions {
   /** Connection path (SSE/WebSocket endpoint). Default: injected by server or '/'. */
   path?: string;
+  /**
+   * The gateway's control prefix (`/_proxy`). The served script has it built
+   * in; set it when importing `gatecast/client` against a gateway that uses
+   * another.
+   */
+  controlPrefix?: string;
   /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
   baseUrl?: string;
   transport?: 'websocket' | 'sse';
@@ -391,6 +394,7 @@ class MessageClient {
 
   private _baseUrl: string;
   private _path: string;
+  private _prefix: string;
   private _transport: 'websocket' | 'sse';
   private _reconnect: boolean;
   private _reconnectDelay: number;
@@ -429,6 +433,7 @@ class MessageClient {
     options = options || {};
     this._baseUrl = (options.baseUrl || '').replace(/\/$/, '');
     this._path = options.path || DEFAULT_PATH;
+    this._prefix = '/' + (options.controlPrefix ?? CONTROL_PREFIX).replace(/^\/+|\/+$/g, '');
     this._transport = options.transport || 'websocket';
     this._reconnect = options.reconnect !== false;
     this._reconnectDelay = options.reconnectDelay || 1000;
@@ -899,7 +904,7 @@ class MessageClient {
     if (!this._connected && data && typeof data === 'object' && 'connectionId' in data) {
       this._connectionId = data.connectionId as string;
       this._callbackUrl = (data.callbackUrl as string) || null;
-      this._messageUrl = (data.messageUrl as string) || (this._baseUrl || location.origin) + CONTROL_PREFIX + '/message/' + data.connectionId;
+      this._messageUrl = (data.messageUrl as string) || (this._baseUrl || location.origin) + this._prefix + '/message/' + data.connectionId;
       this._connected = true;
       this._currentDelay = this._reconnectDelay;
       log.info('connected', { connectionId: this._connectionId, callbackUrl: this._callbackUrl, messageUrl: this._messageUrl });
@@ -1062,6 +1067,7 @@ class SharedConnection {
 
   private _baseUrl: string;
   private _path: string;
+  private _prefix: string;
   private _options: MessageClientOptions;
   private _headers: Record<string, string>;
   private _worker: SharedWorker | null = null;
@@ -1088,6 +1094,7 @@ class SharedConnection {
     options = options || {};
     this._baseUrl = (options.baseUrl || '').replace(/\/$/, '');
     this._path = options.path || DEFAULT_PATH;
+    this._prefix = '/' + (options.controlPrefix ?? CONTROL_PREFIX).replace(/^\/+|\/+$/g, '');
     this._options = options;
     this._headers = options.headers || {};
   }
@@ -1101,7 +1108,7 @@ class SharedConnection {
     log.info('SharedConnection connecting via worker');
 
     if (!this._worker) {
-      this._worker = new SharedWorker((this._baseUrl || '') + CONTROL_PREFIX + '/worker.js');
+      this._worker = new SharedWorker((this._baseUrl || '') + this._prefix + '/worker.js');
       this._port = this._worker.port;
 
       this._port.onmessage = (event: MessageEvent) => {
@@ -1111,7 +1118,7 @@ class SharedConnection {
           case 'connected':
             this._connectionId = msg.connectionId;
             this._callbackUrl = msg.callbackUrl;
-            this._messageUrl = msg.messageUrl || (this._baseUrl || location.origin) + CONTROL_PREFIX + '/message/' + msg.connectionId;
+            this._messageUrl = msg.messageUrl || (this._baseUrl || location.origin) + this._prefix + '/message/' + msg.connectionId;
             this._connected = true;
             log.info('SharedConnection connected', { connectionId: msg.connectionId });
             _emit(this._onConnectCbs, {
@@ -1741,16 +1748,11 @@ Object.defineProperty(MessageClient, 'connectionId', {
   configurable: true,
 });
 
-// ── Global export ───────────────────────────────────────────────────────
+// ── Exports ─────────────────────────────────────────────────────────────
+// No side effects: `gatecast/client` imports this module, and so may a server
+// render. The served script installs `window.MessageClient` (global.ts).
 
-const _global = typeof globalThis !== 'undefined'
-  ? globalThis
-  : typeof self !== 'undefined'
-    ? self
-    : {} as Record<string, unknown>;
-
-(_global as Record<string, unknown>).MessageClient = MessageClient;
-
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = MessageClient;
-}
+export { MessageClient, Message, Channel, SharedConnection, PeerMesh };
+export type {
+  MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions,
+};

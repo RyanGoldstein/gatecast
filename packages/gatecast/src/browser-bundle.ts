@@ -52,7 +52,7 @@ export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBund
   };
 
   const client = buildSync({
-    entryPoints: [resolve(browserDir, 'client.ts')],
+    entryPoints: [resolve(browserDir, 'global.ts')],
     bundle: true,
     format: 'iife',
     target: 'es2022',

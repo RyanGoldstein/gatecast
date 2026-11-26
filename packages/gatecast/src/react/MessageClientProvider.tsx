@@ -30,6 +30,13 @@ export interface MessageClientProviderProps {
   tokenSubprotocolPrefix?: string;
   /** Send cookies on a cross-origin SSE connection. */
   withCredentials?: boolean;
+  /**
+   * The client class to use, imported from `gatecast/client` — bundled with the
+   * app instead of loaded from the gateway's `/{controlPath}/client.js`. With
+   * it, `baseUrl` may be `""` or omitted (same origin) and no script is
+   * injected. Without it, the script is loaded as before.
+   */
+  client?: IMessageClientConstructor;
   children: ReactNode;
 }
 
@@ -47,6 +54,7 @@ export function MessageClientProvider({
   tokenQueryParam,
   tokenSubprotocolPrefix,
   withCredentials,
+  client,
   children,
 }: MessageClientProviderProps) {
   const normalizedBaseUrl = baseUrl?.replace(/\/$/, '');
@@ -69,9 +77,19 @@ export function MessageClientProvider({
   // Tracks which baseUrl we loaded client.js from (undefined = not yet loaded by us)
   const loadedFromRef = useRef<string | undefined>(undefined);
 
+  // A bundled client (`gatecast/client`): initialise it directly — no script,
+  // no window global.
+  useEffect(() => {
+    if (!client) return;
+    const base = normalizedBaseUrl ?? '';
+    client.init({ baseUrl: base, controlPrefix: prefix, ...credentials.current });
+    setValue({ MessageClient: client, isReady: true, error: null, enabled, baseUrl: base });
+  }, [client, normalizedBaseUrl, prefix, enabled]);
+
   // When no baseUrl is configured, install a stub on window.MessageClient
   // with a baseUrl setter that triggers deferred script loading.
   useEffect(() => {
+    if (client) return;
     if (activeBaseUrl) return;
     if (isRealClient(window.MessageClient)) return;
 
@@ -93,6 +111,7 @@ export function MessageClientProvider({
 
   // Load client.js when we have a baseUrl
   useEffect(() => {
+    if (client) return;
     if (!activeBaseUrl) return;
 
     // Real client already available and loaded from this baseUrl (or pre-loaded via script tag) — just re-init
@@ -125,7 +144,7 @@ export function MessageClientProvider({
     };
 
     document.head.appendChild(script);
-  }, [activeBaseUrl, enabled, prefix]);
+  }, [activeBaseUrl, enabled, prefix, client]);
 
   // Update enabled flag if it changes after initial load
   useEffect(() => {
