@@ -34,6 +34,21 @@ async function gateway(keyPrefix: string): Promise<string> {
   return `http://127.0.0.1:${(s.server.address() as AddressInfo).port}`;
 }
 
+/** Wait until the store holds `count` entries for `topic` (writes are in the background). */
+async function stored(keyPrefix: string, topic: string, count: number): Promise<void> {
+  const { createClient } = (await import('redis')) as unknown as {
+    createClient(o: { url: string }): { connect(): Promise<unknown>; lLen(k: string): Promise<number>; quit(): Promise<unknown> };
+  };
+  const client = createClient({ url: url! });
+  await client.connect();
+  try {
+    const key = `${keyPrefix.replace(/:$/, '')}:replay:${topic}`;
+    for (let i = 0; i < 300 && (await client.lLen(key)) < count; i++) await new Promise((r) => setTimeout(r, 10));
+  } finally {
+    await client.quit();
+  }
+}
+
 type Client = InstanceType<typeof MessageClient>;
 const connected = (c: Client) => new Promise<void>((resolve, reject) => {
   const off = c.on('connect', () => { off(); resolve(); });
@@ -58,7 +73,10 @@ describe.runIf(url)('replay through Redis', () => {
       reader.disconnect();
       await writer.publish('room', { n: 2 });
       await writer.publish('room', { n: 3 });
-      await new Promise((r) => setTimeout(r, 300)); // Redis writes are in the background
+      await stored(keyPrefix, 'room', 3); // Redis writes are in the background
+      // A message published while the close was under way may still have
+      // reached it — and moved its cursor; the resume replays only the rest.
+      const before = got.length;
 
       // A NEW gateway — nothing in its memory — on the same store; the same
       // client (its cursor) reconnects there.
@@ -70,7 +88,7 @@ describe.runIf(url)('replay through Redis', () => {
       });
       const ack = await reader.subscribe('room') as { data?: unknown };
       await until(() => got.length === 3);
-      expect(ack.data).toEqual({ replayed: 2 });
+      expect(ack.data).toEqual({ replayed: 3 - before });
       expect(got).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
     } finally {
       reader.disconnect();

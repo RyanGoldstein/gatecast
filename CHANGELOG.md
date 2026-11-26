@@ -4,6 +4,11 @@ Interface changes per release, for both runtimes. "Interface" means anything a h
 
 ## Unreleased
 
+- **Replay (both runtimes, `docs/REPLAY.md`).** A client that reconnects receives what was published to its topics while it was away, or is told it missed too much. Off unless a route turns it on.
+  - Route option `replay`: `true`, limits (`maxMessages`, default 1000; `maxAgeMs`, default 300000), or `topics` patterns (first match wins; `false` never records). TypeScript `RouteHandler.replay`; `gatecast-server` route JSON `replay`; Rust `Route.replay`, `RouteHandler::replay()`, `ServerOptions.replay_redis` (⚠ a new field: struct literals add `replay_redis: None`), `ControlPlane::set_replay` / `subscribe_action_since`, `gatecast_proxy::replay::Replay`, `gatecast_core::replay`.
+  - Wire: a recorded message gains `id` (appended last; a client's own `id` is replaced; one from another instance is kept). Subscribe takes `since`; the reply then carries `data: { replayed }` or `{ replayed: 0, gap: true }`. A subscribe without `since` is answered as before.
+  - Redis, when configured: a list per topic at `<keyPrefix>:replay:<topic>`, entries `{"id","at","frame"}`, written only by the instance that gave the id. Memory always; any Redis failure falls back to it.
+  - Client: remembers the last id per topic and sends it on the next subscribe, drops a repeated id, and emits `gap` (`on('gap', topic => …)`); `Message.id`; React `useTopic` takes `onGap`, `IMessage.id`.
 - **Web apps (`docs/WEB-APPS.md`, `examples/nextjs`).**
   - `gatecast/client`: the browser client as a module — typed, bundled by the app, no side effects on import (safe in a server render). The served `/_proxy/client.js` is the same code. New client option `controlPrefix`.
   - `gatecast/react`: `MessageClientProvider` takes `client` (the imported class: no script injected, same origin by default) and `path`; new hooks `useTopic` (subscribed while mounted, counted across components), `usePublish`, `useRequest`. Without `client`, behaviour is unchanged.

@@ -184,6 +184,13 @@ pub trait RouteHandler: Send + Sync {
         false
     }
 
+    /// Replay (docs/REPLAY.md) — TypeScript's `RouteHandler.replay`, as its
+    /// JSON: `true`, limits (`maxMessages`, `maxAgeMs`), and `topics` patterns.
+    /// **Default off.**
+    fn replay(&self) -> Option<gatecast_core::json::Value> {
+        None
+    }
+
     /// Whether `on_request` needs the body buffered before it is called.
     ///
     /// ⚠ Costs streaming: the pipeline must read the whole request before the
@@ -309,6 +316,9 @@ pub struct ServerOptions {
     pub mtls: crate::auth::MtlsSettings,
     /// The `signed` auth method — TypeScript's `SignedConfig`. `None` refuses it.
     pub signed: Option<crate::auth::SignedSettings>,
+    /// The app's Redis, for replay's shared store (docs/REPLAY.md) —
+    /// TypeScript's `pubsubConfig.redis`. `None`: replay keeps memory only.
+    pub replay_redis: Option<crate::pubsub::RedisConfig>,
 }
 
 /// The path rules, typed — what the host application's `policy()` produces.
@@ -368,6 +378,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             route.backend = handler.backend().map(str::to_string);
             route.auth = handler.auth_selector();
             route.messaging = handler.messaging();
+            route.replay = handler.replay();
             route
         })
         .collect()
@@ -497,6 +508,14 @@ pub async fn start_server(
             callback_surface.map_or(surfaces_mod::DEFAULT_PREFIX, |s| s.prefix.as_str()),
             message_surface.map_or(surfaces_mod::DEFAULT_PREFIX, |s| s.prefix.as_str()),
         );
+    }
+    if let Some(control) = &config.control {
+        let routes = config.policy.as_ref().map(|policy| policy.router.routes()).unwrap_or(&[]);
+        let redis = options.replay_redis.as_ref().and_then(|r| r.url.as_deref().map(|url| (url, r.key_prefix.as_deref())));
+        if let Some(replay) = crate::replay::Replay::from_routes(routes, control.instance_id(), redis) {
+            replay.warm();
+            control.set_replay(replay);
+        }
     }
     let transport = match (&options.pubsub, &config.control) {
         (Some(transport), Some(control)) => Some((Arc::clone(transport), control.attach_transport(Arc::clone(transport)))),

@@ -79,6 +79,8 @@ pub struct ControlPlane {
     /// uses, so the two cannot verify against different issuers. Unset:
     /// refreshes are `Unsupported`.
     authenticator: std::sync::OnceLock<Authenticator>,
+    /// Replay (docs/REPLAY.md), when a route turns it on.
+    replay: std::sync::OnceLock<Arc<crate::replay::Replay>>,
     /// The browser client and worker bundles, served at `{prefix}/client` and
     /// `{prefix}/worker` as TypeScript does. `None`: those endpoints 404.
     browser_bundles: Option<(Bytes, Bytes)>,
@@ -227,6 +229,7 @@ impl ControlPlane {
             publish_path: std::sync::RwLock::new(format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX)),
             peer_mesh: None,
             authenticator: std::sync::OnceLock::new(),
+            replay: std::sync::OnceLock::new(),
             browser_bundles: None,
             in_flight: Mutex::new(HashMap::new()),
             topic_handlers: Mutex::new(Vec::new()),
@@ -386,7 +389,8 @@ impl ControlPlane {
     /// never forwarded again.
     pub fn deliver_external(&self, topic: &str, mut message: gatecast_core::json::Map) -> usize {
         message.insert("topic".to_string(), Value::String(topic.to_string()));
-        let value = Value::Object(message);
+        // Recorded for replay — keeping the id the publishing instance gave it.
+        let value = Value::Object(self.record(topic, message));
         let payload = Bytes::from(value.to_string());
         let inner = self.inner.lock().expect("control plane lock");
         if let Some(signal) = as_signal(&payload) {
@@ -711,7 +715,27 @@ impl ControlPlane {
     // ── Client actions (WebSocket frames; the SSE message endpoint) ──────
 
     /// `{action:"subscribe", topic}` — decided by the route, then indexed.
+    /// Record and resume (docs/REPLAY.md). The first setting wins; `HttpServer::bind` calls this.
+    pub fn set_replay(&self, replay: Arc<crate::replay::Replay>) {
+        let _ = self.replay.set(replay);
+    }
+
+    /// Record `message` (with its topic) for replay when the policy says so.
+    fn record(&self, topic: &str, message: gatecast_core::json::Map) -> gatecast_core::json::Map {
+        match self.replay.get() {
+            Some(replay) => replay.record(topic, message),
+            None => message,
+        }
+    }
+
     pub async fn subscribe_action(&self, id: &str, topic: &str, reference: Option<&str>) -> String {
+        self.subscribe_action_since(id, topic, reference, None).await
+    }
+
+    /// `{action:"subscribe", topic, since?}` — with `since`, the messages
+    /// recorded after it are sent first, then the reply says how many, or that
+    /// it could not resume exactly (`gap`).
+    pub async fn subscribe_action_since(&self, id: &str, topic: &str, reference: Option<&str>, since: Option<&str>) -> String {
         let mut span = action_span("proxy.pubsub.subscribe", id, topic);
         if !self.exists(id) {
             return not_found(topic, reference);
@@ -730,7 +754,35 @@ impl ControlPlane {
         i.subscriptions_active.add(1, &[]);
         let t = topic.to_string();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_subscribe(&t, &info).await });
-        reply_envelope(topic, "subscribed", reference, None)
+        let resumed = match since {
+            None => None,
+            Some(since) => {
+                let route = self.inner.lock().expect("control plane lock").registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
+                let frames = match self.replay.get().filter(|r| r.resumes(&route)) {
+                    Some(replay) => replay.since(topic, since).await,
+                    None => None,
+                };
+                let mut data = gatecast_core::json::Map::new();
+                match frames {
+                    Some(frames) => {
+                        // Sent before the reply, as TypeScript does.
+                        let inner = self.inner.lock().expect("control plane lock");
+                        if let Some(tx) = inner.senders.get(id) {
+                            for frame in &frames {
+                                let _ = tx.send(Bytes::from(frame.clone()));
+                            }
+                        }
+                        data.insert("replayed".into(), Value::Number(frames.len().to_string()));
+                    }
+                    None => {
+                        data.insert("replayed".into(), Value::Number("0".into()));
+                        data.insert("gap".into(), Value::Bool(true));
+                    }
+                }
+                Some(Value::Object(data))
+            }
+        };
+        reply_envelope(topic, "subscribed", reference, resumed)
     }
 
     /// `{action:"unsubscribe", topic}` — decided too, as in TypeScript.
@@ -780,8 +832,11 @@ impl ControlPlane {
             // connection several tabs share); stripped from what is delivered.
             let mut published = message.clone();
             let echo = matches!(published.shift_remove("echo"), Some(Value::Bool(true)));
-            // The whole frame is the message, as TypeScript's `{...parsed, topic, sender}`.
-            let stamped_value = Value::Object(rules::stamp_publish(&published, topic, principal.as_deref()));
+            // A client cannot choose a message's replay id.
+            published.shift_remove("id");
+            // The whole frame is the message, as TypeScript's `{...parsed, topic, sender}`,
+            // recorded for replay (an id appended) before it is sent anywhere.
+            let stamped_value = Value::Object(self.record(topic, rules::stamp_publish(&published, topic, principal.as_deref())));
             let stamped = Bytes::from(stamped_value.to_string());
             let mut delivered = 0usize;
             for recipient in recipients_timed(&inner.registry, topic, (!echo).then_some(id)) {
@@ -1193,7 +1248,8 @@ impl ControlPlane {
                 return Delivery::InvalidJson;
             };
             object.insert("topic".to_string(), Value::String(topic.to_string()));
-            let value = Value::Object(object);
+            // Recorded for replay before it is sent (an id appended, or kept).
+            let value = Value::Object(self.record(topic, object));
             let recipients: Vec<Recipient> = recipients_timed(&inner.registry, topic, None)
                 .into_iter()
                 .map(|id| {
@@ -1262,7 +1318,7 @@ impl ControlPlane {
         // Stripped from what subscribers receive.
         let echo = matches!(stamped.shift_remove("echo"), Some(Value::Bool(true)));
         stamped.insert("topic".to_string(), Value::String(topic.to_string()));
-        let stamped_value = Value::Object(stamped);
+        let stamped_value = Value::Object(self.record(topic, stamped));
         let message = Bytes::from(stamped_value.to_string());
 
         // The sender is excluded from its own publish unless it asked to echo;
@@ -1828,6 +1884,73 @@ mod tests {
 
     fn obj(json: &str) -> gatecast_core::json::Map {
         gatecast_core::json::parse(json).unwrap().as_object().unwrap().clone()
+    }
+
+    /// The replay id a delivered frame carries.
+    fn id_of(frame: &str) -> String {
+        match gatecast_core::json::parse(frame).unwrap().as_object().unwrap().get("id") {
+            Some(Value::String(id)) => id.clone(),
+            other => panic!("no id in {frame}: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_REPLAYS_what_was_missed_then_says_how_many_and_what_it_cannot_answer_is_a_GAP() {
+        let plane = Arc::new(plane());
+        let mut chat = gatecast_core::route::Route::new("chat", gatecast_core::route::ShouldHandle::path("/chat"));
+        chat.replay = gatecast_core::json::parse(r#"{"maxMessages":3,"topics":{"presence.*":false,"**":true}}"#);
+        plane.set_replay(crate::replay::Replay::from_routes(&[chat], plane.instance_id(), None).unwrap());
+
+        let _w = plane.open("w".into(), "chat", Transport::WebSocket);
+        let mut s = plane.open("s".into(), "chat", Transport::WebSocket);
+        plane.subscribe_action("s", "room", None).await;
+        for n in 1..=3 {
+            // A client cannot choose the id.
+            plane.publish_action("w", "room", None, &obj(&format!(r#"{{"topic":"room","data":{n},"id":"forged"}}"#))).await;
+        }
+        let seen = drain(&mut s);
+        let ids: Vec<String> = seen.iter().map(|f| id_of(f)).collect();
+        assert!(ids.iter().all(|id| id != "forged"), "{seen:?}");
+
+        let mut r = plane.open("r".into(), "chat", Transport::WebSocket);
+        let reply = plane.subscribe_action_since("r", "room", Some("s1"), Some(&ids[0])).await;
+        assert_eq!(drain(&mut r), seen[1..].to_vec(), "the missed frames, in order, before the reply");
+        assert_eq!(reply, r#"{"topic":"room","action":"subscribed","_ref":"s1","data":{"replayed":2}}"#);
+
+        // Missed more than is kept (maxMessages 3).
+        plane.publish_action("w", "room", None, &obj(r#"{"topic":"room","data":4}"#)).await;
+        let gap = r#"{"topic":"room","action":"subscribed","_ref":"s2","data":{"replayed":0,"gap":true}}"#;
+        assert_eq!(plane.subscribe_action_since("r", "room", Some("s2"), Some(&ids[0])).await, gap);
+        assert_eq!(plane.subscribe_action_since("r", "room", Some("s2"), Some("nope-1-x")).await, gap);
+        assert!(plane.subscribe_action_since("r", "presence.1", None, Some(&ids[1])).await.contains(r#""gap":true"#));
+        assert!(plane.subscribe_action_since("r", "room.*", None, Some(&ids[1])).await.contains(r#""gap":true"#));
+        // A route without replay may not resume.
+        plane.open("p".into(), "plain", Transport::WebSocket);
+        assert!(plane.subscribe_action_since("p", "room", None, Some(&ids[1])).await.contains(r#""gap":true"#));
+        // Without `since`, as before.
+        assert_eq!(plane.subscribe_action("p", "room", Some("s3")).await, r#"{"topic":"room","action":"subscribed","_ref":"s3"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_message_from_ANOTHER_instance_keeps_its_id_and_an_unrecorded_topic_gets_none() {
+        let plane = Arc::new(plane());
+        let mut chat = gatecast_core::route::Route::new("chat", gatecast_core::route::ShouldHandle::path("/chat"));
+        chat.replay = gatecast_core::json::parse(r#"{"topics":{"presence.*":false,"**":true}}"#);
+        plane.set_replay(crate::replay::Replay::from_routes(&[chat], plane.instance_id(), None).unwrap());
+        let mut s = plane.open("s".into(), "chat", Transport::WebSocket);
+        plane.subscribe_action("s", "room", None).await;
+        plane.subscribe_action("s", "presence.1", None).await;
+        plane.deliver_external("room", obj(r#"{"data":1,"id":"lfx-1-other"}"#));
+        plane.deliver_external("presence.1", obj(r#"{"data":2}"#));
+        assert_eq!(drain(&mut s), vec![
+            r#"{"data":1,"id":"lfx-1-other","topic":"room"}"#.to_string(),
+            r#"{"data":2,"topic":"presence.1"}"#.to_string(),
+        ]);
+        let mut r = plane.open("r".into(), "chat", Transport::WebSocket);
+        plane.deliver_external("room", obj(r#"{"data":3}"#));
+        let reply = plane.subscribe_action_since("r", "room", None, Some("lfx-1-other")).await;
+        assert_eq!(reply, r#"{"topic":"room","action":"subscribed","data":{"replayed":1}}"#);
+        assert_eq!(drain(&mut r).len(), 1);
     }
 
     #[tokio::test]

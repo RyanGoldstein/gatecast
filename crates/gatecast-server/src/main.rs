@@ -617,7 +617,11 @@ async fn main() {
         principal_header: env("INTERNAL_PRINCIPAL_HEADER"),
         claims_header: env("INTERNAL_CLAIMS_HEADER"),
     };
-    let transport = attach_transport(config.control.as_ref(), env_pubsub_config().and_then(|c| gatecast_proxy::pubsub::build(&c)));
+    let pubsub = env_pubsub_config();
+    if let Ok(pubsub) = &pubsub {
+        attach_replay(config.control.as_ref(), policy_routes(&config), &pubsub.redis);
+    }
+    let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
     let shared = Arc::new(config);
@@ -1004,10 +1008,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
 
     proxy.callback_base_url = config.callback_base_url.clone();
     proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
-    let transport = attach_transport(
-        proxy.control.as_ref(),
-        gatecast_proxy::pubsub::build(&config.pubsub.unwrap_or_default().into_config()),
-    );
+    let pubsub = config.pubsub.unwrap_or_default().into_config();
+    attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
+    let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
     if let Some((h3, h3_shutdown, h3_drain)) = pending_h3 {
@@ -1095,6 +1098,30 @@ fn attach_transport(
     gatecast_core::dp_info!("gatecast-server:   pub-sub transport: {}", transport.name());
     let ctx = control.attach_transport(std::sync::Arc::clone(&transport));
     Some((transport, ctx))
+}
+
+/// The configured routes, in the router's precedence.
+fn policy_routes(config: &gatecast_proxy::ProxyConfig) -> &[gatecast_core::route::Route] {
+    config.policy.as_ref().map(|policy| policy.router.routes()).unwrap_or(&[])
+}
+
+/// Replay (docs/REPLAY.md) from the routes' `replay` settings, in the router's
+/// precedence — using the app's Redis when one is configured, memory always.
+fn attach_replay(
+    control: Option<&std::sync::Arc<gatecast_proxy::control::ControlPlane>>,
+    routes: &[gatecast_core::route::Route],
+    redis: &gatecast_proxy::pubsub::RedisConfig,
+) {
+    let Some(control) = control else { return };
+    let redis = redis.url.as_deref().map(|url| (url, redis.key_prefix.as_deref()));
+    if let Some(replay) = gatecast_proxy::replay::Replay::from_routes(routes, control.instance_id(), redis) {
+        gatecast_core::dp_info!(
+            "gatecast-server:   replay: on ({})",
+            if redis.is_some() { "Redis, memory fallback" } else { "memory" }
+        );
+        replay.warm();
+        control.set_replay(replay);
+    }
 }
 
 /// Start it once listening. Loud, not fatal: this pod still serves its own subscribers.

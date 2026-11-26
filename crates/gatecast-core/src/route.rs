@@ -183,6 +183,8 @@ pub struct Route {
     /// True when this route needs JavaScript — a predicate `shouldHandle`, a
     /// hook, or a `matchPrincipal`. The Rust router will not claim it.
     pub js_only: bool,
+    /// The route's `replay` setting as written (JSON) — see [`crate::replay`].
+    pub replay: Option<crate::json::Value>,
 }
 
 impl Route {
@@ -196,6 +198,7 @@ impl Route {
             auth: None,
             backend: None,
             js_only: false,
+            replay: None,
         }
     }
 }

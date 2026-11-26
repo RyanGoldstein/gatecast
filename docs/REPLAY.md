@@ -4,7 +4,7 @@ A client that reconnects receives what was published to its topics while it was 
 
 ## Turning it on
 
-On a route (TypeScript handler, Rust route, `gatecast-server` route JSON):
+On a route — a TypeScript handler's `replay`, a `gatecast-server` route's `replay` (same JSON), or a Rust `RouteHandler::replay()` (the same, as `gatecast_core::json::Value`):
 
 ```js
 replay: true                                    // every topic, default retention
@@ -29,8 +29,10 @@ A recorded message carries `id` — an opaque string, appended last — before i
 ## Storage, and the fallback
 
 - **Memory, always:** each instance keeps the recorded messages per topic, trimmed by count and age. Instances receive each other's messages through the transport, so a client reconnecting to another instance can resume too — from what that instance has seen.
-- **Redis, when one is configured** (the `redis` pub-sub transport's URL): also written to a list per topic (`<keyPrefix>:replay:<topic>`, trimmed, expiring), and read first — so a new or restarted instance can serve messages from before it started.
-- **When Redis fails,** reads and writes continue from memory. A resume that memory cannot answer is reported as a gap, never served incompletely.
+- **Redis, when one is configured** — TypeScript `pubsubConfig.redis`, `gatecast-server`'s `pubsub.redis` (or `REDIS_URL`/`REDIS_KEY_PREFIX`), Rust `ServerOptions.replay_redis` — even when another transport is selected: also written to a list per topic (`<keyPrefix>:replay:<topic>`, trimmed, expiring), and read first, so a new or restarted instance can serve messages from before it started. The entry is `{"id","at","frame"}`, the same from both runtimes, so a mixed fleet shares one store.
+  - Only the instance that gives a message its id writes it to Redis. One that arrives with an id (through the transport, or a backend's publish carrying one) goes to that instance's memory only — otherwise every instance would write it again, and the list would hold each message once per instance.
+  - The connection is made at start-up, and writes go in the background, in order. A resume on another instance within moments of a publish — before that one write lands — can miss it.
+- **When Redis fails** (every step is bounded at one second; then it is left alone for 30 seconds), reads and writes continue from memory. A resume that memory cannot answer is reported as a gap, never served incompletely.
 
 ## Resuming
 
@@ -52,5 +54,6 @@ A message published while the replay is being sent can arrive twice (live and re
 
 ## Not covered (yet)
 
+- The publish endpoint's per-subscriber `onResponse` transform is not applied again to a replayed message: a replay sends the message as recorded.
 - Resuming a pattern subscription (`chat.*`): reported as a gap.
 - Retention beyond the configured window, or durable history: use a database; replay bridges reconnects.

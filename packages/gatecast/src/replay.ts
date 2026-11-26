@@ -7,7 +7,8 @@
  *   topic pattern wins, in the router's precedence; `false` stops).
  * - A recorded message gets an `id` (appended last), before it is delivered or
  *   sent to the transport; one that arrives with an id (from another instance)
- *   keeps it. Recording is idempotent by id.
+ *   keeps it, and goes to memory only — the instance that gave the id wrote it
+ *   to Redis. Recording is idempotent by id.
  * - Memory, always. Redis too when the app has one configured — written in the
  *   background, read first; any Redis failure falls back to memory, and a
  *   resume memory cannot answer exactly is a GAP, never an incomplete replay.
@@ -100,6 +101,15 @@ class ReplayStore {
     private readonly redisSettings?: { url: string; keyBase: string },
   ) {}
 
+  /**
+   * Connect to Redis now (start-up), so the first messages' writes do not wait
+   * for a connection — the window in which another instance's resume can miss
+   * them is one write, not a connect.
+   */
+  async warm(): Promise<void> {
+    await this.client();
+  }
+
   /** The limits `topic` is recorded with, or undefined when it is not. */
   limitsFor(topic: string): Required<ReplayLimits> | undefined {
     if (isTopicPattern(topic)) return undefined;
@@ -115,7 +125,8 @@ class ReplayStore {
     return `${Date.now().toString(36)}-${this.seq.toString(36)}-${this.tag}`;
   }
 
-  record(topic: string, id: string, frame: string, limits: Required<ReplayLimits>): void {
+  /** `share`: also write it to Redis — only the instance that gave the id does. */
+  record(topic: string, id: string, frame: string, limits: Required<ReplayLimits>, share: boolean): void {
     let seen = this.ids.get(topic);
     if (!seen) { seen = new Set(); this.ids.set(topic, seen); }
     if (seen.has(id)) return;
@@ -125,7 +136,7 @@ class ReplayStore {
     list.push({ id, at: now, frame });
     this.trim(topic, list, limits, now);
     this.memory.set(topic, list);
-    this.writes = this.writes.then(() => this.redisRecord(topic, { id, at: now, frame }, limits));
+    if (share) this.writes = this.writes.then(() => this.redisRecord(topic, { id, at: now, frame }, limits));
   }
 
   private trim(topic: string, list: Entry[], limits: Required<ReplayLimits>, now: number): void {
@@ -214,7 +225,9 @@ class ReplayStore {
     }
   }
 
+  /** Finish the queued writes (each bounded), then disconnect. */
   async close(): Promise<void> {
+    await this.writes;
     await this.redis?.quit?.().catch(() => {});
     this.redis = undefined;
   }
@@ -237,6 +250,7 @@ export function configureReplay(settings: {
   store = settings && settings.rules.length > 0
     ? new ReplayStore(settings.rules, settings.instanceId.replace(/[^a-z0-9]/gi, '').slice(0, 6).toLowerCase() || 'gc', settings.redis)
     : undefined;
+  void store?.warm();
 }
 
 /**
@@ -247,8 +261,10 @@ export function configureReplay(settings: {
 export function recordForReplay(topic: string, message: Record<string, unknown>): Record<string, unknown> {
   const limits = store?.limitsFor(topic);
   if (!store || !limits) return message;
-  const withId = typeof message.id === 'string' ? message : { ...message, id: store.nextId() };
-  store.record(topic, withId.id as string, JSON.stringify(withId), limits);
+  // An id means another instance recorded it, and wrote it to the shared store.
+  const fresh = typeof message.id !== 'string';
+  const withId = fresh ? { ...message, id: store.nextId() } : message;
+  store.record(topic, withId.id as string, JSON.stringify(withId), limits, fresh);
   return withId;
 }
 

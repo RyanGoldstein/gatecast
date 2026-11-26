@@ -294,6 +294,67 @@ impl Conn {
     }
 }
 
+// ── Lists, for replay ────────────────────────────────────────────────────
+
+/// A list store over one connection, for `crate::replay`: every step bounded
+/// at one second, the connection dropped on any error and reopened on the next
+/// call. TypeScript's replay store uses the same keys and entry format.
+pub(crate) struct RedisLists {
+    url: RedisUrl,
+    conn: tokio::sync::Mutex<Option<Conn>>,
+}
+
+const LIST_STEP: Duration = Duration::from_secs(1);
+
+impl RedisLists {
+    pub(crate) fn new(url: &str) -> Result<Self, String> {
+        Ok(RedisLists { url: RedisUrl::parse(url)?, conn: tokio::sync::Mutex::new(None) })
+    }
+
+    async fn call(&self, args: &[&[u8]]) -> Result<Reply, String> {
+        let mut slot = self.conn.lock().await;
+        if slot.is_none() {
+            let opened = tokio::time::timeout(LIST_STEP, Conn::open(&self.url))
+                .await
+                .map_err(|_| "redis: connect timed out".to_string())??;
+            *slot = Some(opened);
+        }
+        let conn = slot.as_mut().expect("opened above");
+        let result = match tokio::time::timeout(LIST_STEP, conn.call(args)).await {
+            Ok(Ok(Reply::Error(e))) => Err(format!("redis: {e}")),
+            Ok(result) => result,
+            Err(_) => Err("redis: timed out".to_string()),
+        };
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
+    /// Append, keep the last `max`, expire after `ttl_ms`.
+    pub(crate) async fn push(&self, key: &str, value: &str, max: usize, ttl_ms: u64) -> Result<(), String> {
+        self.call(&[b"RPUSH", key.as_bytes(), value.as_bytes()]).await?;
+        let start = format!("-{max}");
+        self.call(&[b"LTRIM", key.as_bytes(), start.as_bytes(), b"-1"]).await?;
+        self.call(&[b"PEXPIRE", key.as_bytes(), ttl_ms.to_string().as_bytes()]).await?;
+        Ok(())
+    }
+
+    /// Open the connection now, so the first write does not wait for it.
+    pub(crate) async fn ping(&self) -> Result<(), String> {
+        self.call(&[b"PING"]).await.map(|_| ())
+    }
+
+    /// Every entry, oldest first.
+    pub(crate) async fn range(&self, key: &str) -> Result<Vec<String>, String> {
+        match self.call(&[b"LRANGE", key.as_bytes(), b"0", b"-1"]).await? {
+            Reply::Array(Some(items)) => Ok(items.iter().filter_map(text).collect()),
+            Reply::Array(None) => Ok(Vec::new()),
+            _ => Err("redis: LRANGE answered something else".to_string()),
+        }
+    }
+}
+
 fn text(reply: &Reply) -> Option<String> {
     match reply {
         Reply::Bulk(Some(b)) => Some(String::from_utf8_lossy(b).into_owned()),

@@ -156,6 +156,7 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         // opened the capability while reading as closed.
         route.messaging = matches!(object.get("messaging"), Some(Value::Bool(true)));
         route.js_only = matches!(object.get("jsOnly"), Some(Value::Bool(true)));
+        route.replay = object.get("replay").cloned();
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

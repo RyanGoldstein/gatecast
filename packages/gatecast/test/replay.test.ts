@@ -77,12 +77,15 @@ describe('resuming after a reconnect', () => {
       reader.disconnect();
       await writer.publish('chat.1', { n: 2 });
       await writer.publish('chat.1', { n: 3 });
+      // A message published while the close was under way may still have
+      // reached it — and moved its cursor; the resume replays only the rest.
+      const before = got.length;
 
       await connected(reader);
       const ack = await reader.subscribe('chat.1') as { data?: { replayed?: number } };
       await until(() => got.length === 3);
       expect(got.map((m) => m.data)).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
-      expect(ack.data).toEqual({ replayed: 2 });
+      expect(ack.data).toEqual({ replayed: 3 - before });
     } finally {
       reader.disconnect();
       writer.disconnect();

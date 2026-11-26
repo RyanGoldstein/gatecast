@@ -20,8 +20,8 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 - the standalone binary passing the full conformance suite as a deployed process.
 
 ### Web apps
-Client module, React hooks, `attachGateway` and a Next.js example are in (`docs/WEB-APPS.md`). Next:
-- **Replay:** a client that reconnects receives what it missed since the last message it saw — both runtimes.
+Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.md`) and replay (`docs/REPLAY.md`) are in. Next:
+- **Resuming a pattern subscription** (`chat.*`), reported as a gap today.
 
 ### The native listener
 Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
