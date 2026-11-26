@@ -273,6 +273,9 @@ function _createMatcher(pattern: string | RegExp): (topic: string) => boolean {
   return (topic) => topic === pattern;
 }
 
+/** Replies to a pub-sub request — on a shared connection, possibly another tab's. */
+const SHARED_REPLY_ACTIONS = new Set(['subscribed', 'unsubscribed', 'published', 'error']);
+
 function _emitTopicMessage(entries: TopicCallbackEntry[], msg: Message): void {
   const topic = msg.topic;
   for (let i = 0; i < entries.length; i++) {
@@ -1086,6 +1089,10 @@ class SharedConnection {
   private _onDisconnectCbs: Callback[] = [];
   private _onErrorCbs: Callback[] = [];
   private _onTopicMessageCbs: TopicCallbackEntry[] = [];
+  private _onExpiredCbs: Callback[] = [];
+  /** This tab's publishes, by `_ref`: their echo is for the OTHER tabs. */
+  private _ownPublishes = new Set<string>();
+  private _onRevokedCbs: Callback[] = [];
   private _pendingPubSub: Record<string, PendingPubSub> = {};
   _pendingRpc: Record<string, PendingRpc> = {};
   _rpcSeq = 0;
@@ -1134,6 +1141,15 @@ class SharedConnection {
               return;
             }
 
+            // This tab's own publish, echoed so its sibling tabs receive it
+            // (`echo`, below). Checked before the pending acks: the echo carries
+            // the same _ref as the publish, and is not its reply.
+            if (msg.data && typeof msg.data._ref === 'string' && this._ownPublishes.has(msg.data._ref)
+              && !(typeof msg.data.action === 'string' && SHARED_REPLY_ACTIONS.has(msg.data.action))) {
+              this._ownPublishes.delete(msg.data._ref);
+              break;
+            }
+
             // Pub-sub ack/nack — resolve/reject pending promise by _ref
             if (msg.data && msg.data._ref && this._pendingPubSub[msg.data._ref]) {
               const pending = this._pendingPubSub[msg.data._ref];
@@ -1147,8 +1163,19 @@ class SharedConnection {
               break;
             }
             if (msg.data && this._routeSignal(msg.data)) break;
+            // ⚠ One connection serves every tab, so the replies to OTHER tabs'
+            // requests arrive here too; they are not topic messages.
+            if (msg.data && typeof msg.data.action === 'string' && SHARED_REPLY_ACTIONS.has(msg.data.action)) break;
+            // As MessageClient: an expired credential and a revoked topic are
+            // events of their own, never topic messages.
+            if (msg.data && msg.data.action === 'expired') {
+              for (const cb of this._onExpiredCbs) { try { cb(); } catch (err) { log.error('expired handler', err); } }
+              break;
+            }
             if (msg.data && msg.data.action === 'revoked' && typeof msg.data.topic === 'string') {
               this._meshes.get(msg.data.topic)?.close();
+              for (const cb of this._onRevokedCbs) { try { cb(msg.data.topic); } catch (err) { log.error('revoked handler', err); } }
+              break;
             }
             // Incoming topic message
             if (msg.data && typeof msg.data.topic === 'string') {
@@ -1349,6 +1376,12 @@ class SharedConnection {
       case 'error':
         this._onErrorCbs.push(handler);
         return () => { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); };
+      case 'expired':
+        this._onExpiredCbs.push(handler);
+        return () => { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); };
+      case 'revoked':
+        this._onRevokedCbs.push(handler);
+        return () => { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); };
       case 'message':
         this._onDirectMessageCbs.push(handler);
         return () => { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); };
@@ -1371,6 +1404,8 @@ class SharedConnection {
       case 'disconnect': { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); break; }
       case 'error': { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); break; }
       case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
+      case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
+      case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
       case 'topic': {
         const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
         if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
@@ -1397,8 +1432,18 @@ class SharedConnection {
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
   }
 
+  /**
+   * ⚠ `echo: true`: this connection is shared by every tab, and a gateway
+   * leaves the publishing connection out of its own fan-out — which would leave
+   * this tab's siblings out too. With `echo` the gateway includes it; the
+   * siblings receive the message, and this tab drops its own copy.
+   */
   publish(topic: string, data: unknown): Promise<unknown> {
-    return this._sendPubSub(new Message(topic, { data }));
+    return this._sendPubSub({ topic, data, echo: true }, (ref) => {
+      this._ownPublishes.add(ref);
+      // A gateway that ignores `echo` sends none back; do not keep the ref.
+      setTimeout(() => this._ownPublishes.delete(ref), 30000);
+    });
   }
 
   /**
@@ -1438,8 +1483,9 @@ class SharedConnection {
     if (mesh?.state === 'disconnected') void mesh.join().catch((err) => log.warn('mesh rejoin failed', topic, err));
   }
 
-  private _sendPubSub(msg: Message | Record<string, unknown>): Promise<unknown> {
+  private _sendPubSub(msg: Message | Record<string, unknown>, onRef?: (ref: string) => void): Promise<unknown> {
     const ref = _generateRef();
+    onRef?.(ref);
     if (msg instanceof Message) msg._ref = ref;
     else msg = { ...msg, _ref: ref };
     return new Promise((resolve, reject) => {

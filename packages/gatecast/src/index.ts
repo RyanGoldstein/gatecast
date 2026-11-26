@@ -3,7 +3,7 @@
 // Server
 export { startServer } from './server.js';
 export type { ServerOptions, StartServerResult } from './server.js';
-export { attachGateway, DEFAULT_ATTACH_CONNECTION_PATH } from './attach.js';
+export { attachGateway, attachedGateway, DEFAULT_ATTACH_CONNECTION_PATH } from './attach.js';
 export type { AttachOptions, AttachedGateway } from './attach.js';
 export type { PeerMeshOptions, IceServer, SignalMessage, SignalType } from './peer-mesh.js';
 export { stunBindingResponse, startStunServer } from './stun.js';

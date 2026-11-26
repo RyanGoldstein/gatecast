@@ -776,11 +776,15 @@ impl ControlPlane {
         let (delivered, stamped_value) = {
             let inner = self.inner.lock().expect("control plane lock");
             let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
+            // `echo: true`: the publisher's own connection gets a copy too (a
+            // connection several tabs share); stripped from what is delivered.
+            let mut published = message.clone();
+            let echo = matches!(published.shift_remove("echo"), Some(Value::Bool(true)));
             // The whole frame is the message, as TypeScript's `{...parsed, topic, sender}`.
-            let stamped_value = Value::Object(rules::stamp_publish(message, topic, principal.as_deref()));
+            let stamped_value = Value::Object(rules::stamp_publish(&published, topic, principal.as_deref()));
             let stamped = Bytes::from(stamped_value.to_string());
             let mut delivered = 0usize;
-            for recipient in recipients_timed(&inner.registry, topic, Some(id)) {
+            for recipient in recipients_timed(&inner.registry, topic, (!echo).then_some(id)) {
                 if let Some(tx) = inner.senders.get(&recipient) {
                     if tx.send(stamped.clone()).is_ok() {
                         delivered += 1;
@@ -1253,15 +1257,19 @@ impl ControlPlane {
             return Delivery::InvalidJson;
         };
         let mut stamped = object;
+        // `echo: true` — the publishing connection wants its own copy (a
+        // connection several tabs share; see TypeScript's publish handler).
+        // Stripped from what subscribers receive.
+        let echo = matches!(stamped.shift_remove("echo"), Some(Value::Bool(true)));
         stamped.insert("topic".to_string(), Value::String(topic.to_string()));
         let stamped_value = Value::Object(stamped);
         let message = Bytes::from(stamped_value.to_string());
 
-        // The sender is excluded from its own publish; an internal caller holds
-        // no connection, so it excludes nothing.
+        // The sender is excluded from its own publish unless it asked to echo;
+        // an internal caller holds no connection, so it excludes nothing.
         let exclude = match &author {
-            gatecast_core::connections::Author::Connection { id, .. } => Some(id.as_str()),
-            gatecast_core::connections::Author::Internal { .. } => None,
+            gatecast_core::connections::Author::Connection { id, .. } if !echo => Some(id.as_str()),
+            _ => None,
         };
         let mut delivered = 0;
         for id in recipients_timed(&inner.registry, topic, exclude) {

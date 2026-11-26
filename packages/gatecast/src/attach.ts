@@ -23,6 +23,8 @@
 import type { IncomingMessage, Server } from 'node:http';
 import { ATTACH_TARGET, startServer, type ServerOptions, type StartServerResult } from './server.js';
 import type { DrainOptions } from './drain.js';
+import { publishToSubscribers } from './publish.js';
+import { ATTACHED_GATEWAY, type AttachedGatewayHandle } from './attached.js';
 
 export const DEFAULT_ATTACH_CONNECTION_PATH = '/_gatecast';
 
@@ -34,11 +36,9 @@ export interface AttachOptions extends Omit<ServerOptions, 'port' | 'tls' | 'lis
   paths?: readonly string[];
 }
 
-export interface AttachedGateway {
+export interface AttachedGateway extends AttachedGatewayHandle {
   /** The gateway: topics, revoke, auth, telemetry … as `startServer` returns them. */
   readonly gateway: StartServerResult;
-  /** Whether a request URL belongs to the gateway. */
-  owns(url: string): boolean;
   /** Stop routing requests to the gateway, and stop it (drains its connections). */
   stop(options?: Partial<DrainOptions>): Promise<void>;
 }
@@ -50,9 +50,15 @@ function under(url: string, prefix: string): boolean {
   return url === base || url.startsWith(base + '/') || url.startsWith(base + '?');
 }
 
+/** See `gatecast/attached` (attached.ts): the accessor framework-bundled code imports. */
+export { attachedGateway } from './attached.js';
+const CURRENT = ATTACHED_GATEWAY;
+
 export async function attachGateway(target: Server, options: AttachOptions = {}): Promise<AttachedGateway> {
   const connectionPath = options.connectionPath ?? DEFAULT_ATTACH_CONNECTION_PATH;
-  const gateway = await startServer({ ...options, connectionPath, [ATTACH_TARGET]: target } as ServerOptions);
+  // A gateway attached for messaging alone proxies nothing: no backends needed.
+  const backends = options.backends ?? (options.rawBackends === undefined ? {} : undefined);
+  const gateway = await startServer({ ...options, backends, connectionPath, [ATTACH_TARGET]: target } as ServerOptions);
   const owned = options.paths ?? [...new Set([...gateway.surfaces.map((surface) => surface.prefix), connectionPath])];
   const owns = (url: string): boolean => owned.some((prefix) => under(url.split('#')[0], prefix));
 
@@ -69,16 +75,26 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
   } as Server['emit'];
 
   let stopping: Promise<void> | undefined;
-  return {
+  const attached: AttachedGateway = {
     gateway,
     owns,
+    async publish(topic, data) {
+      const message = { data };
+      const recipients = publishToSubscribers(topic, message);
+      if (gateway.pubsub.active.length > 0) await gateway.pubsub.publish(topic, message);
+      return recipients;
+    },
     stop(stopOptions) {
       stopping ??= (async () => {
         // The gateway keeps its paths through its drain, then gives them back.
         await gateway.stop(stopOptions);
         target.emit = emit as Server['emit'];
+        const global = globalThis as Record<symbol, AttachedGateway | undefined>;
+        if (global[CURRENT] === attached) delete global[CURRENT];
       })();
       return stopping;
     },
   };
+  (globalThis as Record<symbol, AttachedGateway | undefined>)[CURRENT] = attached;
+  return attached;
 }

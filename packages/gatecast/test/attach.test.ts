@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import { attachGateway, type AttachedGateway } from '../src/attach.js';
+import { attachGateway, attachedGateway, type AttachedGateway } from '../src/attach.js';
 import { MessageClient } from '../src/browser/index';
 
 let app: Server;
@@ -89,6 +89,22 @@ describe('attachGateway', () => {
     } finally {
       reader.disconnect();
       writer.disconnect();
+    }
+  });
+});
+
+describe('publishing from the server side', () => {
+  it('attachedGateway() finds it, and publish() reaches a subscribed client', async () => {
+    expect(attachedGateway()).toBe(attached);
+    const reader = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    try {
+      await new Promise<void>((resolve, reject) => { reader.on('connect', () => resolve()); reader.on('error', reject); reader.connect(); });
+      const received = new Promise<unknown>((resolve) => reader.on('topic', 'news', (m: { data: unknown }) => resolve(m.data)));
+      await reader.subscribe('news');
+      expect(await attached.publish('news', { headline: 'hi' })).toBe(1);
+      await expect(received).resolves.toEqual({ headline: 'hi' });
+    } finally {
+      reader.disconnect();
     }
   });
 });

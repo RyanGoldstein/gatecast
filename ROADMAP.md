@@ -19,6 +19,10 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 - a production soak at parity with the TypeScript gateway;
 - the standalone binary passing the full conformance suite as a deployed process.
 
+### Web apps
+Client module, React hooks, `attachGateway` and a Next.js example are in (`docs/WEB-APPS.md`). Next:
+- **Replay:** a client that reconnects receives what it missed since the last message it saw — both runtimes.
+
 ### The native listener
 Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
 - **Authenticated routes:** pass OIDC, `internal`, `signed` and `mtls` settings to Rust so a route with `auth` need not be handed over.

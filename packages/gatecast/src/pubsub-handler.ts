@@ -386,10 +386,16 @@ async function handlePublish(
         return refusal(topic, _ref, decision);
       }
 
-      // Fan out to matching subscribers, excluding the sender
+      // Fan out to matching subscribers, excluding the sender — unless it
+      // asked for its own copy (`echo: true`): a connection several tabs share
+      // (the SharedWorker) delivers it to the publishing tab's siblings, and
+      // the publishing tab drops its own by `_ref`. Stripped from what
+      // subscribers receive. (⇄ Rust `ControlPlane::deliver`.)
+      const echo = parsed.echo === true;
       const subscribers = findSubscribers(topic).filter(
-        (s) => s.connectionId !== id,
+        (s) => echo || s.connectionId !== id,
       );
+      const { echo: _echo, ...published } = parsed;
 
       // ⚠ The sender is the VERIFIED principal, never what the client wrote.
       // A subscriber reading `sender` to decide whose change this was must be
@@ -397,7 +403,7 @@ async function handlePublish(
       // claim. Without a principal the field is left as sent — an unauthenticated
       // route has nobody to vouch — and a backend's own publishes name
       // themselves.
-      const message = stampPublish(parsed, topic, principal?.id);
+      const message = stampPublish(published, topic, principal?.id);
       const messageStr = JSON.stringify(message);
 
       for (const subscriber of subscribers) {

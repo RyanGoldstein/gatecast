@@ -31,6 +31,12 @@ export interface MessageClientProviderProps {
   /** Send cookies on a cross-origin SSE connection. */
   withCredentials?: boolean;
   /**
+   * Where the connection is opened. Default: the path the gateway built into
+   * its script, or `/`. An attached gateway (`attachGateway`) listens on
+   * `/_gatecast` by default.
+   */
+  path?: string;
+  /**
    * The client class to use, imported from `gatecast/client` — bundled with the
    * app instead of loaded from the gateway's `/{controlPath}/client.js`. With
    * it, `baseUrl` may be `""` or omitted (same origin) and no script is
@@ -54,6 +60,7 @@ export function MessageClientProvider({
   tokenQueryParam,
   tokenSubprotocolPrefix,
   withCredentials,
+  path,
   client,
   children,
 }: MessageClientProviderProps) {
@@ -65,7 +72,7 @@ export function MessageClientProvider({
   // Held in a ref so a new inline `token` function on re-render does not retrigger
   // the load effect — the client calls it lazily at connect time either way.
   const credentials = useRef<Partial<MessageClientOptions>>({});
-  credentials.current = { token, tokenTransport, tokenQueryParam, tokenSubprotocolPrefix, withCredentials };
+  credentials.current = { token, tokenTransport, tokenQueryParam, tokenSubprotocolPrefix, withCredentials, ...(path ? { path } : {}) };
 
   const [value, setValue] = useState<MessageClientContextValue>({
     MessageClient: null,
@@ -81,7 +88,9 @@ export function MessageClientProvider({
   // no window global.
   useEffect(() => {
     if (!client) return;
-    const base = normalizedBaseUrl ?? '';
+    // Same origin, spelled out: the client treats an empty baseUrl as "not
+    // configured yet" and will not connect.
+    const base = normalizedBaseUrl || window.location.origin;
     client.init({ baseUrl: base, controlPrefix: prefix, ...credentials.current });
     setValue({ MessageClient: client, isReady: true, error: null, enabled, baseUrl: base });
   }, [client, normalizedBaseUrl, prefix, enabled]);

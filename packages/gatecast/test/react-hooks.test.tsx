@@ -55,7 +55,14 @@ describe('MessageClientProvider with a bundled client', () => {
   it('initialises it directly — same origin, the control prefix passed, no script injected', async () => {
     const fake = fakeClient();
     await act(async () => { render(withClient(fake.Client, <span />)); });
-    expect(fake.initOptions()).toMatchObject({ baseUrl: '', controlPrefix: '_proxy' });
+    // Same origin, spelled out — the client will not connect with an empty baseUrl.
+    expect(fake.initOptions()).toMatchObject({ baseUrl: window.location.origin, controlPrefix: '_proxy' });
+  });
+
+  it('passes the connection path', async () => {
+    const fake = fakeClient();
+    await act(async () => { render(<MessageClientProvider baseUrl="" client={fake.Client} path="/_gatecast"><span /></MessageClientProvider>); });
+    expect(fake.initOptions()).toMatchObject({ path: '/_gatecast' });
     expect(document.querySelector('script')).toBeNull();
   });
 
