@@ -1229,6 +1229,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
   const pubsub = await createPubSubRuntime({
     config: options.pubsubConfig,
+    // One transport per process, in the server-wide engine (`planPipeline`).
+    engine: engine.engine.pubsub === 'native' ? 'native' : 'js',
     // `createPubSubRuntime` normalises an empty string to "not configured".
     // Routes name the transport they publish through; the server-wide `pubsub`
     // is the default for routes that name none. The union is started, so one

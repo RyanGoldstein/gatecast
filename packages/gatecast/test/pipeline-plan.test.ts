@@ -379,17 +379,21 @@ describe('⚠ stickiness must not inherit into a stage that is not BUILT', () =>
     // what an operator reads to decide whether a configuration is worth
     // deploying, so a plan that names engines which do not exist is the same
     // lie `assertStagesImplemented` refuses at the config layer.
+    // (Since then pubsub and forwarder gained native implementations;
+    // `connections` is the stage that still has none.)
     const plan = planPipeline({
-      engine: { topics: 'native' },
+      engine: { codec: 'native' },
       messaging: true,
       available: ALL,
       implemented: STAGE_IMPLEMENTED,
     });
     const byStage = Object.fromEntries(plan.stages.map((s) => [s.stage, s.engine]));
 
-    expect(byStage.topics).toBe('native');
-    expect(byStage.pubsub, 'pubsub has no native implementation').toBe('js');
-    expect(byStage.forwarder, 'forwarder has no native implementation').toBe('js');
+    expect(byStage.codec).toBe('native');
+    expect(byStage.connections, 'connections has no native implementation').toBe('js');
+    // pubsub is process-wide and explicit-only: unset is JavaScript, whatever
+    // the request's engine — and it does not reset what follows it.
+    expect(byStage.pubsub, 'pubsub is never inherited').toBe('js');
   });
 
   it('crossing BACK out of an unimplemented stage is counted', () => {
@@ -524,5 +528,28 @@ describe('forwarderFor — the runtime reads the PLAN', () => {
   it('⚠ never selects a forwarder that does not exist, whatever the plan says', () => {
     // The planner already downgraded and warned; the addon simply is not here.
     expect(forwarderFor(plans, defaultPlan, undefined)({ name: 'rest' })).toBeUndefined();
+  });
+});
+
+describe('pubsub — one transport per process', () => {
+  it('never inherits, counts no crossing, and leaves the request\'s engine to the stages after it', () => {
+    const plan = planPipeline({ listener: { engine: 'native' }, messaging: true, available: ALL, implemented: STAGE_IMPLEMENTED });
+    const byStage = Object.fromEntries(plan.stages.map((s) => [s.stage, s.engine]));
+    expect(byStage.pubsub).toBe('js');
+    expect(plan.stages.find((s) => s.stage === 'pubsub')?.reason).toBe('process-wide');
+    // The forwarder continues from the stage BEFORE pubsub, as if it were not there.
+    expect(byStage.forwarder).toBe(byStage.topics);
+    expect(plan.stages.find((s) => s.stage === 'pubsub')?.crosses).toBe(false);
+  });
+
+  it('takes the server-wide setting', () => {
+    const plan = planPipeline({ engine: { pubsub: 'native' }, messaging: true, available: ALL, implemented: STAGE_IMPLEMENTED });
+    expect(plan.stages.find((s) => s.stage === 'pubsub')).toMatchObject({ engine: 'native', reason: 'explicit' });
+  });
+
+  it('⚠ refuses a route asking for an engine the process does not run', () => {
+    expect(() => planPipeline({ engine: { pubsub: 'native' }, route: { pubsub: 'js' }, messaging: true, available: ALL, implemented: STAGE_IMPLEMENTED }))
+      .toThrow(/one transport serves the whole process/);
+    expect(() => planPipeline({ route: { pubsub: 'js' }, messaging: true, available: ALL, implemented: STAGE_IMPLEMENTED })).not.toThrow();
   });
 });

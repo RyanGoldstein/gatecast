@@ -39,11 +39,10 @@ afterEach(() => {
 
 describe('⚠ only stages that are BUILT may be selected', () => {
   it('refuses a stage with no non-JavaScript implementation', () => {
-    // ⚠ `connections` and `pubsub` are configurable in principle and
-    // unimplemented in fact. Accepting `pubsub: 'native'` would let an operator
-    // believe they had switched something, measure no change, and conclude
-    // the native path is worthless — from a setting never wired.
-    expect(() => assertStagesImplemented({ pubsub: 'native' })).toThrow(/not implemented yet/);
+    // ⚠ `connections` is configurable in principle and unimplemented in fact
+    // (it stays JavaScript: its registry holds JavaScript closures). Accepting
+    // `connections: 'native'` would let an operator believe they had switched
+    // something, measure no change, and conclude the native path is worthless.
     expect(() => assertStagesImplemented({ connections: 'native' })).toThrow(/not implemented/);
   });
 
@@ -53,10 +52,11 @@ describe('⚠ only stages that are BUILT may be selected', () => {
     // moved LAST, once it dispatched.
     expect(() => assertStagesImplemented({ forwarder: 'native' })).not.toThrow();
     expect(() => assertStagesImplemented({ codec: 'native' })).not.toThrow();
+    expect(() => assertStagesImplemented({ pubsub: 'native' })).not.toThrow();
   });
 
   it('names what IS implemented, so the error is actionable', () => {
-    expect(() => assertStagesImplemented({ pubsub: 'native' })).toThrow(/router, codec, topics, forwarder/);
+    expect(() => assertStagesImplemented({ connections: 'native' })).toThrow(/router, codec, topics, pubsub, forwarder/);
   });
 
   it('allows the stage that is', () => {

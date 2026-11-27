@@ -1,3 +1,4 @@
+import { nativePubSubAvailable, withNativeTransport } from './native-plugin.js';
 import type { HttpHeaders } from '../http.js';
 import { publishToSubscribers } from '../publish.js';
 import { logPrefix } from '../log.js';
@@ -78,6 +79,13 @@ export interface PubSubRuntimeOptions {
 
   /** Identifier unique to this proxy process. */
   instanceId: string;
+
+  /**
+   * The `pubsub` stage's engine. `native`: the transports the native addon
+   * carries run their broker work in Rust (`native-plugin.ts`); the others stay
+   * JavaScript. Default `js`.
+   */
+  engine?: 'js' | 'native';
 
   /** Publish endpoint path, e.g. `/_/publish`. */
   publishPath: string;
@@ -170,6 +178,12 @@ export async function createPubSubRuntime(
     const loaded = { name, file: '(inline)', plugin };
     if (existing >= 0) discovered[existing] = loaded;
     else discovered.push(loaded);
+  }
+
+  if (options.engine === 'native') {
+    for (const entry of discovered) {
+      if (nativePubSubAvailable(entry.name)) entry.plugin = withNativeTransport(entry.plugin, entry.name);
+    }
   }
 
   const contexts = new Map<string, PubSubPluginContext<never>>();

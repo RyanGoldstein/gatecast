@@ -139,7 +139,9 @@ export const STAGE_IMPLEMENTED: Readonly<Record<PipelineStage, readonly EngineNa
     codec: ['js', 'native'],
     connections: ['js'],
     topics: ['js', 'native'],
-    pubsub: ['js'],
+    // The transports the native addon carries (`pubsub/native-plugin.ts`); the
+    // others stay JavaScript under a native setting. One per process.
+    pubsub: ['js', 'native'],
     // The native `forward` module under a JavaScript listener — bytes cross
     // the chunk bridge (`native-forwarder.ts`). Added LAST, once it dispatched.
     forwarder: ['js', 'native'],
@@ -285,7 +287,12 @@ export type StageReason =
   /** Selected because a requested capability needs it. */
   | 'capability'
   /** The engine it inherited cannot run this stage. */
-  | 'unavailable-elsewhere';
+  | 'unavailable-elsewhere'
+  /**
+   * `pubsub`: one transport per PROCESS, so it never inherits and no route
+   * chooses — the server-wide `engine.pubsub`, JavaScript when unset.
+   */
+  | 'process-wide';
 
 export interface StagePlan {
   stage: PipelineStage;
@@ -477,7 +484,24 @@ export function planPipeline(options: PlanOptions = {}): PipelinePlan {
     let engine: EngineName;
     let reason: StageReason;
 
-    if (explicit !== undefined) {
+    if (stage === 'pubsub') {
+      // ⚠ One transport per process (`pubsub/registry.ts`): a per-route engine
+      // here could only be reported, never run, so it is refused — unless it
+      // says what the server already does.
+      const serverWide = options.engine?.pubsub ?? 'js';
+      if (options.route?.pubsub !== undefined && options.route.pubsub !== serverWide) {
+        throw new EngineConfigError(
+          `pubsub: one transport serves the whole process — set engine.pubsub server-wide; ` +
+            `a route cannot run "${options.route.pubsub}" while the server runs "${serverWide}".`,
+        );
+      }
+      engine = usable.includes(serverWide) ? degrade(serverWide, stage) : 'js';
+      reason = options.engine?.pubsub !== undefined ? 'explicit' : 'process-wide';
+      // The transport works OFF the request path (after local fan-out), so it
+      // is no crossing, and the stages after it keep the request's engine.
+      stages.push({ stage, engine, reason, crosses: false });
+      continue;
+    } else if (explicit !== undefined) {
       // Route/engine stages were checked above; this catches `listener.router`,
       // which is not part of `EngineConfig`.
       if (!capable.includes(explicit)) {
@@ -764,7 +788,8 @@ export function toRuntimeEngine(
     codec: dispatchable(engine?.codec) ?? 'js',
     // Nothing dispatches on these; reporting anything else would be a claim.
     connections: 'js',
-    pubsub: 'js',
+    // Explicit only, and process-wide (`planPipeline`): the transport engine.
+    pubsub: dispatchable(engine?.pubsub) ?? 'js',
     // ⚠ Explicit only. The runtime's PER-ROUTE forwarder choice comes from the
     // route's plan (`forwarderFor`), so this is the server-wide input to that
     // plan, and the two cannot disagree. It used to be a hardcoded `'js'`,

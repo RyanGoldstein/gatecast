@@ -78,6 +78,19 @@ export interface NativeBindings {
    * Optional for the same reason as `Http3Listener`.
    */
   /**
+   * The `pubsub` stage in Rust: a `gatecast_proxy` transport delivering through
+   * `deliver` (`pubsub/native-plugin.ts`). Optional, as the others.
+   */
+  NativePubSub?: new (name: string, config: string, instanceId: string, publishPath: string, deliver: (topic: string, message: string) => void) => {
+    readonly name: string;
+    start(): Promise<void>;
+    stop(): Promise<void>;
+    publish(topic: string, message: string): Promise<void>;
+    onSubscribe(topic: string, subscriber: string): Promise<void>;
+    onUnsubscribe(topic: string, subscriber: string): Promise<void>;
+    onConnectionClosed(subscriber: string): Promise<void>;
+  };
+  /**
    * The `topics` stage's fan-out in Rust: `gatecast_core::fanout::SubscriptionIndex`
    * (`topics.ts`). Optional, so an older addon leaves the index in JavaScript.
    */

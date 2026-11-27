@@ -27,6 +27,7 @@ use crate::control::ControlPlane;
 #[cfg(feature = "transport-amqp")]
 pub mod amqp;
 pub mod elasticsearch;
+pub mod file_config;
 #[cfg(feature = "transport-gcp")]
 pub mod gcp;
 #[cfg(any(feature = "transport-gcp", feature = "transport-sns"))]
@@ -60,33 +61,59 @@ pub struct SubscriberRef {
     pub instance_id: String,
 }
 
+/// Where a transport delivers what it receives.
+#[derive(Clone)]
+enum Sink {
+    /// This crate's control plane (gatecast-server, `start_server`).
+    Plane(Weak<ControlPlane>),
+    /// Anything else — the TypeScript server, through the native addon.
+    Callback { deliver: Deliver, publish_path: String },
+}
+
+/// A callback sink's delivery: `(topic, message)` → recipients, when known.
+pub type Deliver = Arc<dyn Fn(&str, gatecast_core::json::Map) -> usize + Send + Sync>;
+
 /// What a transport may reach — TypeScript's `PubSubPluginContext`.
 #[derive(Clone)]
 pub struct TransportContext {
     /// Unique to this process; a broadcast transport drops its own echo by it.
     pub instance_id: String,
-    plane: Weak<ControlPlane>,
+    sink: Sink,
 }
 
 impl TransportContext {
     pub(crate) fn new(instance_id: String, plane: Weak<ControlPlane>) -> Self {
-        TransportContext { instance_id, plane }
+        TransportContext { instance_id, sink: Sink::Plane(plane) }
+    }
+
+    /// A context that delivers to `deliver` instead of a control plane — how a
+    /// transport runs inside a TypeScript server (the native addon's
+    /// `NativePubSub`): the same transports, the same wire format.
+    pub fn with_callback(instance_id: String, publish_path: String, deliver: Deliver) -> Self {
+        TransportContext { instance_id, sink: Sink::Callback { deliver, publish_path } }
     }
 
     /// The publish endpoint's path (`{prefix}/publish`) — TypeScript's
     /// `ctx.publishPath`.
     pub fn publish_path(&self) -> String {
-        self.plane.upgrade().map(|p| p.publish_path()).unwrap_or_else(|| format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX))
+        match &self.sink {
+            Sink::Plane(plane) => plane
+                .upgrade()
+                .map(|p| p.publish_path())
+                .unwrap_or_else(|| format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX)),
+            Sink::Callback { publish_path, .. } => publish_path.clone(),
+        }
     }
 
     /// Fan a message received from elsewhere out to local subscribers and
     /// topic handlers — TypeScript's `publishToSubscribers`. Returns the
-    /// recipient count; 0 once the server has gone.
+    /// recipient count; 0 once the server has gone (or when the callback
+    /// cannot know it).
     pub fn deliver(&self, topic: &str, message: gatecast_core::json::Map) -> usize {
-        self.plane
-            .upgrade()
-            .map(|plane| plane.deliver_external(topic, message))
-            .unwrap_or(0)
+        match &self.sink {
+            Sink::Plane(plane) => plane.upgrade().map(|plane| plane.deliver_external(topic, message)).unwrap_or(0),
+            Sink::Callback { deliver, .. } => deliver(topic, message),
+        }
     }
 }
 
