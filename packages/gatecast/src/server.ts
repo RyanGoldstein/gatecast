@@ -1,5 +1,5 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
-import { compileTranscode, setRouteTranscode } from './route-transcode.js';
+import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
@@ -25,7 +25,7 @@ import { resolveEngine, setActiveEngine, warnAboutEngineCost } from './engine.js
 import { resolveRpcLimits } from './rpc.js';
 import { nativeBindings } from './native.js';
 import type { PrincipalHeaderOptions } from './principal-header.js';
-import { forwarderFor, planPipeline, planRoutePipelines } from './pipeline-plan.js';
+import { forwarderFor, planPipeline, planRoutePipelines, stageEngineOf } from './pipeline-plan.js';
 import { onSubscriptionsRevoked, revokeSubscriptions, type RevokeOptions } from './topics.js';
 import { configureConnectionInfo, forgetTopicDecisions } from './pubsub-handler.js';
 import { UpstreamAltSvc } from './alt-svc.js';
@@ -1762,6 +1762,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       planPipeline({ ...planOptions, hasHooks: false, messaging: false }),
       nativeForwarder,
     );
+    // The `codec` stage, per route, FROM ITS PLAN — as the forwarder: what the
+    // summary prints is what the route runs.
+    for (const entry of routeEntries) {
+      const transcode = routeTranscode(entry.handler);
+      const plan = routePlans.find((p) => p.name === (entry.handler.name ?? entry.file));
+      if (transcode && plan) {
+        setRouteTranscode(entry.handler, withCodecEngine(transcode, stageEngineOf(plan, 'codec') === 'native' ? 'native' : 'js'));
+      }
+    }
     for (const line of describeRoutePipelines(planInputs, planOptions)) {
       console.log(line);
     }

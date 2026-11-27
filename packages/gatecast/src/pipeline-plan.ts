@@ -117,7 +117,8 @@ export const STAGE_ENGINES: Readonly<Record<PipelineStage, readonly EngineName[]
  * ⚠ Distinct from [`STAGE_ENGINES`], and the distinction is the point.
  * `STAGE_ENGINES` says what is *possible in principle* — WASM can never own a
  * socket. This says what is *built*: `router` (`router.ts`), `topics`
- * (`topics.ts`) and `forwarder` (`native-forwarder.ts`, selected per route in
+ * (`topics.ts`), `codec` (`route-transcode.ts`, selected per route in
+ * `server.ts`) and `forwarder` (`native-forwarder.ts`, selected per route in
  * `proxy.ts`), plus the listeners.
  *
  * ⚠ Offering `codec: 'native'` while nothing dispatches on it would be the lie
@@ -133,7 +134,9 @@ export const STAGE_IMPLEMENTED: Readonly<Record<PipelineStage, readonly EngineNa
     listener: ['js', 'native'],
     router: ['js', 'native'],
     hooks: ['js'],
-    codec: ['js'],
+    // Route transcoding through `gatecast_codec` (`route-transcode.ts`
+    // `nativeCodec`), chosen per route from its plan in server.ts.
+    codec: ['js', 'native'],
     connections: ['js'],
     topics: ['js', 'native'],
     pubsub: ['js'],
@@ -723,9 +726,10 @@ export function describeRoutePipelines(
  * Collapse the two current configs into the single legacy shape
  * `resolveEngine` still consumes.
  *
- * ⚠ Only three of the eight stages can have any effect: `router` and `topics`
- * are the only ones that dispatch (`nativeBindings()` appears in exactly two
- * files), and `listener` is reported. The rest are set to `js` because that is
+ * ⚠ What dispatches on this: `router` and `topics` (process-wide), and
+ * `listener` (reported). `codec` and `forwarder` are carried as the
+ * server-wide inputs, but each route runs what ITS plan resolved (server.ts,
+ * `forwarderFor`). `hooks`, `connections` and `pubsub` are `js` because that is
  * what they run, not because anybody chose it.
  *
  * ⚠ Stickiness is applied HERE rather than inherited from the legacy `default`.
@@ -756,8 +760,9 @@ export function toRuntimeEngine(
     router: dispatchable(routerEngine) ?? 'js',
     hooks: 'js',
     topics: dispatchable(topicsEngine) ?? 'js',
+    // Explicit only, as `forwarder`: the route's plan decides (server.ts).
+    codec: dispatchable(engine?.codec) ?? 'js',
     // Nothing dispatches on these; reporting anything else would be a claim.
-    codec: 'js',
     connections: 'js',
     pubsub: 'js',
     // ⚠ Explicit only. The runtime's PER-ROUTE forwarder choice comes from the

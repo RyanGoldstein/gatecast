@@ -10,6 +10,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { compileOpenApi } from '../src/schema/openapi.js';
 import { Transcoder } from '../src/schema/transcode.js';
+import { compileTranscode, withCodecEngine, type RouteTranscode } from '../src/route-transcode.js';
+import { fileURLToPath } from 'node:url';
+import { nativeBindings } from '../src/native.js';
 
 const DIR = new URL('./fixtures/transcode-golden/', import.meta.url);
 const corpus = JSON.parse(readFileSync(new URL('corpus.json', DIR), 'utf8'));
@@ -38,4 +41,31 @@ describe('transcoding golden corpus — TypeScript', () => {
     const json = transcoder.grpcToRest(c.rpc, Buffer.from(c.frame, 'hex'));
     expect(JSON.stringify(json)).toBe(JSON.stringify(c.expect.json));
   });
+});
+
+/**
+ * The `codec` stage's two calls, through each engine a route can run them in
+ * (`route-transcode.ts` `Codec`): the JavaScript codec and the Rust one through
+ * the addon, each held to the same expected bytes — so choosing
+ * `engine: { codec: 'native' }` cannot change what a client or backend sees.
+ */
+const route: RouteTranscode = compileTranscode('golden', { spec: fileURLToPath(new URL('spec.json', DIR)), expose: 'grpc', ...corpus.options });
+const native = nativeBindings()?.TranscoderNative ? withCodecEngine(route, 'native').codec : undefined;
+const codecs = [['js', route.codec] as const, ...(native ? [['native', native] as const] : [])];
+
+describe.each(codecs)('the codec stage, %s engine', (_engine, codec) => {
+  it.each(corpus.grpcToRestRequest)('gRPC → REST request: $name', (c: { rpc: string; frame: string; expect: { method: string; path: string; body: unknown } }) => {
+    const out = codec.grpcToRestRequest(c.rpc, Buffer.from(c.frame, 'hex'));
+    expect({ method: out.method, path: out.path, body: out.body ?? null }).toEqual(c.expect);
+    expect(JSON.stringify(out.body ?? null)).toBe(JSON.stringify(c.expect.body));
+  });
+
+  it.each(corpus.restToGrpcResponse)('REST → gRPC response: $name', (c: { rpc: string; json: unknown; expect: { frame: string } }) => {
+    expect(hex(codec.restToGrpcResponse(c.rpc, c.json))).toBe(c.expect.frame);
+  });
+});
+
+it('⚠ the native codec is really tested here when the addon is built', () => {
+  // Without the addon the native rows are skipped; the gate builds it first.
+  if (nativeBindings()) expect(codecs.map(([engine]) => engine)).toEqual(['js', 'native']);
 });

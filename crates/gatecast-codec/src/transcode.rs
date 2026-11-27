@@ -248,11 +248,13 @@ impl Transcoder {
             let value = decoded.get(name).filter(|v| !v.is_null()).map(js_string).unwrap_or_default();
             // `String.replace` with a string pattern: the FIRST occurrence.
             path = path.replacen(&format!("{{{name}}}"), &encode_uri_component(&value), 1);
-            body.remove(name);
+            // `shift_remove`: `remove` SWAPS the last key into the hole, which
+            // reordered every body that had a path parameter.
+            body.shift_remove(name);
         }
         let mut query: Vec<(String, String)> = Vec::new();
         for name in &rule.query_params {
-            if let Some(value) = body.remove(name) {
+            if let Some(value) = body.shift_remove(name) {
                 // A repeated field is one parameter per element: `tags=a&tags=b`.
                 match value {
                     Value::Array(items) => query.extend(items.iter().map(|one| (name.clone(), js_string(one)))),
