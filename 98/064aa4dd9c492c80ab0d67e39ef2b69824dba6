@@ -1,0 +1,21 @@
+packages/gatecast/test/attach-embedded.test.ts
+  s_c839e404d51af9::t_305158e248687a 3,18-19,21,25,41,44,48,81,84-86,93,98,108-109,116
+packages/gatecast/test/policy-summary.test.ts
+  s_c839e404d51af9::t_305158e248687a 200-201
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98064aa4dd9c492c80ab0d67e39ef2b69824dba6",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
