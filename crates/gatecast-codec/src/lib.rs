@@ -122,9 +122,38 @@ impl Codec {
         let mut value: serde_json::Value =
             serde_json::from_str(&text).map_err(|err| CodecError::Encode(err.to_string()))?;
         js_numbers(&mut value);
+        js_key_order(&mut value);
         Ok(value.to_string())
     }
 }
+
+/// The key order a JavaScript object has — and so `JSON.stringify`, and the
+/// TypeScript codec: integer-like keys (array indices: `0`, `9`, `10`, no
+/// leading zero) first, ascending by value; every other key after, in its
+/// order. Shows in a `google.protobuf.Struct` with keys like `"9"`, `"10"`.
+fn js_key_order(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(js_key_order),
+        serde_json::Value::Object(fields) => {
+            fields.values_mut().for_each(js_key_order);
+            let index = |key: &str| -> Option<u32> {
+                let n: u32 = key.parse().ok()?;
+                (n.to_string() == key && n < u32::MAX).then_some(n)
+            };
+            if fields.keys().any(|k| index(k).is_some()) {
+                let mut entries: Vec<(String, serde_json::Value)> = std::mem::take(fields).into_iter().collect();
+                // Stable: the non-index keys keep their order.
+                entries.sort_by_key(|(k, _)| match index(k) {
+                    Some(n) => (0, n),
+                    None => (1, 0),
+                });
+                fields.extend(entries);
+            }
+        }
+        _ => {}
+    }
+}
+
 
 /// Write an integer-valued double as `JSON.stringify` does: `0`, not `0.0`
 /// (and `-0` as `0`). Below 1e19, where it fits an `i64`/`u64` exactly.

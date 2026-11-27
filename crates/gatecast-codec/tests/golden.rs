@@ -57,7 +57,10 @@ fn grpc_to_rest_request() {
         let (method, path, body) = t.grpc_to_rest_request(c["rpc"].as_str().unwrap(), &unhex(c["frame"].as_str().unwrap())).unwrap();
         assert_eq!(method, c["expect"]["method"].as_str().unwrap(), "{}", c["name"]);
         assert_eq!(path, c["expect"]["path"].as_str().unwrap(), "{}", c["name"]);
-        assert_eq!(body.unwrap_or(Value::Null), c["expect"]["body"], "{}", c["name"]);
+        let body = body.unwrap_or(Value::Null);
+        assert_eq!(body, c["expect"]["body"], "{}", c["name"]);
+        // Key order too: the body is what a backend receives (Value equality ignores it).
+        assert_eq!(body.to_string(), c["expect"]["body"].to_string(), "{}: key order", c["name"]);
     }
 }
 
@@ -76,5 +79,6 @@ fn grpc_to_rest() {
     for c in cases(&corpus, "grpcToRest") {
         let json = t.grpc_to_rest(c["rpc"].as_str().unwrap(), &unhex(c["frame"].as_str().unwrap())).unwrap();
         assert_eq!(json, c["expect"]["json"], "{}", c["name"]);
+        assert_eq!(json.to_string(), c["expect"]["json"].to_string(), "{}: key order", c["name"]);
     }
 }

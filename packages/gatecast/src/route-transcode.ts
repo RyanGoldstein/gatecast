@@ -18,6 +18,7 @@
 import type { IncomingMessage } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { compileOpenApi } from './schema/openapi.js';
+import { nativeBindings } from './native.js';
 import { frameGrpcMessage, GrpcStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import { buildResponse, decodeText, encodeText, grpcWebContentType, parseGrpcWebContentType, type GrpcWebEncoding } from './schema/grpc-web.js';
 import type { HttpRule } from './schema/types.js';
@@ -56,12 +57,61 @@ export interface TranscodeOption {
   maxBodyBytes?: number;
 }
 
+/**
+ * The `codec` stage's work, in either engine — what `transcodeStage` calls for
+ * each request. JavaScript (`schema/transcode.ts`) or Rust (`gatecast_codec`,
+ * through the addon); both are held to `test/fixtures/transcode-golden` byte
+ * for byte. A malformed request is refused with the same status by either;
+ * the `grpc-message` text is the engine's own decoder's.
+ */
+export interface Codec {
+  readonly engine: 'js' | 'native';
+  grpcToRestRequest(rpc: string, frame: Buffer): { method: string; path: string; body?: unknown };
+  /** A FRAMED message. */
+  restToGrpcResponse(rpc: string, json: unknown): Buffer;
+}
+
 /** A compiled `transcode` option. */
 export interface RouteTranscode {
+  /** Paths and rules — and the JavaScript codec. */
   transcoder: Transcoder;
+  /** The codec this route runs: the JavaScript one unless its plan chose native (`withCodecEngine`). */
+  codec: Codec;
   /** `/<package>.<Service>/<Method>` → its rule. */
   byPath: Map<string, HttpRule>;
   maxBodyBytes: number;
+  /** What the native codec is built from. */
+  descriptorSet: Buffer;
+  httpRules: readonly HttpRule[];
+}
+
+function jsCodec(transcoder: Transcoder): Codec {
+  return {
+    engine: 'js',
+    grpcToRestRequest: (rpc, frame) => transcoder.grpcToRest_request(rpc, frame),
+    restToGrpcResponse: (rpc, json) => transcoder.restToGrpcResponse(rpc, json),
+  };
+}
+
+/** The Rust codec, or undefined when the addon is absent or predates it. */
+export function nativeCodec(descriptorSet: Buffer, httpRules: readonly HttpRule[]): Codec | undefined {
+  const Native = nativeBindings()?.TranscoderNative;
+  if (!Native) return undefined;
+  const native = new Native(descriptorSet, JSON.stringify(httpRules));
+  return {
+    engine: 'native',
+    grpcToRestRequest: (rpc, frame) => JSON.parse(native.grpcToRestRequest(rpc, frame)) as { method: string; path: string; body?: unknown },
+    restToGrpcResponse: (rpc, json) => native.restToGrpcResponse(rpc, JSON.stringify(json)),
+  };
+}
+
+/** The same route, running its `codec` stage in `engine` — refusing an engine that is not available. */
+export function withCodecEngine(transcode: RouteTranscode, engine: 'js' | 'native'): RouteTranscode {
+  if (engine === transcode.codec.engine) return transcode;
+  if (engine === 'js') return { ...transcode, codec: jsCodec(transcode.transcoder) };
+  const codec = nativeCodec(transcode.descriptorSet, transcode.httpRules);
+  if (!codec) throw new Error('codec: native requested, but the native addon has no TranscoderNative');
+  return { ...transcode, codec };
 }
 
 export const DEFAULT_TRANSCODE_MAX_BODY = 4 * 1024 * 1024;
@@ -88,7 +138,14 @@ export function compileTranscode(routeName: string, option: TranscodeOption): Ro
   }
   const transcoder = Transcoder.from(result.descriptorSet, result.httpRules);
   const byPath = new Map(result.httpRules.map((rule) => [transcoder.grpcPath(rule), rule] as const));
-  return { transcoder, byPath, maxBodyBytes: option.maxBodyBytes ?? DEFAULT_TRANSCODE_MAX_BODY };
+  return {
+    transcoder,
+    codec: jsCodec(transcoder),
+    byPath,
+    maxBodyBytes: option.maxBodyBytes ?? DEFAULT_TRANSCODE_MAX_BODY,
+    descriptorSet: result.descriptorSet,
+    httpRules: result.httpRules,
+  };
 }
 
 /** Remember a handler's compiled option (start-up), and find it (per request). */
@@ -151,7 +208,7 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
   };
   return {
     name: 'transcode',
-    engine: 'js',
+    engine: transcode.codec.engine,
     hasResponsePhase: true,
     async onRequest(ctx) {
       const wire = wireOf(req.headers['content-type']);
@@ -167,7 +224,7 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
       }
       let rest;
       try {
-        rest = transcode.transcoder.grpcToRest_request(rule.rpc, frame);
+        rest = transcode.codec.grpcToRestRequest(rule.rpc, frame);
       } catch (err) {
         return fail(wire, GrpcStatus.INVALID_ARGUMENT, err instanceof Error ? err.message : 'invalid request');
       }
@@ -208,7 +265,7 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
           // (an answer without a schema is a bare Struct).
           const wrapped = call.rule.responseType.endsWith(`.${call.rule.rpc}Response`) ? { result: json } : json;
           // restToGrpcResponse returns a FRAMED message; `answer` frames its own.
-          const message = unframeGrpcMessage(transcode.transcoder.restToGrpcResponse(call.rule.rpc, wrapped)).message;
+          const message = unframeGrpcMessage(transcode.codec.restToGrpcResponse(call.rule.rpc, wrapped)).message;
           reply = answer(call.wire, message, GrpcStatus.OK);
         } catch (err) {
           reply = answer(call.wire, undefined, GrpcStatus.INTERNAL, `backend answer not transcodable: ${err instanceof Error ? err.message : String(err)}`);

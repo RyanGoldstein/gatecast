@@ -38,23 +38,24 @@ afterEach(() => {
 
 describe('⚠ only stages that are BUILT may be selected', () => {
   it('refuses a stage with no non-JavaScript implementation', () => {
-    // ⚠ `codec`, `connections` and `pubsub` are configurable in principle and
-    // unimplemented in fact. Accepting `codec: 'native'` would let an operator
+    // ⚠ `connections` and `pubsub` are configurable in principle and
+    // unimplemented in fact. Accepting `pubsub: 'native'` would let an operator
     // believe they had switched something, measure no change, and conclude
     // the native path is worthless — from a setting never wired.
-    expect(() => assertStagesImplemented({ codec: 'native' })).toThrow(/not implemented yet/);
     expect(() => assertStagesImplemented({ pubsub: 'native' })).toThrow(/not implemented yet/);
     expect(() => assertStagesImplemented({ connections: 'native' })).toThrow(/not implemented/);
   });
 
-  it('allows the forwarder, now that the native module dispatches', () => {
-    // `forwarder` was in the refused list above until `native-forwarder.ts`
-    // was wired; the entry moved LAST, once it dispatched.
+  it('allows the forwarder and the codec, now that their native modules dispatch', () => {
+    // Each was in the refused list above until it was wired
+    // (`native-forwarder.ts`, `route-transcode.ts` `nativeCodec`); the entry
+    // moved LAST, once it dispatched.
     expect(() => assertStagesImplemented({ forwarder: 'native' })).not.toThrow();
+    expect(() => assertStagesImplemented({ codec: 'native' })).not.toThrow();
   });
 
   it('names what IS implemented, so the error is actionable', () => {
-    expect(() => assertStagesImplemented({ codec: 'native' })).toThrow(/router, topics, forwarder/);
+    expect(() => assertStagesImplemented({ pubsub: 'native' })).toThrow(/router, codec, topics, forwarder/);
   });
 
   it('allows the stage that is', () => {

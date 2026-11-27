@@ -77,6 +77,17 @@ export interface NativeBindings {
    * The `forward` stage as a native module — see `native-forwarder.ts`.
    * Optional for the same reason as `Http3Listener`.
    */
+  /**
+   * The `codec` stage in Rust: route transcoding through `gatecast_codec`'s
+   * `Transcoder` (`route-transcode.ts` `nativeCodec`). Optional, so an older
+   * addon simply leaves the stage in JavaScript.
+   */
+  TranscoderNative?: new (descriptorSet: Buffer, rules: string) => {
+    /** JSON `{method, path, body?}`. */
+    grpcToRestRequest(rpc: string, frame: Buffer): string;
+    /** A FRAMED message. */
+    restToGrpcResponse(rpc: string, json: string): Buffer;
+  };
   NativeForwarder?: {
     create(options: NativeForwarderOptions): NativeForwarder;
   };

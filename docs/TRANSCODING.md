@@ -36,6 +36,8 @@ Rust: implement `RouteHandler::transcode()` and return a `TranscodeOption` (the 
 
 The spec compiles once at start-up. A spec that does not compile fails the start with `route <name>: transcode spec does not compile: …`.
 
+**In TypeScript, the codec in either engine.** `engine: { codec: 'native' }` on the route (or server-wide) runs the transcoding itself in Rust — `gatecast_codec`, through the native addon — with the rest of the route unchanged. Both engines are held to `test/fixtures/transcode-golden` byte for byte, and `test/codec-engine.test.ts` serves the same calls through each: same answers, same requests to the backend. One difference: a request that does not decode is refused with the same status (`INVALID_ARGUMENT`), but the `grpc-message` text is each decoder's own. An unset stage inherits the engine before it, so a route with `codec: 'native'` and no `forwarder` setting forwards natively too; set `forwarder: 'js'` to keep only the codec in Rust. The startup summary's "pipeline per route" line shows what each route runs.
+
 ## What clients see
 
 - Methods are `/<package>.<Service>/<OperationId>`, operationIds in PascalCase (`showPetById` → `ShowPetById`). Generate client stubs from the same compile (`compileOpenApi` / `gatecast_codec::openapi::compile_openapi`).
