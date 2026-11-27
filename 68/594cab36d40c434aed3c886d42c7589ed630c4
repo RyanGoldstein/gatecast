@@ -1,0 +1,185 @@
+packages/gatecast/src/react/MessageClientProvider.tsx
+  s_c839e404d51af9::t_8cc65208d09bf8 12,70
+  s_c839e404d51af9::t_6576efec127339 36
+packages/gatecast/src/connections.ts
+  s_c839e404d51af9::t_8cc65208d09bf8 165,176,191,268,270,290,292
+packages/gatecast/test/pubsub-plugins.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 70,128
+packages/gatecast/src/pubsub/types.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 74
+packages/gatecast/test/paths.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 37,39-40,71,95-97,103,105,120-121,139-142,150,153-154,163,173
+packages/gatecast/test/conformance/surfaces.conformance.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 114-116,140
+packages/gatecast/load/echo-backend.ts
+  s_c839e404d51af9::t_f53f3b83631e4b 252,294
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_cd7285833857fd 740
+  s_c839e404d51af9::t_8cc65208d09bf8 467
+packages/gatecast/test/client.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 33,43,61-62,70-71
+packages/gatecast/test/lockdown.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 182
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_8cc65208d09bf8 800
+packages/gatecast/src/browser/worker.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 4
+  s_c839e404d51af9::t_8cc65208d09bf8 10
+crates/gatecast-core/src/connections.rs
+  s_c839e404d51af9::t_37d839fa2e6faf 17
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_8cc65208d09bf8 9
+  s_c839e404d51af9::t_37d839fa2e6faf 3,58,618
+packages/gatecast/test/conformance/messaging.conformance.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 110-125,145,158-159,164
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 12
+  s_c839e404d51af9::t_8cc65208d09bf8 32,49
+  s_c839e404d51af9::t_6576efec127339 13
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_37d839fa2e6faf 23
+packages/gatecast/src/browser-bundle.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 20
+  s_c839e404d51af9::t_8cc65208d09bf8 8,84
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_37d839fa2e6faf 9
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 228,502,1978,2101,2265
+packages/gatecast/test/pubsub-registry.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 11
+packages/gatecast/test/reconfigure.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 56,67,78,94,109,119,131,133,142
+packages/gatecast/test/sse.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 233,302,338,359,433,488,591,629,659
+crates/gatecast-core/src/surfaces.rs
+  s_c839e404d51af9::t_7e2379694f3520 611,655,657,666-667,669,671,678
+  s_c839e404d51af9::t_37d839fa2e6faf 92,328-329
+  s_c839e404d51af9::t_8cc65208d09bf8 39
+crates/gatecast-core/src/paths.rs
+  s_c839e404d51af9::t_37d839fa2e6faf 101,225
+packages/gatecast/test/plugin-integration.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 246,307,325,333
+packages/gatecast/src/server/index.ts
+  s_c839e404d51af9::t_8cc65208d09bf8 7,37,43
+crates/gatecast-proxy/tests/control_surface.rs
+  s_c839e404d51af9::t_ba3f74c3998575 156,200,209,219,229
+packages/gatecast/src/paths.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 15,29-30,187-188,263
+packages/gatecast/test/browser-bundle.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 12,36,39
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 201,305
+packages/gatecast/test/ws.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 177,326,445
+packages/gatecast/src/surfaces.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 329-330,441
+  s_c839e404d51af9::t_8cc65208d09bf8 40,50
+packages/gatecast/test/surface-routing.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 203-204,401,413,421,437,512,522,529,556,572-573,668,702,707-709,771,773,780,786
+packages/gatecast/test/pubsub-handler.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 30
+packages/gatecast/README.md
+  s_c839e404d51af9::t_879f84a6069ea6 67
+  s_c839e404d51af9::t_f53f3b83631e4b 206,301-302,310-311,323,326,353,375,417,419,468,513,561-562,669,763-764,934,1019,1127,1138,1141,1196,2018,2035,2038,2101,2279
+packages/gatecast/test/origin-integration.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 105,112
+docs/NATIVE-LISTENER.md
+  s_c839e404d51af9::t_f53f3b83631e4b 22
+examples/peer-mesh/index.html
+  s_c839e404d51af9::t_f53f3b83631e4b 13
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 359
+packages/gatecast/test/conformance/connections.conformance.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 22
+packages/gatecast/test/create-server.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 84,98,119,144
+examples/nextjs/server.mjs
+  s_c839e404d51af9::t_f53f3b83631e4b 3
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 92,95,232
+packages/gatecast/test/conformance/telemetry.conformance.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 53-54,57,61
+crates/gatecast-core/src/messaging.rs
+  s_c839e404d51af9::t_7e2379694f3520 238,247,251,259,268-271,277-278,287
+  s_c839e404d51af9::t_8cc65208d09bf8 92
+  s_c839e404d51af9::t_4c011606f2817f 232
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_f53f3b83631e4b 11,14,36,38,46,81,121
+packages/gatecast/test/publish.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 28
+packages/gatecast/test/served-client-base.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 2,29-30,35,40,43,48
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_7e2379694f3520 452,457
+packages/gatecast/test/attach.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 52-55,59,62,76-77,99,121,123
+packages/gatecast/test/attach-embedded.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 70,81,113
+packages/gatecast/test/conformance/paths.conformance.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 33,41-42,92,94-95
+crates/gatecast-core/src/pipeline.rs
+  s_c839e404d51af9::t_37d839fa2e6faf 127,185,235,250
+packages/gatecast/src/browser/global.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 2
+packages/gatecast/test/cross-runtime/webhooks.parity.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 124
+packages/gatecast/test/multicast.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 38
+packages/gatecast/test/elasticsearch.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 65
+packages/gatecast/test/worker.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 34,43,61-62,70-71
+examples/nextjs/app/Room.tsx
+  s_c839e404d51af9::t_f53f3b83631e4b 45
+packages/gatecast/bench/pipeline.bench.ts
+  s_c839e404d51af9::t_f53f3b83631e4b 29,34,38
+packages/gatecast/scripts/check-served.mjs
+  s_c839e404d51af9::t_f53f3b83631e4b 18,21
+packages/gatecast/test/path-filter-integration.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 82,109,128,131,162,176
+packages/gatecast/test/connections.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 74,79,84,163,168,173,180,193,211,224,252,305,311,315-316,320-321,327,333,337,341,345-346,352
+CHANGELOG.md
+  s_c839e404d51af9::t_879f84a6069ea6 7
+crates/gatecast-proxy/src/pubsub/mod.rs
+  s_c839e404d51af9::t_8cc65208d09bf8 79
+packages/gatecast/src/browser/index.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 6
+packages/gatecast/test/subscribe-decode.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 93,117,139,152,163,202,219,230,288,313,325,376,391
+packages/gatecast/test/react-hooks.test.tsx
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 59,64-65,71
+packages/gatecast/test/webhooks.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 85,119
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 168-169,173,226
+examples/nextjs/check.mjs
+  s_c839e404d51af9::t_f53f3b83631e4b 1,58-59
+examples/nextjs/README.md
+  s_c839e404d51af9::t_f53f3b83631e4b 11,15-16
+packages/gatecast/test/cross-runtime/replay.parity.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 141,169
+packages/gatecast/test/on-message.test.ts
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 107,126,154,165,185,199,219,233,250,266,290,303,324,383,416,449,481,509
+packages/gatecast/test/server-messaging.test.ts
+  s_c839e404d51af9::t_d146492a9bf9e8 29
+  s_c839e404d51af9::t_7fa5a7fcf11b6c 8,32,59,80,100,123,157
+packages/gatecast/src/pubsub/registry.ts
+  s_c839e404d51af9::t_37d839fa2e6faf 82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68594cab36d40c434aed3c886d42c7589ed630c4",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
