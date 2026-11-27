@@ -179,6 +179,9 @@ pub struct ProxyConfig {
     pub control: Option<Arc<crate::control::ControlPlane>>,
     /// Peer networks treated as internal. Empty trusts nothing by network.
     pub internal_cidrs: Vec<String>,
+    /// Webhook intake (`gatecast_core::webhooks`): third-party POSTs under its
+    /// path, answered 202 and published to its topic. Needs `control`.
+    pub webhooks: Option<Arc<gatecast_core::webhooks::WebhookIntake>>,
     /// Route handlers written in Rust, indexed by the router's route index.
     ///
     /// ⚠ Empty is the ordinary case and means "no Rust hooks" — every existing
@@ -337,6 +340,7 @@ impl ProxyConfig {
             backends: std::collections::HashMap::new(),
             control: None,
             internal_cidrs: Vec::new(),
+            webhooks: None,
             // Nothing is trusted by default. A surface becomes trusted only
             // because a deployment said so — never because a request looked
             // like it came from inside.
@@ -951,6 +955,15 @@ async fn forward(
             || config.elsewhere.iter().any(|s| gatecast_core::surfaces::control_endpoint_at(&path, s).is_some()))
         {
             return Ok(error_response(StatusCode::NOT_FOUND, "Not found"));
+        }
+        // Webhooks, under their own path — after this port's control
+        // endpoints, before routing (TypeScript's order).
+        if let (Some(intake), Some(control)) = (config.webhooks.as_ref(), config.control.as_ref()) {
+            if !matches!(decision, gatecast_core::pipeline::Decision::Refused { .. } | gatecast_core::pipeline::Decision::Control { .. }) {
+                if let Some(hook_path) = intake.path_of(&path) {
+                    return Ok(serve_webhook(intake, control, &hook_path, &parts, body, peer).await);
+                }
+            }
         }
         match decision {
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
@@ -2433,6 +2446,69 @@ fn percent_decode(value: &str) -> String {
 
 fn accepted(body: &str) -> Response<ProxyBody> {
     json_response(StatusCode::ACCEPTED, body)
+}
+
+/// One webhook (TypeScript's `serveWebhook`): 405 unless POST, 403 outside
+/// `allowCidrs`, 404 for a path the topic cannot be made from, 413 over the
+/// limit; otherwise published and answered 202.
+async fn serve_webhook(
+    intake: &gatecast_core::webhooks::WebhookIntake,
+    control: &Arc<crate::control::ControlPlane>,
+    path: &str,
+    parts: &http::request::Parts,
+    body: UpstreamBody,
+    peer: Option<SocketAddr>,
+) -> Response<ProxyBody> {
+    use gatecast_core::json::{Map, Value};
+    if parts.method != http::Method::POST {
+        let mut refused = error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        refused.headers_mut().insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
+        return refused;
+    }
+    if !intake.allow_cidrs.is_empty() {
+        let address = peer.map(|p| gatecast_core::net::normalize_address(&p.ip().to_string()));
+        if !gatecast_core::net::matches_any(address.as_deref(), &intake.allow_cidrs) {
+            return error_response(StatusCode::FORBIDDEN, "Forbidden");
+        }
+    }
+    let topic = match &intake.topic {
+        Some(template) => match gatecast_core::webhooks::webhook_topic(template, path) {
+            Some(topic) => Some(topic),
+            None => return error_response(StatusCode::NOT_FOUND, "Not found"),
+        },
+        None => None,
+    };
+    let too_large = || error_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large");
+    let declared = parts.headers.get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > intake.max_body_bytes as u64) {
+        return too_large();
+    }
+    let bytes = match http_body_util::Limited::new(body, intake.max_body_bytes).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => return too_large(),
+    };
+    if let Some(topic) = topic {
+        let mut headers = Map::new();
+        // In the order the request carried them, as Node's `req.headers`.
+        for name in parts.headers.keys() {
+            let name = name.as_str().to_ascii_lowercase();
+            if intake.headers.contains(&name) && !headers.contains_key(&name) {
+                let all: Vec<String> = parts.headers.get_all(name.as_str()).iter().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect();
+                headers.insert(name, Value::String(all.join(", ")));
+            }
+        }
+        let received_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let mut data = Map::new();
+        data.insert("method".into(), Value::String("POST".into()));
+        data.insert("path".into(), Value::String(path.to_string()));
+        data.insert("headers".into(), Value::Object(headers));
+        data.insert("body".into(), Value::String(gatecast_core::base64::encode(&bytes)));
+        data.insert("receivedAt".into(), Value::Number(received_at.to_string()));
+        let mut message = Map::new();
+        message.insert("data".into(), Value::Object(data));
+        control.publish_server(&topic, message);
+    }
+    json_response(StatusCode::ACCEPTED, r#"{"ok":true}"#)
 }
 
 fn json_response(status: StatusCode, body: &str) -> Response<ProxyBody> {

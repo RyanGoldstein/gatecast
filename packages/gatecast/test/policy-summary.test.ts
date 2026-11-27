@@ -196,6 +196,20 @@ describe('describePolicy', () => {
     expect(out).toContain('routes: programmatic hooks — auth: token');
   });
 
+  it('⚠ a programmatic route\'s own auth and messaging are reported (an attached gateway\'s were not)', () => {
+    const out = render(input({ programmaticHooks: true, hooks: { auth: 'aigile', messaging: true }, availableAuth: ['aigile'] }));
+    expect(out).toContain('routes: programmatic hooks — auth: aigile');
+    expect(out).toContain('messaging (WebSocket + SSE): programmatic hooks');
+    expect(out).not.toContain('nothing is authenticated');
+    expect(render(input({ programmaticHooks: true, hooks: { auth: false }, defaultAuth: 'oidc' }))).toContain('auth: NONE (the route sets auth: false)');
+  });
+
+  it('an attached gateway\'s shared surface is shown on the app\'s server, not a port it never bound', () => {
+    expect(render(input({ sharedOn: "the app's server" }))).toContain("the app's server (shared)");
+    expect(render(input({ sharedOn: ':3100' }))).toContain(':3100 (shared)');
+    expect(render(input())).toContain(':3000 (shared)');
+  });
+
   it('explains that no handlers means everything falls through', () => {
     expect(render(input())).toContain('routes: none loaded — every request falls through');
   });

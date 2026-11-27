@@ -53,6 +53,23 @@ The server will auto-discover handler files by checking (relative to `process.cw
 2. `./src/handlers/`
 3. `./lib/handlers/`
 
+### Inside your own Node server
+
+```typescript
+import { createServer } from 'gatecast';
+
+const server = await createServer({ hooks: { messaging: true } }, app);   // app: Express, Next.js, (req, res) => …
+server.gatecast.on('subscribe', (topic, info) => { /* … */ });
+await server.gatecast.publish('news', { headline: 'hi' });
+server.listen(3000);
+```
+
+A Node `http.Server` with the gateway inside: what gatecast does not own (its control prefix and `/_gatecast`) reaches the app through Node's own events. `attachGateway(server, options)` adds the gateway to a server you already have. See `docs/WEB-APPS.md`.
+
+`webhooks: { path, topic }` adds webhook intake (third-party POSTs answered 202, handed to the app byte for byte and published with replay); see `docs/WEB-APPS.md`.
+
+`startServer` also takes `onClientConnect` / `onClientDisconnect` — every realtime connection opening and closing, on every route — beside `onClientSubscribe`, `onClientUnsubscribe` and `onClientPublish`.
+
 ## `startServer` Options
 
 ```typescript

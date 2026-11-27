@@ -20,6 +20,12 @@ struct Hooks(Log);
 
 #[async_trait::async_trait]
 impl ServerHooks for Hooks {
+    async fn on_client_connect(&self, info: &ConnectionInfo) {
+        self.0.lock().unwrap().push(format!("connect {}", info.connection_id));
+    }
+    async fn on_client_disconnect(&self, info: &ConnectionInfo) {
+        self.0.lock().unwrap().push(format!("disconnect {}", info.connection_id));
+    }
     async fn on_client_subscribe(&self, topic: &str, info: &ConnectionInfo) {
         self.0
             .lock()
@@ -122,4 +128,19 @@ async fn hooks_fire_and_ON_PUBLISH_decides_what_leaves_the_pod_but_never_sees_si
             "unsubscribe private.1 a",
         ]
     );
+}
+
+/// TypeScript's `onClientConnect` / `onClientDisconnect`: every connection, on
+/// any route — including one with no Rust handler.
+#[tokio::test]
+async fn CONNECT_and_DISCONNECT_fire_for_every_connection() {
+    let log: Log = Arc::default();
+    let plane = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+    plane.set_server_hooks(Arc::new(Hooks(Arc::clone(&log))));
+    let _c = plane.open_admitted("c".into(), Transport::Sse, Admission { route: "any".into(), ..Admission::default() });
+    plane.connected("c");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(log.lock().unwrap().clone(), vec!["connect c".to_string()]);
+    plane.close("c");
+    assert_eq!(settle(&log).await, vec!["connect c", "disconnect c"]);
 }

@@ -34,6 +34,13 @@ export interface PolicySummaryInput {
   routes: readonly LoadedHandler[];
   /** True when hooks were supplied in code rather than loaded from a directory. */
   programmaticHooks: boolean;
+  /** The programmatic route's own settings, when `programmaticHooks`. */
+  hooks?: { auth?: AuthSelector | false; messaging?: boolean };
+  /**
+   * Where a shared surface is served, when not `:proxyPort` — an attached
+   * gateway is served on the app's server (its port, once it listens).
+   */
+  sharedOn?: string;
   /** Server-wide auth plugin name, if any. */
   defaultAuth?: string;
   /** Auth plugin names that were discovered. */
@@ -103,8 +110,13 @@ export function describePolicy(input: PolicySummaryInput): string[] {
 
   // ── Authentication per route ──────────────────────────────────────
   if (input.programmaticHooks) {
+    const own = input.hooks?.auth;
     lines.push(
-      `  routes: programmatic hooks — auth: ${input.defaultAuth ?? 'NONE (no default configured)'}`,
+      `  routes: programmatic hooks — auth: ${
+        own === false ? 'NONE (the route sets auth: false)'
+          : own !== undefined && methodsOf(own).length > 0 ? methodsOf(own).join(' | ')
+            : input.defaultAuth ?? 'NONE (no default configured)'
+      }`,
     );
   } else if (input.routes.length === 0) {
     lines.push(
@@ -195,10 +207,13 @@ export function describePolicy(input: PolicySummaryInput): string[] {
     lines.push('     so the route a URL reaches is not the same for everyone)');
   }
 
-  const messaging = input.routes.filter((entry) => entry.handler.messaging === true);
+  const messaging = [
+    ...input.routes.filter((entry) => entry.handler.messaging === true).map((entry) => entry.file),
+    ...(input.programmaticHooks && input.hooks?.messaging === true ? ['programmatic hooks'] : []),
+  ];
   lines.push(
     messaging.length > 0
-      ? `  messaging (WebSocket + SSE): ${messaging.map((entry) => entry.file).join(', ')}`
+      ? `  messaging (WebSocket + SSE): ${messaging.join(', ')}`
       : '  messaging (WebSocket + SSE): none — every connection attempt is refused with 404',
   );
 
@@ -206,7 +221,7 @@ export function describePolicy(input: PolicySummaryInput): string[] {
   lines.push(`  surfaces (${input.surfaces.length}):`);
   const nameWidth = Math.max(...input.surfaces.map((s) => s.name.length), 4);
   for (const surface of input.surfaces) {
-    const where = surface.dedicated ? `:${surface.port}` : `:${surface.port} (shared)`;
+    const where = surface.dedicated ? `:${surface.port}` : `${input.sharedOn ?? `:${surface.port}`} (shared)`;
     const endpoints = [...surface.endpoints].sort();
     const bits = [
       `${pad(surface.name, nameWidth)}  ${pad(where, 16)}  ${pad(surface.prefix, 10)}`,
@@ -252,7 +267,8 @@ export function describePolicy(input: PolicySummaryInput): string[] {
   const anyAuth =
     Boolean(input.defaultAuth) ||
     input.authPaths.requireRules.length > 0 ||
-    input.routes.some((entry) => methodsOf(entry.handler.auth as AuthSelector).length > 0);
+    input.routes.some((entry) => methodsOf(entry.handler.auth as AuthSelector).length > 0) ||
+    (input.programmaticHooks && input.hooks?.auth !== undefined && input.hooks.auth !== false && methodsOf(input.hooks.auth).length > 0);
   if (!anyAuth) {
     lines.push(
       `  WARNING: nothing is authenticated${

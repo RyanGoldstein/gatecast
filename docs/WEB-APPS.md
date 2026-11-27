@@ -4,14 +4,28 @@ Real-time messaging for a web app — subscribe, publish, request/response, acro
 
 ## Pick where the gateway runs
 
-| | Separate service | Inside the app (`attachGateway`) |
+| | Separate service | Inside the app (`createServer` / `attachGateway`) |
 |---|---|---|
 | Fits | any host, serverless included (Vercel) | a long-running Node server you own (a Next.js or Express custom server) |
-| Start | `startServer({ … })` on its own port | `attachGateway(server, { … })` on the app's server |
+| Start | `startServer({ … })` on its own port | `createServer({ … }, app)` in place of `http.createServer`, or `attachGateway(server, { … })` on a server you already have |
 | Browser connects to | the gateway's URL (`baseUrl`) | the app's own origin, `/_gatecast` |
 | Scale out | a pub-sub transport (Redis, NATS, Kafka …) between gateway instances | the same, between app instances |
 
 `attachGateway` hands the gateway the requests and upgrades under its paths — its control prefix (`/_proxy`) and connection path (`/_gatecast`), or exactly `paths` — and leaves everything else to the app, including upgrade listeners the app adds later (Next.js's hot-reload socket). TLS and HTTP/2 stay the app server's. `startServer` is unchanged.
+
+### `createServer`: a drop-in Node server
+
+```ts
+import { createServer } from 'gatecast';
+
+const server = await createServer({ hooks: { messaging: true, auth: 'app', onTopicAuth, replay: true }, authPlugins }, app);
+server.gatecast.on('connect', (info) => …);              // also: disconnect, subscribe, unsubscribe, publish
+server.gatecast.on('topic', 'chat.*', (topic, message) => …);   // every message on matching topics
+await server.gatecast.publish('chat.1', { text: 'hi' });
+server.listen(3000);
+```
+
+It is a Node `http.Server` (an `https.Server` with `https: { key, cert }`): requests and upgrades gatecast does not own reach the app through Node's own `request` and `upgrade` events, so Express (`createServer(options, app)`), Next.js (`(req, res) => handle(req, res)`) or a plain handler run unchanged. gatecast's events and methods are on `server.gatecast` — `on`, `publish`, `revoke`, `gateway`, `stop` — not on the server's own events, which Node already uses. A listener that throws is logged and never reaches a connection. The option callbacks (`onClientConnect`, `onClientSubscribe`, …) keep working beside the events.
 
 ## The browser
 
@@ -45,6 +59,20 @@ The provider is a client component (`'use client'`); render it from a server com
 - **Attached:** `import { attachedGateway } from 'gatecast/attached'` — `attachedGateway()?.publish(topic, data)` reaches this process's subscribers and, through the pub-sub transport, every other instance's. `gatecast/attached` imports nothing of the gateway, so a framework bundling server code (Next.js server actions) does not bundle the gateway. The gateway is found through a process-wide global, so every bundle's copy of the module reaches the one the server attached.
 - **Separate service:** `import { messaging } from 'gatecast/server'` publishes over HTTP to the gateway's `publish` endpoint (which needs a pub-sub transport and an authenticated surface).
 
+## Webhooks
+
+```ts
+await createServer({
+  hooks: { messaging: true, replay: { maxAgeMs: 24 * 3_600_000 } },
+  webhooks: { path: '/hooks', topic: 'hooks.{1}', maxBodyBytes: 1_048_576, allowCidrs: [] },
+}, app);
+server.gatecast.on('webhook', (hook) => verifyAndHandle(hook.headers, hook.body));   // body: the exact bytes
+```
+
+A `POST /hooks/<channel>/<anything>` is answered `202` at once. The app receives it (`onWebhook`, or the `webhook` event): the path after `/hooks`, the kept headers (`headers`, lowercased; default: the common GitHub, Bitbucket, GitLab and Atlassian signature and event headers plus `content-type` and `user-agent`), the body byte for byte, and when it arrived. With `topic`, it is also published — `data: { method, path, headers, body (base64), receivedAt }` — with an `id` when the topic is recorded, so an installation that cannot be reached (behind NAT) subscribes to it, resuming after a restart. `{1}`, `{2}` … are path segments; a segment that is not a plain name (letters, digits, `_`, `-`) is `404`, so no request reaches another topic. Refused: `405` not POST, `403` outside `allowCidrs`, `413` over `maxBodyBytes` (1 MiB by default). The gateway verifies no signature — the app does, from the exact bytes. ⚠ Kept headers are published: a provider's shared-token header (`x-gitlab-token`) reaches every subscriber of the topic.
+
+`gatecast-server` takes the same `webhooks` block (or `WEBHOOKS` as JSON); it needs a `topic` and control endpoints. Rust's `start_server` takes `ServerOptions.webhooks`.
+
 ## A subscriber on a server (Node)
 
 `gatecast/client` runs in Node 22+ on the runtime's own WebSocket: pass `baseUrl` (there is no page origin) and, if the route authenticates, `token`. A subscriber that must survive restarts stores the `id` of each message it handles and, in its next process, resumes from it:
@@ -61,7 +89,7 @@ The client does not resubscribe by itself after a reconnect; subscribing in `on(
 
 ## What a subscriber receives, and when
 
-Live delivery: a message reaches the subscribers connected when it is published. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile — unless the route turns on replay (`replay: true`): then, subscribing again, it receives what it missed, or a `gap` event (`useTopic`'s `onGap`) when it missed too much. See `docs/REPLAY.md`.
+Live delivery: a message reaches the subscribers connected when it is published. History is off unless the route turns it on — for an embedded gateway, `hooks: { …, replay: true }` (or limits and topic patterns, docs/REPLAY.md); then messages carry an `id`, including those the server publishes. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile — unless the route turns on replay (`replay: true`): then, subscribing again, it receives what it missed, or a `gap` event (`useTopic`'s `onGap`) when it missed too much. See `docs/REPLAY.md`.
 
 ## Before exposing it
 

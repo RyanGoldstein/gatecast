@@ -70,6 +70,10 @@ pub struct ServerConfig {
     /// A STUN listener — gatecast's `stun`.
     #[serde(default)]
     pub stun: Option<StunFileConfig>,
+    /// Webhook intake — TypeScript's `webhooks`:
+    /// `{ path, topic, headers?, maxBodyBytes?, allowCidrs? }`.
+    #[serde(default)]
+    pub webhooks: Option<serde_json::Value>,
     /// The cross-instance transport — `PUBSUB_PLUGIN` and each transport's
     /// own settings, as the host application's `pubsubConfig()` shapes them.
     #[serde(default)]

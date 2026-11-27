@@ -26,6 +26,7 @@ import { ATTACH_TARGET, startServer, type ServerOptions, type StartServerResult 
 import type { DrainOptions } from './drain.js';
 import { recordForReplay } from './replay.js';
 import { publishToSubscribers } from './publish.js';
+import { webhookIntake } from './webhooks.js';
 import { ATTACHED_GATEWAY, type AttachedGatewayHandle } from './attached.js';
 
 export const DEFAULT_ATTACH_CONNECTION_PATH = '/_gatecast';
@@ -33,7 +34,7 @@ export const DEFAULT_ATTACH_CONNECTION_PATH = '/_gatecast';
 export interface AttachOptions extends Omit<ServerOptions, 'port' | 'tls' | 'listener'> {
   /**
    * Path prefixes the gateway owns; everything else goes to the app. Default:
-   * the control prefix(es) and `connectionPath`.
+   * the control prefix(es), `connectionPath` and `webhooks.path`.
    */
   paths?: readonly string[];
 }
@@ -61,7 +62,11 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
   // A gateway attached for messaging alone proxies nothing: no backends needed.
   const backends = options.backends ?? (options.rawBackends === undefined ? {} : undefined);
   const gateway = await startServer({ ...options, backends, connectionPath, [ATTACH_TARGET]: target } as ServerOptions);
-  const owned = options.paths ?? [...new Set([...gateway.surfaces.map((surface) => surface.prefix), connectionPath])];
+  const owned = options.paths ?? [...new Set([
+    ...gateway.surfaces.map((surface) => surface.prefix),
+    connectionPath,
+    ...(options.webhooks ? [webhookIntake(options.webhooks).prefix] : []),
+  ])];
   const owns = (url: string): boolean => owned.some((prefix) => under(url.split('#')[0], prefix));
 
   // ⚠ At `emit`, not as a listener: a listener cannot stop the app's own

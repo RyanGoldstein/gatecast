@@ -12,7 +12,7 @@ npm start          # http://localhost:3000 — open it in two tabs
 
 What to look at:
 
-- `server.mjs` — the custom server: `attachGateway(server, { hooks: { messaging: true } })`. The gateway owns `/_proxy` and `/_gatecast`; everything else is Next's, its hot-reload socket included.
+- `server.mjs` — the custom server: `createServer({ hooks: { messaging: true } }, nextHandler)`, a Node `http.Server` with gatecast inside. The gateway owns `/_proxy` and `/_gatecast`; everything else is Next's, its hot-reload socket included. `server.gatecast.on('subscribe', …)` shows gatecast's events.
 - `app/Room.tsx` — `MessageClientProvider` with the bundled client (`client={MessageClient}` from `gatecast/client`, `path="/_gatecast"`), `useTopic`, `usePublish`.
 - `app/actions.ts` — a server action publishing with `attachedGateway()` from `gatecast/attached`, which imports nothing of the gateway, so nothing of it is bundled into the app.
 

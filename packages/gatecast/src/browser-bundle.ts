@@ -1,7 +1,6 @@
-import { buildSync } from 'esbuild';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export interface BrowserBundleOptions {
@@ -18,68 +17,85 @@ export interface BrowserBundles {
 }
 
 /**
- * Resolve the browser source directory.
- * When running from source (tests, standalone), import.meta.url points to this file
- * and the browser dir is a sibling. When bundled by a consumer (e.g. the host application),
- * import.meta.url points to the consumer's output, so we fall back to resolving
- * the gatecast package via node_modules.
+ * The served bundles (`/_proxy/client.js`, `/_proxy/worker.js`) are built ONCE,
+ * when the package is built (`scripts/build-client.mjs`), so esbuild is a build
+ * tool, never a runtime dependency of the apps that install gatecast. The two
+ * values a server decides — the control prefix and the connection path — are
+ * read from a parameter (`__gatecastServed`) that serving wraps around the
+ * bundle (`wrapServed`). A parameter, not text spliced into string literals:
+ * the minifier cannot fold an expression over it, and JSON does the escaping.
  */
-function resolveBrowserDir(): string {
-  const local = resolve(dirname(fileURLToPath(import.meta.url)), 'browser');
-  if (existsSync(resolve(local, 'client.ts'))) return local;
+export const SERVED_DEFINE = {
+  __CONTROL_PREFIX__: '__gatecastServed.controlPrefix',
+  __DEFAULT_PATH__: '__gatecastServed.connectionPath',
+} as const;
 
-  const _require = createRequire(import.meta.url);
-  const pkgDir = dirname(_require.resolve('gatecast/package.json'));
-  return resolve(pkgDir, 'src', 'browser');
+/** Where the prebuilt bundles are: `dist/served`, beside this module once built. */
+export const SERVED_DIR = 'served';
+
+/** The four prebuilt files, by bundle and minification. */
+export function servedFile(bundle: 'client' | 'worker', minify: boolean): string {
+  return `${bundle}${minify ? '.min' : ''}.js`;
 }
 
-const browserDir = resolveBrowserDir();
+/** A built bundle, given its values: one function around it, called with them. */
+export function wrapServed(bundle: string, controlPrefix: string, connectionPath: string): string {
+  return `(function (__gatecastServed) {\n${bundle}\n})(${JSON.stringify({ controlPrefix, connectionPath })});\n`;
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+/** Running from TypeScript source (tests, development) rather than the built package. */
+const fromSource = fileURLToPath(import.meta.url).endsWith('.ts');
+
+/**
+ * The prebuilt bundles' directory. Beside this module in the built package; when
+ * a consumer bundles gatecast into its own output, `import.meta.url` points
+ * there instead, so the package is found through node_modules (its `dist` must
+ * be shipped with the app).
+ */
+function servedDir(): string {
+  const local = resolve(here, SERVED_DIR);
+  if (existsSync(local)) return local;
+  const pkgDir = dirname(createRequire(import.meta.url).resolve('gatecast/package.json'));
+  return resolve(pkgDir, 'dist', SERVED_DIR);
+}
+
+/** From source: built on the spot with esbuild (a devDependency), so tests never see a stale build. */
+function buildFromSource(bundle: 'client' | 'worker', minify: boolean): string {
+  const { buildSync } = createRequire(import.meta.url)('esbuild') as typeof import('esbuild');
+  const result = buildSync({
+    entryPoints: [resolve(here, 'browser', bundle === 'client' ? 'global.ts' : 'worker.ts')],
+    bundle: true,
+    format: 'iife',
+    target: 'es2022',
+    write: false,
+    minifyWhitespace: minify,
+    minifySyntax: minify,
+    logLevel: 'silent',
+    define: SERVED_DEFINE,
+  });
+  return result.outputFiles[0].text;
+}
 
 const cache = new Map<string, BrowserBundles>();
 
 export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBundles {
   const minify = options?.minify ?? false;
-  const prefix = options?.controlPrefix ?? '_proxy';
+  const prefix = '/' + (options?.controlPrefix ?? '_proxy');
   const path = options?.connectionPath ?? '/';
   const key = `${minify}:${prefix}:${path}`;
 
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const define = {
-    '__CONTROL_PREFIX__': JSON.stringify('/' + prefix),
-    '__DEFAULT_PATH__': JSON.stringify(path),
-  };
-
-  const client = buildSync({
-    entryPoints: [resolve(browserDir, 'global.ts')],
-    bundle: true,
-    format: 'iife',
-    target: 'es2022',
-    write: false,
-    minifyWhitespace: minify,
-    minifySyntax: minify,
-    logLevel: 'silent',
-    define,
-  });
-
-  const worker = buildSync({
-    entryPoints: [resolve(browserDir, 'worker.ts')],
-    bundle: true,
-    format: 'iife',
-    target: 'es2022',
-    write: false,
-    minifyWhitespace: minify,
-    minifySyntax: minify,
-    logLevel: 'silent',
-    define,
-  });
-
-  const bundles: BrowserBundles = {
-    clientJs: Buffer.from(client.outputFiles[0].text),
-    workerJs: Buffer.from(worker.outputFiles[0].text),
-  };
-
+  const one = (bundle: 'client' | 'worker'): Buffer => Buffer.from(wrapServed(
+    fromSource
+      ? buildFromSource(bundle, minify)
+      : readFileSync(resolve(servedDir(), servedFile(bundle, minify)), 'utf8'),
+    prefix,
+    path,
+  ));
+  const bundles: BrowserBundles = { clientJs: one('client'), workerJs: one('worker') };
   cache.set(key, bundles);
   return bundles;
 }

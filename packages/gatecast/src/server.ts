@@ -75,6 +75,8 @@ import { randomUUID } from 'node:crypto';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { configureReplay, recordForReplay, replayRules } from './replay.js';
+import { publishToSubscribers } from './publish.js';
+import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
 import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
@@ -363,6 +365,28 @@ export interface ServerOptions {
 
   /** Default connection path baked into the browser client bundle (e.g. '/events'). Default: '/'. */
   connectionPath?: string;
+
+  /**
+   * Webhook intake (`webhooks.ts`): third-party POSTs under `webhooks.path`,
+   * answered 202, handed to `onWebhook` and — with `topic` — published, raw
+   * body intact. Off unless set.
+   */
+  webhooks?: WebhookOptions;
+
+  /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
+  onWebhook?: (webhook: Webhook) => void | Promise<void>;
+
+  /**
+   * Called when a realtime connection (WebSocket or SSE) opens, on every route —
+   * after the route's own `onConnected`. Fire-and-forget; an error is logged.
+   */
+  onClientConnect?: (info: ConnectionInfo) => void | Promise<void>;
+
+  /**
+   * Called when a realtime connection closes, on every route — after the
+   * route's own `onDisconnected` (so after its `disconnectDelay`).
+   */
+  onClientDisconnect?: (info: ConnectionInfo) => void | Promise<void>;
 
   /** Called after a client successfully subscribes to a topic via pub-sub message. */
   onClientSubscribe?: (topic: string, info: ConnectionInfo) => void | Promise<void>;
@@ -729,6 +753,27 @@ async function resolveHooks(
   req: IncomingMessage,
 ): Promise<ResolvedRoute> {
   return typeof hooksInput === 'function' ? hooksInput(req) : hooksInput;
+}
+
+/**
+ * A connection's route, with the server-wide `onClientConnect` /
+ * `onClientDisconnect` run after the route's own lifecycle hooks — so they
+ * hold for every route, loaded or programmatic, on both transports.
+ */
+function withClientLifecycle(route: ResolvedRoute, options: Pick<ServerOptions, 'onClientConnect' | 'onClientDisconnect'>): ResolvedRoute {
+  const { onClientConnect, onClientDisconnect } = options;
+  if (!onClientConnect && !onClientDisconnect) return route;
+  const after = (own: ((info: ConnectionInfo, ctx: Context) => void | Promise<void>) | undefined, server: ((info: ConnectionInfo) => void | Promise<void>) | undefined) =>
+    own || server
+      ? async (info: ConnectionInfo, ctx: Context) => {
+        try {
+          await own?.(info, ctx);
+        } finally {
+          await server?.(info);
+        }
+      }
+      : undefined;
+  return { ...route, onConnected: after(route.onConnected, onClientConnect), onDisconnected: after(route.onDisconnected, onClientDisconnect) };
 }
 
 /**
@@ -1411,6 +1456,23 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const mainSurfaces = surfacesOn(surfaces, config.port);
   const proxySurface = surfaces.find((surface) => surface.proxy);
 
+  // Webhooks: recorded and fanned out as a server publish is, and carried to
+  // other instances by the transport.
+  const webhooks = options.webhooks ? webhookIntake(options.webhooks) : undefined;
+  const publishWebhook = (topic: string, message: Record<string, unknown>): Record<string, unknown> => {
+    const recorded = recordForReplay(topic, { ...message, topic });
+    publishToSubscribers(topic, recorded);
+    if (pubsub.active.length > 0) {
+      pubsub.publish(topic, recorded).catch((err) => console.error(`${logPrefix()}: webhook publish to the transport failed:`, err));
+    }
+    return recorded;
+  };
+  const deliverWebhook = options.onWebhook
+    ? (webhook: Webhook): void => {
+      Promise.resolve(options.onWebhook!(webhook)).catch((err) => console.error(`${logPrefix()}: onWebhook error (ignored):`, err));
+    }
+    : undefined;
+
   const server: Server = createListener(async (req: IncomingMessage, res: ServerResponse) => {
     stampResponseHeaders(res, responseHeaders);
     const requestStart = performance.now();
@@ -1482,9 +1544,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             return;
           }
 
-          // 4. SSE
+          // 4. Webhooks, under their own path (`webhooks.ts`).
+          const hookPath = webhooks && webhookPath(webhooks, url);
+          if (webhooks && hookPath !== undefined) {
+            statusCode = await serveWebhook(webhooks, hookPath, req, res, publishWebhook, deliverWebhook);
+            span.end();
+            return;
+          }
+
+          // 5. SSE
           if (isSSE) {
-            const route = await resolveHooks(hooksInput, req);
+            const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
             const surfaceName = proxySurface.name;
 
             // Same gate as the WebSocket upgrade, and for the same reason: SSE
@@ -1521,7 +1591,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             return;
           }
 
-          // 5. Normal proxy handling
+          // 6. Normal proxy handling
           await context.with(parentCtx, async () => {
             await proxyHandler(req, res);
           });
@@ -1570,7 +1640,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         return;
       }
 
-      const route = await resolveHooks(hooksInput, req);
+      const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
 
       // Default-deny, and checked BEFORE authentication: a route that may not
       // broker has no business authenticating a would-be subscriber. 404 rather
@@ -1620,12 +1690,18 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
   const onListening = (): void => {
     const backendNames = Object.keys(config.backends).join(', ');
-    console.log(`${logPrefix()} listening on :${config.port} -> [${backendNames}]`);
+    // Attached, the app's server owns the socket — and usually listens later.
+    const appAddress = attachTarget?.address();
+    const listeningOn = !attachTarget ? `:${config.port}`
+      : appAddress && typeof appAddress === 'object' ? `:${appAddress.port}` : "the app's server";
+    console.log(`${logPrefix()} listening on ${listeningOn} -> [${backendNames}]`);
 
     if (options.logPolicySummary !== false) {
       logPolicy({
         routes: routeEntries,
         programmaticHooks: Boolean(options.hooks),
+        hooks: options.hooks ? { auth: options.hooks.auth, messaging: options.hooks.messaging } : undefined,
+        sharedOn: attachTarget ? listeningOn : undefined,
         defaultAuth: auth.defaultPlugin,
         availableAuth: auth.discovered.map((entry) => entry.name),
         authPaths,

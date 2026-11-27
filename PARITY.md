@@ -60,6 +60,9 @@ cache scripts replayed through both, plus grids).
 client session against `startServer` and `gatecast-server` and requires identical
 transcripts.
 
+`gatecast/test/cross-runtime/webhooks.parity.test.ts` does the same for webhook
+intake: replies, refusals, and the published message byte for byte.
+
 `gatecast/test/cross-runtime/replay.parity.test.ts` does the same for replay
 (`docs/REPLAY.md`): ids, resumes, gaps, the publish endpoint — key order included.
 With `REPLAY_REDIS_URL` it also runs a mixed fleet on one Redis store, each

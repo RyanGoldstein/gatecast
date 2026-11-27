@@ -1,0 +1,153 @@
+/**
+ * `createServer`: a Node HTTP server with gatecast inside — drop it into any
+ * project in place of `http.createServer`.
+ *
+ * It IS a Node `http.Server` (`https.Server` with `https` options): every
+ * request and upgrade gatecast does not own (its control prefix and connection
+ * path) reaches the app through Node's own `request` and `upgrade` events, so
+ * Express, Next.js or a plain handler run on it unchanged. gatecast's own
+ * events and methods are on `server.gatecast` — not on the server's events,
+ * which Node already uses (`connection`, `close`, `error`, `request`).
+ *
+ *   const server = await createServer({ hooks: { messaging: true } }, app);
+ *   server.gatecast.on('subscribe', (topic, info) => …);
+ *   await server.gatecast.publish('news', { headline: 'hi' });
+ *   server.listen(3000);
+ *
+ * `attachGateway` underneath; use it directly to add gatecast to a server you
+ * create yourself.
+ */
+import { createServer as createHttpServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
+import { attachGateway, type AttachOptions } from './attach.js';
+import type { StartServerResult } from './server.js';
+import type { ConnectionInfo } from './hooks.js';
+import type { PubSubMessage } from './pubsub-message.js';
+import type { RevokeOptions } from './topics.js';
+import type { TopicHandler } from './topic-handlers.js';
+import type { DrainOptions } from './drain.js';
+import type { Webhook } from './webhooks.js';
+
+export interface CreateServerOptions extends AttachOptions {
+  /** Serve HTTPS: Node's `https.createServer` options (`key`, `cert`, …). */
+  https?: HttpsServerOptions;
+}
+
+/** gatecast's events, and what each listener receives. */
+export interface GatecastEvents {
+  /** A realtime connection (WebSocket or SSE) opened. */
+  connect: [info: ConnectionInfo];
+  /** A realtime connection closed. */
+  disconnect: [info: ConnectionInfo];
+  /** A client subscribed to a topic (after `onTopicAuth` allowed it). */
+  subscribe: [topic: string, info: ConnectionInfo];
+  /** A client unsubscribed from a topic. */
+  unsubscribe: [topic: string, info: ConnectionInfo];
+  /** A client published (after `onTopicAuth` allowed it). */
+  publish: [message: PubSubMessage, info: ConnectionInfo];
+  /** A webhook arrived under `webhooks.path` (already answered 202), body byte for byte. */
+  webhook: [webhook: Webhook];
+}
+
+export type GatecastListener<E extends keyof GatecastEvents> = (...args: GatecastEvents[E]) => void | Promise<void>;
+
+/** `server.gatecast`. */
+export interface Gatecast {
+  /** Listen for a gatecast event; returns a function that stops listening. */
+  on<E extends keyof GatecastEvents>(event: E, listener: GatecastListener<E>): () => void;
+  /** Every message on a topic — published by clients, by this server, or by other instances. */
+  on(event: 'topic', handler: TopicHandler): () => void;
+  on(event: 'topic', pattern: string | RegExp, handler: TopicHandler): () => void;
+  /** Publish to a topic's subscribers here and, through the pub-sub transport, on every instance. Resolves to the local recipient count. */
+  publish(topic: string, data: unknown): Promise<number>;
+  /** Remove subscriptions from matching connections, and tell them (`revoked`). Returns how many were removed. */
+  revoke(options: RevokeOptions): number;
+  /** The gateway itself: surfaces, auth, pub-sub, telemetry, as `startServer` returns them. */
+  readonly gateway: StartServerResult;
+  /** Stop the gateway (drains its connections) and give its paths back to the app. The server keeps running. */
+  stop(options?: Partial<DrainOptions>): Promise<void>;
+}
+
+export type GatecastServer = Server & { readonly gatecast: Gatecast };
+
+/** Listeners, each called on its own: one that throws or rejects is logged and never reaches the connection. */
+class Listeners {
+  private readonly byEvent = new Map<keyof GatecastEvents, Set<(...args: never[]) => unknown>>();
+
+  constructor(private readonly logPrefix: string) {}
+
+  add<E extends keyof GatecastEvents>(event: E, listener: GatecastListener<E>): () => void {
+    let set = this.byEvent.get(event);
+    if (!set) { set = new Set(); this.byEvent.set(event, set); }
+    const entry = listener as (...args: never[]) => unknown;
+    set.add(entry);
+    return () => { set.delete(entry); };
+  }
+
+  emit<E extends keyof GatecastEvents>(event: E, ...args: GatecastEvents[E]): void {
+    for (const listener of this.byEvent.get(event) ?? []) {
+      try {
+        Promise.resolve((listener as GatecastListener<E>)(...args)).catch((err) => this.failed(event, err));
+      } catch (err) {
+        this.failed(event, err);
+      }
+    }
+  }
+
+  private failed(event: string, err: unknown): void {
+    console.error(`${this.logPrefix}: gatecast '${event}' listener failed (ignored):`, err);
+  }
+}
+
+export async function createServer(options: CreateServerOptions = {}, requestListener?: RequestListener): Promise<GatecastServer> {
+  const { https, ...attachOptions } = options;
+  const server: Server = https ? createHttpsServer(https, requestListener) : createHttpServer(requestListener);
+  const listeners = new Listeners(options.logPrefix ?? 'gatecast');
+
+  // The events run after the app's own option callbacks, which keep working.
+  const attached = await attachGateway(server, {
+    ...attachOptions,
+    onClientConnect: async (info) => {
+      await options.onClientConnect?.(info);
+      listeners.emit('connect', info);
+    },
+    onClientDisconnect: async (info) => {
+      await options.onClientDisconnect?.(info);
+      listeners.emit('disconnect', info);
+    },
+    onClientSubscribe: async (topic, info) => {
+      await options.onClientSubscribe?.(topic, info);
+      listeners.emit('subscribe', topic, info);
+    },
+    onClientUnsubscribe: async (topic, info) => {
+      await options.onClientUnsubscribe?.(topic, info);
+      listeners.emit('unsubscribe', topic, info);
+    },
+    onClientPublish: async (message, info) => {
+      await options.onClientPublish?.(message, info);
+      listeners.emit('publish', message, info);
+    },
+    onWebhook: async (webhook) => {
+      await options.onWebhook?.(webhook);
+      listeners.emit('webhook', webhook);
+    },
+  });
+
+  const gatecast: Gatecast = {
+    on(event: keyof GatecastEvents | 'topic', ...args: unknown[]): () => void {
+      if (event === 'topic') {
+        return args.length === 1
+          ? attached.gateway.on('topic', args[0] as TopicHandler)
+          : attached.gateway.on('topic', args[0] as string | RegExp, args[1] as TopicHandler);
+      }
+      return listeners.add(event, args[0] as GatecastListener<typeof event>);
+    },
+    publish: (topic, data) => attached.publish(topic, data),
+    revoke: (revokeOptions) => attached.gateway.revoke(revokeOptions),
+    gateway: attached.gateway,
+    stop: (stopOptions) => attached.stop(stopOptions),
+  } as Gatecast;
+
+  Object.defineProperty(server, 'gatecast', { value: gatecast, enumerable: false, writable: false });
+  return server as GatecastServer;
+}

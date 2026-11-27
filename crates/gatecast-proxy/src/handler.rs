@@ -319,6 +319,9 @@ pub struct ServerOptions {
     /// The app's Redis, for replay's shared store (docs/REPLAY.md) —
     /// TypeScript's `pubsubConfig.redis`. `None`: replay keeps memory only.
     pub replay_redis: Option<crate::pubsub::RedisConfig>,
+    /// Webhook intake — TypeScript's `webhooks` (`gatecast_core::webhooks`).
+    /// Needs `control`; `None`: off.
+    pub webhooks: Option<gatecast_core::webhooks::WebhookIntake>,
 }
 
 /// The path rules, typed — what the host application's `policy()` produces.
@@ -483,6 +486,10 @@ pub async fn start_server(
         })
         .collect::<std::io::Result<Vec<_>>>()?;
     config.mtls = options.mtls.clone();
+    if options.webhooks.is_some() && config.control.is_none() {
+        return Err(invalid("webhooks need a control plane (`control`), which carries the publish".into()));
+    }
+    config.webhooks = options.webhooks.map(Arc::new);
     config.signed = options.signed.clone();
     config.transcodes = transcodes;
     if let Some(tls) = &options.tls {
@@ -615,11 +622,18 @@ pub struct MessageOverride {
     pub method: Option<String>,
 }
 
-/// Server-wide pub-sub hooks — TypeScript's `onClientSubscribe`,
-/// `onClientUnsubscribe`, `onClientPublish` and `onPublish` server options.
+/// Server-wide hooks — TypeScript's `onClientConnect`, `onClientDisconnect`,
+/// `onClientSubscribe`, `onClientUnsubscribe`, `onClientPublish` and
+/// `onPublish` server options.
 /// Set with `ControlPlane::set_server_hooks`. All run off the request path.
 #[async_trait::async_trait]
 pub trait ServerHooks: Send + Sync {
+    /// A realtime connection opened, on any route — after the route's own
+    /// `on_connected` (TypeScript's `onClientConnect`).
+    async fn on_client_connect(&self, _info: &ConnectionInfo) {}
+    /// A realtime connection closed, on any route — after the route's own
+    /// `on_disconnected`, so after its disconnect delay (`onClientDisconnect`).
+    async fn on_client_disconnect(&self, _info: &ConnectionInfo) {}
     /// A client subscribed (after authorization).
     async fn on_client_subscribe(&self, _topic: &str, _info: &ConnectionInfo) {}
     /// A client unsubscribed.
