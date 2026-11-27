@@ -297,10 +297,28 @@ class ReplayCursor {
   since(topic: string): string | undefined {
     return this.last.get(topic);
   }
+
+  /** Resume `topic` from `id` (one the app stored), as if it had just been delivered. */
+  seed(topic: string, id: string): void {
+    this.accept(topic, id);
+    this.last.set(topic, id);
+  }
+}
+
+/** `subscribe` options. */
+export interface SubscribeOptions {
+  /**
+   * Resume from this message id — one the app stored, e.g. across a process
+   * restart. The gateway sends what was recorded after it, then the reply;
+   * or reports a gap (`on('gap')`) when it cannot (docs/REPLAY.md). Without
+   * it, the client resumes from the last id it received on this topic, if any.
+   */
+  since?: string;
 }
 
 /** A subscribe frame, resuming where the topic was left when there is a place. */
-function subscribeFrame(topic: string, cursor: ReplayCursor): Message | Record<string, unknown> {
+function subscribeFrame(topic: string, cursor: ReplayCursor, options?: SubscribeOptions): Message | Record<string, unknown> {
+  if (options?.since) cursor.seed(topic, options.since);
   const since = cursor.since(topic);
   return since ? { topic, action: 'subscribe', since } : new Message(topic, { action: 'subscribe' });
 }
@@ -657,9 +675,9 @@ class MessageClient {
   // -- Pub-sub API --
 
   /** Subscribe to a topic. Returns a Promise that resolves when the server acknowledges. */
-  subscribe(topic: string): Promise<unknown> {
+  subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     log.debug('subscribe', topic);
-    return this._sendPubSub(subscribeFrame(topic, this._cursor)).then((ack) => {
+    return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
@@ -755,6 +773,8 @@ class MessageClient {
   on(event: 'expired', handler: () => void): () => void;
   /** The server removed a live subscription (access was revoked); `topic` is the subscribed pattern. */
   on(event: 'revoked', handler: (topic: string) => void): () => void;
+  /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
+  on(event: 'gap', handler: (topic: string) => void): () => void;
   on(event: string, ...args: unknown[]): () => void {
     let handler: Callback;
     let pattern: string | RegExp | undefined;
@@ -1406,6 +1426,12 @@ class SharedConnection {
   on(event: 'message', handler: (data: unknown) => void): () => void;
   on(event: 'topic', handler: (msg: Message) => void): () => void;
   on(event: 'topic', pattern: string | RegExp, handler: (msg: Message) => void): () => void;
+  /** The server dropped the shared connection's credential at its `exp`. */
+  on(event: 'expired', handler: () => void): () => void;
+  /** The server removed a live subscription (access was revoked); `topic` is the subscribed pattern. */
+  on(event: 'revoked', handler: (topic: string) => void): () => void;
+  /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
+  on(event: 'gap', handler: (topic: string) => void): () => void;
   on(event: string, ...args: unknown[]): () => void {
     let handler: Callback;
     let pattern: string | RegExp | undefined;
@@ -1472,8 +1498,8 @@ class SharedConnection {
   /** Alias for .on() — familiar browser API. */
   addEventListener = this.on.bind(this);
 
-  subscribe(topic: string): Promise<unknown> {
-    return this._sendPubSub(subscribeFrame(topic, this._cursor)).then((ack) => {
+  subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
+    return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;

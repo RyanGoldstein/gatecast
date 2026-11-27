@@ -20,6 +20,7 @@
  *   const gateway = await attachGateway(server, { hooks: { messaging: true } });
  *   server.listen(3000);
  */
+import type { Duplex } from 'node:stream';
 import type { IncomingMessage, Server } from 'node:http';
 import { ATTACH_TARGET, startServer, type ServerOptions, type StartServerResult } from './server.js';
 import type { DrainOptions } from './drain.js';
@@ -75,6 +76,20 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
     return emit.call(this, event, ...args);
   } as Server['emit'];
 
+  // ⚠ Node hands an upgrade to `upgrade` listeners only when the server HAS
+  // one; with none it is emitted as an ordinary `request`, which the gateway
+  // cannot complete (it was proxied: 502). An app server with no upgrade
+  // listener of its own (plain Node, Express) never connected. This listener
+  // makes Node route every upgrade through `emit`; the gateway's paths never
+  // reach it. An upgrade to the app's own paths, when the app listens for none,
+  // is refused here (before: the app's request handler got a handshake it
+  // could not complete either).
+  const unclaimedUpgrade = (_req: IncomingMessage, socket: Duplex): void => {
+    if (target.listenerCount('upgrade') > 1) return; // the app's own listener answers
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  };
+  target.on('upgrade', unclaimedUpgrade);
+
   let stopping: Promise<void> | undefined;
   const attached: AttachedGateway = {
     gateway,
@@ -91,6 +106,7 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
         // The gateway keeps its paths through its drain, then gives them back.
         await gateway.stop(stopOptions);
         target.emit = emit as Server['emit'];
+        target.off('upgrade', unclaimedUpgrade);
         const global = globalThis as Record<symbol, AttachedGateway | undefined>;
         if (global[CURRENT] === attached) delete global[CURRENT];
       })();

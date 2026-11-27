@@ -93,14 +93,15 @@
     "bench:compare": "vitest bench --run --compare bench/baseline.json",
     "bench:save": "vitest bench --run --outputJson bench/baseline.json",
     "build": "tsc && tsc -p src/react/tsconfig.json && node scripts/build-client.mjs",
-    "checks": "npm run test && npm run build && npm run typecheck:tools",
+    "checks": "npm run test && npm run build && npm run typecheck:tools && npm run typecheck:client",
     "load": "node --experimental-strip-types load/driver.ts",
     "load:echo": "node --experimental-strip-types load/echo-backend.ts",
     "load:stack": "npm run build && node --experimental-strip-types load/local-stack.ts",
     "prepublishOnly": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck:tools": "tsc -p tsconfig.tools.json"
+    "typecheck:tools": "tsc -p tsconfig.tools.json",
+    "typecheck:client": "tsc -p test/types/tsconfig.json"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.0",
