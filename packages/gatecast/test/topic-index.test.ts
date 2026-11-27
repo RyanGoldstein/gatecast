@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { lazyBody } from '../src/hooks.js';
 import { createConnection, removeConnection, getAllConnections } from '../src/connections.js';
 import {
@@ -8,6 +8,7 @@ import {
   findSubscribers,
 } from '../src/topics.js';
 import { defaultHooks } from '../src/hooks.js';
+import { nativeBindings } from '../src/native.js';
 import type { ResolvedRoute } from '../src/proxy.js';
 import type { Context } from '../src/hooks.js';
 
@@ -18,18 +19,27 @@ import type { Context } from '../src/hooks.js';
  * which shows up as a message delivered to the wrong person, or to nobody.
  */
 
-const route: ResolvedRoute = { ...defaultHooks, backend: 'default' };
 const ctx: Context = {
   method: 'GET', path: '/', headers: {}, backend: 'default',
   ...lazyBody(async () => Buffer.alloc(0)),
 };
-
-const connect = () => createConnection(route, ctx, () => {}, 'sse');
 const ids = (topic: string) => findSubscribers(topic).map((e) => e.connectionId).sort();
 
 afterEach(() => {
   for (const entry of getAllConnections()) removeConnection(entry.connectionId);
 });
+
+/**
+ * Every case below runs with the route's `topics` stage in each engine: the
+ * JavaScript index, and — with the addon — the Rust one
+ * (`NativeSubscriptionIndex`). The same expectations hold for both.
+ */
+const ENGINES = nativeBindings()?.NativeSubscriptionIndex ? (['js', 'native'] as const) : (['js'] as const);
+
+describe.each(ENGINES)('the subscription index, topics engine %s', (engine) => {
+const route: ResolvedRoute = { ...defaultHooks, backend: 'default', engine: { topics: engine } };
+const connect = () => createConnection(route, ctx, () => {}, 'sse');
+
 
 describe('exact subscriptions resolve by lookup', () => {
   it('finds only the subscriber to that topic', () => {
@@ -186,5 +196,54 @@ describe('the index agrees with an exhaustive scan', () => {
         .sort();
       expect({ topic, viaIndex }).toEqual({ topic, viaIndex: viaScan });
     }
+  });
+});
+});
+
+describe.skipIf(!nativeBindings()?.NativeSubscriptionIndex)('routes in different topics engines, one fan-out', () => {
+  const on = (engine: 'js' | 'native') =>
+    createConnection({ ...defaultHooks, backend: 'default', engine: { topics: engine } }, ctx, () => {}, 'sse');
+
+  it('a native route\'s subscriptions are answered by the Rust index', () => {
+    const proto = nativeBindings()!.NativeSubscriptionIndex!.prototype as { add: (...a: unknown[]) => unknown; subscribers: (...a: unknown[]) => unknown };
+    const added = vi.spyOn(proto, 'add');
+    const asked = vi.spyOn(proto, 'subscribers');
+    try {
+      const n = on('native');
+      addSubscription(n.connectionId, 'room.*');
+      expect(added).toHaveBeenCalledWith(n.connectionId, 'room.*');
+      expect(ids('room.1')).toEqual([n.connectionId]);
+      expect(asked).toHaveBeenCalledWith('room.1');
+    } finally {
+      added.mockRestore();
+      asked.mockRestore();
+    }
+  });
+
+  it('a JavaScript route and a native route on the same topics are both found, once each', () => {
+    const j = on('js'); const n = on('native');
+    for (const c of [j, n]) {
+      addSubscription(c.connectionId, 'doc.*');
+      addSubscription(c.connectionId, 'doc.1');
+    }
+    expect(ids('doc.1')).toEqual([j.connectionId, n.connectionId].sort());
+    removeSubscription(n.connectionId, 'doc.1');
+    expect(ids('doc.1')).toEqual([j.connectionId, n.connectionId].sort());
+    removeSubscription(n.connectionId, 'doc.*');
+    expect(ids('doc.1')).toEqual([j.connectionId]);
+  });
+
+  it('a RegExp on a native route stays a JavaScript subscription, and still matches', () => {
+    const n = on('native');
+    addSubscription(n.connectionId, /^metrics\.[0-9]+$/);
+    expect(ids('metrics.7')).toEqual([n.connectionId]);
+    expect(ids('metrics.x')).toEqual([]);
+  });
+
+  it('closing a native-route connection leaves the Rust index', () => {
+    const n = on('native');
+    addSubscription(n.connectionId, 'gone.*');
+    removeConnection(n.connectionId);
+    expect(ids('gone.1')).toEqual([]);
   });
 });

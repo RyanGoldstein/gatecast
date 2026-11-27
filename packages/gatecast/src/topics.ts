@@ -9,6 +9,8 @@ import { getInstruments } from './telemetry.js';
 export interface TopicSubscription {
   pattern: string | RegExp;
   match(topic: string): boolean;
+  /** Indexed in Rust (its route runs `topics` natively), not in JavaScript. */
+  native?: boolean;
 }
 
 export interface TopicMessage {
@@ -83,6 +85,14 @@ export function topicMatch(pattern: string, topic: string): boolean {
  * - Glob (string containing `*`): uses globMatch (`.` is not a separator — `*` matches non-`/` chars, `**` matches anything)
  * - Exact string: strict equality
  */
+/**
+ * The engine a subscription's `topics` stage runs in: the route's own setting,
+ * or — unset — the server-wide one. Resolved once, when it subscribes.
+ */
+function topicsEngine(engine: 'js' | 'wasm' | 'native' | undefined): 'js' | 'native' {
+  return (engine ?? (activeEngine().topics === 'native' ? 'native' : 'js')) === 'native' ? 'native' : 'js';
+}
+
 export function createMatcher(
   pattern: string | RegExp,
   engine?: 'js' | 'wasm' | 'native',
@@ -98,8 +108,7 @@ export function createMatcher(
     // ⚠ The route's setting wins over the server-wide one, and an unset route
     // inherits rather than reverting — a route that says nothing must not be
     // dragged back to JavaScript by the absence of an opinion.
-    const selected = engine ?? (activeEngine().topics === 'native' ? 'native' : 'js');
-    if (selected === 'native') {
+    if (topicsEngine(engine) === 'native') {
       const native = nativeBindings();
       if (native) return (topic) => native.topicMatch(pattern, topic);
     }
@@ -132,6 +141,21 @@ export function createMatcher(
 /** Exact pattern → the connections subscribed to it. */
 const exactIndex = new Map<string, Set<string>>();
 
+/**
+ * The same index in Rust, for string subscriptions whose route runs `topics`
+ * natively — exact and wildcard alike. Everything else (a JavaScript route, a
+ * RegExp) stays in the JavaScript index; a publish asks both. Created on first
+ * use, so a server that never runs `topics` natively never loads it.
+ */
+let nativeIndex: InstanceType<NonNullable<NonNullable<ReturnType<typeof nativeBindings>>['NativeSubscriptionIndex']>> | undefined;
+function theNativeIndex(): typeof nativeIndex {
+  if (!nativeIndex) {
+    const Native = nativeBindings()?.NativeSubscriptionIndex;
+    if (Native) nativeIndex = new Native();
+  }
+  return nativeIndex;
+}
+
 /** connectionId → its wildcard/RegExp subscriptions, which still need matching. */
 const patternSubs = new Map<string, TopicSubscription[]>();
 
@@ -141,6 +165,10 @@ function isExact(pattern: string | RegExp): pattern is string {
 }
 
 function indexAdd(connectionId: string, sub: TopicSubscription): void {
+  if (sub.native && typeof sub.pattern === 'string') {
+    theNativeIndex()!.add(connectionId, sub.pattern);
+    return;
+  }
   if (isExact(sub.pattern)) {
     let holders = exactIndex.get(sub.pattern);
     if (!holders) {
@@ -174,6 +202,7 @@ function indexForget(connectionId: string): void {
     if (holders.delete(connectionId) && holders.size === 0) exactIndex.delete(pattern);
   }
   patternSubs.delete(connectionId);
+  nativeIndex?.removeConnection(connectionId);
 }
 
 // A closing connection must leave the index, or a publish keeps finding an entry
@@ -185,6 +214,7 @@ onConnectionClosed((entry) => indexForget(entry.connectionId));
 export function clearTopicIndex(): void {
   exactIndex.clear();
   patternSubs.clear();
+  nativeIndex?.clear();
 }
 
 /** Subscribe a connection to messages matching the given topic pattern. */
@@ -194,9 +224,12 @@ export function addSubscription(connectionId: string, pattern: string | RegExp):
   // The route is already in hand here, which is what makes `topics` the one
   // stage that can genuinely be per-route today: a subscription belongs to a
   // connection, and a connection belongs to a route.
+  const engine = entry.route.engine?.topics;
   const sub: TopicSubscription = {
     pattern,
-    match: createMatcher(pattern, entry.route.engine?.topics),
+    match: createMatcher(pattern, engine),
+    // A string pattern on a native route is indexed — and matched — in Rust.
+    ...(typeof pattern === 'string' && topicsEngine(engine) === 'native' && theNativeIndex() ? { native: true } : {}),
   };
   entry.subscriptions.push(sub);
   indexAdd(connectionId, sub);
@@ -237,6 +270,8 @@ export function findSubscribers(topic: string): ConnectionEntry[] {
 
   // Exact subscribers: one hash lookup, whatever the fleet size.
   const ids = new Set(exactIndex.get(topic));
+  // The native index answers for the subscriptions it holds.
+  if (nativeIndex) for (const id of nativeIndex.subscribers(topic)) ids.add(id);
 
   // Wildcard subscribers: matched, but only across connections that hold one.
   for (const [connectionId, subs] of patternSubs) {
@@ -256,7 +291,7 @@ export function findSubscribers(topic: string): ConnectionEntry[] {
   // scan, now an index. A regression shows up here as a rising histogram rather
   // than as a vague report that publishes feel slow.
   getInstruments().pubsubFanoutDuration.record(performance.now() - started, {
-    wildcard_subscribers: patternSubs.size,
+    wildcard_subscribers: patternSubs.size + (nativeIndex?.wildcardSubscribers() ?? 0),
   });
 
   debug('[topics] findSubscribers topic=%s found=%d', topic, result.length);

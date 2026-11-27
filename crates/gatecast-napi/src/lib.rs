@@ -15,6 +15,7 @@ pub mod forwarder;
 pub mod h3client;
 pub mod http3;
 pub mod listener;
+pub mod topics;
 pub mod transcoding;
 
 /// ABI major this addon satisfies.

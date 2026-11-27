@@ -14,6 +14,7 @@ import { createServer as createHttpServer, type Server as HttpServer } from 'nod
 import { connect, type IncomingHttpHeaders } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { compileOpenApi } from '../../src/schema/openapi.js';
 import { DescriptorCodec } from '../../src/schema/codec.js';
@@ -40,11 +41,11 @@ function freePort(): Promise<number> {
 /** What a client can observe, minus what differs by nature (date, ports). */
 interface Observed { status: unknown; contentType: unknown; grpcStatus: unknown; grpcMessage: unknown; trailers: Record<string, unknown>; body: string }
 
-async function call(base: string, method: string, contentType: string, frame: Buffer): Promise<Observed> {
+async function call(base: string, method: string, contentType: string, frame: Buffer, service = 'petstore.PetStore'): Promise<Observed> {
   const session = connect(base);
   try {
     return await new Promise<Observed>((resolve, reject) => {
-      const stream = session.request({ ':method': 'POST', ':path': `/petstore.PetStore/${method}`, 'content-type': contentType, te: 'trailers' }, { endStream: false });
+      const stream = session.request({ ':method': 'POST', ':path': `/${service}/${method}`, 'content-type': contentType, te: 'trailers' }, { endStream: false });
       let headers: IncomingHttpHeaders = {};
       let trailers: IncomingHttpHeaders = {};
       const chunks: Buffer[] = [];
@@ -143,6 +144,80 @@ describe.skipIf(!rustBuilt)('route transcoding — the same calls against TypeSc
       const fromTs = await call(tsBase, method, contentType, frames[frame]());
       const fromRust = await call(rustBase, method, contentType, frames[frame]());
       expect(fromTs).toEqual(fromRust);
+    });
+  }
+});
+
+/**
+ * What a BACKEND receives: the golden corpus's gRPC → REST requests through
+ * both runtimes, recorded at a REST backend and compared as TEXT — method,
+ * URL and body, key order included — with each other and with the corpus.
+ * The answers above could not show this: a Rust body that moved its last key
+ * into a path parameter's place (fixed 1e5ea78) reached backends unnoticed.
+ */
+describe.skipIf(!rustBuilt)('route transcoding — what the backend receives, both runtimes', () => {
+  const GOLDEN = new URL('../fixtures/transcode-golden/', import.meta.url);
+  const corpus = JSON.parse(readFileSync(new URL('corpus.json', GOLDEN), 'utf8')) as {
+    options: { packageName: string; serviceName: string };
+    grpcToRestRequest: { name: string; rpc: string; frame: string; expect: { method: string; path: string; body: unknown } }[];
+  };
+  const spec = fileURLToPath(new URL('spec.json', GOLDEN));
+  const transcode = { spec, expose: 'grpc', ...corpus.options };
+  const received: string[] = [];
+  let backend: HttpServer;
+  let ts: StartServerResult;
+  let rust: ChildProcess;
+  let tsBase: string;
+  let rustBase: string;
+  let dir: string;
+
+  beforeAll(async () => {
+    backend = createHttpServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => { body += c.toString(); });
+      req.on('end', () => {
+        received.push(`${req.method} ${req.url} ${body}`);
+        res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      });
+    });
+    const backendPort = await new Promise<number>((r) => backend.listen(0, '127.0.0.1', () => r((backend.address() as { port: number }).port)));
+    dir = mkdtempSync(join(tmpdir(), 'gatecast-transcode-backend-'));
+    writeFileSync(join(dir, 'golden.js'), `export default { shouldHandle: '/', backend: 'items', auth: false, transcode: ${JSON.stringify(transcode)} };`);
+    ts = await startServer({ port: 0, logPrefix: 'transcode-backend-ts', handlersDir: dir, builtinPlugins: false, backends: { items: `http://127.0.0.1:${backendPort}` } });
+    tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
+    const port = await freePort();
+    const config = join(dir, 'proxy.json');
+    writeFileSync(config, JSON.stringify({
+      port, backend: `127.0.0.1:${backendPort}`, backends: { items: `127.0.0.1:${backendPort}` },
+      routes: [{ name: 'golden', path: '/', backend: 'items', transcode }],
+    }));
+    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
+      rust.stdout!.on('data', (chunk: Buffer) => {
+        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
+      });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    });
+    rustBase = `http://127.0.0.1:${port}`;
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill();
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+    backend?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const c of corpus.grpcToRestRequest) {
+    it(`${c.name}: the same request text reaches the backend`, async () => {
+      const frame = Buffer.from(c.frame, 'hex');
+      const service = `${corpus.options.packageName}.${corpus.options.serviceName}`;
+      received.length = 0;
+      await call(tsBase, c.rpc, 'application/grpc', frame, service);
+      await call(rustBase, c.rpc, 'application/grpc', frame, service);
+      const body = c.expect.body === null ? '' : JSON.stringify(c.expect.body);
+      expect(received).toEqual([`${c.expect.method} ${c.expect.path} ${body}`, `${c.expect.method} ${c.expect.path} ${body}`]);
     });
   }
 });

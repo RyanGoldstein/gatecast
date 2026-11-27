@@ -78,6 +78,18 @@ export interface NativeBindings {
    * Optional for the same reason as `Http3Listener`.
    */
   /**
+   * The `topics` stage's fan-out in Rust: `gatecast_core::fanout::SubscriptionIndex`
+   * (`topics.ts`). Optional, so an older addon leaves the index in JavaScript.
+   */
+  NativeSubscriptionIndex?: new () => {
+    add(connectionId: string, pattern: string): void;
+    remove(connectionId: string, pattern: string): void;
+    removeConnection(connectionId: string): void;
+    subscribers(topic: string): string[];
+    wildcardSubscribers(): number;
+    clear(): void;
+  };
+  /**
    * The `codec` stage in Rust: route transcoding through `gatecast_codec`'s
    * `Transcoder` (`route-transcode.ts` `nativeCodec`). Optional, so an older
    * addon simply leaves the stage in JavaScript.

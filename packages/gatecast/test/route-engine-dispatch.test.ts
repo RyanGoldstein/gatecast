@@ -1,3 +1,4 @@
+import { nativeBindings } from '../src/native.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { lazyBody } from '../src/hooks.js';
 import { createMatcher, addSubscription, findSubscribers } from '../src/topics.js';
@@ -76,6 +77,7 @@ describe('⚠ only stages that are BUILT may be selected', () => {
 
 describe('topics dispatches on the ROUTE, not just the server default', () => {
   const available = nativeAvailable();
+  const nativeIndexPrototype = () => nativeBindings()!.NativeSubscriptionIndex!.prototype as { add: (...a: unknown[]) => unknown };
 
   it('a route asking for js gets the JavaScript matcher even when the server says native', () => {
     setActiveEngine({
@@ -94,16 +96,16 @@ describe('topics dispatches on the ROUTE, not just the server default', () => {
 
   it.skipIf(!available)('⚠ a route asking for native actually CALLS the native matcher', async () => {
     // The assertion that distinguishes dispatch from reporting.
-    const native = (await import('node:module')).createRequire(import.meta.url)(
-      '@gatecast/native',
-    ) as { topicMatch: (p: string, t: string) => boolean };
-    const spy = vi.spyOn(native, 'topicMatch');
+    // A native route's subscriptions are indexed AND matched in Rust
+    // (`NativeSubscriptionIndex`), so that is the call to watch.
+    const spy = vi.spyOn(nativeIndexPrototype(), 'add');
 
     const entry = createConnection(route({ topics: 'native' }), ctx, () => {}, 'sse');
     addSubscription(entry.connectionId, 'user.*');
-    findSubscribers('user.42');
+    expect(findSubscribers('user.42').map((s) => s.connectionId)).toEqual([entry.connectionId]);
 
-    expect(spy).toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledWith(entry.connectionId, 'user.*');
+    spy.mockRestore();
   });
 
   it.skipIf(!available)('a route saying NOTHING inherits the server setting rather than forcing js', async () => {
@@ -117,10 +119,7 @@ describe('topics dispatches on the ROUTE, not just the server default', () => {
     // mutation testing then showed it passed with the inheritance removed.
     // **An assertion written next to an admission that it proves nothing
     // proves nothing.** Only watching the native call distinguishes the two.
-    const native = (await import('node:module')).createRequire(import.meta.url)(
-      '@gatecast/native',
-    ) as { topicMatch: (p: string, t: string) => boolean };
-    const spy = vi.spyOn(native, 'topicMatch');
+    const spy = vi.spyOn(nativeIndexPrototype(), 'add');
 
     setActiveEngine({
       engine: {
@@ -133,7 +132,8 @@ describe('topics dispatches on the ROUTE, not just the server default', () => {
     const entry = createConnection(route(undefined), ctx, () => {}, 'sse');
     addSubscription(entry.connectionId, 'user.*');
     expect(findSubscribers('user.42').map((s) => s.connectionId)).toEqual([entry.connectionId]);
-    expect(spy, 'the server-wide native setting was inherited').toHaveBeenCalled();
+    expect(spy, 'the server-wide native setting was inherited').toHaveBeenCalledWith(entry.connectionId, 'user.*');
+    spy.mockRestore();
   });
 
   it('the two engines agree on what they match', () => {
