@@ -1,0 +1,63 @@
+crates/gatecast-proxy/src/pubsub/mod.rs
+  s_c839e404d51af9::t_6876797e2110d9 30
+  s_c839e404d51af9::t_1075022b4b5dec 64-75,81,86-93,99-105,110-111,113-116
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_1555303f6babf7 18
+packages/gatecast/src/native.ts
+  s_c839e404d51af9::t_3f1b0eb9b20021 81-92
+  s_c839e404d51af9::t_3da6c7b8dcdb4a 80
+crates/gatecast-proxy/src/pubsub/file_config.rs
+  s_c839e404d51af9::t_17fe0219f313c6 1-255
+packages/gatecast/test/pipeline-plan.test.ts
+  s_c839e404d51af9::t_f39596b4fb1d7d 540-542
+  s_c839e404d51af9::t_a099ab78648098 382-383,385,392-396,533-539,543-554
+  s_c839e404d51af9::t_109ff590a49566 555
+packages/gatecast/src/pubsub/registry.ts
+  s_c839e404d51af9::t_3f1b0eb9b20021 1,83-89,183-186
+  s_c839e404d51af9::t_a8114506a10e75 187-188
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_17fe0219f313c6 33
+crates/gatecast-napi/src/pubsub.rs
+  s_c839e404d51af9::t_1555303f6babf7 1-126
+packages/gatecast/src/pubsub/native-plugin.ts
+  s_c839e404d51af9::t_3f1b0eb9b20021 1-59
+packages/gatecast/test/cross-runtime/pubsub-native.parity.test.ts
+  s_c839e404d51af9::t_88fd8d1f4a44c2 103-104
+  s_c839e404d51af9::t_e065299cadd695 1-102,105-139
+packages/gatecast/scripts/check-native-pubsub-exit.mjs
+  s_c839e404d51af9::t_88feb7d48f600e 24-30
+  s_c839e404d51af9::t_6d758266654610 1-23,31-47
+packages/gatecast/package.json
+  s_c839e404d51af9::t_6d758266654610 96
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_17fe0219f313c6 114-115
+packages/gatecast/src/pipeline-plan.ts
+  s_c839e404d51af9::t_9859eb543d7514 142-144,290-295,487-499,504,791-792
+  s_c839e404d51af9::t_b5a55d9bdfef69 500-503
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_9120c766c2788f 1232-1233
+packages/gatecast/test/route-engine-dispatch.test.ts
+  s_c839e404d51af9::t_b5a55d9bdfef69 42-45,55,59
+CHANGELOG.md
+  s_c839e404d51af9::t_761506b716dcb4 7-8
+CLAUDE.md
+  s_c839e404d51af9::t_2283b73666fac7 62-70
+PARITY.md
+  s_c839e404d51af9::t_88f6cf29d55f0e 123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "075db46242f87177e21cd85f0515c09df61c248c",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
