@@ -125,7 +125,7 @@ export async function loadPluginDirs<T extends { name?: string }>(
 /**
  * Locate the built-in plugin directory for a collection.
  *
- * Mirrors `resolveBrowserDir` in `browser-bundle.ts` and exists for the same
+ * Mirrors `servedDir` in `browser-bundle.ts` and exists for the same
  * reason: when a consumer esbuild-bundles this package into their own output
  * (the host application does), `import.meta.url` points at *their* file, so the sibling
  * `plugins/` directory is not ours — or does not exist at all. In that case we

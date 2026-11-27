@@ -1,7 +1,11 @@
 #!/usr/bin/env node
-// Builds `gatecast/client` (dist/client): the browser client as one ESM file
-// for an app's bundler, plus its declarations. The same source is served by a
-// gateway as an IIFE (`browser-bundle.ts`); this is the import-it-yourself form.
+// Builds the browser client, twice over:
+// - `gatecast/client` (dist/client): one ESM file for an app's bundler, plus
+//   its declarations — the import-it-yourself form;
+// - the bundles a gateway serves (dist/served: client and worker, plain and
+//   minified), reading their two server-decided values from a parameter a
+//   server wraps around them (`browser-bundle.ts`), so esbuild is never needed
+//   at runtime.
 import { buildSync } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -18,5 +22,24 @@ buildSync({
   platform: 'neutral',
   logLevel: 'warning',
 });
+// Kept in step with `SERVED_DEFINE` and `servedFile` in src/browser-bundle.ts
+// (scripts/check-served.mjs holds the built files to it).
+const SERVED_DEFINE = { __CONTROL_PREFIX__: '__gatecastServed.controlPrefix', __DEFAULT_PATH__: '__gatecastServed.connectionPath' };
+for (const bundle of ['client', 'worker']) {
+  for (const minify of [false, true]) {
+    buildSync({
+      entryPoints: [resolve(root, 'src/browser', bundle === 'client' ? 'global.ts' : 'worker.ts')],
+      outfile: resolve(root, 'dist/served', `${bundle}${minify ? '.min' : ''}.js`),
+      bundle: true,
+      format: 'iife',
+      target: 'es2022',
+      minifyWhitespace: minify,
+      minifySyntax: minify,
+      logLevel: 'warning',
+      define: SERVED_DEFINE,
+    });
+  }
+}
+
 const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 execFileSync(process.execPath, [tsc, '-p', resolve(root, 'src/browser/tsconfig.build.json')], { stdio: 'inherit' });

@@ -93,7 +93,7 @@
     "bench:compare": "vitest bench --run --compare bench/baseline.json",
     "bench:save": "vitest bench --run --outputJson bench/baseline.json",
     "build": "tsc && tsc -p src/react/tsconfig.json && node scripts/build-client.mjs",
-    "checks": "npm run test && npm run build && npm run typecheck:tools && npm run typecheck:client",
+    "checks": "npm run test && npm run build && node scripts/check-served.mjs && npm run typecheck:tools && npm run typecheck:client",
     "load": "node --experimental-strip-types load/driver.ts",
     "load:echo": "node --experimental-strip-types load/echo-backend.ts",
     "load:stack": "npm run build && node --experimental-strip-types load/local-stack.ts",
@@ -107,7 +107,6 @@
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/api-logs": "^0.57.0",
     "@opentelemetry/core": "^1.30.1",
-    "esbuild": "^0.25.0",
     "ws": "^8.21.3"
   },
   "devDependencies": {
@@ -120,6 +119,7 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.2.14",
     "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.0",
     "jose": "^6.1.3",
     "jsdom": "^25.0.1",
     "protobufjs": "^7.4.0",
