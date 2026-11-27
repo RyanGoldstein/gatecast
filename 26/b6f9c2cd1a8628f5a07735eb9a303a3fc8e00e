@@ -1,0 +1,68 @@
+packages/gatecast/test/cross-runtime/webhooks.parity.test.ts
+  s_c839e404d51af9::t_dcbe62a50875c1 1-151
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_5d26f679a5c733 1308-1334
+  s_c839e404d51af9::t_9cee368994d304 497-510,532,561,565-574
+crates/gatecast-proxy/tests/control_surface.rs
+  s_c839e404d51af9::t_b3f9b00cc1ac48 189,318,379
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_c3c61590aae62e 62-75
+packages/gatecast/test/webhooks.test.ts
+  s_c839e404d51af9::t_a42ce38b317a92 1-165
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_f265084828fb2f 73-76
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_b3f9b00cc1ac48 322-324,489-492
+  s_c839e404d51af9::t_9cee368994d304 625-627,631-636
+crates/gatecast-proxy/tests/rust_handlers.rs
+  s_c839e404d51af9::t_b3f9b00cc1ac48 201,352
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_ec88629136f971 29,37,65-69
+crates/gatecast-proxy/tests/rust_pipeline.rs
+  s_c839e404d51af9::t_b3f9b00cc1ac48 172,282
+CHANGELOG.md
+  s_c839e404d51af9::t_c3c61590aae62e 7-8
+packages/gatecast/src/webhooks.ts
+  s_c839e404d51af9::t_51a5e4de35f24e 1-184
+packages/gatecast/src/create-server.ts
+  s_c839e404d51af9::t_ec88629136f971 29,48-49,130-132
+  s_c839e404d51af9::t_e8c466b8f3bf88 133
+crates/gatecast-core/src/webhooks.rs
+  s_c839e404d51af9::t_78c1c78725f69d 1-162
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_d817366e884efb 37
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_f265084828fb2f 199-226,461,794
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_ec88629136f971 8-9
+crates/gatecast-proxy/tests/server_hooks.rs
+  s_c839e404d51af9::t_df0800271c3f86 23-28,132-145
+  s_c839e404d51af9::t_b0696fd8c9466f 146
+packages/gatecast/README.md
+  s_c839e404d51af9::t_c3c61590aae62e 69
+  s_c839e404d51af9::t_782eed91f4b544 68
+PARITY.md
+  s_c839e404d51af9::t_c3c61590aae62e 63-65
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_3cfbbb98461b26 182-184,343,959-967,2451-2492,2494-2511
+  s_c839e404d51af9::t_dba3a342d48f56 2493
+  s_c839e404d51af9::t_c9989519de8cea 2512-2513
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_6f43f4cead9d30 78-79,369-378,1459-1475,1547-1555,1594
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "26b6f9c2cd1a8628f5a07735eb9a303a3fc8e00e",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
