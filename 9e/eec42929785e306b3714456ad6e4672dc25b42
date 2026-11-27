@@ -1,0 +1,21 @@
+packages/gatecast/test/cross-runtime/transcode.parity.test.ts
+  s_c839e404d51af9::t_9d67c9e20861f6 44,48,150-221
+  s_c839e404d51af9::t_accb647807e99f 17
+  s_c839e404d51af9::t_4789da43ad3262 222-223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9eeec42929785e306b3714456ad6e4672dc25b42",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
