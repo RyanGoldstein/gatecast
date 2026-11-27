@@ -1,6 +1,6 @@
 /**
  * An app that embeds the gateway (`attachGateway`) and checks its OWN
- * credentials — what aigile does: an `authPlugins` plugin reads the app's
+ * credentials: an `authPlugins` plugin reads the app's
  * session cookie (a same-origin WebSocket carries it) or an API token sent as
  * the `bearer.` subprotocol, and `onTopicAuth` rules on the principal it
  * returned. Also: `attachedGateway()` is found from a second copy of the
@@ -15,14 +15,14 @@ import type { AuthPlugin } from '../src/auth/types.js';
 import { MessageClient } from '../src/browser/index';
 
 /** The app's own check: its session cookie, or its API token as a subprotocol. */
-const aigile: AuthPlugin = {
-  name: 'aigile',
+const appAuth: AuthPlugin = {
+  name: 'app',
   authenticate(req: IncomingMessage) {
-    const cookie = /(?:^|;\s*)aigile_session=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+    const cookie = /(?:^|;\s*)app_session=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
     if (cookie === 'session-alice') return { id: 'alice', claims: { via: 'cookie' } };
     const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
     const token = offered.find((p) => p.startsWith('bearer.'))?.slice('bearer.'.length);
-    if (token === 'aig_bob') return { id: 'bob', claims: { via: 'token' } };
+    if (token === 'app_bob') return { id: 'bob', claims: { via: 'token' } };
     return null;
   },
 };
@@ -38,14 +38,14 @@ beforeAll(async () => {
     logPrefix: 'embedded',
     handlersDir: false,
     builtinPlugins: false,
-    authPlugins: [aigile],
+    authPlugins: [appAuth],
     hooks: {
       messaging: true,
-      auth: 'aigile',
+      auth: 'app',
       // Each user's own topics only.
       onTopicAuth: ({ principal, topic, action }) => {
         ruled.push(`${principal?.id}|${action}|${topic}`);
-        return topic.startsWith(`aigile.user.${principal?.id}.`);
+        return topic.startsWith(`app.user.${principal?.id}.`);
       },
     },
   });
@@ -78,24 +78,24 @@ function raw(headers: Record<string, string>, protocols: string[] = [], path = '
 
 describe('app-supplied authentication on an attached gateway', () => {
   it('the API token as a `bearer.` subprotocol (gatecast/client `token`), and onTopicAuth sees the principal', async () => {
-    const bob = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false, token: async () => 'aig_bob', tokenTransport: 'subprotocol' });
+    const bob = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false, token: async () => 'app_bob', tokenTransport: 'subprotocol' });
     try {
       await connected(bob);
-      await expect(bob.subscribe('aigile.user.bob.inbox')).resolves.toMatchObject({ action: 'subscribed' });
-      await expect(bob.subscribe('aigile.user.alice.inbox')).rejects.toThrow(/Forbidden/);
-      expect(ruled).toContain('bob|subscribe|aigile.user.bob.inbox');
+      await expect(bob.subscribe('app.user.bob.inbox')).resolves.toMatchObject({ action: 'subscribed' });
+      await expect(bob.subscribe('app.user.alice.inbox')).rejects.toThrow(/Forbidden/);
+      expect(ruled).toContain('bob|subscribe|app.user.bob.inbox');
     } finally {
       bob.disconnect();
     }
   });
 
   it('the session cookie a same-origin WebSocket carries', async () => {
-    const { ws, first } = await raw({ cookie: 'theme=dark; aigile_session=session-alice' });
+    const { ws, first } = await raw({ cookie: 'theme=dark; app_session=session-alice' });
     try {
       expect(first).toHaveProperty('connectionId');
       const reply = await new Promise<Record<string, unknown>>((resolve) => {
         ws!.on('message', (m) => resolve(JSON.parse(String(m)) as Record<string, unknown>));
-        ws!.send(JSON.stringify({ topic: 'aigile.user.alice.inbox', action: 'subscribe', _ref: 's' }));
+        ws!.send(JSON.stringify({ topic: 'app.user.alice.inbox', action: 'subscribe', _ref: 's' }));
       });
       expect(reply).toMatchObject({ action: 'subscribed', _ref: 's' });
     } finally {
@@ -105,15 +105,15 @@ describe('app-supplied authentication on an attached gateway', () => {
 
   it('no credential, or one the app does not accept: refused before the connection opens', async () => {
     expect((await raw({})).status).toBe(403);
-    expect((await raw({ cookie: 'aigile_session=forged' })).status).toBe(403);
-    expect((await raw({}, ['bearer.aig_forged'])).status).toBe(403);
+    expect((await raw({ cookie: 'app_session=forged' })).status).toBe(403);
+    expect((await raw({}, ['bearer.app_forged'])).status).toBe(403);
   });
 
   it('⚠ the same over SSE — the hooks route\'s `auth` once went unchecked there', async () => {
     const sse = (headers: Record<string, string>) => fetch(`${base}/_gatecast`, { headers: { accept: 'text/event-stream', ...headers } })
       .then(async (res) => { const status = res.status; await res.body?.cancel(); return status; });
     expect(await sse({})).toBe(403);
-    expect(await sse({ cookie: 'aigile_session=session-alice' })).toBe(200);
+    expect(await sse({ cookie: 'app_session=session-alice' })).toBe(200);
   });
 });
 

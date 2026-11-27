@@ -197,8 +197,8 @@ describe('describePolicy', () => {
   });
 
   it('⚠ a programmatic route\'s own auth and messaging are reported (an attached gateway\'s were not)', () => {
-    const out = render(input({ programmaticHooks: true, hooks: { auth: 'aigile', messaging: true }, availableAuth: ['aigile'] }));
-    expect(out).toContain('routes: programmatic hooks — auth: aigile');
+    const out = render(input({ programmaticHooks: true, hooks: { auth: 'app', messaging: true }, availableAuth: ['app'] }));
+    expect(out).toContain('routes: programmatic hooks — auth: app');
     expect(out).toContain('messaging (WebSocket + SSE): programmatic hooks');
     expect(out).not.toContain('nothing is authenticated');
     expect(render(input({ programmaticHooks: true, hooks: { auth: false }, defaultAuth: 'oidc' }))).toContain('auth: NONE (the route sets auth: false)');
