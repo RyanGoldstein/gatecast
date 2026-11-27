@@ -364,6 +364,18 @@ export interface ServerOptions {
   /** Default connection path baked into the browser client bundle (e.g. '/events'). Default: '/'. */
   connectionPath?: string;
 
+  /**
+   * Called when a realtime connection (WebSocket or SSE) opens, on every route —
+   * after the route's own `onConnected`. Fire-and-forget; an error is logged.
+   */
+  onClientConnect?: (info: ConnectionInfo) => void | Promise<void>;
+
+  /**
+   * Called when a realtime connection closes, on every route — after the
+   * route's own `onDisconnected` (so after its `disconnectDelay`).
+   */
+  onClientDisconnect?: (info: ConnectionInfo) => void | Promise<void>;
+
   /** Called after a client successfully subscribes to a topic via pub-sub message. */
   onClientSubscribe?: (topic: string, info: ConnectionInfo) => void | Promise<void>;
 
@@ -729,6 +741,27 @@ async function resolveHooks(
   req: IncomingMessage,
 ): Promise<ResolvedRoute> {
   return typeof hooksInput === 'function' ? hooksInput(req) : hooksInput;
+}
+
+/**
+ * A connection's route, with the server-wide `onClientConnect` /
+ * `onClientDisconnect` run after the route's own lifecycle hooks — so they
+ * hold for every route, loaded or programmatic, on both transports.
+ */
+function withClientLifecycle(route: ResolvedRoute, options: Pick<ServerOptions, 'onClientConnect' | 'onClientDisconnect'>): ResolvedRoute {
+  const { onClientConnect, onClientDisconnect } = options;
+  if (!onClientConnect && !onClientDisconnect) return route;
+  const after = (own: ((info: ConnectionInfo, ctx: Context) => void | Promise<void>) | undefined, server: ((info: ConnectionInfo) => void | Promise<void>) | undefined) =>
+    own || server
+      ? async (info: ConnectionInfo, ctx: Context) => {
+        try {
+          await own?.(info, ctx);
+        } finally {
+          await server?.(info);
+        }
+      }
+      : undefined;
+  return { ...route, onConnected: after(route.onConnected, onClientConnect), onDisconnected: after(route.onDisconnected, onClientDisconnect) };
 }
 
 /**
@@ -1484,7 +1517,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
           // 4. SSE
           if (isSSE) {
-            const route = await resolveHooks(hooksInput, req);
+            const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
             const surfaceName = proxySurface.name;
 
             // Same gate as the WebSocket upgrade, and for the same reason: SSE
@@ -1570,7 +1603,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         return;
       }
 
-      const route = await resolveHooks(hooksInput, req);
+      const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
 
       // Default-deny, and checked BEFORE authentication: a route that may not
       // broker has no business authenticating a would-be subscriber. 404 rather
@@ -1620,12 +1653,18 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
   const onListening = (): void => {
     const backendNames = Object.keys(config.backends).join(', ');
-    console.log(`${logPrefix()} listening on :${config.port} -> [${backendNames}]`);
+    // Attached, the app's server owns the socket — and usually listens later.
+    const appAddress = attachTarget?.address();
+    const listeningOn = !attachTarget ? `:${config.port}`
+      : appAddress && typeof appAddress === 'object' ? `:${appAddress.port}` : "the app's server";
+    console.log(`${logPrefix()} listening on ${listeningOn} -> [${backendNames}]`);
 
     if (options.logPolicySummary !== false) {
       logPolicy({
         routes: routeEntries,
         programmaticHooks: Boolean(options.hooks),
+        hooks: options.hooks ? { auth: options.hooks.auth, messaging: options.hooks.messaging } : undefined,
+        sharedOn: attachTarget ? listeningOn : undefined,
         defaultAuth: auth.defaultPlugin,
         availableAuth: auth.discovered.map((entry) => entry.name),
         authPaths,

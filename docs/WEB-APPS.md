@@ -4,14 +4,28 @@ Real-time messaging for a web app — subscribe, publish, request/response, acro
 
 ## Pick where the gateway runs
 
-| | Separate service | Inside the app (`attachGateway`) |
+| | Separate service | Inside the app (`createServer` / `attachGateway`) |
 |---|---|---|
 | Fits | any host, serverless included (Vercel) | a long-running Node server you own (a Next.js or Express custom server) |
-| Start | `startServer({ … })` on its own port | `attachGateway(server, { … })` on the app's server |
+| Start | `startServer({ … })` on its own port | `createServer({ … }, app)` in place of `http.createServer`, or `attachGateway(server, { … })` on a server you already have |
 | Browser connects to | the gateway's URL (`baseUrl`) | the app's own origin, `/_gatecast` |
 | Scale out | a pub-sub transport (Redis, NATS, Kafka …) between gateway instances | the same, between app instances |
 
 `attachGateway` hands the gateway the requests and upgrades under its paths — its control prefix (`/_proxy`) and connection path (`/_gatecast`), or exactly `paths` — and leaves everything else to the app, including upgrade listeners the app adds later (Next.js's hot-reload socket). TLS and HTTP/2 stay the app server's. `startServer` is unchanged.
+
+### `createServer`: a drop-in Node server
+
+```ts
+import { createServer } from 'gatecast';
+
+const server = await createServer({ hooks: { messaging: true, auth: 'app', onTopicAuth, replay: true }, authPlugins }, app);
+server.gatecast.on('connect', (info) => …);              // also: disconnect, subscribe, unsubscribe, publish
+server.gatecast.on('topic', 'chat.*', (topic, message) => …);   // every message on matching topics
+await server.gatecast.publish('chat.1', { text: 'hi' });
+server.listen(3000);
+```
+
+It is a Node `http.Server` (an `https.Server` with `https: { key, cert }`): requests and upgrades gatecast does not own reach the app through Node's own `request` and `upgrade` events, so Express (`createServer(options, app)`), Next.js (`(req, res) => handle(req, res)`) or a plain handler run unchanged. gatecast's events and methods are on `server.gatecast` — `on`, `publish`, `revoke`, `gateway`, `stop` — not on the server's own events, which Node already uses. A listener that throws is logged and never reaches a connection. The option callbacks (`onClientConnect`, `onClientSubscribe`, …) keep working beside the events.
 
 ## The browser
 
@@ -61,7 +75,7 @@ The client does not resubscribe by itself after a reconnect; subscribing in `on(
 
 ## What a subscriber receives, and when
 
-Live delivery: a message reaches the subscribers connected when it is published. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile — unless the route turns on replay (`replay: true`): then, subscribing again, it receives what it missed, or a `gap` event (`useTopic`'s `onGap`) when it missed too much. See `docs/REPLAY.md`.
+Live delivery: a message reaches the subscribers connected when it is published. History is off unless the route turns it on — for an embedded gateway, `hooks: { …, replay: true }` (or limits and topic patterns, docs/REPLAY.md); then messages carry an `id`, including those the server publishes. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile — unless the route turns on replay (`replay: true`): then, subscribing again, it receives what it missed, or a `gap` event (`useTopic`'s `onGap`) when it missed too much. See `docs/REPLAY.md`.
 
 ## Before exposing it
 
