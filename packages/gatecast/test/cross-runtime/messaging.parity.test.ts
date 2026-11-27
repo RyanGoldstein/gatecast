@@ -91,6 +91,14 @@ async function session(base: string): Promise<unknown[]> {
   a.send({ topic: 'room', data: { x: 1 }, sender: 'forged', _ref: 'p1' });
   out.push(['publish-ack', norm(await a.next())], ['received', norm(await b.next())]);
 
+  // `echo: true` — a shared (SharedWorker) connection asks for its own copy:
+  // the publisher, subscribed, receives it too; `echo` is not delivered.
+  a.send({ topic: 'room', action: 'subscribe', _ref: 's2' });
+  await a.next();
+  a.send({ topic: 'room', data: { y: 2 }, echo: true, _ref: 'p2' });
+  const echoed = [norm(await a.next()), norm(await a.next())].sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+  out.push(['echo-publisher', echoed], ['echo-subscriber', norm(await b.next())]);
+
   b.send({ topic: 'room', action: 'unsubscribe', _ref: 'u1' });
   out.push(['unsubscribe', norm(await b.next())]);
 

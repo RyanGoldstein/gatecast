@@ -845,7 +845,15 @@ export function classifyRoute(
 
 // ── Main entry point ─────────────────────────────────────────────────
 
+/**
+ * Internal: serve on another server's requests instead of a port of our own
+ * (`attachGateway`, attach.ts). Absent — always, for `startServer` callers —
+ * nothing changes.
+ */
+export const ATTACH_TARGET = Symbol('gatecast.attachTarget');
+
 export async function startServer(options: ServerOptions = {}): Promise<StartServerResult> {
+  const attachTarget = (options as { [ATTACH_TARGET]?: Server })[ATTACH_TARGET];
   const pfx = options.logPrefix ?? 'gatecast';
   setLogPrefix(pfx);
   const responseHeaders = compileResponseHeaders(options.responseHeaders);
@@ -1522,7 +1530,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       },
     );
-  }, nativeTcpBindings ? undefined : tls, http2);
+  }, nativeTcpBindings || attachTarget ? undefined : tls, http2 && !attachTarget);
 
   // 6. WebSocket upgrade handling
   // HTTP/3 connections are served here (see the QUIC listener above).
@@ -1591,7 +1599,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // files that Node has already read. Without this the pod serves whatever it
   // started with until something restarts it.
   // Under the native listener, Rust holds the certificate and reloads it.
-  if (tls && !nativeTcpBindings) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
+  if (tls && !nativeTcpBindings && !attachTarget) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
 
   const onListening = (): void => {
     const backendNames = Object.keys(config.backends).join(', ');
@@ -1713,6 +1721,9 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     console.log(`${logPrefix()}: native listener on tcp/${nativeTcp.port}${tls ? ' (TLS)' : ''} — `
       + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
         : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`));
+    onListening();
+  } else if (attachTarget) {
+    // The host's server owns the socket; requests arrive by `emit` (attach.ts).
     onListening();
   } else {
     server.listen(config.port, onListening);

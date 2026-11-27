@@ -6,6 +6,8 @@ export type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none
 export interface MessageClientOptions {
   path?: string;
   baseUrl?: string;
+  /** The gateway's control prefix, e.g. `_proxy` (`gatecast/client` only; the served script has it built in). */
+  controlPrefix?: string;
   transport?: 'websocket' | 'sse';
   reconnect?: boolean;
   reconnectDelay?: number;
@@ -58,6 +60,23 @@ export interface IMessage {
   toJSON(): Record<string, unknown>;
 }
 
+/** A request sent over the connection, answered by a backend (RPC over WebSocket). */
+export interface RpcRequestInit {
+  method?: string;
+  path?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  backend?: string;
+  /** Client-side give-up, independent of the gateway's own. Default 30000. */
+  timeoutMs?: number;
+}
+
+export interface RpcResult {
+  status: number;
+  headers: Record<string, unknown>;
+  body: unknown;
+}
+
 export interface IMessageClient {
   connect(): void;
   disconnect(): void;
@@ -69,6 +88,7 @@ export interface IMessageClient {
   subscribe(topic: string): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
   publish(topic: string, data: unknown): Promise<unknown>;
+  request(init?: RpcRequestInit): Promise<RpcResult>;
   onTopicMessage(cb: (msg: IMessage) => void): void;
   onTopicMessage(pattern: string | RegExp, cb: (msg: IMessage) => void): void;
   on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
