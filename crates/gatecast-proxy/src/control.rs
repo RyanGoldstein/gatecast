@@ -494,8 +494,20 @@ impl ControlPlane {
     /// `on_connected`, fire-and-forget — after the connection details are sent,
     /// as in TypeScript.
     pub fn connected(self: &Arc<Self>, id: &str) {
-        let Some((handler, info)) = self.hook_info(id) else { return };
-        tokio::spawn(async move { handler.on_connected(&info).await });
+        let route = self.hook_info(id);
+        let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
+        if route.is_none() && server.is_none() {
+            return;
+        }
+        tokio::spawn(async move {
+            if let Some((handler, info)) = route {
+                handler.on_connected(&info).await;
+            }
+            // The server-wide hook after the route's own, as TypeScript.
+            if let Some((hooks, info)) = server {
+                hooks.on_client_connect(&info).await;
+            }
+        });
     }
 
     fn hook_info(&self, id: &str) -> Option<(Arc<dyn RouteHandler>, ConnectionInfo)> {
@@ -517,6 +529,7 @@ impl ControlPlane {
     /// `on_disconnected` runs after the route's `disconnect_delay_ms`.
     pub fn close(&self, id: &str) {
         let hook = self.hook_info(id);
+        let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
         let (byes, subscriber) = {
             let mut inner = self.inner.lock().expect("control plane lock");
             let subscriber = self.subscriber_ref(&inner, id);
@@ -545,15 +558,21 @@ impl ControlPlane {
         if let Some(subscriber) = subscriber {
             self.spawn_transport(move |a| async move { a.transport.on_connection_closed(&subscriber, &a.ctx).await });
         }
-        if let Some((handler, info)) = hook {
+        if hook.is_some() || server.is_some() {
             // Not every caller is inside a runtime (a guard dropped at shutdown).
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let delay = handler.disconnect_delay_ms();
                 runtime.spawn(async move {
-                    if delay > 0 {
-                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    if let Some((handler, info)) = hook {
+                        let delay = handler.disconnect_delay_ms();
+                        if delay > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        }
+                        handler.on_disconnected(&info).await;
                     }
-                    handler.on_disconnected(&info).await;
+                    // After the route's own, as TypeScript.
+                    if let Some((hooks, info)) = server {
+                        hooks.on_client_disconnect(&info).await;
+                    }
                 });
             }
         }
@@ -1284,6 +1303,33 @@ impl ControlPlane {
         record_fanout(delivered);
         self.dispatch_topic(topic, &value);
         Delivery::Delivered(delivered)
+    }
+
+    /// The server's own publish — TypeScript's `attachGateway().publish` and
+    /// webhooks: `message` with `topic` appended, recorded for replay, fanned
+    /// out to this instance's subscribers and topic handlers, and carried to
+    /// other instances by the transport. Returns the message as delivered (its
+    /// replay `id`, when recorded).
+    pub fn publish_server(&self, topic: &str, mut message: gatecast_core::json::Map) -> gatecast_core::json::Map {
+        message.insert("topic".to_string(), Value::String(topic.to_string()));
+        let recorded = self.record(topic, message);
+        let value = Value::Object(recorded.clone());
+        let bytes = Bytes::from(value.to_string());
+        let mut delivered = 0;
+        {
+            let inner = self.inner.lock().expect("control plane lock");
+            for id in recipients_timed(&inner.registry, topic, None) {
+                if let Some(tx) = inner.senders.get(&id) {
+                    if tx.send(bytes.clone()).is_ok() {
+                        delivered += 1;
+                    }
+                }
+            }
+        }
+        record_fanout(delivered);
+        self.dispatch_topic(topic, &value);
+        self.forward_content(topic, value);
+        recorded
     }
 
     pub fn publish(&self, topic: &str, sender_id: &str, is_internal: bool, body: &[u8]) -> Delivery {

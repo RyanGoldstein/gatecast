@@ -75,6 +75,8 @@ import { randomUUID } from 'node:crypto';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { configureReplay, recordForReplay, replayRules } from './replay.js';
+import { publishToSubscribers } from './publish.js';
+import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
 import type { DecodedPublish, SubscriberRef } from './pubsub/types.js';
@@ -363,6 +365,16 @@ export interface ServerOptions {
 
   /** Default connection path baked into the browser client bundle (e.g. '/events'). Default: '/'. */
   connectionPath?: string;
+
+  /**
+   * Webhook intake (`webhooks.ts`): third-party POSTs under `webhooks.path`,
+   * answered 202, handed to `onWebhook` and — with `topic` — published, raw
+   * body intact. Off unless set.
+   */
+  webhooks?: WebhookOptions;
+
+  /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
+  onWebhook?: (webhook: Webhook) => void | Promise<void>;
 
   /**
    * Called when a realtime connection (WebSocket or SSE) opens, on every route —
@@ -1444,6 +1456,23 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const mainSurfaces = surfacesOn(surfaces, config.port);
   const proxySurface = surfaces.find((surface) => surface.proxy);
 
+  // Webhooks: recorded and fanned out as a server publish is, and carried to
+  // other instances by the transport.
+  const webhooks = options.webhooks ? webhookIntake(options.webhooks) : undefined;
+  const publishWebhook = (topic: string, message: Record<string, unknown>): Record<string, unknown> => {
+    const recorded = recordForReplay(topic, { ...message, topic });
+    publishToSubscribers(topic, recorded);
+    if (pubsub.active.length > 0) {
+      pubsub.publish(topic, recorded).catch((err) => console.error(`${logPrefix()}: webhook publish to the transport failed:`, err));
+    }
+    return recorded;
+  };
+  const deliverWebhook = options.onWebhook
+    ? (webhook: Webhook): void => {
+      Promise.resolve(options.onWebhook!(webhook)).catch((err) => console.error(`${logPrefix()}: onWebhook error (ignored):`, err));
+    }
+    : undefined;
+
   const server: Server = createListener(async (req: IncomingMessage, res: ServerResponse) => {
     stampResponseHeaders(res, responseHeaders);
     const requestStart = performance.now();
@@ -1515,7 +1544,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             return;
           }
 
-          // 4. SSE
+          // 4. Webhooks, under their own path (`webhooks.ts`).
+          const hookPath = webhooks && webhookPath(webhooks, url);
+          if (webhooks && hookPath !== undefined) {
+            statusCode = await serveWebhook(webhooks, hookPath, req, res, publishWebhook, deliverWebhook);
+            span.end();
+            return;
+          }
+
+          // 5. SSE
           if (isSSE) {
             const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
             const surfaceName = proxySurface.name;
@@ -1554,7 +1591,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             return;
           }
 
-          // 5. Normal proxy handling
+          // 6. Normal proxy handling
           await context.with(parentCtx, async () => {
             await proxyHandler(req, res);
           });

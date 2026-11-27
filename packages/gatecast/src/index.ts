@@ -5,6 +5,8 @@ export { startServer } from './server.js';
 export type { ServerOptions, StartServerResult } from './server.js';
 export { attachGateway, attachedGateway, DEFAULT_ATTACH_CONNECTION_PATH } from './attach.js';
 export { createServer } from './create-server.js';
+export { DEFAULT_WEBHOOK_HEADERS, DEFAULT_WEBHOOK_MAX_BODY_BYTES } from './webhooks.js';
+export type { Webhook, WebhookOptions } from './webhooks.js';
 export type { CreateServerOptions, Gatecast, GatecastEvents, GatecastListener, GatecastServer } from './create-server.js';
 export type { AttachOptions, AttachedGateway } from './attach.js';
 export type { PeerMeshOptions, IceServer, SignalMessage, SignalType } from './peer-mesh.js';

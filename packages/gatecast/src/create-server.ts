@@ -26,6 +26,7 @@ import type { PubSubMessage } from './pubsub-message.js';
 import type { RevokeOptions } from './topics.js';
 import type { TopicHandler } from './topic-handlers.js';
 import type { DrainOptions } from './drain.js';
+import type { Webhook } from './webhooks.js';
 
 export interface CreateServerOptions extends AttachOptions {
   /** Serve HTTPS: Node's `https.createServer` options (`key`, `cert`, …). */
@@ -44,6 +45,8 @@ export interface GatecastEvents {
   unsubscribe: [topic: string, info: ConnectionInfo];
   /** A client published (after `onTopicAuth` allowed it). */
   publish: [message: PubSubMessage, info: ConnectionInfo];
+  /** A webhook arrived under `webhooks.path` (already answered 202), body byte for byte. */
+  webhook: [webhook: Webhook];
 }
 
 export type GatecastListener<E extends keyof GatecastEvents> = (...args: GatecastEvents[E]) => void | Promise<void>;
@@ -123,6 +126,10 @@ export async function createServer(options: CreateServerOptions = {}, requestLis
     onClientPublish: async (message, info) => {
       await options.onClientPublish?.(message, info);
       listeners.emit('publish', message, info);
+    },
+    onWebhook: async (webhook) => {
+      await options.onWebhook?.(webhook);
+      listeners.emit('webhook', webhook);
     },
   });
 

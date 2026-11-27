@@ -59,6 +59,20 @@ The provider is a client component (`'use client'`); render it from a server com
 - **Attached:** `import { attachedGateway } from 'gatecast/attached'` — `attachedGateway()?.publish(topic, data)` reaches this process's subscribers and, through the pub-sub transport, every other instance's. `gatecast/attached` imports nothing of the gateway, so a framework bundling server code (Next.js server actions) does not bundle the gateway. The gateway is found through a process-wide global, so every bundle's copy of the module reaches the one the server attached.
 - **Separate service:** `import { messaging } from 'gatecast/server'` publishes over HTTP to the gateway's `publish` endpoint (which needs a pub-sub transport and an authenticated surface).
 
+## Webhooks
+
+```ts
+await createServer({
+  hooks: { messaging: true, replay: { maxAgeMs: 24 * 3_600_000 } },
+  webhooks: { path: '/hooks', topic: 'hooks.{1}', maxBodyBytes: 1_048_576, allowCidrs: [] },
+}, app);
+server.gatecast.on('webhook', (hook) => verifyAndHandle(hook.headers, hook.body));   // body: the exact bytes
+```
+
+A `POST /hooks/<channel>/<anything>` is answered `202` at once. The app receives it (`onWebhook`, or the `webhook` event): the path after `/hooks`, the kept headers (`headers`, lowercased; default: the common GitHub, Bitbucket, GitLab and Atlassian signature and event headers plus `content-type` and `user-agent`), the body byte for byte, and when it arrived. With `topic`, it is also published — `data: { method, path, headers, body (base64), receivedAt }` — with an `id` when the topic is recorded, so an installation that cannot be reached (behind NAT) subscribes to it, resuming after a restart. `{1}`, `{2}` … are path segments; a segment that is not a plain name (letters, digits, `_`, `-`) is `404`, so no request reaches another topic. Refused: `405` not POST, `403` outside `allowCidrs`, `413` over `maxBodyBytes` (1 MiB by default). The gateway verifies no signature — the app does, from the exact bytes. ⚠ Kept headers are published: a provider's shared-token header (`x-gitlab-token`) reaches every subscriber of the topic.
+
+`gatecast-server` takes the same `webhooks` block (or `WEBHOOKS` as JSON); it needs a `topic` and control endpoints. Rust's `start_server` takes `ServerOptions.webhooks`.
+
 ## A subscriber on a server (Node)
 
 `gatecast/client` runs in Node 22+ on the runtime's own WebSocket: pass `baseUrl` (there is no page origin) and, if the route authenticates, `token`. A subscriber that must survive restarts stores the `id` of each message it handles and, in its next process, resumes from it:

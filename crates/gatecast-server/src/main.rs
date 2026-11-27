@@ -196,6 +196,34 @@ fn control_plane(
     std::sync::Arc::new(plane)
 }
 
+/// Webhook intake from either startup path (`WEBHOOKS` JSON, or the file's
+/// `webhooks`). Refuses to start on one that cannot work: gatecast-server has no
+/// app to hand a webhook to, so it needs a `topic`, and a control plane to
+/// publish through.
+fn webhooks_config(raw: Option<String>, has_control: bool) -> Option<std::sync::Arc<gatecast_core::webhooks::WebhookIntake>> {
+    let raw = raw?;
+    let refuse = |why: String| -> ! {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — webhooks: {why}");
+        std::process::exit(2);
+    };
+    let value = gatecast_core::json::parse(&raw).unwrap_or_else(|| refuse("not JSON".into()));
+    let intake = gatecast_core::webhooks::WebhookIntake::from_json(&value).unwrap_or_else(|why| refuse(why));
+    if intake.topic.is_none() {
+        refuse("`topic` is required (gatecast-server delivers webhooks by publishing them)".into());
+    }
+    if !has_control {
+        refuse("needs control endpoints (control.endpoints), which carry the publish".into());
+    }
+    gatecast_core::dp_info!(
+        "gatecast-server:   webhooks: {} -> {} (max {} bytes{})",
+        intake.prefix,
+        intake.topic.as_deref().unwrap_or(""),
+        intake.max_body_bytes,
+        if intake.allow_cidrs.is_empty() { String::new() } else { format!(", from {}", intake.allow_cidrs.join(", ")) }
+    );
+    Some(std::sync::Arc::new(intake))
+}
+
 /// Validate peer-mesh settings from either startup path. `Ok(None)` is "off".
 fn peer_mesh_config(
     enabled: bool,
@@ -430,6 +458,7 @@ async fn main() {
                 "gatecast-server:   origin allowlist: {}",
                 config.origin_policy.describe()
             );
+            config.webhooks = webhooks_config(env("WEBHOOKS"), config.control.is_some());
             config.internal_cidrs = gatecast_core::net::expand_rules(&gatecast_core::config::split_list(
                 env("INTERNAL_CIDRS").as_deref(),
             ));
@@ -762,6 +791,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
 
     proxy.internal_cidrs = gatecast_core::net::expand_rules(&config.provenance.internal_cidrs);
+    proxy.webhooks = webhooks_config(config.webhooks.as_ref().map(|v| v.to_string()), proxy.control.is_some());
     proxy.origin_policy =
         gatecast_core::origins::OriginPolicy::new(&config.allowed_origins, config.origin_required);
     gatecast_core::dp_info!(

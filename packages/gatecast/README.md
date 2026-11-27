@@ -66,6 +66,8 @@ server.listen(3000);
 
 A Node `http.Server` with the gateway inside: what gatecast does not own (its control prefix and `/_gatecast`) reaches the app through Node's own events. `attachGateway(server, options)` adds the gateway to a server you already have. See `docs/WEB-APPS.md`.
 
+`webhooks: { path, topic }` adds webhook intake (third-party POSTs answered 202, handed to the app byte for byte and published with replay); see `docs/WEB-APPS.md`.
+
 `startServer` also takes `onClientConnect` / `onClientDisconnect` — every realtime connection opening and closing, on every route — beside `onClientSubscribe`, `onClientUnsubscribe` and `onClientPublish`.
 
 ## `startServer` Options
