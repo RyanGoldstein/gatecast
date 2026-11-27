@@ -9,7 +9,7 @@ import type { IMessageClientConstructor, MessageClientOptions } from './types';
 export interface MessageClientProviderProps {
   /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
   baseUrl: string | undefined;
-  /** Control endpoint path prefix (without leading slash). Default: '_proxy'. */
+  /** Control endpoint path prefix (without leading slash). Default: '_'. */
   controlPath?: string;
   /** When true (default), connection hooks create live connections. Set to false to load the client script without connecting. */
   enabled?: boolean;
@@ -33,7 +33,7 @@ export interface MessageClientProviderProps {
   /**
    * Where the connection is opened. Default: the path the gateway built into
    * its script, or `/`. An attached gateway (`attachGateway`) listens on
-   * `/_gatecast` by default.
+   * `/_` by default.
    */
   path?: string;
   /**
@@ -67,7 +67,7 @@ export function MessageClientProvider({
   const normalizedBaseUrl = baseUrl?.replace(/\/$/, '');
   const [deferredBaseUrl, setDeferredBaseUrl] = useState<string>();
   const activeBaseUrl = normalizedBaseUrl || deferredBaseUrl;
-  const prefix = controlPath ?? '_proxy';
+  const prefix = controlPath ?? '_';
 
   // Held in a ref so a new inline `token` function on re-render does not retrigger
   // the load effect — the client calls it lazily at connect time either way.

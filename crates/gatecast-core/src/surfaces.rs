@@ -36,7 +36,7 @@ pub const BACKEND_ENDPOINTS: [&str; 2] = ["publish", "callback"];
 /// Called by browsers.
 pub const FRONTEND_ENDPOINTS: [&str; 3] = ["message", "client", "worker"];
 
-pub const DEFAULT_PREFIX: &str = "/_proxy";
+pub const DEFAULT_PREFIX: &str = "/_";
 
 /// What the loaded routes are collectively able to do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,7 +89,7 @@ pub struct SurfaceConfig {
     /// port's exposure: a surface sharing a public port is not private however
     /// it is named.
     pub port: Option<u16>,
-    /// Path prefix for this surface's control endpoints. Default `/_proxy`.
+    /// Path prefix for this surface's control endpoints. Default `/_`.
     pub prefix: Option<String>,
     /// An explicit list OPTS OUT of derivation entirely — see [`resolve_surfaces`].
     pub endpoints: Option<Vec<String>>,
@@ -325,8 +325,8 @@ pub fn surface_for<'a>(surfaces: &'a [ResolvedSurface], endpoint: &str) -> Optio
     surfaces.iter().find(|s| s.hosts(endpoint))
 }
 
-/// The surfaces bound to `port`, LONGEST prefix first — `/_proxy/ingest` must
-/// be tried before `/_proxy`, or the shorter prefix swallows its requests.
+/// The surfaces bound to `port`, LONGEST prefix first — `/_/ingest` must
+/// be tried before `/_`, or the shorter prefix swallows its requests.
 pub fn surfaces_on(surfaces: &[ResolvedSurface], port: u16) -> Vec<ResolvedSurface> {
     let mut on: Vec<ResolvedSurface> = surfaces.iter().filter(|s| s.port == port).cloned().collect();
     // Stable: equal lengths keep declaration order, as TypeScript's sort.
@@ -608,7 +608,7 @@ mod tests {
     fn nothing_declared_is_ONE_surface_on_the_proxy_port() {
         let r = resolve_surfaces(&ResolveSurfacesInput { proxy_port: 8080, ..Default::default() }).unwrap();
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].name.as_str(), r[0].port, r[0].prefix.as_str(), r[0].proxy, r[0].dedicated), ("main", 8080, "/_proxy", true, false));
+        assert_eq!((r[0].name.as_str(), r[0].port, r[0].prefix.as_str(), r[0].proxy, r[0].dedicated), ("main", 8080, "/_", true, false));
         // No capabilities given: the pre-3.0 shape, everything.
         assert_eq!(r[0].endpoints.len(), CONTROL_ENDPOINTS.len());
     }
@@ -652,9 +652,9 @@ mod tests {
     #[test]
     fn surfaces_on_a_port_try_the_LONGEST_prefix_first() {
         let mut short = surface("short", false, true);
-        short.prefix = Some("/_proxy".into());
+        short.prefix = Some("/_".into());
         let mut long = surface("long", false, false);
-        long.prefix = Some("/_proxy/ingest".into());
+        long.prefix = Some("/_/ingest".into());
         let all = resolve_surfaces(&ResolveSurfacesInput { surfaces: &[short, long], proxy_port: 3000, ..Default::default() }).unwrap();
         assert_eq!(surfaces_on(&all, 3000).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["long", "short"]);
         assert_eq!(dedicated_ports(&all), Vec::<u16>::new());
@@ -663,19 +663,19 @@ mod tests {
     #[test]
     fn a_control_path_ELSEWHERE_is_one_that_surface_HOSTS() {
         let all = resolve(&[surface("public", false, true), surface("internal", true, false)], RouteCapabilities { messaging: true, pubsub: true });
-        assert!(is_control_path_elsewhere("/_proxy/publish/a/b", &all, 3000));
-        assert!(is_control_path_elsewhere("/_proxy/callback/c1/sig", &all, 3000));
+        assert!(is_control_path_elsewhere("/_/publish/a/b", &all, 3000));
+        assert!(is_control_path_elsewhere("/_/callback/c1/sig", &all, 3000));
         // Served on this port, not elsewhere.
-        assert!(!is_control_path_elsewhere("/_proxy/message/c1", &all, 3000));
+        assert!(!is_control_path_elsewhere("/_/message/c1", &all, 3000));
         // Not hosted anywhere else: ordinary traffic.
-        assert!(!is_control_path_elsewhere("/_proxy/config", &all, 3000));
+        assert!(!is_control_path_elsewhere("/_/config", &all, 3000));
         let mut operator = surface("ops", true, false);
         operator.port = Some(3009);
         operator.endpoints = Some(vec!["config".into()]);
         let with_config = resolve_surfaces(&ResolveSurfacesInput { surfaces: &[surface("public", false, true), operator], proxy_port: 3000, ..Default::default() }).unwrap();
         // ⚠ `config` relocated is refused too — forwarding it would hand an
         // operator endpoint's traffic to a backend.
-        assert!(is_control_path_elsewhere("/_proxy/config", &with_config, 3000));
+        assert!(is_control_path_elsewhere("/_/config", &with_config, 3000));
     }
 
     #[test]

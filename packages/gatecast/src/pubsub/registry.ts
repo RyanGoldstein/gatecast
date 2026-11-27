@@ -79,7 +79,7 @@ export interface PubSubRuntimeOptions {
   /** Identifier unique to this proxy process. */
   instanceId: string;
 
-  /** Publish endpoint path, e.g. `/_proxy/publish`. */
+  /** Publish endpoint path, e.g. `/_/publish`. */
   publishPath: string;
 
   /** Absolute publish endpoint URL, when the server knows its own address. */

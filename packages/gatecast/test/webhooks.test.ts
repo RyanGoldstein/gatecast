@@ -82,7 +82,7 @@ const until = async (check: () => boolean) => {
 
 describe('webhooks on a server', () => {
   it('202, the app gets the exact bytes and kept headers, and subscribers get it published with an id', async () => {
-    const client = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const client = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     const got: { id?: string; data: Record<string, unknown> }[] = [];
     client.on('topic', 'hooks.ryan', (m: { id?: string; data: Record<string, unknown> }) => got.push(m));
     try {
@@ -116,7 +116,7 @@ describe('webhooks on a server', () => {
     await until(() => received.length === 1);
     const stored = received[0].id!;
     await post('/hooks/away/github', Buffer.from('{"n":2}'));
-    const client = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const client = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     const bodies: string[] = [];
     client.on('topic', 'hooks.away', (m: { data: { body: string } }) => bodies.push(Buffer.from(m.data.body, 'base64').toString()));
     try {

@@ -12,7 +12,7 @@ import { logPrefix } from './log.js';
  * Patterns accept three shapes:
  *   - `/api`        — prefix. Matches `/api`, `/api/v1`, but not `/apiary`.
  *   - `/api/*.json` — glob. `*` matches within a segment, `**` across segments.
- *   - `/_proxy/**`  — glob covering everything beneath a prefix.
+ *   - `/_/**`  — glob covering everything beneath a prefix.
  *
  * Any rule may be scoped to one route with `<route>:<pattern>`, naming the
  * handler that serves it:
@@ -26,8 +26,8 @@ import { logPrefix } from './log.js';
  *
  * The prefix form is boundary-aware on purpose. A plain `startsWith` would make
  * `/api` also disable `/apiary`, which is the kind of surprise that gets noticed
- * only in production. A boundary is `/` or `.`, so `/_proxy/client` covers
- * `/_proxy/client.js` — the same endpoint under two spellings — while `/events`
+ * only in production. A boundary is `/` or `.`, so `/_/client` covers
+ * `/_/client.js` — the same endpoint under two spellings — while `/events`
  * still leaves `/eventsourcing` alone.
  */
 
@@ -184,8 +184,8 @@ export function matchesPathRule(rule: string, path: string): boolean {
 
   // The character that follows decides whether this is the same resource or a
   // different one that merely shares a spelling. `/` is the obvious boundary;
-  // `.` matters because the proxy serves `/_proxy/client` and
-  // `/_proxy/client.js` as one endpoint, and a kill switch that blocked only
+  // `.` matters because the proxy serves `/_/client` and
+  // `/_/client.js` as one endpoint, and a kill switch that blocked only
   // one of them would look like it worked while leaving the path reachable.
   const next = path[rule.length];
   return next === '/' || next === '.';
@@ -260,7 +260,7 @@ export function createPathFilter(options: PathFilterOptions = {}): PathFilter {
  *
  * `allow` is a complete inventory, so forgetting the control prefix silently
  * breaks callbacks, publishes and the browser client — and the symptom (404 on
- * `/_proxy/...`) looks nothing like the cause.
+ * `/_/...`) looks nothing like the cause.
  */
 export function warnIfControlPathsExcluded(
   filter: PathFilter,

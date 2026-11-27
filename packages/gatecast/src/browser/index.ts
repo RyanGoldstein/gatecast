@@ -3,7 +3,7 @@
  * (subscribe, publish, request/response, peer mesh) over WebSocket or SSE, one
  * connection shared across tabs. Import it from an app's own bundle; it has no
  * side effects, so a server render may import it too (connect only in the
- * browser). The same code is what a gateway serves at `/_proxy/client`.
+ * browser). The same code is what a gateway serves at `/_/client`.
  *
  * @example
  *   import { MessageClient } from 'gatecast/client';

@@ -249,7 +249,7 @@ server.listen(config.port, () => {
 // ── Backend-initiated publishing ─────────────────────────────────────────
 //
 // Answers a question the HTTP path cannot: the proxy's pub/sub fan-out is
-// driven by BACKENDS pushing to `POST /_proxy/publish/{topic}`, not by clients.
+// driven by BACKENDS pushing to `POST /_/publish/{topic}`, not by clients.
 // Without this, a load run exercises the request pipeline and leaves the fan-out
 // index — the path with the 1542x optimisation — completely untouched.
 //
@@ -291,7 +291,7 @@ function startPublishing(): void {
     while (startedAt + issued * intervalMs <= Date.now() && budget-- > 0) {
       const topic = topics[issued % topics.length] ?? topics[0]!;
       issued += 1;
-      void fetch(`${config.publishUrl.replace(/\/$/, '')}/_proxy/publish/${encodeURIComponent(topic)}`, {
+      void fetch(`${config.publishUrl.replace(/\/$/, '')}/_/publish/${encodeURIComponent(topic)}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ topic, at: Date.now(), payload }),

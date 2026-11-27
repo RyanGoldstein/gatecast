@@ -124,7 +124,7 @@ pub fn decide(policy: &Policy, request: &RequestHead) -> Decision {
 
     // ── 2. Control endpoints ──────────────────────────────────────────
     // Before the router, so a route cannot shadow one. A route that could
-    // capture `/_proxy/callback` would be able to intercept another
+    // capture `/_/callback` would be able to intercept another
     // connection's messages.
     // The surface's own matcher (`gatecast_core::surfaces::control_endpoint_at`),
     // the one TypeScript's dispatcher and `isControlPathElsewhere` share.
@@ -182,7 +182,7 @@ mod tests {
         }
     }
 
-    /// One surface on `/_proxy` hosting `endpoints`.
+    /// One surface on `/_` hosting `endpoints`.
     fn surfaces(endpoints: &[&str]) -> Vec<crate::surfaces::ResolvedSurface> {
         vec![crate::surfaces::ResolvedSurface::main("/_proxy", endpoints.iter().map(|e| e.to_string()).collect())]
     }
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn a_disabled_path_is_refused_even_when_it_names_a_CONTROL_endpoint() {
         // Same ordering property, the other direction: the filter must beat the
-        // control endpoints too, or `/_proxy/publish` could not be switched off.
+        // control endpoints too, or `/_/publish` could not be switched off.
         let filter = PathFilter::new(&[], &["/_proxy/publish"], 404);
         let paths = AuthPathPolicy::default();
         let router = routes(vec![]);
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_control_endpoint_is_matched_BEFORE_the_router() {
-        // A route that could capture `/_proxy/callback` would be able to
+        // A route that could capture `/_/callback` would be able to
         // intercept another connection's messages.
         let filter = PathFilter::default();
         let paths = AuthPathPolicy::default();

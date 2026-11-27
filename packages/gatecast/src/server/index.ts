@@ -4,7 +4,7 @@ import type { TopicHandler } from '../topic-handlers.js';
 export interface MessagingOptions {
   /** Base URL of the proxy server (e.g. "https://proxy.example.com"). */
   baseUrl: string;
-  /** Control endpoint path prefix (without leading slash). Default: '_proxy'. */
+  /** Control endpoint path prefix (without leading slash). Default: '_'. */
   controlPath?: string;
   /** Headers to include with every request (e.g. authorization). */
   headers?: Record<string, string>;
@@ -34,13 +34,13 @@ export interface MessagingOptions {
  */
 export const messaging = {
   _baseUrl: '',
-  _controlPath: '_proxy',
+  _controlPath: '_',
   _headers: {} as Record<string, string>,
 
   /** Configure the proxy's base URL and optional settings. */
   init(options: MessagingOptions): void {
     this._baseUrl = options.baseUrl.replace(/\/$/, '');
-    this._controlPath = options.controlPath ?? '_proxy';
+    this._controlPath = options.controlPath ?? '_';
     if (options.headers) this._headers = { ...options.headers };
   },
 

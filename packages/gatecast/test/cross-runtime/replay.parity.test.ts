@@ -138,7 +138,7 @@ async function session(base: string): Promise<unknown[]> {
   out.push(['presence', presence]);
 
   // The publish endpoint records too: resumed across two of its publishes.
-  const viaEndpoint = (k: number) => fetch(`${base}/_proxy/publish/chat.9`, {
+  const viaEndpoint = (k: number) => fetch(`${base}/_/publish/chat.9`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ k }),
   }).then((r) => r.status);
   const watcher = await open('/chat');
@@ -166,7 +166,7 @@ async function startRust(routes: unknown[], extra: Record<string, unknown> = {})
     port,
     backend: '127.0.0.1:9',
     routes,
-    control: { prefix: '/_proxy', endpoints: ['callback', 'publish', 'message'] },
+    control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
     // Rust refuses a connectionless publish without provenance (TypeScript
     // serves it and warns); this listener says it is internal.
     provenance: { surfaceTrusted: true },

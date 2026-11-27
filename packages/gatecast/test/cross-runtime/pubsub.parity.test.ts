@@ -198,7 +198,7 @@ async function rustPod(pubsub: object): Promise<{ proc: ChildProcess; base: stri
     port,
     backend: '127.0.0.1:9',
     routes: [{ name: 'all', path: '/', messaging: true }],
-    control: { prefix: '/_proxy', endpoints: ['callback', 'publish', 'message'] },
+    control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
     pubsub,
   }));
   const proc = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -302,7 +302,7 @@ describe.runIf(rustBuilt)('a mixed TypeScript + Rust fleet on one transport', ()
           expect(id).toBe(`${String(doc.connectionId)}:room`);
           expect(Object.keys(doc).sort()).toEqual(['callbackUrl', 'connectionId', 'createdAt', 'exact', 'expiresAt', 'instanceId', 'topic']);
           expect(doc.exact).toBe('room');
-          expect(String(doc.callbackUrl)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/_proxy\/callback\//);
+          expect(String(doc.callbackUrl)).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/_\/callback\//);
         }
         expect(new Set(docs.map(([, d]) => d.instanceId)).size).toBe(2);
       });

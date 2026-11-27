@@ -1,4 +1,4 @@
-// Checks the example as it runs: Next.js pages, the gateway at /_gatecast and,
+// Checks the example as it runs: Next.js pages, the gateway at /_ and,
 // in dev, Next's own hot-reload socket — all on one port.
 //
 //   node check.mjs dev
@@ -55,8 +55,8 @@ try {
     const res = await fetch(`${base}/`);
     if (res.status !== 200) throw new Error(`GET / answered ${res.status}`);
   });
-  await check(`${mode}: the gateway at /_gatecast`, async () => {
-    const hello = await socket('/_gatecast', { firstFrame: true });
+  await check(`${mode}: the gateway at /_`, async () => {
+    const hello = await socket('/_', { firstFrame: true });
     if (typeof hello.connectionId !== 'string') throw new Error(`no connection details: ${JSON.stringify(hello)}`);
   });
   if (mode === 'development') {

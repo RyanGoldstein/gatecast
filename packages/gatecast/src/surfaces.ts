@@ -37,7 +37,7 @@ export const OPERATOR_ENDPOINTS: readonly ControlEndpoint[] = ['config'];
 /** Endpoints browsers call. */
 export const FRONTEND_ENDPOINTS: readonly ControlEndpoint[] = ['message', 'client', 'worker'];
 
-export const DEFAULT_PREFIX = '/_proxy';
+export const DEFAULT_PREFIX = '/_';
 
 export interface SurfaceConfig {
   /**
@@ -47,7 +47,7 @@ export interface SurfaceConfig {
    */
   port?: number;
 
-  /** Path prefix for this surface's control endpoints. Default: `/_proxy`. */
+  /** Path prefix for this surface's control endpoints. Default: `/_`. */
   prefix?: string;
 
   /** Control endpoints hosted here. A given endpoint belongs to exactly one surface. */
@@ -326,8 +326,8 @@ export function dedicatedPorts(surfaces: readonly ResolvedSurface[]): number[] {
 }
 
 /**
- * The surfaces bound to `port`, LONGEST prefix first — `/_proxy/ingest` must be
- * tried before `/_proxy`, or the shorter prefix swallows its requests.
+ * The surfaces bound to `port`, LONGEST prefix first — `/_/ingest` must be
+ * tried before `/_`, or the shorter prefix swallows its requests.
  */
 export function surfacesOn(surfaces: readonly ResolvedSurface[], port: number): ResolvedSurface[] {
   return surfaces
@@ -438,7 +438,7 @@ export function warnAboutSurfaces(surfaces: readonly ResolvedSurface[]): string[
       // "refused", and an operator auditing an environment would conclude the
       // path was closed. It is not: a control path no surface hosts falls
       // through to the PROXYING pipeline and is forwarded to the backend, so
-      // `/_proxy/publish` reaches upstream with that path. Harmless against a
+      // `/_/publish` reaches upstream with that path. Harmless against a
       // backend that has no such route, and the route's own auth still applies
       // — but it is forwarding, not refusal, and the summary has to say which.
       warnings.push(

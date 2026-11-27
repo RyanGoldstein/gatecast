@@ -225,7 +225,7 @@ export interface ServerOptions {
 
   /**
    * Called once the server is listening, with the publish endpoint path
-   * (e.g. `/_proxy/publish`). Topics append as path segments.
+   * (e.g. `/_/publish`). Topics append as path segments.
    *
    * An **observer** — it runs alongside the active transport's `start()`, it
    * does not replace it. Renamed from `onSubscribe` in 3.0.0, which collided
@@ -499,7 +499,7 @@ export interface ServerOptions {
   /**
    * Paths the proxy will serve, as prefixes or globs. When set this is a complete
    * inventory — anything not matching is refused, **including the proxy's own
-   * control endpoints**, so include the surface prefix (`/_proxy/**` by default,
+   * control endpoints**, so include the surface prefix (`/_/**` by default,
    * or whatever `surfaces[].prefix` sets) if you use them.
    *
    * ⚠ This said `${controlPath}/**`, naming an option REMOVED in 3.0.0 — an
@@ -1975,7 +1975,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 }
 
 /**
- * Handle a backend callback POST to /_proxy/callback/{connectionId}/{signature}.
+ * Handle a backend callback POST to /_/callback/{connectionId}/{signature}.
  * Pipeline: onRequest → verify signature → onMessage → getConnection → onResponse → push.
  */
 async function handleCallback(
@@ -2098,7 +2098,7 @@ function undeliverableSignal(entry: Parameters<typeof signalEligible>[0], body: 
 }
 
 /**
- * Handle a client message POST to /_proxy/message/{id}.
+ * Handle a client message POST to /_/message/{id}.
  * Pipeline: onRequest → onMessage → tryHandlePubSub → getConnection → forward → onResponse → push.
  */
 async function handleMessage(
@@ -2262,7 +2262,7 @@ type PublishDecoder = (
 ) => Promise<DecodedPublish | null | undefined> | DecodedPublish | null | undefined;
 
 /**
- * Handle a pub-sub POST to /_proxy/publish/{topic}.
+ * Handle a pub-sub POST to /_/publish/{topic}.
  * Fans out the message to all connections with matching topic subscriptions.
  * The decoder — an explicit `decodePublishMessage` or the active pub-sub plugin —
  * gets first look at the body and may override the topic.

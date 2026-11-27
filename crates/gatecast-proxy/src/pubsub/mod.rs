@@ -76,7 +76,7 @@ impl TransportContext {
     /// The publish endpoint's path (`{prefix}/publish`) — TypeScript's
     /// `ctx.publishPath`.
     pub fn publish_path(&self) -> String {
-        self.plane.upgrade().map(|p| p.publish_path()).unwrap_or_else(|| "/_proxy/publish".into())
+        self.plane.upgrade().map(|p| p.publish_path()).unwrap_or_else(|| format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX))
     }
 
     /// Fan a message received from elsewhere out to local subscribers and

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 export interface BrowserBundleOptions {
   minify?: boolean;
-  /** Control prefix (without leading slash). Injected into browser bundles at compile time. Default: '_proxy'. */
+  /** Control prefix (without leading slash). Injected into browser bundles at compile time. Default: '_'. */
   controlPrefix?: string;
   /** Default connection path (e.g. '/events'). Injected into browser bundles at compile time. Default: '/'. */
   connectionPath?: string;
@@ -17,7 +17,7 @@ export interface BrowserBundles {
 }
 
 /**
- * The served bundles (`/_proxy/client.js`, `/_proxy/worker.js`) are built ONCE,
+ * The served bundles (`/_/client.js`, `/_/worker.js`) are built ONCE,
  * when the package is built (`scripts/build-client.mjs`), so esbuild is a build
  * tool, never a runtime dependency of the apps that install gatecast. The two
  * values a server decides — the control prefix and the connection path — are
@@ -81,7 +81,7 @@ const cache = new Map<string, BrowserBundles>();
 
 export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBundles {
   const minify = options?.minify ?? false;
-  const prefix = '/' + (options?.controlPrefix ?? '_proxy');
+  const prefix = '/' + (options?.controlPrefix ?? '_');
   const path = options?.connectionPath ?? '/';
   const key = `${minify}:${prefix}:${path}`;
 

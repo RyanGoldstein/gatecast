@@ -19,7 +19,7 @@ import type { Context } from '../../src/hooks.js';
  *
  * The publish gate is the one that matters most, because it is the one that was
  * WRONG: 2.x built a connection record out of the supplied id without looking it
- * up, so an unauthenticated `POST /_proxy/message/<any-invented-uuid>` fanned a
+ * up, so an unauthenticated `POST /_/message/<any-invented-uuid>` fanned a
  * message out to every subscriber of any topic — and the topic-auth hook could
  * not tell, because the principal it was handed was always empty.
  *

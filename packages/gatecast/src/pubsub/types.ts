@@ -71,7 +71,7 @@ export interface PubSubPluginContext<C = EmptyConfig> {
   deliver(topic: string, message: Record<string, unknown>): number;
 
   /**
-   * The publish endpoint path on this proxy, e.g. `/_proxy/publish`.
+   * The publish endpoint path on this proxy, e.g. `/_/publish`.
    * Available from `start()` onwards. Topics may be appended as path segments.
    */
   publishPath: string;

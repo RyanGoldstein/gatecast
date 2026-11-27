@@ -8,7 +8,7 @@ import { createPubSubRuntime } from '../src/pubsub/registry.js';
 function options(overrides: Partial<Parameters<typeof createPubSubRuntime>[0]> = {}) {
   return {
     instanceId: 'instance-1',
-    publishPath: '/_proxy/publish',
+    publishPath: '/_/publish',
     config: {},
     ...overrides,
   };

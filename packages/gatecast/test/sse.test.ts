@@ -230,7 +230,7 @@ describe('SSE', () => {
     expect(events.length).toBeGreaterThanOrEqual(1);
     const firstEvent = JSON.parse(events[0]);
     expect(firstEvent.connectionId).toBeDefined();
-    expect(firstEvent.callbackUrl).toContain('/_proxy/callback/');
+    expect(firstEvent.callbackUrl).toContain('/_/callback/');
 
     collector.destroy();
   });
@@ -299,7 +299,7 @@ describe('SSE', () => {
         {
           hostname: '127.0.0.1',
           port: proxyPort,
-          path: `/_proxy/message/${connectionId}`,
+          path: `/_/message/${connectionId}`,
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -335,7 +335,7 @@ describe('SSE', () => {
         {
           hostname: '127.0.0.1',
           port: proxyPort,
-          path: `/_proxy/callback/${connectionId}/invalidsignature`,
+          path: `/_/callback/${connectionId}/invalidsignature`,
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -356,7 +356,7 @@ describe('SSE', () => {
         {
           hostname: '127.0.0.1',
           port: proxyPort,
-          path: '/_proxy/message/nonexistent-id',
+          path: '/_/message/nonexistent-id',
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -430,7 +430,7 @@ describe('SSE', () => {
         {
           hostname: '127.0.0.1',
           port: textProxyPort,
-          path: `/_proxy/message/${connectionId}`,
+          path: `/_/message/${connectionId}`,
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -485,7 +485,7 @@ describe('SSE', () => {
     expect(onDisconnected).toHaveBeenCalledOnce();
     const info = onDisconnected.mock.calls[0][0];
     expect(info.connectionId).toBeDefined();
-    expect(info.callbackUrl).toContain('/_proxy/callback/');
+    expect(info.callbackUrl).toContain('/_/callback/');
 
     disconnectProxy.close();
   });
@@ -588,7 +588,7 @@ describe('SSE pub-sub', () => {
         {
           hostname: '127.0.0.1',
           port: pubsubPort,
-          path: '/_proxy/publish/script.12345',
+          path: '/_/publish/script.12345',
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -626,7 +626,7 @@ describe('SSE pub-sub', () => {
         {
           hostname: '127.0.0.1',
           port: pubsubPort,
-          path: '/_proxy/publish/user.999',
+          path: '/_/publish/user.999',
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
@@ -656,7 +656,7 @@ describe('SSE pub-sub', () => {
         {
           hostname: '127.0.0.1',
           port: pubsubPort,
-          path: '/_proxy/publish/script.123',
+          path: '/_/publish/script.123',
           method: 'GET',
         },
         resolve,

@@ -243,7 +243,7 @@ describe('plugins are discovered from the configured directories', () => {
   it('starts the transport once the server is listening', async () => {
     await until(async () => (await readLog('pubsub.log')).length > 0);
     const entries = await readLog('pubsub.log');
-    expect(entries[0]).toEqual({ call: 'start', publishPath: '/_proxy/publish' });
+    expect(entries[0]).toEqual({ call: 'start', publishPath: '/_/publish' });
   });
 });
 
@@ -304,7 +304,7 @@ describe('the pub-sub transport carries messages', () => {
 
     const res = await post(
       proxyPort,
-      '/_proxy/publish/ignored',
+      '/_/publish/ignored',
       JSON.stringify({ payload: JSON.stringify({ topic: 'user.u7', event: 'saved' }) }),
       { 'x-envelope': 'wrapped' },
     );
@@ -322,7 +322,7 @@ describe('the pub-sub transport carries messages', () => {
     // decode() returns undefined for an unenveloped POST, so the core parses it.
     const res = await post(
       proxyPort,
-      '/_proxy/publish/nobody.listening',
+      '/_/publish/nobody.listening',
       JSON.stringify({ event: 'direct' }),
     );
     expect(res.statusCode).toBe(202);
@@ -330,7 +330,7 @@ describe('the pub-sub transport carries messages', () => {
   });
 
   it('rejects a body that is neither enveloped nor valid JSON', async () => {
-    const res = await post(proxyPort, '/_proxy/publish/t', 'not json');
+    const res = await post(proxyPort, '/_/publish/t', 'not json');
     expect(res.statusCode).toBe(400);
   });
 

@@ -449,12 +449,12 @@ mod tests {
 
     #[test]
     fn the_control_prefix_defaults_but_can_be_set() {
-        assert_eq!(build_policy(&RawConfig::default()).unwrap().surfaces[0].prefix, "/_proxy");
+        assert_eq!(build_policy(&RawConfig::default()).unwrap().surfaces[0].prefix, "/_");
         let raw = RawConfig { control_prefix: Some("/ctl"), ..Default::default() };
         assert_eq!(build_policy(&raw).unwrap().surfaces[0].prefix, "/ctl");
         // An empty value is UNSET, not a prefix of "".
         let raw = RawConfig { control_prefix: Some(""), ..Default::default() };
-        assert_eq!(build_policy(&raw).unwrap().surfaces[0].prefix, "/_proxy");
+        assert_eq!(build_policy(&raw).unwrap().surfaces[0].prefix, "/_");
     }
 
     #[test]

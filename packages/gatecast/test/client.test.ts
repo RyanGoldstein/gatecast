@@ -30,7 +30,7 @@ function getResponse(port: number, path: string): Promise<{ res: IncomingMessage
   });
 }
 
-describe('/_proxy/client endpoint', () => {
+describe('/_/client endpoint', () => {
   let server: Server;
   let port: number;
 
@@ -40,7 +40,7 @@ describe('/_proxy/client endpoint', () => {
     // Minimal server that only serves the client endpoint
     server = createServer((req, res) => {
       const url = req.url ?? '/';
-      if (url === '/_proxy/client' || url === '/_proxy/client.js') {
+      if (url === '/_/client' || url === '/_/client.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript',
           'Cache-Control': 'public, max-age=3600',
@@ -58,8 +58,8 @@ describe('/_proxy/client endpoint', () => {
     server.close();
   });
 
-  it('serves JavaScript at /_proxy/client', async () => {
-    const { res, body } = await getResponse(port, '/_proxy/client');
+  it('serves JavaScript at /_/client', async () => {
+    const { res, body } = await getResponse(port, '/_/client');
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');
@@ -67,8 +67,8 @@ describe('/_proxy/client endpoint', () => {
     expect(body).toContain('MessageClient');
   });
 
-  it('serves JavaScript at /_proxy/client.js', async () => {
-    const { res, body } = await getResponse(port, '/_proxy/client.js');
+  it('serves JavaScript at /_/client.js', async () => {
+    const { res, body } = await getResponse(port, '/_/client.js');
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');

@@ -14,7 +14,7 @@
 //! ⚠ 2.x built a connection record out of the supplied id **without looking it
 //! up**, reasoning that publish needs no subscription state. It does not — but
 //! it does need an AUTHOR. Skipping the lookup meant an unauthenticated
-//! `POST /_proxy/message/<any-invented-uuid>` fanned a message out to every
+//! `POST /_/message/<any-invented-uuid>` fanned a message out to every
 //! subscriber of any topic, with the topic-auth hook unable to tell, because the
 //! principal it was handed was always empty.
 //!

@@ -34,10 +34,10 @@ describe('matchesPathRule — prefixes', () => {
   });
 
   it('treats a dot as a boundary, so one rule covers both spellings', () => {
-    // The proxy serves /_proxy/client and /_proxy/client.js as ONE endpoint.
+    // The proxy serves /_/client and /_/client.js as ONE endpoint.
     // A kill switch that blocked only one would look like it worked.
-    expect(matchesPathRule('/_proxy/client', '/_proxy/client.js')).toBe(true);
-    expect(matchesPathRule('/_proxy/worker', '/_proxy/worker.js')).toBe(true);
+    expect(matchesPathRule('/_/client', '/_/client.js')).toBe(true);
+    expect(matchesPathRule('/_/worker', '/_/worker.js')).toBe(true);
     expect(matchesPathRule('/api', '/api.json')).toBe(true);
   });
 
@@ -68,7 +68,7 @@ describe('matchesPathRule — wildcards', () => {
 
   it('crosses segments with **', () => {
     expect(matchesPathRule('/api/**', '/api/v1/users')).toBe(true);
-    expect(matchesPathRule('/_proxy/**', '/_proxy/message/abc-123')).toBe(true);
+    expect(matchesPathRule('/_/**', '/_/message/abc-123')).toBe(true);
   });
 
   it('treats * and /** as match-everything', () => {
@@ -92,17 +92,17 @@ describe('createPathFilter', () => {
   });
 
   it('refuses a denied path', () => {
-    const filter = createPathFilter({ deny: ['/_proxy/message'] });
-    expect(filter.allows('/_proxy/message/abc')).toBe(false);
-    expect(filter.allows('/_proxy/publish/topic')).toBe(true);
+    const filter = createPathFilter({ deny: ['/_/message'] });
+    expect(filter.allows('/_/message/abc')).toBe(false);
+    expect(filter.allows('/_/publish/topic')).toBe(true);
   });
 
   it('lets deny win over allow', () => {
     // Deny is what someone reaches for in a hurry; a broader allow written weeks
     // earlier must not silently override it.
-    const filter = createPathFilter({ allow: ['/**'], deny: ['/_proxy/message'] });
+    const filter = createPathFilter({ allow: ['/**'], deny: ['/_/message'] });
     expect(filter.allows('/api/x')).toBe(true);
-    expect(filter.allows('/_proxy/message/abc')).toBe(false);
+    expect(filter.allows('/_/message/abc')).toBe(false);
   });
 
   it('accepts a comma-separated string as well as an array', () => {
@@ -117,8 +117,8 @@ describe('createPathFilter', () => {
   });
 
   it('matches on the path, ignoring the query string', () => {
-    const filter = createPathFilter({ deny: ['/_proxy/message'] });
-    expect(filter.allows('/_proxy/message/abc?token=x')).toBe(false);
+    const filter = createPathFilter({ deny: ['/_/message'] });
+    expect(filter.allows('/_/message/abc?token=x')).toBe(false);
   });
 
   it('defaults to 404 so a disabled path looks absent', () => {
@@ -136,10 +136,10 @@ describe('createPathFilter', () => {
   });
 
   it('can disable an entire control surface with one wildcard', () => {
-    const filter = createPathFilter({ deny: ['/_proxy/**'] });
-    expect(filter.allows('/_proxy/message/abc')).toBe(false);
-    expect(filter.allows('/_proxy/publish/t')).toBe(false);
-    expect(filter.allows('/_proxy/client.js')).toBe(false);
+    const filter = createPathFilter({ deny: ['/_/**'] });
+    expect(filter.allows('/_/message/abc')).toBe(false);
+    expect(filter.allows('/_/publish/t')).toBe(false);
+    expect(filter.allows('/_/client.js')).toBe(false);
     expect(filter.allows('/')).toBe(true);
   });
 });
@@ -147,11 +147,11 @@ describe('createPathFilter', () => {
 
 describe('warnIfControlPathsExcluded', () => {
   it('warns when an allow list would lock out the control endpoints', () => {
-    // The symptom (404 on /_proxy/...) looks nothing like the cause.
+    // The symptom (404 on /_/...) looks nothing like the cause.
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      warnIfControlPathsExcluded(createPathFilter({ allow: ['/api'] }), ['/_proxy']);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/_proxy'));
+      warnIfControlPathsExcluded(createPathFilter({ allow: ['/api'] }), ['/_']);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/_'));
     } finally {
       warn.mockRestore();
     }
@@ -160,7 +160,7 @@ describe('warnIfControlPathsExcluded', () => {
   it('stays quiet when the control prefix is covered', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      warnIfControlPathsExcluded(createPathFilter({ allow: ['/api', '/_proxy/**'] }), ['/_proxy']);
+      warnIfControlPathsExcluded(createPathFilter({ allow: ['/api', '/_/**'] }), ['/_']);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
@@ -170,7 +170,7 @@ describe('warnIfControlPathsExcluded', () => {
   it('stays quiet when there is no allow list at all', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      warnIfControlPathsExcluded(createPathFilter({ deny: ['/x'] }), ['/_proxy']);
+      warnIfControlPathsExcluded(createPathFilter({ deny: ['/x'] }), ['/_']);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();

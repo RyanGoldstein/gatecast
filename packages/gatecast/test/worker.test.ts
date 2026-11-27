@@ -31,7 +31,7 @@ function getResponse(port: number, path: string): Promise<{ res: IncomingMessage
   });
 }
 
-describe('/_proxy/worker endpoint', () => {
+describe('/_/worker endpoint', () => {
   let server: Server;
   let port: number;
 
@@ -40,7 +40,7 @@ describe('/_proxy/worker endpoint', () => {
   beforeAll(async () => {
     server = createServer((req, res) => {
       const url = req.url ?? '/';
-      if (url === '/_proxy/worker' || url === '/_proxy/worker.js') {
+      if (url === '/_/worker' || url === '/_/worker.js') {
         res.writeHead(200, {
           'Content-Type': 'application/javascript',
           'Cache-Control': 'public, max-age=3600',
@@ -58,8 +58,8 @@ describe('/_proxy/worker endpoint', () => {
     server.close();
   });
 
-  it('serves JavaScript at /_proxy/worker', async () => {
-    const { res, body } = await getResponse(port, '/_proxy/worker');
+  it('serves JavaScript at /_/worker', async () => {
+    const { res, body } = await getResponse(port, '/_/worker');
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');
@@ -67,8 +67,8 @@ describe('/_proxy/worker endpoint', () => {
     expect(body).toContain('onconnect');
   });
 
-  it('serves JavaScript at /_proxy/worker.js', async () => {
-    const { res, body } = await getResponse(port, '/_proxy/worker.js');
+  it('serves JavaScript at /_/worker.js', async () => {
+    const { res, body } = await getResponse(port, '/_/worker.js');
 
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');

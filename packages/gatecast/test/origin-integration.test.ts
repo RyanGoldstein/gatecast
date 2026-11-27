@@ -102,14 +102,14 @@ describe('a hostile origin cannot reach a credential-bearing endpoint', () => {
   });
 
   it('refuses the client message endpoint', async () => {
-    const res = await post(port, '/_proxy/message/abc', JSON.stringify({ topic: 't' }),
+    const res = await post(port, '/_/message/abc', JSON.stringify({ topic: 't' }),
       { origin: 'https://evil.net' });
     expect(res.statusCode).toBe(403);
   });
 
   it('is indistinguishable from an auth failure', async () => {
     // Telling the two apart would let a caller probe the allowlist.
-    const res = await post(port, '/_proxy/message/abc', JSON.stringify({ topic: 't' }),
+    const res = await post(port, '/_/message/abc', JSON.stringify({ topic: 't' }),
       { origin: 'https://evil.net' });
     expect(JSON.parse(res.body)).toEqual({ error: 'Forbidden' });
   });

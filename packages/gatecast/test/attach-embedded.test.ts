@@ -67,7 +67,7 @@ const connected = (c: Client) => new Promise<void>((resolve, reject) => {
 });
 
 /** A raw WebSocket with request headers (a browser sends the cookie itself). */
-function raw(headers: Record<string, string>, protocols: string[] = [], path = '/_gatecast'): Promise<{ status?: number; ws?: WsWebSocket; first?: Record<string, unknown> }> {
+function raw(headers: Record<string, string>, protocols: string[] = [], path = '/_'): Promise<{ status?: number; ws?: WsWebSocket; first?: Record<string, unknown> }> {
   return new Promise((resolve) => {
     const ws = new WsWebSocket(`${base.replace('http', 'ws')}${path}`, protocols, { headers });
     ws.once('unexpected-response', (_req, res) => resolve({ status: res.statusCode }));
@@ -78,7 +78,7 @@ function raw(headers: Record<string, string>, protocols: string[] = [], path = '
 
 describe('app-supplied authentication on an attached gateway', () => {
   it('the API token as a `bearer.` subprotocol (gatecast/client `token`), and onTopicAuth sees the principal', async () => {
-    const bob = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false, token: async () => 'app_bob', tokenTransport: 'subprotocol' });
+    const bob = new MessageClient({ baseUrl: base, path: '/_', reconnect: false, token: async () => 'app_bob', tokenTransport: 'subprotocol' });
     try {
       await connected(bob);
       await expect(bob.subscribe('app.user.bob.inbox')).resolves.toMatchObject({ action: 'subscribed' });
@@ -110,7 +110,7 @@ describe('app-supplied authentication on an attached gateway', () => {
   });
 
   it('⚠ the same over SSE — the hooks route\'s `auth` once went unchecked there', async () => {
-    const sse = (headers: Record<string, string>) => fetch(`${base}/_gatecast`, { headers: { accept: 'text/event-stream', ...headers } })
+    const sse = (headers: Record<string, string>) => fetch(`${base}/_`, { headers: { accept: 'text/event-stream', ...headers } })
       .then(async (res) => { const status = res.status; await res.body?.cancel(); return status; });
     expect(await sse({})).toBe(403);
     expect(await sse({ cookie: 'app_session=session-alice' })).toBe(200);

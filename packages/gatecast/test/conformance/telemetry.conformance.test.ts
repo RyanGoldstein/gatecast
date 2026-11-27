@@ -50,15 +50,15 @@ describe.runIf(nativeAvailable())('telemetry — TypeScript vs Rust', () => {
 
   it('⚠ the same route_type for every control path, SSE and proxied URL', () => {
     const endpointSets = [[], ['client', 'worker', 'message'], ['publish', 'callback'], ['client', 'worker', 'message', 'publish', 'callback']];
-    const urls = ['/', '/x', '/_proxy/client', '/_proxy/client.js', '/_proxy/clientx', '/_proxy/worker.js', '/_proxy/message/abc',
-      '/_proxy/message', '/_proxy/publish/t', '/_proxy/callback/c/s', '/_api/message/abc', '/_proxy/publish/'];
+    const urls = ['/', '/x', '/_/client', '/_/client.js', '/_/clientx', '/_/worker.js', '/_/message/abc',
+      '/_/message', '/_/publish/t', '/_/callback/c/s', '/_api/message/abc', '/_/publish/'];
     const disagreements: string[] = [];
     for (const endpoints of endpointSets) {
-      const surface = { name: 'main', prefix: '/_proxy', endpoints: new Set(endpoints) } as unknown as ResolvedSurface;
+      const surface = { name: 'main', prefix: '/_', endpoints: new Set(endpoints) } as unknown as ResolvedSurface;
       for (const url of urls) {
         for (const sse of [false, true]) {
           const ts = classifyRoute(url, sse, [surface]);
-          const rs = native().telemetryRouteType(url, sse, '/_proxy', endpoints);
+          const rs = native().telemetryRouteType(url, sse, '/_', endpoints);
           if (ts !== rs) disagreements.push(`${JSON.stringify(endpoints)} ${url} sse=${sse}: ts=${ts} rust=${rs}`);
         }
       }

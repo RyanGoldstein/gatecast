@@ -1,5 +1,5 @@
 /**
- * The served script (`/_proxy/client`): the client as `window.MessageClient`,
+ * The served script (`/_/client`): the client as `window.MessageClient`,
  * for a page that loads it with a <script> tag. Bundled as an IIFE by
  * `browser-bundle.ts`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.

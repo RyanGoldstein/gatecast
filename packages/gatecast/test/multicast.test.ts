@@ -35,7 +35,7 @@ function context(
       delivered.push({ topic, message });
       return 1;
     },
-    publishPath: '/_proxy/publish',
+    publishPath: '/_/publish',
     instanceId,
     config: values as never,
     log: {

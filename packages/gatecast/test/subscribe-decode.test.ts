@@ -90,7 +90,7 @@ describe('decodePublishMessage hook', () => {
       message: { hello: 'world' },
     });
 
-    const res = await post(port, '/_proxy/publish/url-topic', JSON.stringify({ data: 'test' }));
+    const res = await post(port, '/_/publish/url-topic', JSON.stringify({ data: 'test' }));
 
     expect(res.statusCode).toBe(202);
     expect(decodePublishMessage).toHaveBeenCalledOnce();
@@ -114,7 +114,7 @@ describe('decodePublishMessage hook', () => {
       message: { event: 'saved' },
     });
 
-    const res = await post(port, '/_proxy/publish/url-topic', JSON.stringify({}));
+    const res = await post(port, '/_/publish/url-topic', JSON.stringify({}));
 
     expect(res.statusCode).toBe(202);
     const result = JSON.parse(res.body);
@@ -136,7 +136,7 @@ describe('decodePublishMessage hook', () => {
 
     decodePublishMessage.mockResolvedValueOnce(null);
 
-    const res = await post(port, '/_proxy/publish/anything', JSON.stringify({}));
+    const res = await post(port, '/_/publish/anything', JSON.stringify({}));
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ ok: true });
@@ -149,7 +149,7 @@ describe('decodePublishMessage hook', () => {
   it('returns 400 when decoder throws an error', async () => {
     decodePublishMessage.mockRejectedValueOnce(new Error('Invalid SNS envelope'));
 
-    const res = await post(port, '/_proxy/publish/test', JSON.stringify({}));
+    const res = await post(port, '/_/publish/test', JSON.stringify({}));
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body)).toEqual({ error: 'Invalid SNS envelope' });
@@ -160,7 +160,7 @@ describe('decodePublishMessage hook', () => {
   it('returns 400 with generic message when decoder throws non-Error', async () => {
     decodePublishMessage.mockRejectedValueOnce('string error');
 
-    const res = await post(port, '/_proxy/publish/test', JSON.stringify({}));
+    const res = await post(port, '/_/publish/test', JSON.stringify({}));
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body)).toEqual({ error: 'Decode failed' });
@@ -199,7 +199,7 @@ describe('subscribe endpoint without decoder (default behavior)', () => {
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
     addSubscription(entry.connectionId, 'doc.*');
 
-    const res = await post(port, '/_proxy/publish/doc.42', JSON.stringify({ event: 'saved', userId: 'u1' }));
+    const res = await post(port, '/_/publish/doc.42', JSON.stringify({ event: 'saved', userId: 'u1' }));
 
     expect(res.statusCode).toBe(202);
     const result = JSON.parse(res.body);
@@ -216,7 +216,7 @@ describe('subscribe endpoint without decoder (default behavior)', () => {
   });
 
   it('returns 400 for invalid JSON', async () => {
-    const res = await post(port, '/_proxy/publish/doc.42', 'not-json');
+    const res = await post(port, '/_/publish/doc.42', 'not-json');
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body)).toEqual({ error: 'Invalid JSON' });
   });
@@ -227,7 +227,7 @@ describe('subscribe endpoint without decoder (default behavior)', () => {
         {
           hostname: '127.0.0.1',
           port,
-          path: '/_proxy/publish/doc.42',
+          path: '/_/publish/doc.42',
           method: 'GET',
         },
         async (res) => {
@@ -285,7 +285,7 @@ describe('decodePublishMessage — wraps the transport decoder', () => {
         next(),
     );
 
-    const res = await post(port, '/_proxy/publish/url-topic', JSON.stringify({ a: 1 }));
+    const res = await post(port, '/_/publish/url-topic', JSON.stringify({ a: 1 }));
 
     expect(res.statusCode).toBe(202);
     expect(decode).toHaveBeenCalledOnce();
@@ -310,7 +310,7 @@ describe('decodePublishMessage — wraps the transport decoder', () => {
       },
     );
 
-    const res = await post(port, '/_proxy/publish/url-topic', JSON.stringify({ a: 1 }));
+    const res = await post(port, '/_/publish/url-topic', JSON.stringify({ a: 1 }));
 
     expect(res.statusCode).toBe(202);
     expect(decode).toHaveBeenCalledOnce();
@@ -322,7 +322,7 @@ describe('decodePublishMessage — wraps the transport decoder', () => {
   it('skips the plugin decoder entirely when next() is never called', async () => {
     decodePublishMessage.mockResolvedValueOnce({ topic: 'replaced', message: { via: 'hook' } });
 
-    const res = await post(port, '/_proxy/publish/url-topic', JSON.stringify({ a: 1 }));
+    const res = await post(port, '/_/publish/url-topic', JSON.stringify({ a: 1 }));
 
     expect(res.statusCode).toBe(202);
     expect(decode).not.toHaveBeenCalled();
@@ -373,7 +373,7 @@ describe('onPublish — wraps the transport publish', () => {
       async (_topic: string, _message: unknown, next: () => Promise<void>) => next(),
     );
 
-    await post(port, `/_proxy/message/${id}`, JSON.stringify({ topic: 'doc.1', data: { x: 1 } }));
+    await post(port, `/_/message/${id}`, JSON.stringify({ topic: 'doc.1', data: { x: 1 } }));
 
     expect(onPublish).toHaveBeenCalledOnce();
     expect(onPublish.mock.calls[0][2]).toBeTypeOf('function');
@@ -388,7 +388,7 @@ describe('onPublish — wraps the transport publish', () => {
     const id = publishViaConnection();
     onPublish.mockImplementationOnce(async () => {});
 
-    await post(port, `/_proxy/message/${id}`, JSON.stringify({ topic: 'doc.1', data: { x: 1 } }));
+    await post(port, `/_/message/${id}`, JSON.stringify({ topic: 'doc.1', data: { x: 1 } }));
 
     expect(onPublish).toHaveBeenCalledOnce();
     expect(pluginPublish).not.toHaveBeenCalled();

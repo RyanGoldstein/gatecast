@@ -30,7 +30,7 @@ function loadNative(): NativePaths {
 
 /** Rules chosen to exercise every branch of the matcher. */
 const RULES = [
-  '/events', '/events/', '/eventsourcing', '/_proxy/client', '/_proxy',
+  '/events', '/events/', '/eventsourcing', '/_/client', '/_',
   '/api/*', '/api/**', '/**', '*', '/v1/write', '/a:b', 'apm:/v1/write',
   'elastic:/v1/*', '/', '/x.y', '/deep/a/b',
 ] as const;
@@ -38,8 +38,8 @@ const RULES = [
 /** Paths chosen to sit on each side of every boundary the rules imply. */
 const PATHS = [
   '/events', '/events/', '/events/x', '/events/x/y', '/eventsourcing',
-  '/eventsourcing/x', '/_proxy/client', '/_proxy/client.js', '/_proxy/clientx',
-  '/_proxy', '/_proxy/', '/api/a', '/api/a/b', '/v1/write', '/v1/writex',
+  '/eventsourcing/x', '/_/client', '/_/client.js', '/_/clientx',
+  '/_', '/_/', '/api/a', '/api/a/b', '/v1/write', '/v1/writex',
   '/a:b', '/', '/x.y', '/x.yz', '/deep/a/b', '/deep/a/b/c', '',
 ] as const;
 
@@ -89,10 +89,10 @@ describe('path rules — TypeScript vs Rust', () => {
       // A prefix rule is segment-aware.
       ['/events', '/events/x', true],
       ['/events', '/eventsourcing', false],
-      // `.` is a boundary too: /_proxy/client and /_proxy/client.js are one
+      // `.` is a boundary too: /_/client and /_/client.js are one
       // endpoint, and a switch covering only one would look like it worked.
-      ['/_proxy/client', '/_proxy/client.js', true],
-      ['/_proxy/client', '/_proxy/clientx', false],
+      ['/_/client', '/_/client.js', true],
+      ['/_/client', '/_/clientx', false],
       // A trailing slash means "beneath this" only.
       ['/events/', '/events', false],
       ['/events/', '/events/x', true],

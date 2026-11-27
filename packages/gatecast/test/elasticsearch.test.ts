@@ -62,7 +62,7 @@ function context(overrides: Record<string, unknown> = {}): PubSubPluginContext<n
   };
   return {
     deliver: () => 0,
-    publishPath: '/_proxy/publish',
+    publishPath: '/_/publish',
     instanceId: 'instance-A',
     config: config as never,
     log: {

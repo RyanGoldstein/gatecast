@@ -107,22 +107,22 @@ describe('callback signing — Rust vs Node crypto', () => {
 
 /** Control URLs, including the shapes that must NOT parse. */
 const PATHS = [
-  '/_proxy/callback/c1/sig',
-  '/_proxy/callback/c1/sig?x=1',
-  '/_proxy/callback/c1/sig/extra',
-  '/_proxy/callback/c1/',
-  '/_proxy/callback/c1',
-  '/_proxy/callback//sig',
-  '/_proxy/callback/',
-  '/_proxy/message/c1',
-  '/_proxy/message/c1?x=1',
-  '/_proxy/message/c1/extra',
-  '/_proxy/message/',
-  '/_proxy/message',
-  '/_proxy/publish/topic',
-  '/_proxy',
-  '/_proxy/',
-  '/_proxyfoo/message/c1',
+  '/_/callback/c1/sig',
+  '/_/callback/c1/sig?x=1',
+  '/_/callback/c1/sig/extra',
+  '/_/callback/c1/',
+  '/_/callback/c1',
+  '/_/callback//sig',
+  '/_/callback/',
+  '/_/message/c1',
+  '/_/message/c1?x=1',
+  '/_/message/c1/extra',
+  '/_/message/',
+  '/_/message',
+  '/_/publish/topic',
+  '/_',
+  '/_/',
+  '/_foo/message/c1',
   '/api/users',
   '',
   '/',
@@ -142,7 +142,7 @@ describe('control path parsing — TypeScript vs Rust', () => {
         : parsed.type === 'callback'
           ? `callback:${parsed.connectionId}:${parsed.signature}`
           : `message:${parsed.connectionId}`;
-      const rust = native.parseControlPath(url, '/_proxy');
+      const rust = native.parseControlPath(url, '/_');
       if (js !== rust) {
         disagreements.push(`${JSON.stringify(url)}: js=${js} rust=${rust}`);
       }
@@ -155,12 +155,12 @@ describe('control path parsing — TypeScript vs Rust', () => {
     // Two URLs differing only by query must name the SAME connection, or a
     // callback with a cache-buster silently addresses nobody.
     const native = loadNative();
-    expect(native.parseControlPath('/_proxy/message/c1?x=1', '/_proxy')).toBe('message:c1');
-    expect(native.parseControlPath('/_proxy/callback/c1/sig?x=1', '/_proxy')).toBe('callback:c1:sig');
+    expect(native.parseControlPath('/_/message/c1?x=1', '/_')).toBe('message:c1');
+    expect(native.parseControlPath('/_/callback/c1/sig?x=1', '/_')).toBe('callback:c1:sig');
   });
 
   it.skipIf(!available)('does not treat a prefix collision as a control path', () => {
     const native = loadNative();
-    expect(native.parseControlPath('/_proxyfoo/message/c1', '/_proxy')).toBeNull();
+    expect(native.parseControlPath('/_foo/message/c1', '/_')).toBeNull();
   });
 });
