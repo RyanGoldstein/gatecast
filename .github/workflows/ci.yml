@@ -12,11 +12,17 @@ jobs:
   checks:
     # Rust + TypeScript together: the conformance and cross-runtime suites need
     # the freshly built addon and the gatecast-server binary from the same commit.
+    # Every supported LTS line on Linux; macOS on the newest. Release builds
+    # stay on 22 (release.yml): the addon is Node-API, so one build loads on all.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14]
+        include:
+          - { os: ubuntu-latest, node: 22 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: ubuntu-latest, node: 26 }
+          - { os: macos-14, node: 26 }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: cargo test --workspace

@@ -15,6 +15,6 @@
     "publish:crates": "scripts/publish-crates"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   }
 }
