@@ -1,0 +1,54 @@
+packages/gatecast/package.json
+  s_c839e404d51af9::t_3dc7d75a442817 96,103-104
+packages/gatecast/test/types/client-compat.ts
+  s_c839e404d51af9::t_3dc7d75a442817 1-9
+docs/REPLAY.md
+  s_c839e404d51af9::t_ba72c9af7f0926 51-52
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_ba72c9af7f0926 45,48-61,70,74-93
+examples/nextjs/README.md
+  s_c839e404d51af9::t_ba72c9af7f0926 11,19
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_06a17ae4791b4b 90,144
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_e81dfb4827a8b7 81-82
+  s_c839e404d51af9::t_476e5cd97cea18 23,79-80,83-92,109
+packages/gatecast/test/client-node.test.ts
+  s_c839e404d51af9::t_4f5d145d37b810 1-104
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_35df3d6877869b 1429
+  s_c839e404d51af9::t_06a17ae4791b4b 300-316,320-321,678,680,1501-1502
+  s_c839e404d51af9::t_56fce5794ecaae 776-777,1430-1434
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_c346d69a5f1712 1072-1075
+examples/nextjs/package.json
+  s_c839e404d51af9::t_ba72c9af7f0926 8-9
+examples/nextjs/check.mjs
+  s_c839e404d51af9::t_c1edd717b54192 1-71
+packages/gatecast/test/types/tsconfig.json
+  s_c839e404d51af9::t_3dc7d75a442817 1-9
+CHANGELOG.md
+  s_c839e404d51af9::t_2c1f176dbb2b49 7-12
+packages/gatecast/test/attach-embedded.test.ts
+  s_c839e404d51af9::t_79fb5ba4e0c5c4 1-47,49-57,59-69,71,74-106,127-139
+  s_c839e404d51af9::t_37b8a8b8121cd2 58
+  s_c839e404d51af9::t_b5fc00eccf84d7 70,72-73,110-119,121-126
+  s_c839e404d51af9::t_e81dfb4827a8b7 120
+  s_c839e404d51af9::t_1b9aba094857bd 48,107-109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25d4304d9e5bd97d7ee43b3affa6089424be50ba",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
