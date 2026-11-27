@@ -48,6 +48,8 @@ After authorizing and subscribing, the gateway sends every recorded message afte
 { "topic": "chat.1", "action": "subscribed", "_ref": "s7", "data": { "replayed": 3 } }
 ```
 
+A process with nothing in memory — a server-side subscriber after a restart — passes the id it stored: `client.subscribe(topic, { since })`.
+
 `data.gap: true` (with `replayed: 0`) when it cannot resume exactly: `since` is unknown or aged out, the topic is a pattern, the topic is not recorded, or the route has no `replay`. The client then emits `gap` (`client.on('gap', topic => …)`; `useTopic`'s `onGap`) — the app reloads that topic's state. A subscribe without `since` is answered as before.
 
 A message published while the replay is being sent can arrive twice (live and replayed); the client drops a repeated id.

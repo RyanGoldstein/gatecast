@@ -1,0 +1,9 @@
+{
+  // Compile-time checks between the bundled client and the React types: an app
+  // passes `client={MessageClient}` to MessageClientProvider, so a client event
+  // or method the React interface declares must exist on the classes. A slip
+  // here fails the app's own build, not any runtime test. `npm run checks` runs it.
+  "extends": "../../src/react/tsconfig.json",
+  "compilerOptions": { "noEmit": true, "rootDir": "../.." },
+  "include": ["."]
+}

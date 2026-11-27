@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "node server.mjs",
     "build": "next build",
-    "start": "NODE_ENV=production node server.mjs"
+    "start": "NODE_ENV=production node server.mjs",
+    "check": "node check.mjs dev && next build && node check.mjs production"
   },
   "dependencies": {
     "gatecast": "file:../../packages/gatecast",

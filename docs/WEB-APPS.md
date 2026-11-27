@@ -42,8 +42,22 @@ The provider is a client component (`'use client'`); render it from a server com
 
 ## Publishing from the server
 
-- **Attached:** `import { attachedGateway } from 'gatecast/attached'` — `attachedGateway()?.publish(topic, data)` reaches this process's subscribers and, through the pub-sub transport, every other instance's. `gatecast/attached` imports nothing of the gateway, so a framework bundling server code (Next.js server actions) does not bundle the gateway.
+- **Attached:** `import { attachedGateway } from 'gatecast/attached'` — `attachedGateway()?.publish(topic, data)` reaches this process's subscribers and, through the pub-sub transport, every other instance's. `gatecast/attached` imports nothing of the gateway, so a framework bundling server code (Next.js server actions) does not bundle the gateway. The gateway is found through a process-wide global, so every bundle's copy of the module reaches the one the server attached.
 - **Separate service:** `import { messaging } from 'gatecast/server'` publishes over HTTP to the gateway's `publish` endpoint (which needs a pub-sub transport and an authenticated surface).
+
+## A subscriber on a server (Node)
+
+`gatecast/client` runs in Node 22+ on the runtime's own WebSocket: pass `baseUrl` (there is no page origin) and, if the route authenticates, `token`. A subscriber that must survive restarts stores the `id` of each message it handles and, in its next process, resumes from it:
+
+```ts
+const client = new MessageClient({ baseUrl, path: '/_gatecast', token: () => serviceToken() });
+client.on('topic', 'hooks.ryan', (m) => { handle(m.data); store(m.id); });
+client.on('gap', (topic) => fullSync(topic));             // missed more than the gateway kept
+client.on('connect', () => client.subscribe('hooks.ryan', { since: stored() }));
+client.connect();
+```
+
+The client does not resubscribe by itself after a reconnect; subscribing in `on('connect')` does, and resumes from the last id it received.
 
 ## What a subscriber receives, and when
 
@@ -53,8 +67,27 @@ Live delivery: a message reaches the subscribers connected when it is published.
 
 Every example here is anonymous and open. Before real use:
 
-- `auth` on the route (`oidc`, `signed` for anonymous pages, `internal`, `mtls`);
+- `auth` on the route (`oidc`, `signed` for anonymous pages, `internal`, `mtls`) — or the app's own check, as an `authPlugins` entry (below);
 - `onTopicAuth` to decide who may subscribe and publish to which topic;
 - `allowedOrigins` for the browser origins that may connect.
 
-`examples/nextjs` is the whole thing in one small app.
+An app that already knows its users checks them itself — its session cookie (a same-origin WebSocket or EventSource carries it), or an API token sent as the `bearer.` subprotocol (`tokenTransport: 'subprotocol'` on the client):
+
+```ts
+await attachGateway(server, {
+  authPlugins: [{
+    name: 'app',
+    authenticate: async (req) => userFromSession(req.headers.cookie)
+      ?? userFromToken(bearerSubprotocol(req.headers['sec-websocket-protocol'])),  // { id, claims } or null
+  }],
+  hooks: {
+    messaging: true,
+    auth: 'app',
+    onTopicAuth: ({ principal, topic }) => topic.startsWith(`app.user.${principal?.id}.`),
+  },
+});
+```
+
+A `null` refuses the connection (403) before it opens; `onTopicAuth` receives the principal the plugin returned.
+
+`examples/nextjs` is the whole thing in one small app; `npm run check` there starts it in development and in production and checks pages, `/_gatecast` and Next's hot-reload socket on the one port.

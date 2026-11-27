@@ -87,7 +87,7 @@ export interface IMessageClient {
   onConnect(cb: (info: ConnectInfo) => void): void;
   onDisconnect(cb: () => void): void;
   onError(cb: (err: unknown) => void): void;
-  subscribe(topic: string): Promise<unknown>;
+  subscribe(topic: string, options?: { since?: string }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
   publish(topic: string, data: unknown): Promise<unknown>;
   request(init?: RpcRequestInit): Promise<RpcResult>;
@@ -141,7 +141,7 @@ export interface IMessageClientConstructor {
   send(data: unknown): Promise<void>;
   connect(): void;
   disconnect(): void;
-  subscribe(topic: string): Promise<unknown>;
+  subscribe(topic: string, options?: { since?: string }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
   publish(topic: string, data: unknown): Promise<unknown>;
   readonly isConnected: boolean;

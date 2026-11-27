@@ -1069,6 +1069,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (options.hooks) {
     // Programmatic usage — caller provides hooks directly
     hooksInput = { ...defaultHooks, ...options.hooks };
+    // ⚠ Its `auth` names plugins exactly as a loaded route's does: they must be
+    // validated, started and gated. Left out, the gate below was skipped and the
+    // route was served with NO authentication (SSE admitted, upgrades proxied).
+    if (typeof options.hooks === 'object' && options.hooks.auth !== undefined) routeAuthNames = [options.hooks.auth];
   } else {
     // Standalone usage — load route handlers from directory
     const fallbackRoute = resolveFallback(options.fallback);
