@@ -89,10 +89,10 @@ export interface ConnectionInfo {
 
 /**
  * Context passed to the onMessage hook when a client sends a message
- * via POST to `/_proxy/message/{id}` or over a WebSocket connection.
+ * via POST to `/_/message/{id}` or over a WebSocket connection.
  */
 export interface ClientMessageContext {
-  /** The identifier from the `/_proxy/message/{id}` URL (or connectionId for WebSocket). */
+  /** The identifier from the `/_/message/{id}` URL (or connectionId for WebSocket). */
   id: string;
   /** The message body. */
   body: Buffer;
@@ -229,7 +229,7 @@ export interface ProxyHooks {
   onDisconnected?(info: ConnectionInfo, req: Context): void | Promise<void>;
 
   /**
-   * Called when a client sends a message via POST to `/_proxy/message/{id}` or WebSocket.
+   * Called when a client sends a message via POST to `/_/message/{id}` or WebSocket.
    * Fires after `onRequest` and before pub-sub handling or backend forwarding.
    *
    * Use this to:

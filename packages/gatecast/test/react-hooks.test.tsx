@@ -56,19 +56,19 @@ describe('MessageClientProvider with a bundled client', () => {
     const fake = fakeClient();
     await act(async () => { render(withClient(fake.Client, <span />)); });
     // Same origin, spelled out — the client will not connect with an empty baseUrl.
-    expect(fake.initOptions()).toMatchObject({ baseUrl: window.location.origin, controlPrefix: '_proxy' });
+    expect(fake.initOptions()).toMatchObject({ baseUrl: window.location.origin, controlPrefix: '_' });
   });
 
   it('passes the connection path', async () => {
     const fake = fakeClient();
-    await act(async () => { render(<MessageClientProvider baseUrl="" client={fake.Client} path="/_gatecast"><span /></MessageClientProvider>); });
-    expect(fake.initOptions()).toMatchObject({ path: '/_gatecast' });
+    await act(async () => { render(<MessageClientProvider baseUrl="" client={fake.Client} path="/_"><span /></MessageClientProvider>); });
+    expect(fake.initOptions()).toMatchObject({ path: '/_' });
     expect(document.querySelector('script')).toBeNull();
   });
 
   it('without `client`, the gateway\'s script is loaded as before', async () => {
     await act(async () => { render(<MessageClientProvider baseUrl="https://gw.example.com"><span /></MessageClientProvider>); });
-    expect(document.querySelector('script')?.getAttribute('src')).toBe('https://gw.example.com/_proxy/client.js');
+    expect(document.querySelector('script')?.getAttribute('src')).toBe('https://gw.example.com/_/client.js');
   });
 });
 

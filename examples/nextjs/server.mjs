@@ -1,6 +1,6 @@
 // One process: Next.js and the gatecast gateway on the same port.
 // `createServer` is a Node http.Server with gatecast inside: the gateway owns
-// /_proxy (its control endpoints) and /_gatecast (where the browser connects);
+// /_ (its control endpoints) and /_ (where the browser connects);
 // every other request — pages, assets, Next's own hot-reload socket — is Next's.
 import next from 'next';
 import { createServer } from 'gatecast';

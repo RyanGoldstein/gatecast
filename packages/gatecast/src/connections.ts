@@ -162,7 +162,7 @@ export function verifySignature(connectionId: string, signature: string): boolea
 }
 
 export interface ControlUrlOptions {
-  /** Control prefix (e.g. '/_proxy'). Default: '/_proxy'. */
+  /** Control prefix (e.g. '/_'). Default: '/_'. */
   controlPrefix?: string;
   /** Override the scheme://host base URL (e.g. for separate control servers). */
   baseUrl?: string;
@@ -173,7 +173,7 @@ export interface ControlUrlOptions {
  * Scheme is inferred from X-Forwarded-Proto, falling back to 'http'.
  */
 export function buildCallbackUrl(headers: HttpHeaders, connectionId: string, options?: ControlUrlOptions): string {
-  const prefix = options?.controlPrefix ?? '/_proxy';
+  const prefix = options?.controlPrefix ?? '/_';
   const signature = generateSignature(connectionId);
   if (options?.baseUrl) {
     return `${options.baseUrl}${prefix}/callback/${connectionId}/${signature}`;
@@ -188,7 +188,7 @@ export function buildCallbackUrl(headers: HttpHeaders, connectionId: string, opt
  * Used in SSE/WS init events so browser clients know where to POST messages.
  */
 export function buildMessageUrl(headers: HttpHeaders, connectionId: string, options?: ControlUrlOptions): string {
-  const prefix = options?.controlPrefix ?? '/_proxy';
+  const prefix = options?.controlPrefix ?? '/_';
   if (options?.baseUrl) {
     return `${options.baseUrl}${prefix}/message/${connectionId}`;
   }
@@ -265,9 +265,9 @@ export type ProxyPathInfo =
 
 /**
  * Parse a control URL into its components, or return null if it doesn't match.
- * @param controlPrefix The control path prefix (e.g. '/_proxy'). Default: '/_proxy'.
+ * @param controlPrefix The control path prefix (e.g. '/_'). Default: '/_'.
  */
-export function parseProxyPath(url: string, controlPrefix: string = '/_proxy'): ProxyPathInfo | null {
+export function parseProxyPath(url: string, controlPrefix: string = '/_'): ProxyPathInfo | null {
   if (!url.startsWith(controlPrefix + '/')) return null;
   const rest = url.slice(controlPrefix.length);
 
@@ -287,9 +287,9 @@ export function parseProxyPath(url: string, controlPrefix: string = '/_proxy'): 
 /**
  * Parse a publish URL: `{controlPrefix}/publish/{topic}`.
  * Returns the topic string, or null if the URL doesn't match.
- * @param controlPrefix The control path prefix (e.g. '/_proxy'). Default: '/_proxy'.
+ * @param controlPrefix The control path prefix (e.g. '/_'). Default: '/_'.
  */
-export function parsePublishPath(url: string, controlPrefix: string = '/_proxy'): string | null {
+export function parsePublishPath(url: string, controlPrefix: string = '/_'): string | null {
   const prefix = controlPrefix + '/publish/';
   if (!url.startsWith(prefix)) return null;
   const raw = url.slice(prefix.length).split('?')[0];

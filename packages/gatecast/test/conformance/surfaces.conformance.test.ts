@@ -111,9 +111,9 @@ interface Case {
 }
 
 const PROBES = [
-  '/_proxy/publish/a/b', '/_proxy/publish/', '/_proxy/publish/t?x=1', '/_proxy/callback/c1/sig', '/_proxy/callback/c1',
-  '/_proxy/message/c1', '/_proxy/client.js', '/_proxy/client', '/_proxy/client.js?v=2', '/_proxy/worker.js',
-  '/_proxy/config', '/_ops/config', '/_ingest/publish/t', '/_hooks/callback/c/s', '/_api/client.js', '/anything',
+  '/_/publish/a/b', '/_/publish/', '/_/publish/t?x=1', '/_/callback/c1/sig', '/_/callback/c1',
+  '/_/message/c1', '/_/client.js', '/_/client', '/_/client.js?v=2', '/_/worker.js',
+  '/_/config', '/_ops/config', '/_ingest/publish/t', '/_hooks/callback/c/s', '/_api/client.js', '/anything',
 ];
 
 const ALL: RouteCapabilities = { messaging: true, pubsub: true };
@@ -137,7 +137,7 @@ const CASES: Case[] = [
   },
   {
     label: 'shared port, nested prefixes',
-    surfaces: { outer: { prefix: '/_proxy', proxy: true, endpoints: ['client'] }, inner: { prefix: '/_proxy/in', endpoints: ['message'] } },
+    surfaces: { outer: { prefix: '/_', proxy: true, endpoints: ['client'] }, inner: { prefix: '/_/in', endpoints: ['message'] } },
   },
   { label: 'trusted sharing a public port (warns)', surfaces: { public: { proxy: true }, internal: { trusted: true } }, capabilities: ALL },
   { label: 'trusted and proxying (warns)', surfaces: { main: { proxy: true, trusted: true } }, capabilities: ALL },

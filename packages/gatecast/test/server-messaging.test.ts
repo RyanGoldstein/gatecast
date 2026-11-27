@@ -5,7 +5,7 @@ import { clearTopicHandlers, dispatchToTopicHandlers } from '../src/topic-handle
 beforeEach(() => {
   // Reset messaging state before each test
   messaging._baseUrl = '';
-  messaging._controlPath = '_proxy';
+  messaging._controlPath = '_';
   messaging._headers = {};
 });
 
@@ -26,10 +26,10 @@ describe('messaging.init', () => {
     expect(messaging._controlPath).toBe('_custom');
   });
 
-  it('defaults controlPath to _proxy', () => {
+  it('defaults controlPath to _', () => {
     messaging.init({ baseUrl: 'https://proxy.example.com' });
 
-    expect(messaging._controlPath).toBe('_proxy');
+    expect(messaging._controlPath).toBe('_');
   });
 
   it('sets headers', () => {
@@ -56,7 +56,7 @@ describe('messaging.send', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     messaging.init({ baseUrl: 'https://proxy.example.com' });
-    const callbackUrl = 'https://proxy.example.com/_proxy/callback/conn-123/sig-abc';
+    const callbackUrl = 'https://proxy.example.com/_/callback/conn-123/sig-abc';
     await messaging.send(callbackUrl, { hello: 'world' });
 
     expect(mockFetch).toHaveBeenCalledOnce();
@@ -77,7 +77,7 @@ describe('messaging.send', () => {
       baseUrl: 'https://proxy.example.com',
       headers: { Authorization: 'Bearer token123' },
     });
-    await messaging.send('https://proxy.example.com/_proxy/callback/c/s', { data: 1 });
+    await messaging.send('https://proxy.example.com/_/callback/c/s', { data: 1 });
 
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(String),
@@ -97,7 +97,7 @@ describe('messaging.send', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     messaging.init({ baseUrl: 'https://proxy.example.com' });
-    await messaging.send('https://proxy.example.com/_proxy/callback/c/s', '{"raw":"json"}');
+    await messaging.send('https://proxy.example.com/_/callback/c/s', '{"raw":"json"}');
 
     expect(mockFetch).toHaveBeenCalledWith(
       expect.any(String),
@@ -120,7 +120,7 @@ describe('messaging.publish', () => {
 
     expect(mockFetch).toHaveBeenCalledOnce();
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://proxy.example.com/_proxy/publish/chat.room1',
+      'https://proxy.example.com/_/publish/chat.room1',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -154,7 +154,7 @@ describe('messaging.publish', () => {
     await messaging.publish('chat/room 1', { text: 'hi' });
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://proxy.example.com/_proxy/publish/chat%2Froom%201',
+      'https://proxy.example.com/_/publish/chat%2Froom%201',
       expect.any(Object),
     );
 

@@ -98,7 +98,7 @@ impl PathRule {
         }
         // The next character decides whether this is the same resource or a
         // different one that merely shares a spelling. `/` is obvious; `.`
-        // matters because `/_proxy/client` and `/_proxy/client.js` are one
+        // matters because `/_/client` and `/_/client.js` are one
         // endpoint, and a kill switch covering only one of them would look like
         // it worked while leaving the path reachable.
         matches!(path[self.pattern.len()..].chars().next(), Some('/') | Some('.'))
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_dot_boundary_counts_as_the_same_resource() {
-        // `/_proxy/client` and `/_proxy/client.js` are ONE endpoint. A switch
+        // `/_/client` and `/_/client.js` are ONE endpoint. A switch
         // that blocked only one would look like it worked.
         let rule = PathRule::parse("/_proxy/client");
         assert!(rule.matches("/_proxy/client"));

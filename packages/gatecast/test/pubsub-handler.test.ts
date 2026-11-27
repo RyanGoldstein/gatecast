@@ -27,7 +27,7 @@ function makeEntry(routeOverrides?: Partial<ResolvedRoute>): ConnectionEntry {
   const push = vi.fn();
   const route = makeRoute(routeOverrides);
   const entry = createConnection(route, dummyReqCtx, push, 'ws');
-  entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+  entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
   return entry;
 }
 

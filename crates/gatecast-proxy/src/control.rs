@@ -6,7 +6,7 @@
 //! ## The vertical slice this completes
 //!
 //! ```text
-//! client  GET /_proxy/client   (Accept: text/event-stream)
+//! client  GET /_/client   (Accept: text/event-stream)
 //!         ← {connectionId, callbackUrl, messageUrl}     first SSE event
 //! backend POST {callbackUrl}
 //!         → the body arrives on the client's stream

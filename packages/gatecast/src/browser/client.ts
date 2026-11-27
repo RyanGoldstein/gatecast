@@ -1,12 +1,12 @@
 /**
  * Browser client library for the host application SSE/WebSocket connections.
- * Compiled by esbuild at runtime and served at /_proxy/client.
+ * Compiled by esbuild at runtime and served at /_/client.
  */
 
 // Compile-time constants injected by esbuild `define`.
 // Fall back to defaults when evaluated outside of the bundled context.
 declare const __CONTROL_PREFIX__: string;
-const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_proxy';
+const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_';
 declare const __DEFAULT_PATH__: string;
 const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
 
@@ -55,7 +55,7 @@ interface MessageClientOptions {
   /** Connection path (SSE/WebSocket endpoint). Default: injected by server or '/'. */
   path?: string;
   /**
-   * The gateway's control prefix (`/_proxy`). The served script has it built
+   * The gateway's control prefix (`/_`). The served script has it built
    * in; set it when importing `gatecast/client` against a gateway that uses
    * another.
    */
@@ -615,7 +615,7 @@ class MessageClient {
   /**
    * Send a message to the backend.
    * For WebSocket: sends directly over the socket.
-   * For SSE: POSTs to /_proxy/message/{connectionId}.
+   * For SSE: POSTs to /_/message/{connectionId}.
    */
   sendMessage(data: unknown): Promise<void> {
     const payload = typeof data === 'string' ? data : JSON.stringify(data);

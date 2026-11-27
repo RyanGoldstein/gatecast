@@ -9,8 +9,8 @@
  * listeners untouched, including ones added later (Next.js adds its
  * hot-reload WebSocket handler lazily).
  *
- * The paths the gateway owns: its control prefix(es) (`/_proxy`) and its
- * connection path (`/_gatecast` by default — where the browser client connects),
+ * The paths the gateway owns: its control prefix(es) (`/_`) and its
+ * connection path (`/_` by default — where the browser client connects),
  * or exactly `paths` when given. TLS and HTTP/2 are the host server's.
  *
  * `startServer` is unchanged: nothing here runs unless this is called.
@@ -29,7 +29,7 @@ import { publishToSubscribers } from './publish.js';
 import { webhookIntake } from './webhooks.js';
 import { ATTACHED_GATEWAY, type AttachedGatewayHandle } from './attached.js';
 
-export const DEFAULT_ATTACH_CONNECTION_PATH = '/_gatecast';
+export const DEFAULT_ATTACH_CONNECTION_PATH = '/_';
 
 export interface AttachOptions extends Omit<ServerOptions, 'port' | 'tls' | 'listener'> {
   /**
@@ -46,7 +46,7 @@ export interface AttachedGateway extends AttachedGatewayHandle {
   stop(options?: Partial<DrainOptions>): Promise<void>;
 }
 
-/** `url` is `prefix` or below it (`/_proxy`, `/_proxy/x`, `/_proxy?x`) — not `/_proxyx`. */
+/** `url` is `prefix` or below it (`/_`, `/_/x`, `/_?x`) — not `/_next`. */
 function under(url: string, prefix: string): boolean {
   const base = prefix.replace(/\/+$/, '') || '/';
   if (base === '/') return true;

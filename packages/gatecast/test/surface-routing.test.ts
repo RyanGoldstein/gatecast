@@ -200,8 +200,8 @@ describe('surfaces — custom shared prefix', () => {
     expect(res.headers['content-type']).toBe('application/javascript');
   });
 
-  it('does NOT serve client.js at /_proxy/client.js (proxied instead)', async () => {
-    const res = await get(proxyPort, '/_proxy/client.js');
+  it('does NOT serve client.js at /_/client.js (proxied instead)', async () => {
+    const res = await get(proxyPort, '/_/client.js');
     // Should be proxied to backend (not treated as a control endpoint)
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/json');
@@ -398,7 +398,7 @@ describe('surfaces — one surface on its own port', () => {
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
     const sig = generateSignature(entry.connectionId);
 
-    const res = await post(controlPort, `/_proxy/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
+    const res = await post(controlPort, `/_/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
     expect(res.statusCode).toBe(202);
     expect(pushed.length).toBe(1);
 
@@ -410,7 +410,7 @@ describe('surfaces — one surface on its own port', () => {
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
     addSubscription(entry.connectionId, 'test.*');
 
-    const res = await post(controlPort, '/_proxy/publish/test.42', JSON.stringify({ event: 'updated' }));
+    const res = await post(controlPort, '/_/publish/test.42', JSON.stringify({ event: 'updated' }));
     expect(res.statusCode).toBe(202);
     expect(JSON.parse(res.body).recipients).toBe(1);
 
@@ -418,7 +418,7 @@ describe('surfaces — one surface on its own port', () => {
   });
 
   it('main server still serves client.js (frontend on main)', async () => {
-    const res = await get(proxyPort, '/_proxy/client.js');
+    const res = await get(proxyPort, '/_/client.js');
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');
   });
@@ -434,7 +434,7 @@ describe('surfaces — one surface on its own port', () => {
     // the proxy pipeline. That delivered control-plane traffic to whatever the
     // route pointed at. A path that is a control path on some surface is never
     // ordinary proxy traffic, so it is refused instead.
-    const res = await post(proxyPort, `/_proxy/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
+    const res = await post(proxyPort, `/_/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
     expect(res.statusCode).toBe(404);
     expect(pushed.length).toBe(0);
 
@@ -509,7 +509,7 @@ describe('surfaces — two surfaces sharing one port', () => {
   });
 
   it('shared control server serves client.js', async () => {
-    const res = await get(controlPort, '/_proxy/client.js');
+    const res = await get(controlPort, '/_/client.js');
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toBe('application/javascript');
   });
@@ -519,14 +519,14 @@ describe('surfaces — two surfaces sharing one port', () => {
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
     const sig = generateSignature(entry.connectionId);
 
-    const res = await post(controlPort, `/_proxy/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
+    const res = await post(controlPort, `/_/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 1 }));
     expect(res.statusCode).toBe(202);
 
     removeConnection(entry.connectionId);
   });
 
   it('main server does NOT serve control endpoints', async () => {
-    const res = await get(proxyPort, '/_proxy/client.js');
+    const res = await get(proxyPort, '/_/client.js');
     // Proxied to backend
     expect(res.headers['content-type']).toBe('application/json');
   });
@@ -553,7 +553,7 @@ describe('surfaces — SSE init event includes messageUrl', () => {
     backend.close();
   });
 
-  it('default config includes messageUrl with /_proxy prefix', async () => {
+  it('default config includes messageUrl with /_ prefix', async () => {
     const { server } = await startServer({
       port: 0,
       backends: { default: `http://127.0.0.1:${backendPort}` },
@@ -569,8 +569,8 @@ describe('surfaces — SSE init event includes messageUrl', () => {
     const init = JSON.parse(events[0]);
 
     expect(init.connectionId).toBeDefined();
-    expect(init.callbackUrl).toContain('/_proxy/callback/');
-    expect(init.messageUrl).toContain('/_proxy/message/');
+    expect(init.callbackUrl).toContain('/_/callback/');
+    expect(init.messageUrl).toContain('/_/message/');
     expect(init.messageUrl).toContain(init.connectionId);
 
     collector.destroy();
@@ -665,7 +665,7 @@ describe('callbackBaseUrl — pod-direct routing', () => {
     const events = await collector.waitFor(1);
     const init = JSON.parse(events[0]);
 
-    expect(init.callbackUrl).toMatch(/^http:\/\/10\.0\.1\.42:3000\/_proxy\/callback\//);
+    expect(init.callbackUrl).toMatch(/^http:\/\/10\.0\.1\.42:3000\/_\/callback\//);
     expect(init.callbackUrl).toContain(init.connectionId);
     // messageUrl should still use the request's Host header (not callbackBaseUrl)
     expect(init.messageUrl).toContain('127.0.0.1');
@@ -699,14 +699,14 @@ describe('callbackBaseUrl — pod-direct routing', () => {
 });
 
 describe('buildBrowserBundles — controlPrefix', () => {
-  it('default bundles contain /_proxy prefix', () => {
+  it('default bundles contain /_ prefix', () => {
     const { clientJs, workerJs } = buildBrowserBundles();
     const clientStr = clientJs.toString();
     const workerStr = workerJs.toString();
 
-    // The CONTROL_PREFIX is defined via esbuild's define as "/_proxy"
-    expect(clientStr).toContain('"/_proxy"');
-    expect(workerStr).toContain('"/_proxy"');
+    // The CONTROL_PREFIX is defined via esbuild's define as "/_"
+    expect(clientStr).toContain('"/_"');
+    expect(workerStr).toContain('"/_"');
   });
 
   it('custom prefix injects the custom value', () => {
@@ -768,22 +768,22 @@ describe('surfaces — a relocated path is refused only where that surface HOSTS
   it('⚠ `config` moved to its own port is REFUSED on the main one, never forwarded', async () => {
     // It used to be forwarded upstream: `isControlPathElsewhere` knew every
     // endpoint but `config`.
-    const res = await get(proxyPort, '/_proxy/config');
+    const res = await get(proxyPort, '/_/config');
     expect(res.statusCode).toBe(404);
-    expect(forwarded).not.toContain('/_proxy/config');
+    expect(forwarded).not.toContain('/_/config');
   });
 
   it('a publish-shaped path is ordinary traffic when no surface elsewhere hosts publish', async () => {
     // It used to be refused whenever ANY surface on another port had that
     // prefix — contradicting the documented scoping, and the startup warning
     // that an unhosted endpoint is forwarded.
-    const res = await post(proxyPort, '/_proxy/publish/t', '{}');
+    const res = await post(proxyPort, '/_/publish/t', '{}');
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ proxied: true });
   });
 
   it('a hosted endpoint elsewhere is still refused', async () => {
-    const res = await post(proxyPort, '/_proxy/callback/c/s', '{}');
+    const res = await post(proxyPort, '/_/callback/c/s', '{}');
     expect(res.statusCode).toBe(404);
   });
 });

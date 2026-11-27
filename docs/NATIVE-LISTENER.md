@@ -19,7 +19,7 @@ Rust serves a route only when it can do so **exactly**:
 
 Routes keep the TypeScript router's precedence. Rust stops at the first route it cannot even match (a function or RegExp `shouldHandle`, a header other than `host`): it cannot know whether that route would have claimed a request, so every later route is handed over too.
 
-Everything else is handed over: a route that is not served natively, a path no route matches, every control endpoint (`/_proxy/…`), every WebSocket and SSE connection. The kill switch (`denyPaths`) is applied in Rust first; a refused path is never handed over.
+Everything else is handed over: a route that is not served natively, a path no route matches, every control endpoint (`/_/…`), every WebSocket and SSE connection. The kill switch (`denyPaths`) is applied in Rust first; a refused path is never handed over.
 
 These server-wide settings turn native serving off for every route — still correct, everything handed over, the reason logged at startup: `stripPrefix`, `upstreamTls`, a default `auth`, `authPaths`, or more than one control prefix on the port.
 

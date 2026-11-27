@@ -464,7 +464,7 @@ impl Default for ControlConfig {
 }
 
 fn default_control_prefix() -> String {
-    "/_proxy".to_string()
+    gatecast_core::surfaces::DEFAULT_PREFIX.to_string()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -737,7 +737,7 @@ mod tests {
         // change behaviour for a deployment that set nothing.
         let config: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
         assert_eq!(config.paths.disabled_status, 404);
-        assert_eq!(config.control.prefix, "/_proxy");
+        assert_eq!(config.control.prefix, "/_");
         assert_eq!(config.websocket.max_frame_bytes, 1 << 20);
         assert_eq!(config.websocket.max_message_bytes, 8 << 20);
         assert!(

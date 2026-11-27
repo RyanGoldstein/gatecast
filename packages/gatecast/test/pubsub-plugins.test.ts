@@ -67,7 +67,7 @@ function makeContext(
       delivered.push({ topic, message });
       return 1;
     },
-    publishPath: '/_proxy/publish',
+    publishPath: '/_/publish',
     instanceId: 'instance-1',
     config: config as never,
     log: { info: () => {}, warn: () => {}, error: () => {} },
@@ -125,7 +125,7 @@ describe('sns plugin — subscription lifecycle', () => {
     expect(snsSend.mock.calls[0][0].input).toEqual({
       TopicArn: 'arn:aws:sns:us-east-1:1:topic',
       Protocol: 'https',
-      Endpoint: 'https://proxy.example.com/_proxy/publish/sns',
+      Endpoint: 'https://proxy.example.com/_/publish/sns',
     });
   });
 

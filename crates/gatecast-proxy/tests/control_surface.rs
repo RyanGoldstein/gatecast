@@ -153,7 +153,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
         delegate: None,
         control: Some(Arc::new(ControlPlane::new(
             gatecast_core::messaging::random_secret(),
-            "/_proxy",
+            "/_",
         ))),
         oidc: None,
         internal_cidrs: Vec::new(),
@@ -197,7 +197,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
     assert_eq!(
         send(
             "POST",
-            format!("http://127.0.0.1:{main}/_proxy/publish/t"),
+            format!("http://127.0.0.1:{main}/_/publish/t"),
             &[]
         )
         .await,
@@ -206,7 +206,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
     assert_eq!(
         send(
             "POST",
-            format!("http://127.0.0.1:{main}/_proxy/callback/c/sig"),
+            format!("http://127.0.0.1:{main}/_/callback/c/sig"),
             &[]
         )
         .await,
@@ -216,7 +216,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
     assert_eq!(
         send(
             "POST",
-            format!("http://127.0.0.1:{internal}/_proxy/publish/t"),
+            format!("http://127.0.0.1:{internal}/_/publish/t"),
             &[]
         )
         .await,
@@ -226,7 +226,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
     // A pub-sub action for an unknown connection is answered (an error reply),
     // where a relocated path would be a bare 404.
     assert_eq!(
-        send_body("POST", format!("http://127.0.0.1:{main}/_proxy/message/c"), &[], r#"{"topic":"t","action":"subscribe"}"#).await,
+        send_body("POST", format!("http://127.0.0.1:{main}/_/message/c"), &[], r#"{"topic":"t","action":"subscribe"}"#).await,
         StatusCode::OK
     );
     // ...and the main listener does proxy everything else.

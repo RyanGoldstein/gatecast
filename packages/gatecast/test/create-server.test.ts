@@ -81,7 +81,7 @@ describe('createServer', () => {
 
   it('gatecast events: connect, subscribe, publish, unsubscribe, disconnect — failing listeners ignored', async () => {
     seen.length = 0;
-    const client = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const client = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     await connected(client);
     await client.subscribe('room');
     await client.publish('room', { n: 1 });
@@ -95,7 +95,7 @@ describe('createServer', () => {
   it('publish() reaches subscribers, with a replay id; on(\'topic\') sees every message', async () => {
     const topics: unknown[] = [];
     const off = server.gatecast.on('topic', 'news.*', (topic, message) => { topics.push([topic, message.data]); });
-    const client = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const client = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     try {
       await connected(client);
       const got = new Promise<{ id?: string; data: unknown }>((resolve) => client.on('topic', 'news.1', (m: { id?: string; data: unknown }) => resolve(m)));
@@ -116,7 +116,7 @@ describe('createServer', () => {
     const calls: string[] = [];
     const off = server.gatecast.on('subscribe', (topic) => { calls.push(topic); });
     off();
-    const client = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const client = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     try {
       await connected(client);
       await client.subscribe('quiet');
@@ -141,7 +141,7 @@ describe('createServer with https', () => {
         expect(secure).toBeInstanceOf(HttpsServer);
         await new Promise<void>((r) => secure.listen(0, '127.0.0.1', r));
         const port = (secure.address() as AddressInfo).port;
-        const ws = new WebSocket(`wss://127.0.0.1:${port}/_gatecast`, { rejectUnauthorized: false });
+        const ws = new WebSocket(`wss://127.0.0.1:${port}/_`, { rejectUnauthorized: false });
         const hello = await new Promise<Record<string, unknown>>((resolve, reject) => {
           ws.once('message', (m) => resolve(JSON.parse(String(m)) as Record<string, unknown>));
           ws.once('error', reject);

@@ -797,7 +797,7 @@ async fn serve_request(
         .is_some_and(|a| a.contains("text/event-stream"));
     let route_type = match config.policy.as_ref() {
         Some(p) => gatecast_core::telemetry::classify_route(&url, is_sse, &p.surfaces),
-        None => gatecast_core::telemetry::route_type(&url, is_sse, "/_proxy", &[]),
+        None => gatecast_core::telemetry::route_type(&url, is_sse, gatecast_core::surfaces::DEFAULT_PREFIX, &[]),
     };
     let instruments = crate::telemetry::instruments();
     instruments

@@ -71,17 +71,17 @@ describe('buildCallbackUrl', () => {
       'conn-123',
     );
     const sig = generateSignature('conn-123');
-    expect(url).toBe(`https://example.com/_proxy/callback/conn-123/${sig}`);
+    expect(url).toBe(`https://example.com/_/callback/conn-123/${sig}`);
   });
 
   it('defaults to http when x-forwarded-proto is absent', () => {
     const url = buildCallbackUrl({ host: 'example.com' }, 'conn-456');
-    expect(url).toMatch(/^http:\/\/example\.com\/_proxy\/callback\/conn-456\//);
+    expect(url).toMatch(/^http:\/\/example\.com\/_\/callback\/conn-456\//);
   });
 
   it('defaults host to localhost when missing', () => {
     const url = buildCallbackUrl({}, 'conn-789');
-    expect(url).toMatch(/^http:\/\/localhost\/_proxy\/callback\/conn-789\//);
+    expect(url).toMatch(/^http:\/\/localhost\/_\/callback\/conn-789\//);
   });
 });
 
@@ -160,24 +160,24 @@ describe('connection CRUD', () => {
 
 describe('parseProxyPath', () => {
   it('parses callback path', () => {
-    const result = parseProxyPath('/_proxy/callback/abc-123/sig456');
+    const result = parseProxyPath('/_/callback/abc-123/sig456');
     expect(result).toEqual({ type: 'callback', connectionId: 'abc-123', signature: 'sig456' });
   });
 
   it('parses message path', () => {
-    const result = parseProxyPath('/_proxy/message/abc-123');
+    const result = parseProxyPath('/_/message/abc-123');
     expect(result).toEqual({ type: 'message', connectionId: 'abc-123' });
   });
 
   it('parses message path with query string', () => {
-    const result = parseProxyPath('/_proxy/message/abc-123?foo=bar');
+    const result = parseProxyPath('/_/message/abc-123?foo=bar');
     expect(result).toEqual({ type: 'message', connectionId: 'abc-123' });
   });
 
   it('returns null for non-proxy paths', () => {
     expect(parseProxyPath('/api/test')).toBeNull();
     expect(parseProxyPath('/')).toBeNull();
-    expect(parseProxyPath('/_proxy/')).toBeNull();
+    expect(parseProxyPath('/_/')).toBeNull();
   });
 });
 
@@ -190,7 +190,7 @@ describe('scheduleDisconnect / cancelDisconnect', () => {
     const onDisconnected = vi.fn();
     const route: ResolvedRoute = { ...defaultHooks, onDisconnected, disconnectDelay: 0 };
     const entry = createConnection(route, mockReqCtx, () => {}, 'sse');
-    entry.callbackUrl = 'http://localhost/_proxy/callback/test/sig';
+    entry.callbackUrl = 'http://localhost/_/callback/test/sig';
     removeConnection(entry.connectionId);
 
     scheduleDisconnect(entry);
@@ -208,7 +208,7 @@ describe('scheduleDisconnect / cancelDisconnect', () => {
     const onDisconnected = vi.fn();
     const route: ResolvedRoute = { ...defaultHooks, onDisconnected };
     const entry = createConnection(route, mockReqCtx, () => {}, 'sse');
-    entry.callbackUrl = 'http://localhost/_proxy/callback/test/sig';
+    entry.callbackUrl = 'http://localhost/_/callback/test/sig';
     removeConnection(entry.connectionId);
 
     scheduleDisconnect(entry);
@@ -221,7 +221,7 @@ describe('scheduleDisconnect / cancelDisconnect', () => {
     const onDisconnected = vi.fn();
     const route: ResolvedRoute = { ...defaultHooks, onDisconnected, disconnectDelay: 100 };
     const entry = createConnection(route, mockReqCtx, () => {}, 'ws');
-    entry.callbackUrl = 'http://localhost/_proxy/callback/test/sig';
+    entry.callbackUrl = 'http://localhost/_/callback/test/sig';
     removeConnection(entry.connectionId);
 
     scheduleDisconnect(entry);
@@ -249,7 +249,7 @@ describe('scheduleDisconnect / cancelDisconnect', () => {
     const onDisconnected = vi.fn();
     const route: ResolvedRoute = { ...defaultHooks, onDisconnected, disconnectDelay: 100 };
     const entry = createConnection(route, mockReqCtx, () => {}, 'ws');
-    entry.callbackUrl = 'http://localhost/_proxy/callback/test/sig';
+    entry.callbackUrl = 'http://localhost/_/callback/test/sig';
     removeConnection(entry.connectionId);
 
     scheduleDisconnect(entry);
@@ -302,54 +302,54 @@ describe('parsePublishPath — encoded topics', () => {
   it('decodes a percent-encoded topic so it matches real subscriptions', () => {
     // The regression: a caller building the URL with encodeURIComponent got a
     // 202 and `recipients: 0` — accepted, delivered to nobody, silent.
-    expect(parsePublishPath('/_proxy/publish/load%2Ftopic%2F0')).toBe('load/topic/0');
+    expect(parsePublishPath('/_/publish/load%2Ftopic%2F0')).toBe('load/topic/0');
   });
 
   it('leaves the documented path-segment form untouched', () => {
     // `/` is a topic separator, so this is the normal spelling and decoding it
     // must be a no-op rather than a second interpretation.
-    expect(parsePublishPath('/_proxy/publish/load/topic/0')).toBe('load/topic/0');
+    expect(parsePublishPath('/_/publish/load/topic/0')).toBe('load/topic/0');
   });
 
   it('agrees between the two spellings of the same topic', () => {
-    expect(parsePublishPath('/_proxy/publish/a/b/c'))
-      .toBe(parsePublishPath('/_proxy/publish/a%2Fb%2Fc'));
+    expect(parsePublishPath('/_/publish/a/b/c'))
+      .toBe(parsePublishPath('/_/publish/a%2Fb%2Fc'));
   });
 
   it('decodes other escaped characters', () => {
-    expect(parsePublishPath('/_proxy/publish/user%40example.com')).toBe('user@example.com');
-    expect(parsePublishPath('/_proxy/publish/with%20space')).toBe('with space');
+    expect(parsePublishPath('/_/publish/user%40example.com')).toBe('user@example.com');
+    expect(parsePublishPath('/_/publish/with%20space')).toBe('with space');
   });
 
   it('does not throw on a malformed escape', () => {
     // `%zz` cannot be what the caller meant either way; a 500 would be worse
     // than a topic that simply does not match.
-    expect(parsePublishPath('/_proxy/publish/bad%zz')).toBe('bad%zz');
+    expect(parsePublishPath('/_/publish/bad%zz')).toBe('bad%zz');
   });
 });
 
 describe('parsePublishPath', () => {
   it('parses a topic from the subscribe path', () => {
-    expect(parsePublishPath('/_proxy/publish/script.12345')).toBe('script.12345');
+    expect(parsePublishPath('/_/publish/script.12345')).toBe('script.12345');
   });
 
   it('parses a dotted topic', () => {
-    expect(parsePublishPath('/_proxy/publish/read.script.99')).toBe('read.script.99');
+    expect(parsePublishPath('/_/publish/read.script.99')).toBe('read.script.99');
   });
 
   it('strips query string', () => {
-    expect(parsePublishPath('/_proxy/publish/topic?foo=bar')).toBe('topic');
+    expect(parsePublishPath('/_/publish/topic?foo=bar')).toBe('topic');
   });
 
   it('returns null for non-subscribe paths', () => {
-    expect(parsePublishPath('/_proxy/callback/id/sig')).toBeNull();
-    expect(parsePublishPath('/_proxy/message/id')).toBeNull();
+    expect(parsePublishPath('/_/callback/id/sig')).toBeNull();
+    expect(parsePublishPath('/_/message/id')).toBeNull();
     expect(parsePublishPath('/api/test')).toBeNull();
     expect(parsePublishPath('/')).toBeNull();
   });
 
   it('returns null when topic is empty', () => {
-    expect(parsePublishPath('/_proxy/publish/')).toBeNull();
+    expect(parsePublishPath('/_/publish/')).toBeNull();
   });
 });
 

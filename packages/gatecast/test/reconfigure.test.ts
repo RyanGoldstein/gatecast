@@ -53,7 +53,7 @@ describe('the config endpoint', () => {
     // enabled or not, and proves nothing. What must be true is that the PROXY
     // did not serve it.
     const { port } = await boot();
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`);
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`);
     expect(await res.text()).toBe('ok');
   });
 
@@ -64,7 +64,7 @@ describe('the config endpoint', () => {
     await fetch(`http://127.0.0.1:${port}/x`);
     expect(result.runtime().http3Backends).toEqual(['default']);
 
-    await fetch(`http://127.0.0.1:${port}/_proxy/config`, {
+    await fetch(`http://127.0.0.1:${port}/_/config`, {
       method: 'POST',
       body: JSON.stringify({ http3OptOut: ['default'] }),
     });
@@ -75,7 +75,7 @@ describe('the config endpoint', () => {
 
   it('reports the overrides in effect', async () => {
     const { port } = await boot(withConfig);
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`);
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`);
     expect(res.status).toBe(200);
     const body = await res.json() as { overrides: Record<string, string[]> };
     expect(body.overrides.http3OptOut).toEqual([]);
@@ -91,7 +91,7 @@ describe('the config endpoint', () => {
     // ...then take it out of service without a restart. This is the case the
     // endpoint exists for: an operator watching a backend fail over QUIC
     // cannot wait for a release, and by then the advertisement is learned.
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`, {
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`, {
       method: 'POST',
       body: JSON.stringify({ http3OptOut: ['default'] }),
     });
@@ -106,7 +106,7 @@ describe('the config endpoint', () => {
     // believes the backend is out of service, watches the graph, and sees it
     // keep failing.
     const { port } = await boot(withConfig);
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`, {
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`, {
       method: 'POST',
       body: JSON.stringify({ http3OptOut: ['deafult'] }),
     });
@@ -116,7 +116,7 @@ describe('the config endpoint', () => {
 
   it('refuses a body that is not JSON', async () => {
     const { port } = await boot(withConfig);
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`, {
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`, {
       method: 'POST', body: 'not json',
     });
     expect(res.status).toBe(400);
@@ -128,9 +128,9 @@ describe('the config endpoint', () => {
     const { result, port } = await boot(withConfig);
     await fetch(`http://127.0.0.1:${port}/x`);
 
-    await fetch(`http://127.0.0.1:${port}/_proxy/config`,
+    await fetch(`http://127.0.0.1:${port}/_/config`,
       { method: 'POST', body: JSON.stringify({ http3OptOut: ['default'] }) });
-    await fetch(`http://127.0.0.1:${port}/_proxy/config`,
+    await fetch(`http://127.0.0.1:${port}/_/config`,
       { method: 'POST', body: JSON.stringify({ http3Allow: ['default'] }) });
 
     expect(result.runtime().http3Backends).toEqual([]);
@@ -139,7 +139,7 @@ describe('the config endpoint', () => {
 
   it('refuses a method that is neither GET nor POST', async () => {
     const { port } = await boot(withConfig);
-    const res = await fetch(`http://127.0.0.1:${port}/_proxy/config`, { method: 'DELETE' });
+    const res = await fetch(`http://127.0.0.1:${port}/_/config`, { method: 'DELETE' });
     expect(res.status).toBe(405);
   });
 });

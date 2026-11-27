@@ -121,7 +121,7 @@ describe.skipIf(!rustBuilt)('webhooks — the same requests against TypeScript a
       port,
       backend: '127.0.0.1:9',
       routes: [{ name: 'all', path: '/', messaging: true, replay: true }],
-      control: { prefix: '/_proxy', endpoints: ['callback', 'message'] },
+      control: { prefix: '/_', endpoints: ['callback', 'message'] },
       webhooks: WEBHOOKS,
     }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });

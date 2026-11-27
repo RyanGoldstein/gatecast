@@ -20,7 +20,7 @@
 //!   AUTH_PATHS           paths that must authenticate
 //!   PUBLIC_PATHS         paths exempt from the default scheme
 //!   DEFAULT_AUTH         server-wide scheme for routes naming none
-//!   CONTROL_PREFIX       default `/_proxy`
+//!   CONTROL_PREFIX       default `/_`
 //!   CONTROL_ENDPOINTS    comma-separated; which this listener hosts
 //!   INTERNAL_CIDRS       peer networks treated as internal; `private` expands
 //!                        to loopback + RFC1918. Empty trusts nothing.

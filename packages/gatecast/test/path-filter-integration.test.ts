@@ -79,7 +79,7 @@ beforeAll(async () => {
     backends: { default: `http://127.0.0.1:${backendPort}` },
     // The scenario this exists for: a route is known-broken, so take it out of
     // service by configuration rather than by shipping code.
-    denyPaths: ['/_proxy/message', '/events'],
+    denyPaths: ['/_/message', '/events'],
   });
   port = (proxy.server.address() as { port: number }).port;
 });
@@ -106,7 +106,7 @@ describe('a denied path is refused at every entry point', () => {
   });
 
   it('refuses the client message control endpoint', async () => {
-    const res = await post(port, '/_proxy/message/abc', JSON.stringify({ topic: 't' }));
+    const res = await post(port, '/_/message/abc', JSON.stringify({ topic: 't' }));
     expect(res.statusCode).toBe(404);
   });
 
@@ -125,10 +125,10 @@ describe('paths outside the deny list are untouched', () => {
   });
 
   it('still serves a sibling control endpoint', async () => {
-    // Only /_proxy/message was denied — its siblings must keep working. Probed
+    // Only /_/message was denied — its siblings must keep working. Probed
     // with the client bundle rather than publish, which needs a pub-sub
     // transport to exist at all and would make this a test of two things.
-    expect((await get(port, '/_proxy/client.js')).statusCode).toBe(200);
+    expect((await get(port, '/_/client.js')).statusCode).toBe(200);
   });
 
   it('still opens a WebSocket on an allowed path', async () => {
@@ -159,7 +159,7 @@ describe('an allow list is a complete inventory', () => {
       hooks: { messaging: true },
       builtinPlugins: false,
       backends: { default: 'http://127.0.0.1:9' },
-      allowPaths: ['/api/**', '/_proxy/**'],
+      allowPaths: ['/api/**', '/_/**'],
     });
     allowPort = (allowProxy.server.address() as { port: number }).port;
   });
@@ -173,6 +173,6 @@ describe('an allow list is a complete inventory', () => {
   });
 
   it('serves a listed control endpoint', async () => {
-    expect((await get(allowPort, '/_proxy/client.js')).statusCode).toBe(200);
+    expect((await get(allowPort, '/_/client.js')).statusCode).toBe(200);
   });
 });

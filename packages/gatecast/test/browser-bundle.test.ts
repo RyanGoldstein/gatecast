@@ -9,7 +9,7 @@ import { Script, createContext, runInContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { SERVED_DEFINE, buildBrowserBundles, wrapServed } from '../src/browser-bundle.js';
 
-const AWKWARD: [string, string][] = [['/_proxy', '/'], ['/_gc', '/_gatecast'], ['/we"ird\\pre', "/it's/a path\n</script>"], ['', '']];
+const AWKWARD: [string, string][] = [['/_', '/'], ['/_gc', '/_'], ['/we"ird\\pre', "/it's/a path\n</script>"], ['', '']];
 
 describe('served bundles take their values from the wrapper', () => {
   for (const minify of [false, true]) {
@@ -33,10 +33,10 @@ describe('served bundles take their values from the wrapper', () => {
 
   for (const minify of [false, true]) {
     it(`the real bundles (minify ${minify}) compile wrapped, values in, nothing left to fill`, () => {
-      const { clientJs, workerJs } = buildBrowserBundles({ minify, controlPrefix: '_gc', connectionPath: '/_gatecast' });
+      const { clientJs, workerJs } = buildBrowserBundles({ minify, controlPrefix: '_gc', connectionPath: '/_' });
       for (const js of [clientJs.toString(), workerJs.toString()]) {
         expect(() => new Script(js)).not.toThrow();
-        expect(js).toContain(JSON.stringify({ controlPrefix: '/_gc', connectionPath: '/_gatecast' }));
+        expect(js).toContain(JSON.stringify({ controlPrefix: '/_gc', connectionPath: '/_' }));
         expect(js).not.toMatch(/__CONTROL_PREFIX__|__DEFAULT_PATH__/);
       }
     });

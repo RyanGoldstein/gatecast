@@ -49,17 +49,17 @@ describe('attachGateway', () => {
   it('the app keeps every path the gateway does not own', async () => {
     expect(await get('/dashboard?x=1')).toMatchObject({ status: 200, body: 'app /dashboard?x=1' });
     // A look-alike of a gateway path is still the app's.
-    expect((await get('/_proxyish')).body).toBe('app /_proxyish');
-    expect(attached.owns('/_proxy/client.js')).toBe(true);
-    expect(attached.owns('/_gatecast')).toBe(true);
-    expect(attached.owns('/_gatecastx')).toBe(false);
+    expect((await get('/_ish')).body).toBe('app /_ish');
+    expect(attached.owns('/_/client.js')).toBe(true);
+    expect(attached.owns('/_')).toBe(true);
+    expect(attached.owns('/_x')).toBe(false);
   });
 
   it('the gateway serves its own paths: the client script, built for the connection path', async () => {
-    const r = await get('/_proxy/client.js');
+    const r = await get('/_/client.js');
     expect(r.status).toBe(200);
     expect(r.type).toContain('javascript');
-    expect(r.body).toContain('/_gatecast');
+    expect(r.body).toContain('/_');
   });
 
   it('a WebSocket the app handles (added after attaching) still reaches the app', async () => {
@@ -73,8 +73,8 @@ describe('attachGateway', () => {
   });
 
   it('real-time messaging through the attached gateway, with gatecast/client', async () => {
-    const reader = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
-    const writer = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const reader = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
+    const writer = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     const connected = (c: InstanceType<typeof MessageClient>) => new Promise<void>((resolve, reject) => {
       c.on('connect', () => resolve());
       c.on('error', (err: unknown) => reject(err instanceof Error ? err : new Error(String(err))));
@@ -96,7 +96,7 @@ describe('attachGateway', () => {
 describe('publishing from the server side', () => {
   it('attachedGateway() finds it, and publish() reaches a subscribed client', async () => {
     expect(attachedGateway()).toBe(attached);
-    const reader = new MessageClient({ baseUrl: base, path: '/_gatecast', reconnect: false });
+    const reader = new MessageClient({ baseUrl: base, path: '/_', reconnect: false });
     try {
       await new Promise<void>((resolve, reject) => { reader.on('connect', () => resolve()); reader.on('error', reject); reader.connect(); });
       const received = new Promise<unknown>((resolve) => reader.on('topic', 'news', (m: { data: unknown }) => resolve(m.data)));
@@ -118,9 +118,9 @@ describe('attachGateway stop()', () => {
     const fetchText = (path: string) => new Promise<string>((resolve) => {
       httpRequest({ host: '127.0.0.1', port: p, path, agent: false }, (res) => { let b = ''; res.on('data', (c: Buffer) => { b += c; }); res.on('end', () => resolve(b)); }).end();
     });
-    expect(await fetchText('/_proxy/client.js')).not.toBe('app /_proxy/client.js');
+    expect(await fetchText('/_/client.js')).not.toBe('app /_/client.js');
     await gw.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
-    expect(await fetchText('/_proxy/client.js')).toBe('app /_proxy/client.js');
+    expect(await fetchText('/_/client.js')).toBe('app /_/client.js');
     await new Promise<void>((r) => own.close(() => r()));
   });
 });

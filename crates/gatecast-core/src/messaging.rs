@@ -89,7 +89,7 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-pub const DEFAULT_PREFIX: &str = "/_proxy";
+pub const DEFAULT_PREFIX: &str = "/_";
 
 /// Build the callback URL a backend pushes to.
 pub fn callback_url(base_url: &str, prefix: &str, connection_id: &str, key: &SigningKey) -> String {
@@ -229,13 +229,13 @@ mod tests {
     #[test]
     fn a_trailing_slash_on_the_base_url_does_not_double_up() {
         let url = callback_url("http://host/", DEFAULT_PREFIX, "c", &key());
-        assert!(url.starts_with("http://host/_proxy/callback/"), "{url}");
+        assert!(url.starts_with("http://host/_/callback/"), "{url}");
     }
 
     #[test]
     fn a_message_path_is_parsed() {
         assert_eq!(
-            parse_control_path("/_proxy/message/conn-1", DEFAULT_PREFIX),
+            parse_control_path("/_/message/conn-1", DEFAULT_PREFIX),
             Some(ControlPath::Message { connection_id: "conn-1".into() })
         );
     }
@@ -244,11 +244,11 @@ mod tests {
     fn a_query_string_is_not_part_of_the_id() {
         // Two URLs differing only by query must name the SAME connection.
         assert_eq!(
-            parse_control_path("/_proxy/message/conn-1?x=1", DEFAULT_PREFIX),
+            parse_control_path("/_/message/conn-1?x=1", DEFAULT_PREFIX),
             Some(ControlPath::Message { connection_id: "conn-1".into() })
         );
         assert_eq!(
-            parse_control_path("/_proxy/callback/c/sig?x=1", DEFAULT_PREFIX),
+            parse_control_path("/_/callback/c/sig?x=1", DEFAULT_PREFIX),
             Some(ControlPath::Callback { connection_id: "c".into(), signature: "sig".into() })
         );
     }
@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn a_trailing_segment_is_not_part_of_the_signature() {
         assert_eq!(
-            parse_control_path("/_proxy/callback/c/sig/extra", DEFAULT_PREFIX),
+            parse_control_path("/_/callback/c/sig/extra", DEFAULT_PREFIX),
             Some(ControlPath::Callback { connection_id: "c".into(), signature: "sig".into() })
         );
     }
@@ -265,17 +265,17 @@ mod tests {
     fn an_incomplete_callback_path_is_not_a_callback() {
         // No signature at all must not parse as a callback with an empty one,
         // which an allow-empty check would then have to remember to refuse.
-        assert_eq!(parse_control_path("/_proxy/callback/c", DEFAULT_PREFIX), None);
-        assert_eq!(parse_control_path("/_proxy/callback/c/", DEFAULT_PREFIX), None);
-        assert_eq!(parse_control_path("/_proxy/callback//sig", DEFAULT_PREFIX), None);
-        assert_eq!(parse_control_path("/_proxy/message/", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_/callback/c", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_/callback/c/", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_/callback//sig", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_/message/", DEFAULT_PREFIX), None);
     }
 
     #[test]
     fn a_non_control_path_is_not_parsed() {
         assert_eq!(parse_control_path("/api/users", DEFAULT_PREFIX), None);
-        assert_eq!(parse_control_path("/_proxyfoo/message/c", DEFAULT_PREFIX), None);
-        assert_eq!(parse_control_path("/_proxy", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_foo/message/c", DEFAULT_PREFIX), None);
+        assert_eq!(parse_control_path("/_", DEFAULT_PREFIX), None);
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
             parse_control_path("/ctl/message/c", "/ctl"),
             Some(ControlPath::Message { connection_id: "c".into() })
         );
-        assert_eq!(parse_control_path("/_proxy/message/c", "/ctl"), None);
+        assert_eq!(parse_control_path("/_/message/c", "/ctl"), None);
     }
 }
 

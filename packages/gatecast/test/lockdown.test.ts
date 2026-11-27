@@ -179,7 +179,7 @@ describe('publish requires a connection the caller actually holds', () => {
   it('refuses an invented connection id even from an authenticated caller', async () => {
     const alice = await connectAs('alice');
 
-    const res = await post(port, '/_proxy/message/00000000-0000-0000-0000-000000000000',
+    const res = await post(port, '/_/message/00000000-0000-0000-0000-000000000000',
       JSON.stringify({ topic: 'user.alice', data: { spoofed: true } }),
       { authorization: 'Bearer good-mallory' });
 

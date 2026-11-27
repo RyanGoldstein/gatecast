@@ -356,7 +356,7 @@ async function handlePublish(
   // This used to build a ConnectionInfo out of the supplied id without looking it
   // up, on the reasoning that publish needs no subscription state. It doesn't —
   // but it does need an author. Skipping the lookup meant an unauthenticated POST
-  // to /_proxy/message/<any-invented-uuid> fanned a message out to every
+  // to /_/message/<any-invented-uuid> fanned a message out to every
   // subscriber of any topic, with `onTopicAuth` unable to tell, because the
   // principal it was handed was always empty.
   const entry = getConnection(id);

@@ -8,10 +8,10 @@ Real-time messaging for a web app — subscribe, publish, request/response, acro
 |---|---|---|
 | Fits | any host, serverless included (Vercel) | a long-running Node server you own (a Next.js or Express custom server) |
 | Start | `startServer({ … })` on its own port | `createServer({ … }, app)` in place of `http.createServer`, or `attachGateway(server, { … })` on a server you already have |
-| Browser connects to | the gateway's URL (`baseUrl`) | the app's own origin, `/_gatecast` |
+| Browser connects to | the gateway's URL (`baseUrl`) | the app's own origin, `/_` |
 | Scale out | a pub-sub transport (Redis, NATS, Kafka …) between gateway instances | the same, between app instances |
 
-`attachGateway` hands the gateway the requests and upgrades under its paths — its control prefix (`/_proxy`) and connection path (`/_gatecast`), or exactly `paths` — and leaves everything else to the app, including upgrade listeners the app adds later (Next.js's hot-reload socket). TLS and HTTP/2 stay the app server's. `startServer` is unchanged.
+`attachGateway` hands the gateway the requests and upgrades under its paths — its control prefix (`/_`) and connection path (`/_`), or exactly `paths` — and leaves everything else to the app, including upgrade listeners the app adds later (Next.js's hot-reload socket). TLS and HTTP/2 stay the app server's. `startServer` is unchanged.
 
 ### `createServer`: a drop-in Node server
 
@@ -33,9 +33,9 @@ It is a Node `http.Server` (an `https.Server` with `https: { key, cert }`): requ
 import { MessageClient } from 'gatecast/client';
 ```
 
-The client as a module: typed, bundled with the app, no side effects on import (safe in a server render). It connects over WebSocket (or SSE), shares one connection across the tabs of a browser through a SharedWorker, reconnects with backoff, and resubscribes. A gateway still serves the same code at `/_proxy/client.js` for a page that loads it with a `<script>` tag.
+The client as a module: typed, bundled with the app, no side effects on import (safe in a server render). It connects over WebSocket (or SSE), shares one connection across the tabs of a browser through a SharedWorker, reconnects with backoff, and resubscribes. A gateway still serves the same code at `/_/client.js` for a page that loads it with a `<script>` tag.
 
-Options that matter here: `baseUrl` (the gateway; the app's own origin when attached), `path` (`/_gatecast` when attached), `controlPrefix` (when the gateway's is not `_proxy`), `token` (a function, read at every connect).
+Options that matter here: `baseUrl` (the gateway; the app's own origin when attached), `path` (`/_` when attached), `controlPrefix` (when the gateway's is not `_`), `token` (a function, read at every connect).
 
 ## React
 
@@ -43,7 +43,7 @@ Options that matter here: `baseUrl` (the gateway; the app's own origin when atta
 import { MessageClient } from 'gatecast/client';
 import { MessageClientProvider, useTopic, usePublish, useRequest } from 'gatecast/react';
 
-<MessageClientProvider baseUrl="" client={MessageClient} path="/_gatecast">…</MessageClientProvider>
+<MessageClientProvider baseUrl="" client={MessageClient} path="/_">…</MessageClientProvider>
 
 const { isSubscribed } = useTopic('room', (message) => append(message.data));
 const publish = usePublish();          // publish('room', data)
@@ -78,7 +78,7 @@ A `POST /hooks/<channel>/<anything>` is answered `202` at once. The app receives
 `gatecast/client` runs in Node 22+ on the runtime's own WebSocket: pass `baseUrl` (there is no page origin) and, if the route authenticates, `token`. A subscriber that must survive restarts stores the `id` of each message it handles and, in its next process, resumes from it:
 
 ```ts
-const client = new MessageClient({ baseUrl, path: '/_gatecast', token: () => serviceToken() });
+const client = new MessageClient({ baseUrl, path: '/_', token: () => serviceToken() });
 client.on('topic', 'hooks.ryan', (m) => { handle(m.data); store(m.id); });
 client.on('gap', (topic) => fullSync(topic));             // missed more than the gateway kept
 client.on('connect', () => client.subscribe('hooks.ryan', { since: stored() }));
@@ -118,4 +118,4 @@ await attachGateway(server, {
 
 A `null` refuses the connection (403) before it opens; `onTopicAuth` receives the principal the plugin returned.
 
-`examples/nextjs` is the whole thing in one small app; `npm run check` there starts it in development and in production and checks pages, `/_gatecast` and Next's hot-reload socket on the one port.
+`examples/nextjs` is the whole thing in one small app; `npm run check` there starts it in development and in production and checks pages, `/_` and Next's hot-reload socket on the one port.

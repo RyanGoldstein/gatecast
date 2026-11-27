@@ -104,7 +104,7 @@ describe('onMessage hook', () => {
   it('remaps id to connectionId', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
 
     const onMessage = vi.fn().mockReturnValue({
       connectionId: entry.connectionId,
@@ -123,7 +123,7 @@ describe('onMessage hook', () => {
     const port = addr.port;
 
     // Post using a user-friendly ID (e.g. userId), onMessage remaps to connectionId
-    const res = await post(port, `/_proxy/message/user-42`, JSON.stringify({ query: 'test' }));
+    const res = await post(port, `/_/message/user-42`, JSON.stringify({ query: 'test' }));
 
     expect(res.statusCode).toBe(202);
     expect(onMessage).toHaveBeenCalledOnce();
@@ -151,7 +151,7 @@ describe('onMessage hook', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    const res = await post(port, `/_proxy/message/user-99`, JSON.stringify({ data: 'x' }));
+    const res = await post(port, `/_/message/user-99`, JSON.stringify({ data: 'x' }));
 
     expect(res.statusCode).toBe(404);
     expect(JSON.parse(res.body).error).toBe('Connection not found');
@@ -162,7 +162,7 @@ describe('onMessage hook', () => {
   it('modifies body via onMessage', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
 
     const modifiedBody = JSON.stringify({ modified: true, extra: 'data' });
     const onMessage = vi.fn().mockReturnValue({
@@ -182,7 +182,7 @@ describe('onMessage hook', () => {
     const port = addr.port;
 
     lastBackendReq = null;
-    const res = await post(port, `/_proxy/message/${entry.connectionId}`, JSON.stringify({ original: true }));
+    const res = await post(port, `/_/message/${entry.connectionId}`, JSON.stringify({ original: true }));
 
     expect(res.statusCode).toBe(202);
     // Backend should have received the modified body
@@ -196,7 +196,7 @@ describe('onMessage hook', () => {
   it('overrides backend path for forwarding', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, { ...mockReqCtx, path: '/original-path' }, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
 
     const onMessage = vi.fn().mockReturnValue({
       path: '/custom/api/endpoint',
@@ -216,7 +216,7 @@ describe('onMessage hook', () => {
     const port = addr.port;
 
     lastBackendReq = null;
-    const res = await post(port, `/_proxy/message/${entry.connectionId}`, JSON.stringify({ data: 'test' }));
+    const res = await post(port, `/_/message/${entry.connectionId}`, JSON.stringify({ data: 'test' }));
 
     expect(res.statusCode).toBe(202);
     expect(lastBackendReq).not.toBeNull();
@@ -230,7 +230,7 @@ describe('onMessage hook', () => {
   it('passes through unchanged when onMessage returns void', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, { ...mockReqCtx, path: '/passthrough' }, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
 
     const onMessage = vi.fn(); // returns undefined
 
@@ -247,7 +247,7 @@ describe('onMessage hook', () => {
     const port = addr.port;
 
     lastBackendReq = null;
-    const res = await post(port, `/_proxy/message/${entry.connectionId}`, JSON.stringify({ original: 'value' }));
+    const res = await post(port, `/_/message/${entry.connectionId}`, JSON.stringify({ original: 'value' }));
 
     expect(res.statusCode).toBe(202);
     expect(lastBackendReq).not.toBeNull();
@@ -263,7 +263,7 @@ describe('onMessage hook', () => {
   it('onRequest fires before onMessage', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
 
     const callOrder: string[] = [];
     const onRequest = vi.fn().mockImplementation(() => {
@@ -287,7 +287,7 @@ describe('onMessage hook', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    await post(port, `/_proxy/message/${entry.connectionId}`, JSON.stringify({ test: true }));
+    await post(port, `/_/message/${entry.connectionId}`, JSON.stringify({ test: true }));
 
     expect(callOrder).toEqual(['onRequest', 'onMessage']);
     expect(onRequest).toHaveBeenCalledOnce();
@@ -300,7 +300,7 @@ describe('onMessage hook', () => {
   it('pub-sub works with onMessage id remapping', async () => {
     const pushed: string[] = [];
     const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+    entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
     addSubscription(entry.connectionId, 'chat.*');
 
     // Remap user-42 → connectionId
@@ -321,7 +321,7 @@ describe('onMessage hook', () => {
     const port = addr.port;
 
     // Send subscribe message using user-friendly ID
-    const res = await post(port, `/_proxy/message/user-42`, JSON.stringify({
+    const res = await post(port, `/_/message/user-42`, JSON.stringify({
       topic: 'chat.room1',
       action: 'subscribe',
     }));
@@ -380,7 +380,7 @@ describe('handleCallback pipeline', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    const res = await post(port, `/_proxy/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 'test' }));
+    const res = await post(port, `/_/callback/${entry.connectionId}/${sig}`, JSON.stringify({ data: 'test' }));
 
     expect(res.statusCode).toBe(202);
     expect(callOrder).toEqual(['onRequest', 'onMessage']);
@@ -413,7 +413,7 @@ describe('handleCallback pipeline', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    const res = await post(port, `/_proxy/callback/${entry.connectionId}/${sig}`, JSON.stringify({ original: true }));
+    const res = await post(port, `/_/callback/${entry.connectionId}/${sig}`, JSON.stringify({ original: true }));
 
     expect(res.statusCode).toBe(202);
     expect(pushed.length).toBe(1);
@@ -446,7 +446,7 @@ describe('handleCallback pipeline', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    const res = await post(port, `/_proxy/callback/${source.connectionId}/${sig}`, JSON.stringify({ hello: 'world' }));
+    const res = await post(port, `/_/callback/${source.connectionId}/${sig}`, JSON.stringify({ hello: 'world' }));
 
     expect(res.statusCode).toBe(202);
     expect(pushed.length).toBe(1);
@@ -478,7 +478,7 @@ describe('handleCallback pipeline', () => {
     const port = addr.port;
 
     const originalBody = JSON.stringify({ passthrough: true });
-    const res = await post(port, `/_proxy/callback/${entry.connectionId}/${sig}`, originalBody);
+    const res = await post(port, `/_/callback/${entry.connectionId}/${sig}`, originalBody);
 
     expect(res.statusCode).toBe(202);
     expect(pushed.length).toBe(1);
@@ -506,7 +506,7 @@ describe('handleCallback pipeline', () => {
     if (!addr || typeof addr === 'string') throw new Error('no addr');
     const port = addr.port;
 
-    const res = await post(port, `/_proxy/callback/${entry.connectionId}/bad-signature`, JSON.stringify({ data: 'x' }));
+    const res = await post(port, `/_/callback/${entry.connectionId}/bad-signature`, JSON.stringify({ data: 'x' }));
 
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body).error).toBe('Invalid signature');

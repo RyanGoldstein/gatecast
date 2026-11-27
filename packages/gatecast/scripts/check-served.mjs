@@ -15,10 +15,10 @@ const require = createRequire(import.meta.url);
 const esbuildLoaded = () => Object.keys(require.cache).some((file) => file.includes('/esbuild/'));
 
 for (const minify of [false, true]) {
-  const { clientJs, workerJs } = buildBrowserBundles({ minify, controlPrefix: '_gc', connectionPath: '/_gatecast' });
+  const { clientJs, workerJs } = buildBrowserBundles({ minify, controlPrefix: '_gc', connectionPath: '/_' });
   for (const js of [clientJs.toString(), workerJs.toString()]) {
     assert.ok(js.length > 1000, 'a bundle was served');
-    assert.ok(js.includes('{"controlPrefix":"/_gc","connectionPath":"/_gatecast"}'), 'the values were passed');
+    assert.ok(js.includes('{"controlPrefix":"/_gc","connectionPath":"/_"}'), 'the values were passed');
     new Script(js); // compiles
   }
 }

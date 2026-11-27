@@ -1,5 +1,5 @@
 /**
- * The served script (`/_proxy/client.js` → `window.MessageClient`) connects to
+ * The served script (`/_/client.js` → `window.MessageClient`) connects to
  * the gateway that served it when the page gives no `baseUrl`; an explicit
  * `''` still means "not known yet".
  */
@@ -26,26 +26,26 @@ function loadServed(scriptSrc: string | null, pageHref = 'https://app.example.co
 
 describe('the served client defaults baseUrl to where it was served from', () => {
   it('a gateway on another origin', () => {
-    const MessageClient = loadServed('https://gw.example.com/_proxy/client.js');
-    expect(new MessageClient({ path: '/_gatecast' }).baseUrl).toBe('https://gw.example.com');
+    const MessageClient = loadServed('https://gw.example.com/_/client.js');
+    expect(new MessageClient({ path: '/_' }).baseUrl).toBe('https://gw.example.com');
     expect(new MessageClient().baseUrl).toBe('https://gw.example.com');
   });
 
   it('the page\'s own origin, for a same-origin gateway', () => {
-    const MessageClient = loadServed('/_proxy/client.js');
+    const MessageClient = loadServed('/_/client.js');
     expect(new MessageClient().baseUrl).toBe('https://app.example.com');
   });
 
   it('init() too, with or without a path', () => {
-    const MessageClient = loadServed('https://gw.example.com/_proxy/client.js');
+    const MessageClient = loadServed('https://gw.example.com/_/client.js');
     expect(MessageClient.init({}).baseUrl).toBe('https://gw.example.com');
     MessageClient.destroy();
-    expect(MessageClient.init('/_gatecast').baseUrl).toBe('https://gw.example.com');
+    expect(MessageClient.init('/_').baseUrl).toBe('https://gw.example.com');
     MessageClient.destroy();
   });
 
   it('an explicit baseUrl wins, and an explicit empty one still waits', () => {
-    const MessageClient = loadServed('https://gw.example.com/_proxy/client.js');
+    const MessageClient = loadServed('https://gw.example.com/_/client.js');
     expect(new MessageClient({ baseUrl: 'https://other.example.com/' }).baseUrl).toBe('https://other.example.com');
     expect(new MessageClient({ baseUrl: '' }).baseUrl).toBe('');
   });

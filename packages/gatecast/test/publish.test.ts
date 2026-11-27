@@ -25,7 +25,7 @@ function makeRoute(): ResolvedRoute {
 function makeEntry(): ConnectionEntry {
   const push = vi.fn();
   const entry = createConnection(makeRoute(), dummyReqCtx, push, 'ws');
-  entry.callbackUrl = `http://localhost/_proxy/callback/${entry.connectionId}/sig`;
+  entry.callbackUrl = `http://localhost/_/callback/${entry.connectionId}/sig`;
   return entry;
 }
 

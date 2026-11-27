@@ -10,7 +10,7 @@
 </style>
 <p>Open this page in another tab and move the mouse. Each dot is another tab; the log says whether its messages arrive <b>direct</b> (WebRTC) or by <b>relay</b> (through the gateway).</p>
 <div id="log"></div>
-<script src="/_proxy/client.js"></script>
+<script src="/_/client.js"></script>
 <script>
   const TOPIC = 'example.room';
   const log = (line) => { document.getElementById('log').textContent += line + '\n'; };

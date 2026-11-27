@@ -26,16 +26,16 @@ const HANDLERS: RouteHandler[] = [
 ];
 
 const pathFilter = createPathFilter({
-  deny: ['/_proxy/message', '/internal/**'],
+  deny: ['/_/message', '/internal/**'],
   allow: [],
 });
 const authPaths = createAuthPathPolicy({
   require: ['/v1/**'],
-  public: ['/health', '/_proxy/client'],
+  public: ['/health', '/_/client'],
 });
 const origins = createOriginPolicy({ allow: ['https://dev.example.com', 'https://*.example.com'] });
 
-const PATHS = ['/v1/documents/42', '/health', '/_proxy/client.js', '/some/other/path'];
+const PATHS = ['/v1/documents/42', '/health', '/_/client.js', '/some/other/path'];
 let i = 0;
 
 describe('per-request pipeline steps', () => {

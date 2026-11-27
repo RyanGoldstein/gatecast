@@ -1,13 +1,13 @@
 /**
  * SharedWorker script for the host application.
  * Maintains a single WebSocket/SSE connection shared across all browser tabs.
- * Compiled by esbuild at runtime and served at /_proxy/worker and /_proxy/worker.js.
+ * Compiled by esbuild at runtime and served at /_/worker and /_/worker.js.
  */
 
 // Compile-time constants injected by esbuild `define`.
 // Fall back to defaults when evaluated outside of the bundled context.
 declare const __CONTROL_PREFIX__: string;
-const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_proxy';
+const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_';
 declare const __DEFAULT_PATH__: string;
 const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
 

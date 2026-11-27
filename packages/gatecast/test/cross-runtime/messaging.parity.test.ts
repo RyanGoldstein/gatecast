@@ -165,12 +165,12 @@ async function session(base: string): Promise<unknown[]> {
   // The publish endpoint: a JSON publish arrives as-is; anything else wrapped.
   c.send({ topic: 'news', action: 'subscribe', _ref: 'n' });
   await c.next();
-  out.push(['publish-json', ...(await callback(`${base}/_proxy/publish/news`, '{"k":1}', 'application/json'))], ['news-json', norm(await c.next())]);
-  out.push(['publish-text', ...(await callback(`${base}/_proxy/publish/news`, '{"k":2}', 'text/plain'))], ['news-text', norm(await c.next())]);
+  out.push(['publish-json', ...(await callback(`${base}/_/publish/news`, '{"k":1}', 'application/json'))], ['news-json', norm(await c.next())]);
+  out.push(['publish-text', ...(await callback(`${base}/_/publish/news`, '{"k":2}', 'text/plain'))], ['news-text', norm(await c.next())]);
 
   // Runtime reconfiguration: read, change, and the refusals.
   const config = async (method: string, body?: string): Promise<[number, unknown]> => {
-    const r = await fetch(`${base}/_proxy/config`, { method, ...(body === undefined ? {} : { body, headers: { 'content-type': 'application/json' } }) });
+    const r = await fetch(`${base}/_/config`, { method, ...(body === undefined ? {} : { body, headers: { 'content-type': 'application/json' } }) });
     return [r.status, await r.json()];
   };
   out.push(['config-get', ...(await config('GET'))]);
@@ -223,7 +223,7 @@ describe.skipIf(!rustBuilt)('realtime messaging — the same session against Typ
       port,
       backend: `127.0.0.1:${echoPort}`,
       routes: [{ name: 'all', path: '/', messaging: true }],
-      control: { prefix: '/_proxy', endpoints: ['callback', 'publish', 'message', 'config'] },
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message', 'config'] },
       peerMesh: { iceServers: [], candidates: 'lan' },
       // Rust refuses a connectionless publish without provenance (TypeScript
       // serves it and warns); this listener says it is internal.

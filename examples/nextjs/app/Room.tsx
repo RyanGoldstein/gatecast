@@ -42,7 +42,7 @@ function Messages() {
 /** Bundled client, same origin, the attached gateway's connection path. */
 export function Room() {
   return (
-    <MessageClientProvider baseUrl="" client={MessageClient} path="/_gatecast">
+    <MessageClientProvider baseUrl="" client={MessageClient} path="/_">
       <Messages />
     </MessageClientProvider>
   );

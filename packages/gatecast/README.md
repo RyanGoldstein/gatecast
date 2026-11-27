@@ -64,7 +64,7 @@ await server.gatecast.publish('news', { headline: 'hi' });
 server.listen(3000);
 ```
 
-A Node `http.Server` with the gateway inside: what gatecast does not own (its control prefix and `/_gatecast`) reaches the app through Node's own events. `attachGateway(server, options)` adds the gateway to a server you already have. See `docs/WEB-APPS.md`.
+A Node `http.Server` with the gateway inside: what gatecast does not own (everything outside `/_`) reaches the app through Node's own events. `attachGateway(server, options)` adds the gateway to a server you already have. See `docs/WEB-APPS.md`.
 
 `webhooks: { path, topic }` adds webhook intake (third-party POSTs answered 202, handed to the app byte for byte and published with replay); see `docs/WEB-APPS.md`.
 
@@ -203,7 +203,7 @@ Names and values are validated at start; an invalid one fails `startServer` rath
 
 ### Control Endpoint Placement
 
-By default every control endpoint shares the `_proxy` prefix on the main server.
+By default every control endpoint shares the `_` prefix on the main server.
 [Surfaces](#surfaces) change that — each names a group of endpoints, an address, a
 trust level and an authentication scheme:
 
@@ -298,8 +298,8 @@ it — which is what you want when a route is known-broken or known-risky and th
 is not ready.
 
 ```bash
-DENY_PATHS=/_proxy/message,/events        # refuse these
-ALLOW_PATHS=/api/**,/_proxy/**            # refuse everything else
+DENY_PATHS=/_/message,/events        # refuse these
+ALLOW_PATHS=/api/**,/_/**            # refuse everything else
 DISABLED_PATH_STATUS=404                  # default
 ```
 
@@ -307,8 +307,8 @@ or in code:
 
 ```typescript
 startServer({
-  denyPaths: ['/_proxy/message', '/events'],
-  allowPaths: ['/api/**', '/_proxy/**'],
+  denyPaths: ['/_/message', '/events'],
+  allowPaths: ['/api/**', '/_/**'],
 });
 ```
 
@@ -320,10 +320,10 @@ rule written weeks earlier.
 option states a permanent, reviewed baseline; the env var adds to it at runtime:
 
 ```typescript
-startServer({ denyPaths: ['/_proxy/worker'] });   // baseline: we don't use SharedWorker
+startServer({ denyPaths: ['/_/worker'] });   // baseline: we don't use SharedWorker
 ```
 ```bash
-DENY_PATHS=/_proxy/message                        # added at runtime; the baseline stays
+DENY_PATHS=/_/message                        # added at runtime; the baseline stays
 ```
 
 The two kinds of list compose in opposite directions, which is worth being precise
@@ -350,7 +350,7 @@ rather than a list, so there the explicit option simply wins.
 | `*` or `/**` | everything | — |
 
 A prefix stops at a boundary, which is `/` **or `.`**. The dot matters: the proxy
-serves `/_proxy/client` and `/_proxy/client.js` as one endpoint, so a rule that
+serves `/_/client` and `/_/client.js` as one endpoint, so a rule that
 blocked only one spelling would look like it worked while leaving the path
 reachable. Meanwhile `/events` still leaves `/eventsourcing` alone.
 
@@ -372,7 +372,7 @@ stating because it is easy to assume one covers the other:
 | Surface `auth` | who may use a surface's **control endpoints** | `publish`, `callback`, `client`, `worker` on that surface |
 | Surface `endpoints` | **where** a control endpoint lives, or whether it exists | structural |
 
-The one that surprises people: `AUTH_PATHS` reaches `/_proxy/message` but not
+The one that surprises people: `AUTH_PATHS` reaches `/_/message` but not
 `publish`, `callback`, `client` or `worker`. That is deliberate — `message` is the
 client's write path and belongs to a route, so route-level identity applies to it,
 while the others are surface-owned and use the surface's `auth`. If you want a
@@ -414,9 +414,9 @@ than advertising that it exists and is being withheld. Override with
 
 **`ALLOW_PATHS` is a complete inventory**, not an addition to a default: set it and
 anything unlisted is refused, *including the proxy's own control endpoints*. Include
-`/_proxy/**` whenever callbacks, publishes or the browser client are in use. The
+`/_/**` whenever callbacks, publishes or the browser client are in use. The
 server warns at startup if an allow list would lock the control endpoints out, since
-the symptom (404 on `/_proxy/...`) looks nothing like the cause.
+the symptom (404 on `/_/...`) looks nothing like the cause.
 
 ## Requiring Authentication by Path
 
@@ -465,7 +465,7 @@ instruction to protect it, and refusing it turns a typo into an outage found in
 production. The error names the plugins that were available.
 
 This governs the route pipeline: proxied HTTP, SSE, the WebSocket upgrade, and the
-`/_proxy/message` endpoint. The backend `/_proxy/publish` endpoint has its own gate,
+`/_/message` endpoint. The backend `/_/publish` endpoint has its own gate,
 [`publishAuth`](#who-may-publish), because what protects it is provenance rather
 than a user credential.
 
@@ -510,7 +510,7 @@ hijacking stays blocked whatever the cookie says.
 ### What it covers
 
 Only this proxy's own credential-bearing endpoints: the SSE stream, the WebSocket
-upgrade, and `/_proxy/message`.
+upgrade, and `/_/message`.
 
 **Proxied traffic is deliberately exempt.** An upstream that serves browsers does
 its own CORS, and gating forwarded requests here would break routes that
@@ -558,8 +558,8 @@ app:     prometheus.js  host=/metrics..../    auth: NONE (route sets auth: false
 app:     (unmatched)    anything else         auth: oidc
 app:   path auth: require=[/admin] public=[/health]
 app:     (require overrides the auth column above, including auth: false)
-app:   path filter: deny=[/_proxy/message] → 404
-app:   publish endpoint /_proxy/publish: gated by "internal"
+app:   path filter: deny=[/_/message] → 404
+app:   publish endpoint /_/publish: gated by "internal"
 ```
 
 One `kubectl logs` answers "why is this route open?" and "why is this 403?" without
@@ -666,7 +666,7 @@ authenticates; the special case is gone.
 | Option | Default | Meaning |
 |---|---|---|
 | `port` | the proxy port | Bind here. Omit to share the proxy port and be distinguished by `prefix`. |
-| `prefix` | `/_proxy` | Path prefix for this surface's control endpoints. |
+| `prefix` | `/_` | Path prefix for this surface's control endpoints. |
 | `endpoints` | none | Which of `publish`, `callback`, `message`, `client`, `worker` it hosts. Each endpoint belongs to exactly one surface. |
 | `auth` | none | Auth plugin gating this surface's control endpoints. |
 | `trusted` | `false` | Declares that this address is unreachable from the public internet. |
@@ -760,8 +760,8 @@ HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it wi
 A small set of settings can change on a running gateway, through the `config` control endpoint — for an operator who cannot wait for a release:
 
 ```bash
-curl http://127.0.0.1:3001/_proxy/config                       # what is overridden now
-curl -X POST http://127.0.0.1:3001/_proxy/config \
+curl http://127.0.0.1:3001/_/config                       # what is overridden now
+curl -X POST http://127.0.0.1:3001/_/config \
   -d '{"http3OptOut":["payments"]}'                              # stop upgrading a backend to HTTP/3
 ```
 
@@ -931,7 +931,7 @@ For persistent connections (SSE/WebSocket):
 4. **`onConnected(info, req)`** — Fire-and-forget after the connection is established. Receives `{ connectionId, callbackUrl, subscribe, unsubscribe, principal }`.
 5. **`onDisconnected(info, req)`** — Fire-and-forget after the connection is closed (optionally delayed by `disconnectDelay`).
 
-For client messages (POST to `/_proxy/message/{id}` or WebSocket message):
+For client messages (POST to `/_/message/{id}` or WebSocket message):
 
 6. **`onMessage(msg)`** — Intercept a client message before pub-sub handling or backend forwarding. Returns `ClientMessageResult` to override any of: `connectionId` (remap the URL ID to a real connection), `body`, `headers`, `backend`, `path`, `method`. Return `void` to pass through unchanged.
 
@@ -1016,7 +1016,7 @@ Callbacks go through the full `onRequest` → `onMessage` → `onResponse` pipel
 
 Connected clients can send messages to the backend:
 - **WebSocket**: Send directly over the socket
-- **SSE**: POST to `/_proxy/message/{connectionId}`
+- **SSE**: POST to `/_/message/{connectionId}`
 
 Messages go through the full `onRequest` → `onMessage` → backend → `onResponse` pipeline.
 
@@ -1124,7 +1124,7 @@ The client path enforces both. Authentication runs before anything else, and a
 publish must name a connection that actually exists — the caller's own. Neither
 was true before: the message endpoint ran no authorization at all, and publish
 skipped the connection lookup entirely, so an unauthenticated POST to
-`/_proxy/message/<any-invented-uuid>` carrying a `topic` fanned out to every
+`/_/message/<any-invented-uuid>` carrying a `topic` fanned out to every
 subscriber of that topic, with `onTopicAuth` powerless to stop it because the
 principal it received was always empty.
 
@@ -1135,10 +1135,10 @@ so a deployment using the `sns` transport cannot simply close it.
 
 ### Publishing Messages
 
-An external pub-sub system pushes messages by POSTing JSON to `/_proxy/publish/{topic}`:
+An external pub-sub system pushes messages by POSTing JSON to `/_/publish/{topic}`:
 
 ```bash
-curl -X POST http://proxy:3000/_proxy/publish/script.42 \
+curl -X POST http://proxy:3000/_/publish/script.42 \
   -H 'Content-Type: application/json' \
   -d '{"event": "saved", "userId": "u1"}'
 ```
@@ -1193,7 +1193,7 @@ startServer({
   backends: { default: 'http://localhost:4000' },
 
   async onListening(publishPath) {
-    // publishPath is '/_proxy/publish'
+    // publishPath is '/_/publish'
     // Register with your external pub-sub system
     await externalPubSub.subscribe(`https://proxy.example.com${publishPath}`);
   },
@@ -2015,7 +2015,7 @@ The `gatecast/server` subpath export provides a `messaging` singleton for intera
 import { messaging } from 'gatecast/server';
 
 // Configure the proxy's base URL
-messaging.init({ baseUrl: 'https://proxy.example.com', controlPath: '_proxy' });
+messaging.init({ baseUrl: 'https://proxy.example.com', controlPath: '_' });
 
 // Send a message to a specific connection via its callback URL
 await messaging.send(callbackUrl, { hello: 'world' });
@@ -2032,10 +2032,10 @@ off(); // unsubscribe
 
 ## Browser Client Library
 
-The proxy serves a browser client library at `/_proxy/client` (or `/_proxy/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so the path needs no configuration — but `baseUrl` does: `connect()` without one only logs a warning.
+The proxy serves a browser client library at `/_/client` (or `/_/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so the path needs no configuration — but `baseUrl` does: `connect()` without one only logs a warning.
 
 ```html
-<script src="/_proxy/client.js"></script>
+<script src="/_/client.js"></script>
 <script>
   var client = MessageClient.init({ baseUrl: location.origin, transport: 'sse' });
   client.onConnect(function (info) { console.log('Connected:', info.connectionId); });
@@ -2098,7 +2098,7 @@ shared.onMessage(function (data) { console.log('Message:', data); });
 shared.connect();
 ```
 
-The SharedWorker script is served at `/_proxy/worker.js`. Falls back to a regular `MessageClient` instance if `SharedWorker` is unavailable.
+The SharedWorker script is served at `/_/worker.js`. Falls back to a regular `MessageClient` instance if `SharedWorker` is unavailable.
 
 ### Singleton API
 
@@ -2276,7 +2276,7 @@ function App() {
 | Prop | Type | Default | Description |
 |---|---|---|---|
 | `baseUrl` | `string \| undefined` | — | Base URL of the proxy server. Use `""` for same-origin or `"https://proxy.example.com"` for cross-origin. When `undefined`, the provider installs a stub on `window.MessageClient` and defers script loading (see below). |
-| `controlPath` | `string` | `'_proxy'` | Control endpoint path prefix (without leading slash). Used to construct the client script URL: `{baseUrl}/{controlPath}/client.js`. |
+| `controlPath` | `string` | `'_'` | Control endpoint path prefix (without leading slash). Used to construct the client script URL: `{baseUrl}/{controlPath}/client.js`. |
 | `enabled` | `boolean` | `true` | When `true`, connection hooks create live connections. Set to `false` to load the client script without connecting. |
 | `children` | `ReactNode` | — | Child components. |
 

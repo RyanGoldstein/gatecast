@@ -174,7 +174,7 @@ describe('WebSocket', () => {
     expect(messages.length).toBe(1);
     const init = JSON.parse(messages[0]);
     expect(init.connectionId).toBeDefined();
-    expect(init.callbackUrl).toContain('/_proxy/callback/');
+    expect(init.callbackUrl).toContain('/_/callback/');
 
     ws.close();
   });
@@ -323,7 +323,7 @@ describe('WebSocket', () => {
     expect(onDisconnected).toHaveBeenCalledOnce();
     const info = onDisconnected.mock.calls[0][0];
     expect(info.connectionId).toBeDefined();
-    expect(info.callbackUrl).toContain('/_proxy/callback/');
+    expect(info.callbackUrl).toContain('/_/callback/');
 
     disconnectProxy.close();
   });
@@ -442,7 +442,7 @@ describe('WebSocket pub-sub', () => {
         {
           hostname: '127.0.0.1',
           port: pubsubPort,
-          path: '/_proxy/publish/doc.42',
+          path: '/_/publish/doc.42',
           method: 'POST',
           headers: { 'content-type': 'application/json' },
         },
