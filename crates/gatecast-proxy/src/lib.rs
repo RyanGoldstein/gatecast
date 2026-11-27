@@ -32,6 +32,7 @@ pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
 pub mod exchange;
+pub mod replay;
 pub mod log;
 pub mod handler;
 pub mod jwks;

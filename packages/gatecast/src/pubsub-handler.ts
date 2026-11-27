@@ -1,3 +1,4 @@
+import { recordForReplay, replaySince } from './replay.js';
 import type { ConnectionInfo, TopicAuthContext, TopicAuthDecision } from './hooks.js';
 import { TopicDecisionCache, decisionKey, refusalData, stampPublish, reauthAllowed } from './messaging-rules.js';
 import {
@@ -198,7 +199,7 @@ export async function tryHandlePubSub(
   const _ref = parsed._ref as string | undefined;
 
   if (action === 'subscribe') {
-    return handleSubscribe(route, id, topic, _ref, serverHooks, caller);
+    return handleSubscribe(route, id, topic, _ref, serverHooks, caller, parsed.since);
   }
 
   if (action === 'unsubscribe') {
@@ -222,6 +223,7 @@ async function handleSubscribe(
   _ref: string | undefined,
   serverHooks: PubSubServerHooks,
   caller: PubSubCaller,
+  since?: unknown,
 ): Promise<PubSubResponse> {
   // Subscribe requires a real connection for subscription tracking
   const entry = getConnection(id);
@@ -247,6 +249,19 @@ async function handleSubscribe(
 
       addSubscription(entry.connectionId, topic);
       getInstruments().pubsubActions.add(1, { action: 'subscribe' });
+
+      // Resuming: what was published since the client's last message, sent
+      // before the reply — or a gap (see replay.ts, docs/REPLAY.md).
+      let resumed: { replayed: number; gap?: true } | undefined;
+      if (typeof since === 'string' && since !== '') {
+        const answer = route.replay ? await replaySince(topic, since) : { gap: true as const };
+        if ('frames' in answer) {
+          for (const frame of answer.frames) entry.push(frame);
+          resumed = { replayed: answer.frames.length };
+        } else {
+          resumed = { replayed: 0, gap: true };
+        }
+      }
       getInstruments().subscriptionsActive.add(1);
       debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
 
@@ -258,7 +273,7 @@ async function handleSubscribe(
       }
 
       span.end();
-      return { topic, action: 'subscribed', _ref };
+      return resumed ? { topic, action: 'subscribed', _ref, data: resumed } : { topic, action: 'subscribed', _ref };
     } catch (err) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
       span.end();
@@ -395,7 +410,8 @@ async function handlePublish(
       const subscribers = findSubscribers(topic).filter(
         (s) => echo || s.connectionId !== id,
       );
-      const { echo: _echo, ...published } = parsed;
+      // A client cannot choose a message's replay id (see replay.ts).
+      const { echo: _echo, id: _id, ...published } = parsed;
 
       // ⚠ The sender is the VERIFIED principal, never what the client wrote.
       // A subscriber reading `sender` to decide whose change this was must be
@@ -403,7 +419,7 @@ async function handlePublish(
       // claim. Without a principal the field is left as sent — an unauthenticated
       // route has nobody to vouch — and a backend's own publishes name
       // themselves.
-      const message = stampPublish(published, topic, principal?.id);
+      const message = recordForReplay(topic, stampPublish(published, topic, principal?.id));
       const messageStr = JSON.stringify(message);
 
       for (const subscriber of subscribers) {

@@ -23,6 +23,7 @@
 import type { IncomingMessage, Server } from 'node:http';
 import { ATTACH_TARGET, startServer, type ServerOptions, type StartServerResult } from './server.js';
 import type { DrainOptions } from './drain.js';
+import { recordForReplay } from './replay.js';
 import { publishToSubscribers } from './publish.js';
 import { ATTACHED_GATEWAY, type AttachedGatewayHandle } from './attached.js';
 
@@ -79,7 +80,8 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
     gateway,
     owns,
     async publish(topic, data) {
-      const message = { data };
+      // Recorded first, so the transport carries the same replay id.
+      const message = recordForReplay(topic, { data, topic });
       const recipients = publishToSubscribers(topic, message);
       if (gateway.pubsub.active.length > 0) await gateway.pubsub.publish(topic, message);
       return recipients;

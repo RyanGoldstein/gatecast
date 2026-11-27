@@ -47,7 +47,7 @@ The provider is a client component (`'use client'`); render it from a server com
 
 ## What a subscriber receives, and when
 
-Live delivery: a message reaches the subscribers connected when it is published. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile; replay since the last message received is on the roadmap.
+Live delivery: a message reaches the subscribers connected when it is published. A publisher never receives its own message — tabs sharing one connection are the exception handled for you (the shared connection asks the gateway to echo, so sibling tabs receive it, and drops its own copy). A client that was disconnected misses what was published meanwhile — unless the route turns on replay (`replay: true`): then, subscribing again, it receives what it missed, or a `gap` event (`useTopic`'s `onGap`) when it missed too much. See `docs/REPLAY.md`.
 
 ## Before exposing it
 

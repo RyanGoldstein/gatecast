@@ -185,6 +185,7 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
         tls: None,
         mtls: Default::default(),
         signed: None,
+        replay_redis: None,
     };
     let server = tokio::spawn(start_server(options, async {
         let _ = stopped.await;
@@ -312,6 +313,7 @@ async fn ANY_number_of_surfaces_each_with_its_own_port_prefix_trust_and_auth() {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        replay_redis: None,
     };
     let server = tokio::spawn(start_server(options, async {
         let _ = stopped.await;
@@ -371,6 +373,7 @@ async fn a_configuration_that_cannot_mean_anything_REFUSES_to_start() {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        replay_redis: None,
     };
     options.surfaces = vec![
         SurfaceConfig { name: "a".into(), proxy: true, ..SurfaceConfig::default() },

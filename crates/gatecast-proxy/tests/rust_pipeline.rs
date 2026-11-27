@@ -168,6 +168,7 @@ async fn start() -> Fixture {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        replay_redis: None,
     };
     tokio::spawn(async move {
         let _ = start_server(options, std::future::pending::<()>()).await;
@@ -276,6 +277,7 @@ async fn start_with_rewrapping() -> SocketAddr {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        replay_redis: None,
     };
     tokio::spawn(async move { let _ = start_server(options, std::future::pending::<()>()).await; });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;

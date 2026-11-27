@@ -419,6 +419,13 @@ export interface RouteHandler {
   transcode?: import('./route-transcode.js').TranscodeOption;
 
   /**
+   * Record messages so a client that reconnects receives what it missed (and
+   * let this route's connections resume) — `true`, limits, or narrowed by topic
+   * pattern. See `docs/REPLAY.md`.
+   */
+  replay?: import('./replay.js').ReplayOption;
+
+  /**
    * Evaluation priority — lower numbers run first.
    * Handlers without a priority are evaluated after all prioritized handlers,
    * in alphabetical filename order.

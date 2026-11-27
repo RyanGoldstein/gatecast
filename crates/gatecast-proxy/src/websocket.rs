@@ -371,7 +371,13 @@ pub(crate) async fn try_pubsub(control: &Arc<ControlPlane>, id: &str, raw: &[u8]
     };
 
     Some(match action {
-        Some("subscribe") => control.subscribe_action(id, topic, reference).await,
+        Some("subscribe") => {
+            let since = match object.get("since") {
+                Some(Value::String(since)) if !since.is_empty() => Some(since.as_str()),
+                _ => None,
+            };
+            control.subscribe_action_since(id, topic, reference, since).await
+        }
         Some("unsubscribe") => control.unsubscribe_action(id, topic, reference).await,
         // ⚠ Before the publish fallback: a signal treated as a publish would
         // fan its SDP — IP addresses — out to every subscriber of the topic.

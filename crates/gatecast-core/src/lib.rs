@@ -33,6 +33,7 @@ pub mod oidc;
 pub mod origins;
 pub mod paths;
 pub mod reconfigure;
+pub mod replay;
 pub mod pipeline;
 pub mod retry;
 pub mod route;
