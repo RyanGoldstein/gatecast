@@ -4,7 +4,7 @@
  * JavaScript router's precedence, stopping at the first route it cannot match.
  */
 import { describe, expect, it } from 'vitest';
-import { nativeServingBlocker, planNativeRoutes } from '../src/native-tcp.js';
+import { planNativeRoutes } from '../src/native-tcp.js';
 
 const backends = { web: 'http://127.0.0.1:8080', based: 'http://127.0.0.1:8080/base', default: 'https://api.example.com' };
 const entry = (name: string, handler: Record<string, unknown>) => ({ file: `${name}.js`, handler: { name, auth: false, backend: 'web', ...handler } });
@@ -93,18 +93,5 @@ describe('planNativeRoutes', () => {
   it('a server-wide blocker hands every route over, saying why', () => {
     const plan = planNativeRoutes([entry('a', { shouldHandle: '/a' })], backends, 'stripPrefix is set');
     expect(plan).toMatchObject({ served: [], disabled: 'stripPrefix is set', routes: [{ name: 'a', jsOnly: true }] });
-  });
-});
-
-describe('nativeServingBlocker', () => {
-  it.each([
-    [{ stripPrefix: '/api' }, /stripPrefix/],
-    [{ upstreamTls: { ca: 'x' } }, /upstreamTls/],
-  ])('%j turns native serving off', (options, reason) => {
-    expect(nativeServingBlocker(options as never)).toMatch(reason);
-  });
-
-  it('none of them: native serving on', () => {
-    expect(nativeServingBlocker({})).toBeUndefined();
   });
 });

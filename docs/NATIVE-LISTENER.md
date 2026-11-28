@@ -21,7 +21,9 @@ Routes keep the TypeScript router's precedence. Rust stops at the first route it
 
 Everything else is handed over: a route that is not served natively, a path no route matches, every control endpoint (`/_/…`), every WebSocket and SSE connection. The kill switch (`denyPaths`) is applied in Rust first; a refused path is never handed over.
 
-These server-wide settings turn native serving off for every route — still correct, everything handed over, the reason logged at startup: `stripPrefix`, `upstreamTls`, or more than one control prefix on the port.
+More than one control prefix on the port turns native serving off for every route: still correct, everything handed over, the reason logged at startup.
+
+`stripPrefix` and `upstreamTls` are applied in Rust exactly as in JavaScript. That covers the stripped path that hooks and backends see, the proxy's client certificate and the CAs it trusts for backends, and the `forward` headers. Those carry the caller's verified certificate in Node's `getPeerCertificate()` form, are stripped from every request, and are set only from a certificate the TLS layer verified. `test/cross-runtime/upstream-tls.parity.test.ts` compares what a backend receives from each listener and from `gatecast-server`.
 
 ### Authenticated routes
 
@@ -59,6 +61,5 @@ Measured in `docs/PERFORMANCE.md`: a route Rust serves costs what the Rust stand
 ## Not covered yet
 
 - Routes using custom auth plugins, `onAuthorize`, `matchPrincipal` or per-route `authConfig` are handed over.
-- `stripPrefix` and `upstreamTls` are not applied by Rust.
 - Spans and the in-flight gauge for natively served requests.
 - HTTP/3 keeps its own bridge (`listener.http3`), and surfaces on dedicated ports keep JavaScript listeners.

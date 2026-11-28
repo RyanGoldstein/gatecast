@@ -89,6 +89,63 @@ pub struct ServerConfig {
     /// The `signed` auth method — TypeScript's `SignedConfig`.
     #[serde(default)]
     pub signed: Option<SignedFileConfig>,
+    /// Removed from the front of the path hooks and backends see —
+    /// TypeScript's `stripPrefix`.
+    #[serde(default, rename = "stripPrefix")]
+    pub strip_prefix: Option<String>,
+    /// How the proxy presents itself to backends — TypeScript's `upstreamTls`.
+    #[serde(default, rename = "upstreamTls")]
+    pub upstream_tls: Option<UpstreamTlsFileConfig>,
+}
+
+/// `upstreamTls` — `{ clientCert?: { cert, key, ca? }, forward?: { … } }`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpstreamTlsFileConfig {
+    #[serde(default)]
+    pub client_cert: Option<UpstreamClientCertFileConfig>,
+    #[serde(default)]
+    pub forward: Option<ForwardClientCertFileConfig>,
+}
+
+/// The proxy's own certificate for backends: each PEM or a path to one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamClientCertFileConfig {
+    pub cert: String,
+    pub key: String,
+    /// CAs trusted for backends (replacing the platform roots), one or several.
+    #[serde(default)]
+    pub ca: Option<OneOrMany>,
+}
+
+/// A string or a list of them.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    pub fn to_vec(&self) -> Vec<String> {
+        match self {
+            OneOrMany::One(s) => vec![s.clone()],
+            OneOrMany::Many(v) => v.clone(),
+        }
+    }
+}
+
+/// Headers telling backends what was verified about the caller's certificate.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ForwardClientCertFileConfig {
+    #[serde(default)]
+    pub subject_header: Option<String>,
+    #[serde(default)]
+    pub issuer_header: Option<String>,
+    #[serde(default)]
+    pub fingerprint_header: Option<String>,
 }
 
 /// `signed` — Ed25519 public keys (JWKs) and the rules tokens must meet.

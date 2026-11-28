@@ -308,6 +308,43 @@ pub struct ProxyConfig {
     /// TypeScript `upstreamTls.clientCert`. Presented to every https backend;
     /// ignored by plaintext ones, so one certificate can serve a mixed set.
     pub upstream_client_cert: Option<UpstreamClientCert>,
+    /// Removed from the front of a request's path before hooks and the backend
+    /// see it — TypeScript's `stripPrefix` (`gatecast_core::paths::strip_path_prefix`).
+    /// Routing and path rules still see the path the client sent.
+    pub strip_prefix: String,
+    /// Tell backends what was verified about the caller's certificate —
+    /// TypeScript's `upstreamTls.forward`.
+    pub forward_client_cert: Option<ForwardClientCert>,
+}
+
+/// Header names for the caller's verified certificate. ⚠ Each named header is
+/// stripped from EVERY request and set only from a certificate the TLS layer
+/// verified, in Node's `getPeerCertificate()` form, so the backend can trust it.
+#[derive(Debug, Clone, Default)]
+pub struct ForwardClientCert {
+    pub subject_header: Option<String>,
+    pub issuer_header: Option<String>,
+    pub fingerprint_header: Option<String>,
+}
+
+impl ForwardClientCert {
+    /// Strip the named headers, then set them from `verified`. A value holding
+    /// CR or LF is refused rather than rewritten (`HeaderValue` rejects it).
+    pub fn apply(&self, headers: &mut http::HeaderMap, verified: Option<&gatecast_core::mtls::CertificateIdentity>) {
+        let fields = [
+            (&self.subject_header, verified.map(|c| gatecast_core::mtls::node_flat_name(&c.subject))),
+            (&self.issuer_header, verified.map(|c| gatecast_core::mtls::node_flat_name(&c.issuer))),
+            (&self.fingerprint_header, verified.map(|c| c.fingerprint.clone())),
+        ];
+        for (name, value) in fields {
+            let Some(name) = name.as_deref() else { continue };
+            let Ok(name) = http::HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes()) else { continue };
+            headers.remove(&name);
+            if let Some(value) = value.and_then(|v| HeaderValue::from_str(&v).ok()) {
+                headers.insert(name, value);
+            }
+        }
+    }
 }
 
 /// A client certificate chain and its key, DER-encoded.
@@ -377,6 +414,8 @@ impl ProxyConfig {
             response_headers: Vec::new(),
             principal_header: crate::auth::PRINCIPAL_HEADER.to_string(),
             upstream_client_cert: None,
+            strip_prefix: String::new(),
+            forward_client_cert: None,
             claims_header: None,
         }
     }
@@ -1149,12 +1188,18 @@ async fn forward(
     // ── The per-route pipeline ────────────────────────────────────────
     //
     // ⚠ `respond` FIRST, so its response phase runs LAST — see `stages.rs`.
-    let path = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/")
-        .to_string();
+    //
+    // What hooks and the backend see, as TypeScript's `proxy.ts` builds it:
+    // the path without `strip_prefix`, and the caller's verified certificate
+    // in the `forward` headers (any inbound value stripped first).
+    let path = gatecast_core::paths::strip_path_prefix(
+        parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/"),
+        &config.strip_prefix,
+    )
+    .into_owned();
+    if let Some(forward) = config.forward_client_cert.as_ref() {
+        forward.apply(&mut parts.headers, crate::tls::peer_cert().as_deref());
+    }
     let shared = crate::stages::SharedBody::new(body);
     let stream: Arc<std::sync::Mutex<Option<ProxyBody>>> = Arc::new(std::sync::Mutex::new(None));
     let respond = crate::stages::RespondModule::new(Arc::clone(&stream));

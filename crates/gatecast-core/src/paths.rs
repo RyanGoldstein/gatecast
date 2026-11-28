@@ -205,6 +205,27 @@ impl AuthPathPolicy {
     }
 }
 
+/// A request target with `prefix` removed, for the backend — TypeScript's
+/// `stripPathPrefix`.
+///
+/// Boundary-aware, as every other path rule here: `/api` strips `/api`,
+/// `/api/…` and `/api?…`, never `/apiary`. The result is always a path (`/`
+/// when nothing is left). A trailing `/` on the prefix is ignored, so `/api/`
+/// and `/api` mean the same; an empty prefix (or `/`) strips nothing.
+pub fn strip_path_prefix<'a>(target: &'a str, prefix: &str) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+    if prefix.is_empty() {
+        return Cow::Borrowed(target);
+    }
+    match target.strip_prefix(prefix) {
+        Some("") => Cow::Borrowed("/"),
+        Some(rest) if rest.starts_with('/') => Cow::Borrowed(rest),
+        Some(rest) if rest.starts_with('?') => Cow::Owned(format!("/{rest}")),
+        _ => Cow::Borrowed(target),
+    }
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)] // test names use caps for emphasis
 mod tests {
@@ -305,6 +326,22 @@ mod tests {
     fn a_star_rule_covers_everything() {
         for r in ["*", "/**"] {
             assert!(PathRule::parse(r).matches("/anything/at/all"));
+        }
+    }
+
+    #[test]
+    fn strip_path_prefix_only_at_a_boundary_and_always_leaves_a_path() {
+        for (target, prefix, out) in [
+            ("/api/v1?x=1", "/api", "/v1?x=1"),
+            ("/api", "/api", "/"),
+            ("/api?x=1", "/api", "/?x=1"),
+            ("/apiary", "/api", "/apiary"),
+            ("/other", "/api", "/other"),
+            ("/api/v1", "/api/", "/v1"),
+            ("/x", "/", "/x"),
+            ("/x", "", "/x"),
+        ] {
+            assert_eq!(super::strip_path_prefix(target, prefix), out, "{target} - {prefix}");
         }
     }
 }

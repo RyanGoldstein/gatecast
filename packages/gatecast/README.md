@@ -248,7 +248,7 @@ these options.
 | `backends` | one of these | — | Map of name to **already-resolved URL** |
 | `rawBackends` | one of these | — | Map of name to URL string or structured entry, or the JSON form of it — resolved (including SRV lookup) at startup |
 | `port` | No | `3000` | Port the proxy listens on |
-| `stripPrefix` | No | `""` | Path prefix to strip before forwarding (e.g. `/proxy`) |
+| `stripPrefix` | No | `""` | Path prefix to strip before hooks and the backend see the path (e.g. `/proxy`). Only at a path boundary: `/proxy` strips `/proxy`, `/proxy/…` and `/proxy?…`, never `/proxyx` |
 
 ```ts
 startServer({

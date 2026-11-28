@@ -162,6 +162,25 @@ export function mergeRules(
 }
 
 /** Strip the query string and fragment — rules match the path, not its arguments. */
+/**
+ * A request target with `prefix` removed, for the backend (`stripPrefix`).
+ *
+ * Boundary-aware, as every other path rule here: `/api` strips `/api`,
+ * `/api/…` and `/api?…`, never `/apiary`. The result is always a path (`/`
+ * when nothing is left). A trailing `/` on the prefix is ignored, so `/api/`
+ * and `/api` mean the same; an empty prefix (or `/`) strips nothing.
+ * ⇄ Rust `gatecast_core::paths::strip_path_prefix`.
+ */
+export function stripPathPrefix(target: string, prefix: string): string {
+  const base = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
+  if (!base || !target.startsWith(base)) return target;
+  const rest = target.slice(base.length);
+  if (rest === '') return '/';
+  if (rest.startsWith('/')) return rest;
+  if (rest.startsWith('?')) return `/${rest}`;
+  return target;
+}
+
 export function pathOf(url: string): string {
   const cut = url.search(/[?#]/);
   return cut === -1 ? url : url.slice(0, cut);
