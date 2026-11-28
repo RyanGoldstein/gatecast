@@ -1,0 +1,286 @@
+packages/native-kinesis/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-multicast/index.js
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+packages/native-kinesis/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/native-nats/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-sns/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-multicast/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-postgres/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-amqp/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-amqp/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-amqp/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-gcp-pubsub/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-mqtt/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-kinesis/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+packages/native-kinesis/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-mqtt/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/native-gcp-pubsub/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+packages/native-amqp/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+CLAUDE.md
+  s_c839e404d51af9::t_83940310a45ca1 78-90
+crates/gatecast-napi-postgres/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-mqtt/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-multicast/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-gcp-pubsub/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-sns/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-amqp/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-postgres/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-kinesis/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-multicast/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+packages/native-nats/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+.github/workflows/release.yml
+  s_c839e404d51af9::t_1a42316bf85a24 56,119-121
+PARITY.md
+  s_c839e404d51af9::t_83940310a45ca1 123
+packages/native-sns/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-mqtt/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+crates/gatecast-napi-multicast/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-nats/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+crates/gatecast-napi-amqp/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+crates/gatecast-napi-mqtt/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-sns/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-amqp/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-mqtt/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-kinesis/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-gcp-pubsub/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+crates/gatecast-napi-nats/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-postgres/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+crates/gatecast-napi-gcp-pubsub/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-mqtt/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+packages/native-kinesis/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+packages/native-postgres/index.js
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+CHANGELOG.md
+  s_c839e404d51af9::t_83940310a45ca1 7
+package.json
+  s_c839e404d51af9::t_1a42316bf85a24 7-14
+packages/native-nats/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-amqp/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-mqtt/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-kinesis/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+crates/gatecast-napi-amqp/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-kinesis/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-nats/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-multicast/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-nats/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-mqtt/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-multicast/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-postgres/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-postgres/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-sns/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-postgres/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+crates/gatecast-napi-multicast/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-gcp-pubsub/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-nats/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-nats/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+crates/gatecast-napi-sns/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-sns/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+packages/native-gcp-pubsub/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-nats/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-kinesis/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-sns/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-postgres/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-mqtt/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-amqp/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+packages/native-gcp-pubsub/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-kinesis/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-nats/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+packages/native-multicast/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/native-gcp-pubsub/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/native-multicast/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-nats/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-postgres/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+crates/gatecast-napi-nats/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-mqtt/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+packages/native-multicast/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-mqtt/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 2
+packages/native-sns/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-multicast/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+crates/gatecast-napi-amqp/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-multicast/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-sns/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-sns/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/gatecast/test/cross-runtime/pubsub-native.parity.test.ts
+  s_c839e404d51af9::t_90d361f239416c 32-50,93-115,188
+  s_c839e404d51af9::t_b82883aeb22b4f 62,66-92,116-123,126-127,177,191-194,224,228,230
+  s_c839e404d51af9::t_2f3c43b9dcf1a5 162-170
+  s_c839e404d51af9::t_ecb223ea0b2029 128
+packages/native-amqp/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-amqp/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-51
+packages/native-gcp-pubsub/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+crates/gatecast-napi-nats/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-postgres/scripts/build-all
+  s_c839e404d51af9::t_1a42316bf85a24 1-78
+packages/native-amqp/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+crates/gatecast-napi-gcp-pubsub/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+crates/gatecast-napi-multicast/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-gcp-pubsub/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+packages/native-multicast/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-postgres/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+packages/native-sns/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+crates/gatecast-napi-postgres/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-mqtt/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-kinesis/Cargo.toml
+  s_c839e404d51af9::t_1a42316bf85a24 1-25
+packages/native-amqp/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+packages/native-kinesis/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-gcp-pubsub/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-gcp-pubsub/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-sns/LICENSE-APACHE
+  s_c839e404d51af9::t_1a42316bf85a24 1-176
+packages/native-kinesis/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+packages/native-postgres/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-29
+packages/native-nats/index.d.ts
+  s_c839e404d51af9::t_a08e90bdb38e17 1-32
+packages/native-postgres/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_1a42316bf85a24 1-32
+crates/gatecast-napi-sns/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+packages/native-sns/LICENSE-MIT
+  s_c839e404d51af9::t_1a42316bf85a24 1-27
+crates/gatecast-napi-mqtt/build.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-3
+crates/gatecast-napi-kinesis/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+packages/native-mqtt/index.js
+  s_c839e404d51af9::t_1a42316bf85a24 1-312,314-316
+  s_c839e404d51af9::t_a08e90bdb38e17 313,317
+crates/gatecast-napi-gcp-pubsub/src/lib.rs
+  s_c839e404d51af9::t_1a42316bf85a24 1-14
+Cargo.lock
+  s_c839e404d51af9::t_1b864dc7a7231c 1724-1745,1757-1811,1822-1832
+package-lock.json
+  s_c839e404d51af9::t_a7c2fc0d53bbbe 11-18,933-940,945-968,4084-4115,4131-4226
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f82f2d885b676012c9ef9f4b549182c378be33ca",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
