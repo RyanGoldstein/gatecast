@@ -1,0 +1,51 @@
+{
+  "name": "@gatecast/native-multicast",
+  "version": "0.1.0",
+  "description": "The multicast transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, multicast runs in JavaScript.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "author": "Xylin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-multicast"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "napi": {
+    "name": "gatecast-native-multicast",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "scripts": {
+    "build": "napi build --platform --release --cargo-cwd ../../crates/gatecast-napi-multicast",
+    "build:debug": "napi build --platform --cargo-cwd ../../crates/gatecast-napi-multicast",
+    "build:all": "./scripts/build-all"
+  },
+  "optionalDependencies": {
+    "@gatecast/native-multicast-darwin-arm64": "0.1.0",
+    "@gatecast/native-multicast-darwin-x64": "0.1.0",
+    "@gatecast/native-multicast-linux-arm64-gnu": "0.1.0",
+    "@gatecast/native-multicast-linux-arm64-musl": "0.1.0",
+    "@gatecast/native-multicast-linux-x64-gnu": "0.1.0",
+    "@gatecast/native-multicast-linux-x64-musl": "0.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

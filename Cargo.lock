@@ -1722,7 +1722,84 @@ dependencies = [
 ]
 
 [[package]]
+name = "gatecast-napi-amqp"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-gcp-pubsub"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
 name = "gatecast-napi-kafka"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-kinesis"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-mqtt"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-multicast"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-nats"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-postgres"
 version = "0.1.0"
 dependencies = [
  "gatecast-napi-pubsub",
@@ -1739,6 +1816,17 @@ dependencies = [
  "gatecast-core",
  "gatecast-proxy",
  "napi",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-sns"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
  "napi-derive",
 ]
 

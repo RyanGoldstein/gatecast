@@ -29,6 +29,25 @@ const optional = (id: string): { NativePubSub?: { prototype: unknown } } | undef
   try { return requireHere(id) as { NativePubSub?: { prototype: unknown } }; } catch { return undefined; }
 };
 
+/**
+ * ⚠ Kinesis runs ONLY against an emulator on loopback (LocalStack), never AWS:
+ * this Mac's default AWS credential chain can write to a real account. So the
+ * case needs `KINESIS_TEST_ENDPOINT` on 127.0.0.1/localhost, and before any SDK
+ * is touched this process — and the Rust server it spawns — gets dummy
+ * credentials, a fixed region, the endpoint, no profile and no shared config
+ * files. Were the endpoint ever ignored, AWS would refuse the dummy keys.
+ */
+const KINESIS = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(process.env.KINESIS_TEST_ENDPOINT ?? '') ? process.env.KINESIS_TEST_ENDPOINT : undefined;
+if (KINESIS) {
+  Object.assign(process.env, {
+    AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test', AWS_REGION: 'us-east-1', AWS_DEFAULT_REGION: 'us-east-1',
+    AWS_ENDPOINT_URL: KINESIS, AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null', AWS_EC2_METADATA_DISABLED: 'true',
+  });
+  delete process.env.AWS_PROFILE;
+  delete process.env.AWS_SESSION_TOKEN;
+}
+const kinesisStream = `gc-pubsub-native-${run}`;
+
 /** Each transport: its broker, its config (TypeScript and Rust read the same shape), and the addon class carrying it. */
 const TRANSPORTS = [
   {
@@ -40,10 +59,72 @@ const TRANSPORTS = [
   {
     name: 'kafka',
     broker: process.env.KAFKA_TEST_BROKERS,
+    jsClient: 'kafkajs',
     config: (broker: string) => ({ kafka: { brokers: broker, topic: `gc-pubsub-native-${run}`, groupPrefix: `gc-${run}` } }),
     native: () => optional('@gatecast/native-kafka')?.NativePubSub,
   },
+  {
+    name: 'amqp',
+    broker: process.env.AMQP_TEST_URL,
+    jsClient: 'amqplib',
+    config: (broker: string) => ({ amqp: { url: broker, exchange: `gc-pubsub-native-${run}` } }),
+    native: () => optional('@gatecast/native-amqp')?.NativePubSub,
+  },
+  {
+    name: 'postgres',
+    broker: process.env.POSTGRES_TEST_URL,
+    jsClient: 'pg',
+    config: (broker: string) => ({ postgres: { url: broker, channel: `gc_pubsub_native_${run}` } }),
+    native: () => optional('@gatecast/native-postgres')?.NativePubSub,
+  },
+  {
+    name: 'nats',
+    broker: process.env.NATS_TEST_URL,
+    jsClient: 'nats',
+    config: (broker: string) => ({ nats: { servers: broker } }),
+    native: () => optional('@gatecast/native-nats')?.NativePubSub,
+  },
+  {
+    name: 'mqtt',
+    broker: process.env.MQTT_TEST_URL,
+    jsClient: 'mqtt',
+    config: (broker: string) => ({ mqtt: { url: broker } }),
+    native: () => optional('@gatecast/native-mqtt')?.NativePubSub,
+  },
+  {
+    name: 'kinesis',
+    broker: KINESIS,
+    jsClient: '@aws-sdk/client-kinesis',
+    config: (endpoint: string) => ({ kinesis: { streamName: kinesisStream, region: 'us-east-1', awsEndpoint: endpoint, pollIntervalMs: 200 } }),
+    native: () => optional('@gatecast/native-kinesis')?.NativePubSub,
+    /** The stream, created on the emulator first (neither runtime creates one). */
+    async prepare(endpoint: string) {
+      const sdk = requireHere('@aws-sdk/client-kinesis') as {
+        KinesisClient: new (o: Record<string, unknown>) => { send(c: unknown): Promise<{ StreamDescription?: { StreamStatus?: string } }> };
+        CreateStreamCommand: new (i: Record<string, unknown>) => unknown;
+        DescribeStreamCommand: new (i: Record<string, unknown>) => unknown;
+      };
+      const client = new sdk.KinesisClient({ endpoint, region: 'us-east-1', credentials: { accessKeyId: 'test', secretAccessKey: 'test' } });
+      await client.send(new sdk.CreateStreamCommand({ StreamName: kinesisStream, ShardCount: 1 }));
+      for (let i = 0; i < 50; i++) {
+        const d = await client.send(new sdk.DescribeStreamCommand({ StreamName: kinesisStream }));
+        if (d.StreamDescription?.StreamStatus === 'ACTIVE') return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('kinesis stream did not become ACTIVE');
+    },
+  },
+  {
+    // No broker: the hosts' own UDP multicast, on loopback. Opt in with MULTICAST_TEST=1.
+    name: 'multicast',
+    broker: process.env.MULTICAST_TEST === '1' ? '239.255.71.' + (1 + (Date.now() % 200)) : undefined,
+    config: (group: string) => ({ multicast: { enabled: true, address: group, port: 30_000 + (Date.now() % 20_000), loopback: true, secret: `gc-${run}` } }),
+    native: () => optional('@gatecast/native-multicast')?.NativePubSub,
+  },
 ].filter((t) => t.broker && existsSync(RUST_BIN) && t.native());
+
+/** The JavaScript transport needs its client library; without it, the fleet is the native and Rust gateways. */
+const hasJsClient = (t: { jsClient?: string }): boolean => !t.jsClient || Boolean(optional(t.jsClient));
 
 type Frame = Record<string, unknown>;
 
@@ -78,13 +159,22 @@ async function socket(url: string): Promise<{ send(f: Frame): void; next(): Prom
   };
 }
 
-describe.skipIf(TRANSPORTS.length === 0).each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet on one broker', (transport) => {
+// With no broker given there is nothing to run — said as a skipped suite, since
+// an empty `describe.each` registers none and vitest fails the file for it.
+if (TRANSPORTS.length === 0) {
+  describe.skip('pubsub — a native transport in a mixed fleet (no broker given; see CLAUDE.md)', () => {
+    it('needs REDIS_TEST_URL, KAFKA_TEST_BROKERS, AMQP_TEST_URL, … and the Rust binary', () => {});
+  });
+}
+
+describe.each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet on one broker', (transport) => {
   const brokerConfig = transport.config(transport.broker!);
   let native: StartServerResult;
   let js: StartServerResult;
   let rust: ChildProcess;
   let dir: string;
   const bases: Record<'native' | 'js' | 'rust', string> = { native: '', js: '', rust: '' };
+  const members = (['native', ...(hasJsClient(transport) ? ['js'] : []), 'rust'] as const) as readonly ('native' | 'js' | 'rust')[];
 
   const ts = (engine: 'js' | 'native') => startServer({
     port: 0, logPrefix: `pubsub-${engine}`, handlersDir: false,
@@ -95,10 +185,13 @@ describe.skipIf(TRANSPORTS.length === 0).each(TRANSPORTS)('pubsub $name — a na
   });
 
   beforeAll(async () => {
+    await (transport as { prepare?: (b: string) => Promise<void> }).prepare?.(transport.broker!);
     native = await ts('native');
-    js = await ts('js');
     bases.native = `ws://127.0.0.1:${(native.server.address() as { port: number }).port}`;
-    bases.js = `ws://127.0.0.1:${(js.server.address() as { port: number }).port}`;
+    if (members.includes('js')) {
+      js = await ts('js');
+      bases.js = `ws://127.0.0.1:${(js.server.address() as { port: number }).port}`;
+    }
     const port = await freePort();
     dir = mkdtempSync(join(tmpdir(), 'gc-pubsub-native-'));
     const config = join(dir, 'proxy.json');
@@ -128,13 +221,13 @@ describe.skipIf(TRANSPORTS.length === 0).each(TRANSPORTS)('pubsub $name — a na
 
   it('the native server really runs its transport in Rust', () => {
     expect(native.pubsub.active.map((t) => t.plugin.description ?? '')).toEqual([expect.stringContaining('(native)')]);
-    expect(js.pubsub.active.map((t) => t.plugin.description ?? '')).not.toEqual([expect.stringContaining('(native)')]);
+    if (js) expect(js.pubsub.active.map((t) => t.plugin.description ?? '')).not.toEqual([expect.stringContaining('(native)')]);
   });
 
   for (const from of ['native', 'js', 'rust'] as const) {
-    it(`a publish on ${from} reaches subscribers on the other two`, async () => {
+    it.skipIf(!members.includes(from))(`a publish on ${from} reaches subscribers on the others`, async () => {
       const topic = `fleet.${from}`;
-      const others = (['native', 'js', 'rust'] as const).filter((n) => n !== from);
+      const others = members.filter((n) => n !== from);
       const subscribers = await Promise.all(others.map(async (n) => {
         const s = await socket(`${bases[n]}/`);
         await s.next(); // connection details

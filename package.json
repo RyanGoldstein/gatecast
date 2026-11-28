@@ -4,6 +4,14 @@
   "workspaces": [
     "packages/native",
     "packages/native-kafka",
+    "packages/native-sns",
+    "packages/native-multicast",
+    "packages/native-nats",
+    "packages/native-mqtt",
+    "packages/native-amqp",
+    "packages/native-gcp-pubsub",
+    "packages/native-kinesis",
+    "packages/native-postgres",
     "packages/gatecast"
   ],
   "scripts": {

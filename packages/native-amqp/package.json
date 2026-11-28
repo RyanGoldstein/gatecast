@@ -1,0 +1,51 @@
+{
+  "name": "@gatecast/native-amqp",
+  "version": "0.1.0",
+  "description": "The amqp transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, amqp runs in JavaScript.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "author": "Xylin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-amqp"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "napi": {
+    "name": "gatecast-native-amqp",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "scripts": {
+    "build": "napi build --platform --release --cargo-cwd ../../crates/gatecast-napi-amqp",
+    "build:debug": "napi build --platform --cargo-cwd ../../crates/gatecast-napi-amqp",
+    "build:all": "./scripts/build-all"
+  },
+  "optionalDependencies": {
+    "@gatecast/native-amqp-darwin-arm64": "0.1.0",
+    "@gatecast/native-amqp-darwin-x64": "0.1.0",
+    "@gatecast/native-amqp-linux-arm64-gnu": "0.1.0",
+    "@gatecast/native-amqp-linux-arm64-musl": "0.1.0",
+    "@gatecast/native-amqp-linux-x64-gnu": "0.1.0",
+    "@gatecast/native-amqp-linux-x64-musl": "0.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

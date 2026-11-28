@@ -1,0 +1,29 @@
+{
+  "name": "@gatecast/native-sns-darwin-x64",
+  "version": "0.1.0",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "gatecast-native-sns.darwin-x64.node",
+  "files": [
+    "gatecast-native-sns.darwin-x64.node"
+  ],
+  "description": "darwin-x64 binary for @gatecast/native-sns-sns.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-sns"
+  },
+  "author": "Xylin"
+}
