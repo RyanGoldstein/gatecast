@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#
+# build-all — cross-compile the addon for every published target.
+#
+# No container runtime is involved. `zig` supplies the cross-linker and
+# `cargo-zigbuild` filters the linker arguments rustc emits that zig rejects —
+# without it, both aarch64-linux targets fail on `--fix-cortex-a53-843419`.
+#
+# Prerequisites (once):
+#   brew install zig
+#   cargo install cargo-zigbuild
+#   rustup target add <each triple below>
+set -euo pipefail
+
+# `@napi-rs/cli` and cargo both get shelled out to via /bin/sh, which does not
+# read an interactive profile — a rustup install that works in your terminal
+# still fails here with `cargo: command not found`.
+export PATH="$HOME/.cargo/bin:$PATH"
+command -v cargo >/dev/null || { echo "✗ cargo not on PATH" >&2; exit 1; }
+# zig (and cargo-zigbuild) are needed only for the Linux targets; darwin links
+# with Apple's toolchain.
+need_zig() {
+  command -v zig >/dev/null || { echo "✗ zig not on PATH (brew install zig)" >&2; exit 1; }
+  command -v cargo-zigbuild >/dev/null || { echo "✗ cargo-zigbuild not on PATH (cargo install cargo-zigbuild)" >&2; exit 1; }
+}
+
+cd "$(dirname "$0")/.."
+WORKSPACE="$(cd ../.. && pwd)"
+
+# triple:napi-platform-name
+TARGETS=(
+  "aarch64-apple-darwin:darwin-arm64"
+  "x86_64-apple-darwin:darwin-x64"
+  "x86_64-unknown-linux-gnu:linux-x64-gnu"
+  "aarch64-unknown-linux-gnu:linux-arm64-gnu"
+  "x86_64-unknown-linux-musl:linux-x64-musl"
+  "aarch64-unknown-linux-musl:linux-arm64-musl"
+)
+
+ONLY=${1:-}
+
+for entry in "${TARGETS[@]}"; do
+  triple=${entry%%:*}
+  platform=${entry##*:}
+  [ -n "$ONLY" ] && [ "$ONLY" != "$platform" ] && [ "$ONLY" != "$triple" ] && continue
+
+  printf '\n── %s → %s ──\n' "$triple" "$platform"
+
+  flags=()
+  case "$triple" in
+    # musl defaults to a static CRT, which cannot produce a cdylib at all:
+    # "does not support these crate types". A Node addon must be dynamic.
+    *-musl) flags=(-C target-feature=-crt-static) ;;
+  esac
+
+  case "$triple" in
+    # The host targets link with Apple's own toolchain; routing them through zig
+    # buys nothing and risks a different set of quirks.
+    *-apple-darwin) RUSTFLAGS="${flags[*]-}" cargo build --manifest-path "$WORKSPACE/Cargo.toml" --release -p gatecast-napi-postgres --target "$triple" ;;
+    *)             need_zig; RUSTFLAGS="${flags[*]-}" cargo zigbuild --manifest-path "$WORKSPACE/Cargo.toml" --release -p gatecast-napi-postgres --target "$triple" ;;
+  esac
+
+  case "$triple" in
+    *-apple-darwin) built="$WORKSPACE/target/$triple/release/libgatecast_napi_postgres.dylib" ;;
+    *)              built="$WORKSPACE/target/$triple/release/libgatecast_napi_postgres.so" ;;
+  esac
+
+  out="gatecast-native-postgres.$platform.node"
+  cp "$built" "$out"
+  # Also into the platform package, which is what gets published: the loader
+  # prefers a local binary in this checkout and falls back to the package.
+  cp "$built" "npm/$platform/$out"
+  printf '   %s  ' "$out"
+  file -b "$out"
+done
+
+printf '\n── summary ──\n'
+ls -la ./*.node

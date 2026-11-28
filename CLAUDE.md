@@ -75,6 +75,19 @@ npm install --no-save kafkajs
 KAFKA_TEST_BROKERS=127.0.0.1:19092 npx -w gatecast vitest run test/cross-runtime/pubsub-native.parity.test.ts
 ```
 
+The other transports, the same way (each case runs when its variable is set; build its addon with `npm run build:debug -w @gatecast/native-<transport>` and install its JavaScript client `--no-save`: `amqplib`, `pg`, `nats`, `mqtt`, `@aws-sdk/client-kinesis`):
+
+```bash
+podman run -d --rm --name gatecast-live-nats -p 14222:4222 docker.io/library/nats:2
+podman run -d --rm --name gatecast-live-mqtt -p 11883:1883 docker.io/library/eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
+podman run -d --rm --name gatecast-live-localstack -p 14566:4566 -e SERVICES=kinesis docker.io/localstack/localstack:4.4.0
+AMQP_TEST_URL=amqp://guest:guest@127.0.0.1:15672/%2f POSTGRES_TEST_URL=postgres://postgres:gatecast-test@127.0.0.1:15432/gatecast \
+  NATS_TEST_URL=nats://127.0.0.1:14222 MQTT_TEST_URL=mqtt://127.0.0.1:11883 MULTICAST_TEST=1 \
+  KINESIS_TEST_ENDPOINT=http://127.0.0.1:14566 npx -w gatecast vitest run test/cross-runtime/pubsub-native.parity.test.ts
+```
+
+⚠ Kinesis, SNS and GCP: emulators on loopback only. This Mac's default AWS credential chain can write to a real account; the Kinesis case refuses a non-loopback endpoint and sets dummy credentials, a fixed region and no shared config before any SDK call.
+
 `REDIS_TEST_URL` also turns on `scripts/check-native-pubsub-exit.mjs` in `npm run checks`: a server with the native transport stops and the PROCESS exits by itself (the transport's callback into JavaScript must not hold the event loop open).
 
 `JAVA_TOOL_OPTIONS=-XX:UseSVE=0` works around the JVM crashing (SIGILL) on Apple M4 inside a Linux VM. Auto-creation is off on purpose: it is the case the topic-creation code exists for.

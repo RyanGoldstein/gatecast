@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-napi-pubsub", "crates/gatecast-napi-kafka", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm", "vendor/h3", "vendor/h3-quinn"]
+members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-napi-pubsub", "crates/gatecast-napi-kafka", "crates/gatecast-napi-sns", "crates/gatecast-napi-multicast", "crates/gatecast-napi-nats", "crates/gatecast-napi-mqtt", "crates/gatecast-napi-amqp", "crates/gatecast-napi-gcp-pubsub", "crates/gatecast-napi-kinesis", "crates/gatecast-napi-postgres", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm", "vendor/h3", "vendor/h3-quinn"]
 resolver = "2"
 
 [workspace.package]

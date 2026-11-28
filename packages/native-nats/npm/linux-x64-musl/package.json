@@ -1,0 +1,32 @@
+{
+  "name": "@gatecast/native-nats-linux-x64-musl",
+  "version": "0.1.0",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "gatecast-native-nats.linux-x64-musl.node",
+  "files": [
+    "gatecast-native-nats.linux-x64-musl.node"
+  ],
+  "description": "linux-x64-musl binary for @gatecast/native-nats-nats.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "libc": [
+    "musl"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-nats"
+  },
+  "author": "Xylin"
+}

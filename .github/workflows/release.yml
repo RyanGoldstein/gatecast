@@ -53,7 +53,7 @@ jobs:
       matrix:
         # Every native addon: the main one, and one per broker client
         # (packages/native-<transport>, scripts/new-transport-addon.mjs).
-        addon: [native, native-kafka]
+        addon: [native, native-kafka, native-sns, native-multicast, native-nats, native-mqtt, native-amqp, native-gcp-pubsub, native-kinesis, native-postgres]
         target:
           - { os: macos-14, platform: darwin-arm64, triple: aarch64-apple-darwin }
           - { os: macos-14, platform: darwin-x64, triple: x86_64-apple-darwin }
@@ -116,8 +116,9 @@ jobs:
           ls -la packages/native*/npm/*/*.node
       - name: Generate the addon loaders (index.js, index.d.ts)
         run: |
-          npm run build:debug -w @gatecast/native
-          npm run build:debug -w @gatecast/native-kafka
+          for addon in packages/native*; do
+            npm run build:debug -w "@gatecast/$(basename "$addon")"
+          done
       - name: Build the TypeScript package
         run: npm run build -w gatecast
       - name: npm (${{ env.PUBLISH == '1' && 'PUBLISH' || 'dry run' }})

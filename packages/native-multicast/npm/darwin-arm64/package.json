@@ -1,0 +1,29 @@
+{
+  "name": "@gatecast/native-multicast-darwin-arm64",
+  "version": "0.1.0",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "gatecast-native-multicast.darwin-arm64.node",
+  "files": [
+    "gatecast-native-multicast.darwin-arm64.node"
+  ],
+  "description": "darwin-arm64 binary for @gatecast/native-multicast-multicast.",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-multicast"
+  },
+  "author": "Xylin"
+}
