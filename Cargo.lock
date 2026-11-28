@@ -1756,6 +1756,7 @@ dependencies = [
  "rumqttc",
  "rustls 0.23.44",
  "rustls-pemfile",
+ "serde",
  "serde_json",
  "socket2 0.5.10",
  "socket2 0.6.5",

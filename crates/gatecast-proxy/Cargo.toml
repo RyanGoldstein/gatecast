@@ -30,6 +30,7 @@ transports-all = ["transport-sns", "transport-multicast", "transport-nats", "tra
 
 [dependencies]
 base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # ── Optional broker clients (see [features]) ──
 aws-config = { version = "1", optional = true, features = ["behavior-version-latest"] }

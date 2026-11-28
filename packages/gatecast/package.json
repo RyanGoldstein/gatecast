@@ -93,7 +93,7 @@
     "bench:compare": "vitest bench --run --compare bench/baseline.json",
     "bench:save": "vitest bench --run --outputJson bench/baseline.json",
     "build": "tsc && tsc -p src/react/tsconfig.json && node scripts/build-client.mjs",
-    "checks": "npm run test && npm run build && node scripts/check-served.mjs && npm run typecheck:tools && npm run typecheck:client",
+    "checks": "npm run test && npm run build && node scripts/check-served.mjs && node scripts/check-native-pubsub-exit.mjs && npm run typecheck:tools && npm run typecheck:client",
     "load": "node --experimental-strip-types load/driver.ts",
     "load:echo": "node --experimental-strip-types load/echo-backend.ts",
     "load:stack": "npm run build && node --experimental-strip-types load/local-stack.ts",

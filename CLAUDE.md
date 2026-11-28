@@ -59,6 +59,15 @@ cargo build -p gatecast-server --features transports-all
 npx -w gatecast vitest run test/cross-runtime/pubsub.parity.test.ts test/kafka-live.test.ts
 ```
 
+Redis (replay, and the native pub-sub transport — `engine: { pubsub: 'native' }`):
+
+```bash
+podman run -d --rm --name gatecast-live-redis -p 16379:6379 docker.io/library/redis:7-alpine
+REPLAY_REDIS_URL=redis://127.0.0.1:16379 REDIS_TEST_URL=redis://127.0.0.1:16379 npm run checks
+```
+
+`REDIS_TEST_URL` also turns on `scripts/check-native-pubsub-exit.mjs` in `npm run checks`: a server with the native transport stops and the PROCESS exits by itself (the transport's callback into JavaScript must not hold the event loop open).
+
 `JAVA_TOOL_OPTIONS=-XX:UseSVE=0` works around the JVM crashing (SIGILL) on Apple M4 inside a Linux VM. Auto-creation is off on purpose: it is the case the topic-creation code exists for.
 
 ## HTTP/3 in a real browser
