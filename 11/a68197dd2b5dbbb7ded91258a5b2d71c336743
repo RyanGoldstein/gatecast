@@ -1,0 +1,108 @@
+scripts/publish-npm.mjs
+  s_c839e404d51af9::t_2a83905f41a3b0 37-51,53-57,59
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_3bc3f36cb71201 18-20
+scripts/version
+  s_c839e404d51af9::t_2a83905f41a3b0 19-20,23-26
+packages/gatecast/test/cross-runtime/pubsub-native.parity.test.ts
+  s_c839e404d51af9::t_2b479c74f8c859 82,94,109
+  s_c839e404d51af9::t_9817d3448224de 115-117
+  s_c839e404d51af9::t_39ed01c5a88649 2,7-13,22,26-46,81,148
+packages/native/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+packages/native/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+packages/native/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+packages/native-kafka/scripts/build-all
+  s_c839e404d51af9::t_3411606063c3f4 1-78
+packages/native/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+packages/gatecast/src/pubsub/native-plugin.ts
+  s_c839e404d51af9::t_42b4d7bd90152f 8-11,13-14,17,20-52,55,60-61
+crates/gatecast-napi-pubsub/Cargo.toml
+  s_c839e404d51af9::t_3bc3f36cb71201 1-17
+packages/native-kafka/npm/linux-arm64-musl/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-32
+packages/native-kafka/npm/linux-x64-musl/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-32
+crates/gatecast-napi-kafka/build.rs
+  s_c839e404d51af9::t_511d827a5b915d 1-3
+crates/gatecast-napi-kafka/src/lib.rs
+  s_c839e404d51af9::t_511d827a5b915d 2-14
+  s_c839e404d51af9::t_3411606063c3f4 1
+packages/native-kafka/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-32
+.github/workflows/release.yml
+  s_c839e404d51af9::t_2a83905f41a3b0 30-32,54-57,64,69,72,79,82-83,111-114,116-120
+scripts/new-transport-addon.mjs
+  s_c839e404d51af9::t_14cb882f27cee2 55-58
+  s_c839e404d51af9::t_3febe12e186c07 1-54,59-138
+packages/native-kafka/npm/linux-arm64-gnu/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-32
+package.json
+  s_c839e404d51af9::t_f5529c27a8b4be 6
+PARITY.md
+  s_c839e404d51af9::t_a73eb2ae3d3f5f 123
+packages/native-kafka/index.js
+  s_c839e404d51af9::t_3411606063c3f4 1-312,314,316
+  s_c839e404d51af9::t_f5529c27a8b4be 317
+  s_c839e404d51af9::t_c3a494b7fa9c09 313,315
+packages/native-kafka/LICENSE-APACHE
+  s_c839e404d51af9::t_3411606063c3f4 1-176
+scripts/publish-crates
+  s_c839e404d51af9::t_2a83905f41a3b0 14-17
+crates/gatecast-napi/Cargo.toml
+  s_c839e404d51af9::t_5507c802f1d091 13-16
+  s_c839e404d51af9::t_3bc3f36cb71201 26-28
+packages/native-kafka/npm/darwin-arm64/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-29
+packages/native/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+crates/gatecast-napi-kafka/Cargo.toml
+  s_c839e404d51af9::t_511d827a5b915d 1-2,4-8,11-12,17-25
+  s_c839e404d51af9::t_3411606063c3f4 3,9-10
+  s_c839e404d51af9::t_14cb882f27cee2 13-16
+packages/native-kafka/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-51
+packages/native-kafka/npm/darwin-x64/package.json
+  s_c839e404d51af9::t_3411606063c3f4 1-29
+CLAUDE.md
+  s_c839e404d51af9::t_a73eb2ae3d3f5f 69-77
+crates/gatecast-napi-pubsub/src/lib.rs
+  s_c839e404d51af9::t_42b4d7bd90152f 21-31
+  s_c839e404d51af9::t_3bc3f36cb71201 1-20,32-138
+Cargo.toml
+  s_c839e404d51af9::t_511d827a5b915d 2
+packages/gatecast/README.md
+  s_c839e404d51af9::t_6b1f2012f2c2a4 2434
+packages/native-kafka/LICENSE-MIT
+  s_c839e404d51af9::t_3411606063c3f4 1-27
+packages/native/npm/linux-x64-gnu/package.json
+  s_c839e404d51af9::t_3411606063c3f4 17
+packages/native-kafka/index.d.ts
+  s_c839e404d51af9::t_f5529c27a8b4be 1-5,7-32
+  s_c839e404d51af9::t_c3a494b7fa9c09 6
+CHANGELOG.md
+  s_c839e404d51af9::t_a73eb2ae3d3f5f 7
+Cargo.lock
+  s_c839e404d51af9::t_4ca8496b15e486 1710,1724-1744
+package-lock.json
+  s_c839e404d51af9::t_216c328ae8237b 10,925-928,4043-4058
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "11a68197dd2b5dbbb7ded91258a5b2d71c336743",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
