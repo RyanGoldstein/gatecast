@@ -12,8 +12,8 @@ Needs `@gatecast/native`; without it the gateway serves from JavaScript, as befo
 
 Rust serves a route only when it can do so **exactly**:
 
-- no hooks, no messaging, no transcoding, no `matchPrincipal` or per-route `authConfig`;
-- `auth: false`;
+- no hooks (`onAuthorize` included), no messaging, no transcoding, no `matchPrincipal` or per-route `authConfig`;
+- no auth, or auth by built-in methods only (below);
 - a backend that is a plain `scheme://host[:port]` (no base path, not inline);
 - matched by a path string (prefix or glob) or a `host` pattern.
 
@@ -21,7 +21,18 @@ Routes keep the TypeScript router's precedence. Rust stops at the first route it
 
 Everything else is handed over: a route that is not served natively, a path no route matches, every control endpoint (`/_/…`), every WebSocket and SSE connection. The kill switch (`denyPaths`) is applied in Rust first; a refused path is never handed over.
 
-These server-wide settings turn native serving off for every route — still correct, everything handed over, the reason logged at startup: `stripPrefix`, `upstreamTls`, a default `auth`, `authPaths`, or more than one control prefix on the port.
+These server-wide settings turn native serving off for every route — still correct, everything handed over, the reason logged at startup: `stripPrefix`, `upstreamTls`, or more than one control prefix on the port.
+
+### Authenticated routes
+
+Rust authenticates a route itself when every method the route may be asked for is one Rust performs exactly as the JavaScript plugin would. "Every method" means the route's own, the server default (`auth`) when it names none, and the default again when `authPaths` has rules, since a rule can require it on any route.
+
+- **Built-in methods only:** `oidc`, `internal`, `signed` and `mtls`, as the package ships them. A plugin of the same name from `authPluginsDir` or `authPlugins` is a different plugin, and its routes are handed over. So are routes using any custom method.
+- **Settings Rust reads exactly:** each method's `authConfig` section is given to Rust, and Rust says which methods it can perform with them (`nativeAuthMethods`). An unknown field, a value JSON does not carry unchanged, an `http://` JWKS that is not loopback, an unknown token source, an empty issuer or audience, `oidc` without `jwksUri`, or `signed` without keys and an audience: that method is not performed natively, and every route needing it is handed over. ⚠ A setting Rust cannot read always means handing over, never serving with less checking.
+- `oidc` allows no clock skew, as the JavaScript verifier does. `gatecast-server` allows 60 s.
+- `principalHeader` names (and `claimsName`) are passed through, so the same headers are stripped from every request and set from the verified principal.
+
+`test/native-auth.parity.test.ts` sends the same requests to a server on each listener and compares the replies and the headers the backend receives. It covers missing, expired, not-yet-valid, wrong-audience, wrong-issuer, forged, unsigned and misplaced tokens, `signed` tokens refused for each reason, `mtls` with no certificate and with one not allowed, `internal` from a source not allowed, `authPaths`/`publicPaths` boundaries, and 401 against 503.
 
 The startup log says which routes Rust serves.
 
@@ -47,7 +58,7 @@ Measured in `docs/PERFORMANCE.md`: a route Rust serves costs what the Rust stand
 
 ## Not covered yet
 
-- Authenticated routes are handed over (OIDC, `internal`, `signed`, `mtls` settings are not yet passed to Rust).
+- Routes using custom auth plugins, `onAuthorize`, `matchPrincipal` or per-route `authConfig` are handed over.
 - `stripPrefix` and `upstreamTls` are not applied by Rust.
 - Spans and the in-flight gauge for natively served requests.
 - HTTP/3 keeps its own bridge (`listener.http3`), and surfaces on dedicated ports keep JavaScript listeners.

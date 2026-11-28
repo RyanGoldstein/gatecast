@@ -73,7 +73,7 @@ import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
-import { nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
+import { nativeAuthFor, nativeServingBlocker, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { configureReplay, recordForReplay, replayRules } from './replay.js';
 import { publishToSubscribers } from './publish.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
@@ -1801,7 +1801,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (nativeTcpBindings) {
     const prefixes = new Set(mainSurfaces.map((surface) => surface.prefix));
     const blocker = nativeServingBlocker(options) ?? (prefixes.size > 1 ? 'more than one control prefix on this port' : undefined);
-    const plan = planNativeRoutes(routeEntries, config.backends, blocker);
+    // The proxied path authenticates as the untrusted `main` surface
+    // (stages.ts), which is what Rust's listener does by default.
+    const nativeAuth = nativeAuthFor(nativeTcpBindings, auth, authPaths.requireRules.length > 0);
+    const plan = planNativeRoutes(routeEntries, config.backends, blocker, nativeAuth.auth);
     nativeTcp = await startNativeTcp(nativeTcpBindings, server, {
       port: config.port,
       plan,
@@ -1809,7 +1812,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       tls,
       allowPaths: options.allowPaths,
       denyPaths: options.denyPaths,
-      publicPaths: options.publicPaths,
+      publicPaths: authPaths.publicRules,
+      authPaths: authPaths.requireRules,
+      defaultAuth: auth.defaultPlugin,
+      authConfig: nativeAuth.config,
+      principalHeader: config.principalHeader,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,
       controlEndpoints: [...new Set(mainSurfaces.flatMap((surface) => [...surface.endpoints]))],

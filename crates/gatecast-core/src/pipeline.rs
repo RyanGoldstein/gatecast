@@ -151,7 +151,14 @@ pub fn decide(policy: &Policy, request: &RequestHead) -> Decision {
     }
 
     // ── 5. Path verdict → selector ────────────────────────────────────
-    let declared = route.auth.clone().unwrap_or_else(AuthSelector::none);
+    // A route naming no method uses the server-wide default — TypeScript's
+    // `normaliseAuth(undefined, default)`. ⚠ It used to become "none" here, so
+    // a default applied only where `authPaths` required it, and a route naming
+    // nothing was served unauthenticated where TypeScript asked for a credential.
+    let declared = route.auth.clone().unwrap_or_else(|| match policy.default_method {
+        Some(method) => AuthSelector::required(method),
+        None => AuthSelector::none(),
+    });
     let verdict = policy.auth_paths.decide(request.path, Some(&route.name));
     let selector = apply_path_verdict(&declared, verdict, policy.default_method);
 
@@ -372,6 +379,35 @@ mod tests {
                 assert!(selector.required);
                 assert_eq!(selector.methods, vec!["oidc".to_string()]);
             }
+            other => panic!("expected Proceed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_route_naming_no_method_uses_the_default_as_typescript_does() {
+        let filter = PathFilter::default();
+        let paths = AuthPathPolicy::default();
+        let mut explicit_none = Route::new("open", ShouldHandle::path("/open"));
+        explicit_none.auth = Some(AuthSelector::none());
+        let router = routes(vec![explicit_none, Route::new("named-none", ShouldHandle::path("/"))]);
+        let p = policy(&filter, &paths, &router, &[]);
+
+        match decide(&p, &head("/x")) {
+            Decision::Proceed { selector, .. } => {
+                assert!(selector.required);
+                assert_eq!(selector.methods, vec!["oidc".to_string()]);
+            }
+            other => panic!("expected Proceed, got {other:?}"),
+        }
+        // `auth: false` is a decision, not an omission: the default never applies.
+        match decide(&p, &head("/open")) {
+            Decision::Proceed { selector, .. } => assert!(selector.is_unauthenticated()),
+            other => panic!("expected Proceed, got {other:?}"),
+        }
+        let mut no_default = policy(&filter, &paths, &router, &[]);
+        no_default.default_method = None;
+        match decide(&no_default, &head("/x")) {
+            Decision::Proceed { selector, .. } => assert!(selector.is_unauthenticated()),
             other => panic!("expected Proceed, got {other:?}"),
         }
     }

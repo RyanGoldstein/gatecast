@@ -26,6 +26,7 @@ pub fn ensure_crypto_provider() {
 }
 
 pub mod auth;
+pub mod auth_config;
 pub mod chunks;
 pub mod client_message;
 pub mod control;
