@@ -10,6 +10,10 @@ publish.workspace = true
 # produces one. The crate stays a thin shim — all logic lives in `gatecast-core`,
 # which builds and tests as plain Rust with no Node in the loop.
 crate-type = ["cdylib"]
+# No Rust tests here (the addon is tested from TypeScript), and a test binary
+# cannot link: the Node-API symbols NativePubSub needs exist only inside Node.
+test = false
+doctest = false
 
 [dependencies]
 serde_json = "1"
@@ -19,6 +23,9 @@ gatecast-codec = { path = "../gatecast-codec", version = "0.1.0" }
 # The embedded listener. Purely additive: a process that never constructs one
 # behaves exactly as it did before.
 gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0" }
+# NativePubSub (redis, elasticsearch here; other transports ship as their own
+# addon packages, each linking the same crate).
+gatecast-napi-pubsub = { path = "../gatecast-napi-pubsub", version = "0.1.0" }
 # The QUIC listener. ⚠ Adds quinn/rustls to the addon's link set, which is why
 # it is here rather than behind a feature: an addon that builds on one platform
 # and not another is worse than one that is simply bigger, and the six

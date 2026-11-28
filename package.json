@@ -3,6 +3,7 @@
   "private": true,
   "workspaces": [
     "packages/native",
+    "packages/native-kafka",
     "packages/gatecast"
   ],
   "scripts": {

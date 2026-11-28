@@ -16,10 +16,14 @@ if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version ?? '')) {
 const root = new URL('..', import.meta.url).pathname;
 const rel = (p) => join(root, p);
 
+// Every native addon: the main one and one per broker client (packages/native-<transport>).
+const addons = readdirSync(rel('packages')).filter((d) => d === 'native' || d.startsWith('native-'));
 const npmFiles = [
   'packages/gatecast/package.json',
-  'packages/native/package.json',
-  ...readdirSync(rel('packages/native/npm')).map((p) => `packages/native/npm/${p}/package.json`),
+  ...addons.flatMap((addon) => [
+    `packages/${addon}/package.json`,
+    ...readdirSync(rel(`packages/${addon}/npm`)).map((p) => `packages/${addon}/npm/${p}/package.json`),
+  ]),
 ];
 for (const file of npmFiles) {
   const pkg = JSON.parse(readFileSync(rel(file), 'utf8'));
