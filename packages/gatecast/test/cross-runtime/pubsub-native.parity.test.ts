@@ -37,7 +37,8 @@ const optional = (id: string): { NativePubSub?: { prototype: unknown } } | undef
  * credentials, a fixed region, the endpoint, no profile and no shared config
  * files. Were the endpoint ever ignored, AWS would refuse the dummy keys.
  */
-const KINESIS = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(process.env.KINESIS_TEST_ENDPOINT ?? '') ? process.env.KINESIS_TEST_ENDPOINT : undefined;
+const loopback = (url: string | undefined) => (/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(url ?? '') ? url : undefined);
+const KINESIS = loopback(process.env.KINESIS_TEST_ENDPOINT);
 if (KINESIS) {
   Object.assign(process.env, {
     AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test', AWS_REGION: 'us-east-1', AWS_DEFAULT_REGION: 'us-east-1',
@@ -47,6 +48,20 @@ if (KINESIS) {
   delete process.env.AWS_SESSION_TOKEN;
 }
 const kinesisStream = `gc-pubsub-native-${run}`;
+
+/**
+ * ⚠ GCP Pub/Sub likewise: the emulator on loopback only (`GCP_TEST_EMULATOR`,
+ * host:port), with no real credentials — the JavaScript client follows
+ * `PUBSUB_EMULATOR_HOST`, the Rust transport its `emulatorHost` (plaintext, no
+ * auth). `GOOGLE_APPLICATION_CREDENTIALS` is removed for the run.
+ */
+const GCP = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.GCP_TEST_EMULATOR ?? '') ? process.env.GCP_TEST_EMULATOR : undefined;
+if (GCP) {
+  process.env.PUBSUB_EMULATOR_HOST = GCP;
+  delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+}
+const gcpProject = 'gatecast-test';
+const gcpTopic = `gc-pubsub-native-${run}`;
 
 /** Each transport: its broker, its config (TypeScript and Rust read the same shape), and the addon class carrying it. */
 const TRANSPORTS = [
@@ -114,6 +129,22 @@ const TRANSPORTS = [
       throw new Error('kinesis stream did not become ACTIVE');
     },
   },
+  // SNS is not run here: both runtimes subscribe with protocol `https` and
+  // confirm only an `https` SubscribeURL — deliberately — while an emulator
+  // (LocalStack) hands out `http` ones. Proving it locally would take TLS on the
+  // gateways trusted by the emulator; it is not worth weakening either check.
+  {
+    name: 'gcp-pubsub',
+    broker: GCP,
+    jsClient: '@google-cloud/pubsub',
+    config: (host: string) => ({ 'gcp-pubsub': { projectId: gcpProject, topic: gcpTopic, emulatorHost: host } }),
+    native: () => optional('@gatecast/native-gcp-pubsub')?.NativePubSub,
+    /** The topic, created on the emulator first (each instance makes its own subscription). */
+    async prepare(host: string) {
+      const res = await fetch(`http://${host}/v1/projects/${gcpProject}/topics/${gcpTopic}`, { method: 'PUT' });
+      if (!res.ok) throw new Error(`gcp emulator: creating the topic answered ${res.status}`);
+    },
+  },
   {
     // No broker: the hosts' own UDP multicast, on loopback. Opt in with MULTICAST_TEST=1.
     name: 'multicast',
@@ -168,7 +199,8 @@ if (TRANSPORTS.length === 0) {
 }
 
 describe.each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet on one broker', (transport) => {
-  const brokerConfig = transport.config(transport.broker!);
+  type Extra = { rustExtra?: Record<string, unknown>; endpoints?: string[] };
+  const configFor = (port: number) => (transport.config as (b: string, p?: number) => Record<string, unknown>)(transport.broker!, port);
   let native: StartServerResult;
   let js: StartServerResult;
   let rust: ChildProcess;
@@ -176,13 +208,13 @@ describe.each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet 
   const bases: Record<'native' | 'js' | 'rust', string> = { native: '', js: '', rust: '' };
   const members = (['native', ...(hasJsClient(transport) ? ['js'] : []), 'rust'] as const) as readonly ('native' | 'js' | 'rust')[];
 
-  const ts = (engine: 'js' | 'native') => startServer({
-    port: 0, logPrefix: `pubsub-${engine}`, handlersDir: false,
+  const ts = async (engine: 'js' | 'native') => { const port = await freePort(); return startServer({
+    port, logPrefix: `pubsub-${engine}`, handlersDir: false,
     hooks: { messaging: true },
     backends: { default: 'http://127.0.0.1:9' },
     engine: { pubsub: engine },
-    pubsubConfig: brokerConfig,
-  });
+    pubsubConfig: configFor(port),
+  }); };
 
   beforeAll(async () => {
     await (transport as { prepare?: (b: string) => Promise<void> }).prepare?.(transport.broker!);
@@ -198,8 +230,9 @@ describe.each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet 
     writeFileSync(config, JSON.stringify({
       port, backend: '127.0.0.1:9',
       routes: [{ name: 'all', path: '/', messaging: true }],
-      control: { endpoints: ['callback', 'message'] },
-      pubsub: brokerConfig,
+      control: { endpoints: (transport as Extra).endpoints ?? ['callback', 'message'] },
+      pubsub: configFor(port),
+      ...(transport as Extra).rustExtra,
     }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
     await new Promise<void>((resolve, reject) => {
