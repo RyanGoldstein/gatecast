@@ -86,6 +86,16 @@ AMQP_TEST_URL=amqp://guest:guest@127.0.0.1:15672/%2f POSTGRES_TEST_URL=postgres:
   KINESIS_TEST_ENDPOINT=http://127.0.0.1:14566 npx -w gatecast vitest run test/cross-runtime/pubsub-native.parity.test.ts
 ```
 
+GCP Pub/Sub, on the emulator. ⚠ The image's `gcloud` dies with an illegal instruction in the podman VM, so the emulator is launched directly; install `@google-cloud/pubsub --no-save` and build `@gatecast/native-gcp-pubsub`:
+
+```bash
+podman run -d --rm --name gatecast-live-gcp -p 18085:8085 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
+  /google-cloud-sdk/platform/pubsub-emulator/bin/cloud-pubsub-emulator --host=0.0.0.0 --port=8085
+GCP_TEST_EMULATOR=127.0.0.1:18085 npx -w gatecast vitest run test/cross-runtime/pubsub-native.parity.test.ts
+```
+
+SNS is not run locally: both runtimes require `https` subscriptions and confirmation URLs, and LocalStack's are `http`.
+
 ⚠ Kinesis, SNS and GCP: emulators on loopback only. This Mac's default AWS credential chain can write to a real account; the Kinesis case refuses a non-loopback endpoint and sets dummy credentials, a fixed region and no shared config before any SDK call.
 
 `REDIS_TEST_URL` also turns on `scripts/check-native-pubsub-exit.mjs` in `npm run checks`: a server with the native transport stops and the PROCESS exits by itself (the transport's callback into JavaScript must not hold the event loop open).

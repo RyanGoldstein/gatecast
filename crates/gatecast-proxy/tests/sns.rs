@@ -27,7 +27,13 @@ struct Keys {
 }
 
 fn keys() -> Option<Keys> {
-    let dir = std::env::temp_dir().join(format!("dp-sns-{}", std::process::id()));
+    // ⚠ A directory PER CALL: the tests in this binary run in parallel threads of
+    // one process, and a directory named by the pid alone let one test regenerate
+    // the key another was signing with — an intermittent "signature mismatch"
+    // (unseen until the gate built this file: it needs the transport-sns feature).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dp-sns-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let (key, cert, der) = (dir.join("k.pem"), dir.join("c.pem"), dir.join("k.der"));
     let ok = |args: &[&str]| std::process::Command::new("openssl").args(args).output().map(|o| o.status.success()).unwrap_or(false);
