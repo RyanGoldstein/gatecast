@@ -7,7 +7,7 @@ import { applyForwardedHeaders, forwardedFacts } from './forwarded.js';
 import { applyForwardedClientCert } from './upstream-tls.js';
 import { debug } from './debug.js';
 import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
-import type { PathFilter } from './paths.js';
+import { stripPathPrefix, type PathFilter } from './paths.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
 import { authorizeStage, forwardStage, hookStage, pathFilterStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
@@ -127,10 +127,7 @@ export function createProxyHandler(
       const route = typeof hooks === 'function' ? await hooks(req) : hooks;
 
       // Build path
-      let path = req.url ?? '/';
-      if (config.stripPrefix && path.startsWith(config.stripPrefix)) {
-        path = path.slice(config.stripPrefix.length) || '/';
-      }
+      const path = stripPathPrefix(req.url ?? '/', config.stripPrefix);
 
       const { host: _host, connection: _connection, ...forwardHeaders } = req.headers;
 

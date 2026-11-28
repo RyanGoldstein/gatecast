@@ -5,6 +5,7 @@ import {
   pathFilterFromEnv,
   pathOf,
   warnIfControlPathsExcluded,
+  stripPathPrefix,
 } from '../src/paths.js';
 
 describe('pathOf', () => {
@@ -175,5 +176,20 @@ describe('warnIfControlPathsExcluded', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('stripPathPrefix', () => {
+  it.each([
+    ['/api/v1?x=1', '/api', '/v1?x=1'],
+    ['/api', '/api', '/'],
+    ['/api?x=1', '/api', '/?x=1'],
+    ['/apiary', '/api', '/apiary'],
+    ['/other', '/api', '/other'],
+    ['/api/v1', '/api/', '/v1'],
+    ['/x', '/', '/x'],
+    ['/x', '', '/x'],
+  ])('%s without %j is %s — only at a boundary, always a path (⇄ Rust strip_path_prefix)', (target, prefix, out) => {
+    expect(stripPathPrefix(target, prefix)).toBe(out);
   });
 });

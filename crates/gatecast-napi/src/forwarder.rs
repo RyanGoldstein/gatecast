@@ -406,32 +406,11 @@ impl ResponseSource {
     }
 }
 
-fn roots_from_pem(pem: &str, field: &str) -> Result<rustls::RootCertStore> {
-    let mut roots = rustls::RootCertStore::empty();
-    let mut added = 0usize;
-    for cert in rustls_pemfile::certs(&mut pem.as_bytes()) {
-        let cert = cert.map_err(|err| Error::from_reason(format!("{field}: {err}")))?;
-        roots.add(cert).map_err(|err| Error::from_reason(format!("{field}: {err}")))?;
-        added += 1;
-    }
-    if added == 0 {
-        return Err(Error::from_reason(format!(
-            "{field} contained no certificates — every upstream would fail certificate \
-             validation, which looks like a network fault rather than a config one"
-        )));
-    }
-    Ok(roots)
+pub(crate) fn roots_from_pem(pem: &str, field: &str) -> Result<rustls::RootCertStore> {
+    gatecast_proxy::tls::upstream_roots_from_pem(pem).map_err(|why| Error::from_reason(format!("{field}: {why}")))
 }
 
-fn client_cert_from_pem(cert_pem: &str, key_pem: &str) -> Result<gatecast_proxy::UpstreamClientCert> {
-    let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|err| Error::from_reason(format!("upstreamClientCertPem: {err}")))?;
-    if certs.is_empty() {
-        return Err(Error::from_reason("upstreamClientCertPem contained no certificates"));
-    }
-    let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
-        .map_err(|err| Error::from_reason(format!("upstreamClientKeyPem: {err}")))?
-        .ok_or_else(|| Error::from_reason("upstreamClientKeyPem contained no private key"))?;
-    Ok(gatecast_proxy::UpstreamClientCert { certs, key })
+pub(crate) fn client_cert_from_pem(cert_pem: &str, key_pem: &str) -> Result<gatecast_proxy::UpstreamClientCert> {
+    gatecast_proxy::tls::upstream_client_cert_from_pem(cert_pem, key_pem)
+        .map_err(|why| Error::from_reason(format!("upstreamClientCertPem/upstreamClientKeyPem: {why}")))
 }

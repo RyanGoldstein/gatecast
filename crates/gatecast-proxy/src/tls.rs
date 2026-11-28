@@ -342,3 +342,34 @@ fn fingerprint(paths: &[String]) -> Option<String> {
             .collect(),
     )
 }
+
+/// CAs trusted for BACKENDS — TypeScript's `upstreamTls.clientCert.ca` (PEM).
+/// ⚠ Replaces the platform roots, as Node's `ca` does. Empty is an error: every
+/// upstream would then fail validation, which looks like a network fault.
+pub fn upstream_roots_from_pem(pem: &str) -> Result<rustls::RootCertStore, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut pem.as_bytes()) {
+        roots.add(cert.map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
+    }
+    if roots.is_empty() {
+        return Err("contained no certificates — every upstream would fail certificate validation, \
+                    which looks like a network fault rather than a config one"
+            .into());
+    }
+    Ok(roots)
+}
+
+/// The proxy's own certificate for backends — `upstreamTls.clientCert` (PEM).
+pub fn upstream_client_cert_from_pem(cert_pem: &str, key_pem: &str) -> Result<crate::UpstreamClientCert, String> {
+    let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| format!("cert: {err}"))?;
+    if certs.is_empty() {
+        return Err("cert contained no certificates".into());
+    }
+    let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
+        .map_err(|err| format!("key: {err}"))?
+        .ok_or("key contained no private key")?;
+    Ok(crate::UpstreamClientCert { certs, key })
+}
+

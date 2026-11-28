@@ -642,6 +642,7 @@ async fn main() {
     }
 
     config.callback_base_url = env("CALLBACK_BASE_URL");
+    config.strip_prefix = env("STRIP_PREFIX").unwrap_or_default();
     config.internal_auth = gatecast_proxy::auth::InternalAuthConfig {
         principal_header: env("INTERNAL_PRINCIPAL_HEADER"),
         claims_header: env("INTERNAL_CLAIMS_HEADER"),
@@ -900,6 +901,37 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     // cover everything in it, and two shutdown paths drift.
     let h3_stop = Arc::new(tokio::sync::Notify::new());
 
+    proxy.strip_prefix = config.strip_prefix.clone().unwrap_or_default();
+    if let Some(upstream) = &config.upstream_tls {
+        if let Some(client) = &upstream.client_cert {
+            let pem = |what: &str, value: &str| {
+                gatecast_proxy::tls::read_pem(value).unwrap_or_else(|err| {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — upstreamTls.clientCert.{what}: {err}");
+                    std::process::exit(2);
+                })
+            };
+            let fail = |what: &str, why: String| -> ! {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — upstreamTls.clientCert.{what}: {why}");
+                std::process::exit(2);
+            };
+            proxy.upstream_client_cert = Some(
+                gatecast_proxy::tls::upstream_client_cert_from_pem(&pem("cert", &client.cert), &pem("key", &client.key))
+                    .unwrap_or_else(|why| fail("cert/key", why)),
+            );
+            if let Some(ca) = &client.ca {
+                let joined = ca.to_vec().iter().map(|c| pem("ca", c)).collect::<Vec<_>>().join("\n");
+                proxy.upstream_roots =
+                    Some(gatecast_proxy::tls::upstream_roots_from_pem(&joined).unwrap_or_else(|why| fail("ca", why)));
+            }
+        }
+        if let Some(forward) = &upstream.forward {
+            proxy.forward_client_cert = Some(gatecast_proxy::ForwardClientCert {
+                subject_header: forward.subject_header.clone(),
+                issuer_header: forward.issuer_header.clone(),
+                fingerprint_header: forward.fingerprint_header.clone(),
+            });
+        }
+    }
     proxy.mtls = gatecast_proxy::auth::MtlsSettings {
         header: config.mtls.header.clone(),
         accept: gatecast_core::mtls::MtlsConfig {

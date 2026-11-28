@@ -86,6 +86,18 @@ pub struct NativeListenerOptions {
     /// must be named here or a client could send its own identity.
     pub principal_header: Option<String>,
     pub claims_header: Option<String>,
+    /// TypeScript's `stripPrefix`: removed from the path hooks and backends see.
+    pub strip_prefix: Option<String>,
+    /// `upstreamTls.clientCert`: the proxy's own certificate for https
+    /// backends, its key, and the CAs trusted for backends (all PEM).
+    pub upstream_client_cert_pem: Option<String>,
+    pub upstream_client_key_pem: Option<String>,
+    pub upstream_ca_pem: Option<String>,
+    /// `upstreamTls.forward`: headers carrying the caller's VERIFIED
+    /// certificate. ⚠ Stripped from every request, set only from a verified one.
+    pub forward_subject_header: Option<String>,
+    pub forward_issuer_header: Option<String>,
+    pub forward_fingerprint_header: Option<String>,
     /// Control endpoints this listener hosts, comma-separated.
     pub control_endpoints: Option<String>,
     pub control_prefix: Option<String>,
@@ -200,6 +212,23 @@ impl NativeListener {
         }
         if let Some(name) = options.principal_header.clone().filter(|n| !n.is_empty()) {
             config.principal_header = name.to_ascii_lowercase();
+        }
+        config.strip_prefix = options.strip_prefix.clone().unwrap_or_default();
+        if let Some(pem) = options.upstream_ca_pem.as_deref() {
+            config.upstream_roots = Some(crate::forwarder::roots_from_pem(pem, "upstreamCaPem")?);
+        }
+        config.upstream_client_cert = match (options.upstream_client_cert_pem.as_deref(), options.upstream_client_key_pem.as_deref()) {
+            (Some(cert), Some(key)) => Some(crate::forwarder::client_cert_from_pem(cert, key)?),
+            (None, None) => None,
+            _ => return Err(Error::from_reason("upstreamClientCertPem and upstreamClientKeyPem are set together")),
+        };
+        let forward = gatecast_proxy::ForwardClientCert {
+            subject_header: options.forward_subject_header.clone(),
+            issuer_header: options.forward_issuer_header.clone(),
+            fingerprint_header: options.forward_fingerprint_header.clone(),
+        };
+        if forward.subject_header.is_some() || forward.issuer_header.is_some() || forward.fingerprint_header.is_some() {
+            config.forward_client_cert = Some(forward);
         }
         config.claims_header = options.claims_header.clone().filter(|n| !n.is_empty()).map(|n| n.to_ascii_lowercase());
 

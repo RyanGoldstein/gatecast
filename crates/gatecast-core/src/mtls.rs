@@ -182,6 +182,35 @@ pub fn accept(
     })
 }
 
+/// A distinguished name as Node's `getPeerCertificate()` gives it to
+/// TypeScript's `upstreamTls.forward` headers: from the `X509Certificate` form
+/// held in [`CertificateIdentity`] (one `KEY=value` per line, `,+"\\<>;`
+/// escaped) to `KEY=value` pairs joined by `,`, values unescaped, a repeated
+/// key once at its first place with its values joined by `,` (a JavaScript
+/// array's `String`).
+pub fn node_flat_name(dn: &str) -> String {
+    let mut fields: Vec<(String, Vec<String>)> = Vec::new();
+    for line in dn.lines().filter(|l| !l.is_empty()) {
+        let Some((key, raw)) = line.split_once('=') else { continue };
+        let mut value = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    value.push(next);
+                }
+            } else {
+                value.push(c);
+            }
+        }
+        match fields.iter_mut().find(|(k, _)| k == key) {
+            Some((_, values)) => values.push(value),
+            None => fields.push((key.to_string(), vec![value])),
+        }
+    }
+    fields.iter().map(|(k, v)| format!("{k}={}", v.join(","))).collect::<Vec<_>>().join(",")
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)] // test names use caps for emphasis
 mod tests {
@@ -330,5 +359,12 @@ mod tests {
         // strong, and an audit has to be able to tell them apart.
         let p = accept(&cert(CertificateSource::Header), &MtlsConfig::default(), true).unwrap();
         assert_eq!(p.certificate_source, CertificateSource::Header);
+    }
+
+    #[test]
+    fn node_flat_name_matches_get_peer_certificate() {
+        assert_eq!(super::node_flat_name("O=Example\nCN=alice"), "O=Example,CN=alice");
+        assert_eq!(super::node_flat_name("O=Example\\, Inc.\nCN=Smith\\, John"), "O=Example, Inc.,CN=Smith, John");
+        assert_eq!(super::node_flat_name("OU=a\nCN=x\nOU=b"), "OU=a,b,CN=x");
     }
 }

@@ -28,9 +28,9 @@
  *   of the same name), with settings Rust has said it reads
  *   (`nativeAuthMethods`). ⚠ Anything else is handed over, never served with
  *   less checking.
- * - **Server-wide settings Rust does not apply** (`stripPrefix`,
- *   `upstreamTls`) turn native serving off for every route — everything is
- *   handed over, still correct, and the reason is logged.
+ * - **`stripPrefix` and `upstreamTls`** (the proxy's client certificate, the
+ *   CAs it trusts for backends, the forwarded caller-certificate headers) are
+ *   applied by Rust as by this pipeline.
  */
 import type { Server } from 'node:http';
 import { hookMaskOf, HookMask, type RouteHandler, type ShouldHandle } from './hooks.js';
@@ -39,6 +39,7 @@ import { serveExchange, type NativeExchange } from './exchange.js';
 import { getInstruments } from './telemetry.js';
 import { readPem, requestsClientCert, requiresClientCert, tlsAlpn, type TlsOptions } from './tls.js';
 import type { ForwardedMode } from './forwarded.js';
+import type { UpstreamTlsOptions } from './upstream-tls.js';
 
 /** What the native addon provides for this. */
 export interface NativeTcpBindings {
@@ -186,16 +187,6 @@ export function planNativeRoutes(
   return { routes, served, ...(serverWide ? { disabled: serverWide } : {}) };
 }
 
-/** Server-wide settings that turn native serving off, if any are in use. */
-export function nativeServingBlocker(options: {
-  stripPrefix?: string;
-  upstreamTls?: unknown;
-}): string | undefined {
-  if (options.stripPrefix) return 'stripPrefix is set (not applied by the native listener)';
-  if (options.upstreamTls) return 'upstreamTls is set (not applied by the native listener)';
-  return undefined;
-}
-
 /** The auth methods Rust performs natively. */
 export const NATIVE_AUTH_METHODS = ['oidc', 'internal', 'signed', 'mtls'] as const;
 
@@ -229,6 +220,20 @@ export function nativeAuthFor(bindings: NativeTcpBindings, auth: AuthRuntime, au
 const list = (value: string | readonly string[] | undefined): string | undefined =>
   value === undefined ? undefined : typeof value === 'string' ? value : value.join(',');
 
+/** `upstreamTls` as the listener takes it: PEM text, and the forward header names. */
+function upstreamTlsOptions(upstream: UpstreamTlsOptions | undefined): Record<string, string | undefined> {
+  const clientCert = upstream?.clientCert;
+  const ca = clientCert?.ca;
+  return {
+    upstreamClientCertPem: clientCert && readPem(clientCert.cert),
+    upstreamClientKeyPem: clientCert && readPem(clientCert.key),
+    upstreamCaPem: ca === undefined ? undefined : (Array.isArray(ca) ? ca : [ca]).map(readPem).join('\n'),
+    forwardSubjectHeader: upstream?.forward?.subjectHeader,
+    forwardIssuerHeader: upstream?.forward?.issuerHeader,
+    forwardFingerprintHeader: upstream?.forward?.fingerprintHeader,
+  };
+}
+
 /** Record a natively served request with this process's instruments. */
 function record(done: RequestDone): void {
   const instruments = getInstruments();
@@ -258,6 +263,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   /** Settings for the methods Rust performs (`nativeAuthFor`). */
   authConfig?: Record<string, unknown>;
   principalHeader?: { name?: string; claimsName?: string };
+  stripPrefix?: string;
+  upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
   controlEndpoints: readonly string[];
@@ -287,6 +294,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       authConfig: JSON.stringify(settings.authConfig ?? {}),
       principalHeader: settings.principalHeader?.name,
       claimsHeader: settings.principalHeader?.claimsName,
+      stripPrefix: settings.stripPrefix || undefined,
+      ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,
       controlEndpoints: settings.controlEndpoints.join(','),
