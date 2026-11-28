@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { dirname } from 'node:path';
 import { logPrefix } from '../log.js';
 import { debug } from '../debug.js';
 import {
@@ -155,6 +156,15 @@ export interface AuthRuntime {
   /** Whether a plugin of this name was discovered. */
   has(name: string): boolean;
   /**
+   * Whether `name` is the package's own plugin of that name — loaded from the
+   * built-in directory, not replaced by one in `authPluginsDir` or `authPlugins`.
+   * The native listener performs only these, so a replaced one is never
+   * mistaken for the original.
+   */
+  isBuiltin(name: string): boolean;
+  /** The configuration each plugin is given (`authConfig`). */
+  readonly config: Readonly<Record<string, object>>;
+  /**
    * Authenticate a request against a route's `auth` setting.
    * `connection` describes the socket it arrived on, for provenance-based plugins.
    */
@@ -191,9 +201,10 @@ export async function createAuthRuntime(
   const config = options.config ?? {};
 
   const dirs: string[] = [];
+  let builtinDir: string | null = null;
   if (options.builtins !== false) {
-    const builtin = resolveBuiltinPluginDir(import.meta.url, 'auth');
-    if (builtin) dirs.push(builtin);
+    builtinDir = resolveBuiltinPluginDir(import.meta.url, 'auth');
+    if (builtinDir) dirs.push(builtinDir);
   }
   dirs.push(...toList(options.dirs));
 
@@ -285,6 +296,13 @@ export async function createAuthRuntime(
     has(name: string): boolean {
       return byName.has(name);
     },
+
+    isBuiltin(name: string): boolean {
+      const entry = byName.get(name);
+      return builtinDir !== null && entry !== undefined && dirname(entry.file) === builtinDir;
+    },
+
+    config,
 
     async authenticate(
       req: IncomingMessage,

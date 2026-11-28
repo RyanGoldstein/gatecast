@@ -18,16 +18,23 @@
  *   `host`), it stops: it cannot know whether that route would have claimed
  *   the request first, so every later route is left out and anything not
  *   matched earlier is handed over.
- * - **A route Rust serves** has no hooks, no messaging, no transcoding, no
- *   per-route auth settings or principal match, no auth at all, and a backend
- *   whose URL is scheme://host[:port] (Rust keeps no base path).
+ * - **A route Rust serves** has no hooks (`onAuthorize` included), no
+ *   messaging, no transcoding, no per-route auth settings or principal match,
+ *   and a backend whose URL is scheme://host[:port] (Rust keeps no base path).
+ * - **Its auth**, when it has any — its own methods, the server default when
+ *   it names none, and the default again where `authPaths` can require one —
+ *   uses only methods Rust performs exactly as this pipeline would: the
+ *   package's own `oidc`, `internal`, `signed` and `mtls` (never a replacement
+ *   of the same name), with settings Rust has said it reads
+ *   (`nativeAuthMethods`). ⚠ Anything else is handed over, never served with
+ *   less checking.
  * - **Server-wide settings Rust does not apply** (`stripPrefix`,
- *   `upstreamTls`, any default auth or `authPaths`) turn native serving off
- *   for every route — everything is handed over, still correct, and the reason
- *   is logged.
+ *   `upstreamTls`) turn native serving off for every route — everything is
+ *   handed over, still correct, and the reason is logged.
  */
 import type { Server } from 'node:http';
 import { hookMaskOf, HookMask, type RouteHandler, type ShouldHandle } from './hooks.js';
+import { methodsOf, type AuthRuntime, type AuthSelector, type AuthSpec } from './auth/registry.js';
 import { serveExchange, type NativeExchange } from './exchange.js';
 import { getInstruments } from './telemetry.js';
 import { readPem, requestsClientCert, requiresClientCert, tlsAlpn, type TlsOptions } from './tls.js';
@@ -38,6 +45,8 @@ export interface NativeTcpBindings {
   NativeListener: {
     start(options: Record<string, unknown>): Promise<{ readonly port: number; stop(): void; closed(): Promise<void> }>;
   };
+  /** The built-in auth methods Rust performs with these settings (`authConfig`, JSON). */
+  nativeAuthMethods?(authConfig: string): string[];
   ExchangeHandler: new (
     onExchange: (exchange: NativeExchange) => void,
     onRequestDone?: (done: RequestDone) => void,
@@ -92,13 +101,50 @@ function plainBackend(url: unknown): boolean {
   }
 }
 
+/** The built-in methods Rust may perform here, and the settings that decide which method a route uses. */
+export interface NativeAuth {
+  /** Methods Rust performs exactly as this pipeline would. */
+  methods: ReadonlySet<string>;
+  /** The server-wide default (`auth`), for routes naming none. */
+  defaultMethod?: string;
+  /** `authPaths` has rules that can require the default on any route. */
+  authPathsRequire: boolean;
+}
+
+/** No auth performed natively: any route needing a method is handed over. */
+const NO_NATIVE_AUTH: NativeAuth = { methods: new Set(), authPathsRequire: false };
+
+/** Every method a route may be asked to perform. */
+function methodsNeeded(selector: AuthSelector, auth: NativeAuth): string[] {
+  const own = selector === undefined ? (auth.defaultMethod ? [auth.defaultMethod] : []) : [...methodsOf(selector)];
+  return auth.authPathsRequire && auth.defaultMethod ? [...own, auth.defaultMethod] : own;
+}
+
+/**
+ * The route's `auth` as Rust reads it (`AuthSelector::from_json`), or
+ * undefined when it has a form Rust's reader does not take.
+ */
+function selectorJson(selector: AuthSelector): unknown {
+  if (selector === false || typeof selector === 'string') return selector;
+  if (Array.isArray(selector)) return selector.every((m) => typeof m === 'string') ? [...selector] : undefined;
+  const spec = selector as AuthSpec | undefined;
+  if (spec && typeof spec === 'object' && Array.isArray(spec.methods)) {
+    const extra = Object.keys(spec).filter((key) => key !== 'methods' && key !== 'required');
+    if (extra.length > 0 || !spec.methods.every((m: unknown) => typeof m === 'string')) return undefined;
+    return { methods: [...spec.methods], required: spec.required !== false };
+  }
+  return undefined;
+}
+
 /** Why a route must be handed over, or undefined when Rust may serve it. */
-function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Record<string, unknown>>): string | undefined {
+function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Record<string, unknown>>, auth: NativeAuth): string | undefined {
   if (hookMaskOf(handler as RouteHandler) !== HookMask.NONE) return 'hooks';
   if (handler.messaging === true || handler.pubsub || handler.rpc || handler.onTopicAuth) return 'messaging';
   if (handler.transcode) return 'transcoding';
   if (handler.matchPrincipal || handler.authConfig) return 'per-route auth settings';
-  if (handler.auth !== false) return 'auth';
+  if (handler.auth !== undefined && selectorJson(handler.auth) === undefined) return 'an auth setting Rust does not read';
+  const unserved = methodsNeeded(handler.auth, auth).find((method) => !auth.methods.has(method));
+  if (unserved !== undefined) return `auth method "${unserved}" is not performed natively`;
   const backend = handler.backend ?? 'default';
   if (typeof backend !== 'string') return 'an inline backend';
   if (!plainBackend(backends[backend])) return `backend "${backend}" has a base path or is unknown`;
@@ -113,6 +159,7 @@ export function planNativeRoutes(
   entries: readonly RouteEntry[],
   backends: Readonly<Record<string, unknown>>,
   serverWide?: string,
+  auth: NativeAuth = NO_NATIVE_AUTH,
 ): NativeRoutePlan {
   const routes: Record<string, unknown>[] = [];
   const served: string[] = [];
@@ -122,14 +169,17 @@ export function planNativeRoutes(
     // Rust cannot tell whether this route would have claimed the request, so
     // nothing after it may be decided there.
     if (!match) break;
-    const reason = serverWide ?? handOverReason(entry.handler, backends);
+    const reason = serverWide ?? handOverReason(entry.handler, backends, auth);
     routes.push({
       name,
       ...match,
       // Distinct and descending: Rust sorts by priority, highest first; this
       // reproduces this router's order exactly.
       priority: entries.length - index,
-      ...(reason ? { jsOnly: true } : { backend: (entry.handler.backend as string | undefined) ?? 'default' }),
+      ...(reason ? { jsOnly: true } : {
+        backend: (entry.handler.backend as string | undefined) ?? 'default',
+        ...(entry.handler.auth !== undefined ? { auth: selectorJson(entry.handler.auth) } : {}),
+      }),
     });
     if (!reason) served.push(name);
   }
@@ -140,15 +190,40 @@ export function planNativeRoutes(
 export function nativeServingBlocker(options: {
   stripPrefix?: string;
   upstreamTls?: unknown;
-  auth?: string | false;
-  authPaths?: string | readonly string[];
 }): string | undefined {
   if (options.stripPrefix) return 'stripPrefix is set (not applied by the native listener)';
   if (options.upstreamTls) return 'upstreamTls is set (not applied by the native listener)';
-  if (options.auth) return `a default auth method ("${options.auth}") is set`;
-  const authPaths = options.authPaths;
-  if (authPaths && (typeof authPaths === 'string' ? authPaths.trim() !== '' : authPaths.length > 0)) return 'authPaths is set';
   return undefined;
+}
+
+/** The auth methods Rust performs natively. */
+export const NATIVE_AUTH_METHODS = ['oidc', 'internal', 'signed', 'mtls'] as const;
+
+/** Only what JSON carries unchanged: anything else Rust would read differently. */
+function plainJson(value: unknown): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(plainJson);
+  if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.values(value as Record<string, unknown>).every(plainJson);
+  }
+  return false;
+}
+
+/**
+ * Which auth methods the native listener may perform, and the settings it is
+ * given for them: the package's own plugins only, each with settings JSON
+ * carries unchanged, and each one Rust says it reads exactly.
+ */
+export function nativeAuthFor(bindings: NativeTcpBindings, auth: AuthRuntime, authPathsRequire: boolean): { auth: NativeAuth; config: Record<string, unknown> } {
+  const config: Record<string, unknown> = {};
+  for (const name of NATIVE_AUTH_METHODS) {
+    const settings = auth.config[name];
+    if (auth.isBuiltin(name) && (settings === undefined || plainJson(settings))) config[name] = settings ?? {};
+  }
+  const servable = new Set(bindings.nativeAuthMethods?.(JSON.stringify(config)) ?? []);
+  const methods = new Set(Object.keys(config).filter((name) => servable.has(name)));
+  return { auth: { methods, defaultMethod: auth.defaultPlugin, authPathsRequire }, config: Object.fromEntries([...methods].map((m) => [m, config[m]])) };
 }
 
 const list = (value: string | readonly string[] | undefined): string | undefined =>
@@ -178,6 +253,11 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   allowPaths?: string | readonly string[];
   denyPaths?: string | readonly string[];
   publicPaths?: string | readonly string[];
+  authPaths?: string | readonly string[];
+  defaultAuth?: string;
+  /** Settings for the methods Rust performs (`nativeAuthFor`). */
+  authConfig?: Record<string, unknown>;
+  principalHeader?: { name?: string; claimsName?: string };
   disabledPathStatus?: number;
   controlPrefix: string;
   controlEndpoints: readonly string[];
@@ -202,6 +282,11 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       allowPaths: list(settings.allowPaths),
       denyPaths: list(settings.denyPaths),
       publicPaths: list(settings.publicPaths),
+      authPaths: list(settings.authPaths),
+      defaultAuth: settings.defaultAuth,
+      authConfig: JSON.stringify(settings.authConfig ?? {}),
+      principalHeader: settings.principalHeader?.name,
+      claimsHeader: settings.principalHeader?.claimsName,
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,
       controlEndpoints: settings.controlEndpoints.join(','),

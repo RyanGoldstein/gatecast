@@ -106,9 +106,12 @@ fn policy_with(routes: Vec<Route>, filter: PathFilter, auth: AuthPathPolicy) -> 
     }
 }
 
+/// `auth: false`, said explicitly: with a default method (`oidc` here), a route
+/// naming none would require it, as in TypeScript.
 fn open_route() -> Route {
     let mut route = Route::new("open", ShouldHandle::path("/"));
     route.backend = Some("primary".into());
+    route.auth = Some(gatecast_core::auth::AuthSelector::none());
     route
 }
 

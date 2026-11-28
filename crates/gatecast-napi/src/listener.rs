@@ -76,6 +76,16 @@ pub struct NativeListenerOptions {
     pub public_paths: Option<String>,
     /// Server-wide auth scheme for routes naming none.
     pub default_auth: Option<String>,
+    /// The built-in auth methods' settings, TypeScript's `authConfig` (JSON).
+    /// ⚠ The caller hands over every route needing a method that
+    /// `nativeAuthMethods` did not list for these same settings.
+    pub auth_config: Option<String>,
+    /// TypeScript's `principalHeader`: the header carrying the verified
+    /// principal (default `proxy-principal-id`) and, when set, its claims.
+    /// ⚠ Both are stripped from EVERY inbound request, so a renamed header
+    /// must be named here or a client could send its own identity.
+    pub principal_header: Option<String>,
+    pub claims_header: Option<String>,
     /// Control endpoints this listener hosts, comma-separated.
     pub control_endpoints: Option<String>,
     pub control_prefix: Option<String>,
@@ -185,6 +195,14 @@ impl NativeListener {
             }));
         }
 
+        if let Some(json) = options.auth_config.as_deref() {
+            gatecast_proxy::auth_config::AuthPluginConfig::from_json(json).apply(&mut config);
+        }
+        if let Some(name) = options.principal_header.clone().filter(|n| !n.is_empty()) {
+            config.principal_header = name.to_ascii_lowercase();
+        }
+        config.claims_header = options.claims_header.clone().filter(|n| !n.is_empty()).map(|n| n.to_ascii_lowercase());
+
         if let Some(backends) = options.backends.as_deref() {
             for (name, authority) in gatecast_core::config::parse_backends(backends)
                 .map_err(|err| Error::from_reason(format!("backends: {err}")))?
@@ -273,3 +291,12 @@ fn split(value: Option<&str>) -> Vec<String> {
 fn refs(values: &[String]) -> Vec<&str> {
     values.iter().map(String::as_str).collect()
 }
+
+/// The built-in auth methods Rust can perform with these settings
+/// (TypeScript's `authConfig`, JSON) — exactly as the TypeScript plugins would.
+/// A route needing any other method is not served by the native listener.
+#[napi]
+pub fn native_auth_methods(auth_config: String) -> Vec<String> {
+    gatecast_proxy::auth_config::AuthPluginConfig::from_json(&auth_config).servable()
+}
+

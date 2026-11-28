@@ -25,7 +25,6 @@ Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.m
 
 ### The native listener
 Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
-- **Authenticated routes:** pass OIDC, `internal`, `signed` and `mtls` settings to Rust so a route with `auth` need not be handed over.
 - **`stripPrefix` and `upstreamTls`** in Rust, so they stop turning native serving off.
 - **Spans and the in-flight gauge** for requests served in Rust, bridged to the host's SDK as the request metrics are.
 - **HTTP/3 through exchanges**, replacing its HTTP/1.1-over-a-pipe bridge.
