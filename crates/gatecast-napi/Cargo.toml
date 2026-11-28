@@ -23,6 +23,10 @@ gatecast-codec = { path = "../gatecast-codec", version = "0.1.0" }
 # The embedded listener. Purely additive: a process that never constructs one
 # behaves exactly as it did before.
 gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0" }
+# The native listener's telemetry, handed to the host's SDK (telemetry_bridge.rs):
+# the listener's spans need a real tracer to get ids the backend is sent.
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 # NativePubSub (redis, elasticsearch here; other transports ship as their own
 # addon packages, each linking the same crate).
 gatecast-napi-pubsub = { path = "../gatecast-napi-pubsub", version = "0.1.0" }

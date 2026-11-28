@@ -15,6 +15,7 @@ pub mod forwarder;
 pub mod h3client;
 pub mod http3;
 pub mod listener;
+pub mod telemetry_bridge;
 
 // The pub-sub stage: linked in so its #[napi] class registers in this addon.
 pub use gatecast_napi_pubsub::NativePubSub;

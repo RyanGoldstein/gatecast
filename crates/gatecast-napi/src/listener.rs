@@ -47,6 +47,9 @@ pub struct NativeListenerOptions {
     /// JavaScript as DATA — every connection fact included — instead of
     /// forwarding it to `delegate` over TCP (see `exchange.rs`).
     pub exchange_handler: Option<u32>,
+    /// A `NativeTelemetry`'s `id`: record what this listener serves itself
+    /// there, for the host's SDK. Absent: recorded nowhere.
+    pub telemetry: Option<u32>,
     /// TLS on the listener: PEM certificate chain and key (inline or paths).
     /// Rotated files are picked up without a restart.
     pub tls_cert: Option<String>,
@@ -173,9 +176,12 @@ impl NativeListener {
         if let Some(age) = options.alt_svc_max_age {
             config.alt_svc_max_age = age;
         }
+        if let Some(id) = options.telemetry {
+            let telemetry = crate::telemetry_bridge::telemetry(id).ok_or_else(|| Error::from_reason("telemetry: unknown or released"))?;
+            config.telemetry = Some(Arc::new(telemetry.override_for()));
+        }
         if let Some(id) = options.exchange_handler {
             let handler = crate::exchange::handler(id).ok_or_else(|| Error::from_reason("exchangeHandler: unknown or released"))?;
-            config.request_observer = handler.observer();
             config.delegate_exchange = Some(handler);
         }
 

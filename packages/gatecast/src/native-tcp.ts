@@ -36,7 +36,7 @@ import type { Server } from 'node:http';
 import { hookMaskOf, HookMask, type RouteHandler, type ShouldHandle } from './hooks.js';
 import { methodsOf, type AuthRuntime, type AuthSelector, type AuthSpec } from './auth/registry.js';
 import { serveExchange, type NativeExchange } from './exchange.js';
-import { getInstruments } from './telemetry.js';
+import { NativeTelemetrySink, traceMode, type NativeTelemetryEvent, type TraceMode } from './native-telemetry.js';
 import { readPem, requestsClientCert, requiresClientCert, tlsAlpn, type TlsOptions } from './tls.js';
 import type { ForwardedMode } from './forwarded.js';
 import type { UpstreamTlsOptions } from './upstream-tls.js';
@@ -48,20 +48,9 @@ export interface NativeTcpBindings {
   };
   /** The built-in auth methods Rust performs with these settings (`authConfig`, JSON). */
   nativeAuthMethods?(authConfig: string): string[];
-  ExchangeHandler: new (
-    onExchange: (exchange: NativeExchange) => void,
-    onRequestDone?: (done: RequestDone) => void,
-  ) => { readonly id: number; release(): void };
-}
-
-/** A request the native listener served itself. */
-export interface RequestDone {
-  routeType: string;
-  method: string;
-  status: number;
-  protocol: string;
-  durationMs: number;
-  bytesOut?: number | null;
+  ExchangeHandler: new (onExchange: (exchange: NativeExchange) => void) => { readonly id: number; release(): void };
+  /** Where the listener records what it serves itself (`native-telemetry.ts`). */
+  NativeTelemetry?: new (onReady: () => void, traces: TraceMode) => { readonly id: number; take(): NativeTelemetryEvent[]; release(): void };
 }
 
 interface RouteEntry {
@@ -234,17 +223,10 @@ function upstreamTlsOptions(upstream: UpstreamTlsOptions | undefined): Record<st
   };
 }
 
-/** Record a natively served request with this process's instruments. */
-function record(done: RequestDone): void {
-  const instruments = getInstruments();
-  const attributes = { route_type: done.routeType, method: done.method, 'network.protocol.version': done.protocol };
-  instruments.httpRequests.add(1, { ...attributes, status_code: done.status });
-  instruments.httpRequestDuration.record(done.durationMs, attributes);
-  if (typeof done.bytesOut === 'number') instruments.bytes.add(done.bytesOut, { direction: 'out', transport: 'http' });
-}
-
 export interface NativeTcp {
   readonly port: number;
+  /** How requests served in Rust are traced (`native-telemetry.ts`). */
+  readonly traces: TraceMode;
   /** Stop accepting, drain, and release; resolves once drained. */
   stop(): Promise<void>;
 }
@@ -274,7 +256,13 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   preStopMs: number;
   drainTimeoutMs: number;
 }): Promise<NativeTcp> {
-  const handler = new bindings.ExchangeHandler((exchange) => serveExchange(server, exchange), record);
+  const handler = new bindings.ExchangeHandler((exchange) => serveExchange(server, exchange));
+  // What Rust serves itself is recorded with this process's SDK.
+  const mode = traceMode();
+  const sink = new NativeTelemetrySink(mode);
+  const telemetry = bindings.NativeTelemetry
+    ? new bindings.NativeTelemetry(() => sink.apply(telemetry!.take()), mode)
+    : undefined;
   const tls = settings.tls;
   let listener;
   try {
@@ -283,6 +271,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       // Required by the binding; unused once exchanges are handed over.
       delegate: '127.0.0.1:9',
       exchangeHandler: handler.id,
+      telemetry: telemetry?.id,
       routes: JSON.stringify(settings.plan.routes),
       // Plain URLs only; a route using any other backend is handed over.
       backends: JSON.stringify(Object.fromEntries(Object.entries(settings.backends).filter(([, url]) => plainBackend(url)))),
@@ -315,6 +304,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
     });
   } catch (err) {
     handler.release();
+    telemetry?.release();
     throw err;
   }
   const port = listener.port;
@@ -323,11 +313,17 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   let stopping: Promise<void> | undefined;
   return {
     port,
+    traces: telemetry ? mode : 'off',
     stop() {
       stopping ??= (async () => {
         listener.stop();
         await listener.closed();
         handler.release();
+        // The last requests' events, then stop.
+        if (telemetry) {
+          sink.apply(telemetry.take());
+          telemetry.release();
+        }
       })();
       return stopping;
     },
