@@ -11,7 +11,10 @@ on_crates_io() {
 }
 fork_version() { sed -n 's/^version = "\(.*\)"/\1/p' "vendor/$1/Cargo.toml" | head -1; }
 
-args=(--workspace --exclude gatecast-napi --exclude gatecast-wasm)
+# The addons are npm packages, not crates (gatecast-napi, gatecast-napi-<transport>,
+# and the class they share).
+args=(--workspace --exclude gatecast-wasm)
+for crate in crates/gatecast-napi*; do args+=(--exclude "$(basename "$crate")"); done
 on_crates_io gatecast-h3 "$(fork_version h3)" && args+=(--exclude gatecast-h3)
 on_crates_io gatecast-h3-quinn "$(fork_version h3-quinn)" && args+=(--exclude gatecast-h3-quinn)
 [ "${PUBLISH:-0}" = 1 ] || args+=(--dry-run)

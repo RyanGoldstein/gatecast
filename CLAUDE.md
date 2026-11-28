@@ -66,6 +66,15 @@ podman run -d --rm --name gatecast-live-redis -p 16379:6379 docker.io/library/re
 REPLAY_REDIS_URL=redis://127.0.0.1:16379 REDIS_TEST_URL=redis://127.0.0.1:16379 npm run checks
 ```
 
+The native pub-sub stage per transport: the main addon carries redis and elasticsearch; each broker client is its own addon package (`packages/native-<transport>`, crate `gatecast-napi-<transport>`), generated with `node scripts/new-transport-addon.mjs <transport>` and then added to the `[workspace]` members, the npm workspaces and `release.yml`'s `addon` matrix. Kafka, natively, in a mixed fleet:
+
+```bash
+npm run build:debug -w @gatecast/native-kafka
+cargo build -p gatecast-server --features transports-all
+npm install --no-save kafkajs
+KAFKA_TEST_BROKERS=127.0.0.1:19092 npx -w gatecast vitest run test/cross-runtime/pubsub-native.parity.test.ts
+```
+
 `REDIS_TEST_URL` also turns on `scripts/check-native-pubsub-exit.mjs` in `npm run checks`: a server with the native transport stops and the PROCESS exits by itself (the transport's callback into JavaScript must not hold the event loop open).
 
 `JAVA_TOOL_OPTIONS=-XX:UseSVE=0` works around the JVM crashing (SIGILL) on Apple M4 inside a Linux VM. Auto-creation is off on purpose: it is the case the topic-creation code exists for.

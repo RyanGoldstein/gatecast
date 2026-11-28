@@ -34,21 +34,28 @@ function publish(dir) {
   execFileSync('npm', args, { cwd: dir, stdio: 'inherit' });
 }
 
-const native = join(root, 'packages/native');
-for (const platform of readdirSync(join(native, 'npm'))) {
-  const dir = join(native, 'npm', platform);
-  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  if (!existsSync(join(dir, pkg.main))) {
-    console.log(`- ${pkg.name}: no ${pkg.main} built — skipped`);
-    continue;
+// Every native addon — the main one, then one per broker client
+// (packages/native-<transport>) — each as its platform binaries, then its loader.
+const addons = readdirSync(join(root, 'packages'))
+  .filter((d) => d === 'native' || d.startsWith('native-'))
+  .sort((a, b) => (a === 'native' ? -1 : b === 'native' ? 1 : a.localeCompare(b)));
+for (const addon of addons) {
+  const native = join(root, 'packages', addon);
+  for (const platform of readdirSync(join(native, 'npm'))) {
+    const dir = join(native, 'npm', platform);
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    if (!existsSync(join(dir, pkg.main))) {
+      console.log(`- ${pkg.name}: no ${pkg.main} built — skipped`);
+      continue;
+    }
+    publish(dir);
   }
-  publish(dir);
-}
-for (const file of ['index.js', 'index.d.ts']) {
-  if (!existsSync(join(native, file))) {
-    console.error(`✗ packages/native/${file} is missing — the napi build generates the loader`);
-    process.exit(1);
+  for (const file of ['index.js', 'index.d.ts']) {
+    if (!existsSync(join(native, file))) {
+      console.error(`✗ packages/${addon}/${file} is missing — the napi build generates the loader`);
+      process.exit(1);
+    }
   }
+  publish(native);
 }
-publish(native);
 publish(join(root, 'packages/gatecast'));

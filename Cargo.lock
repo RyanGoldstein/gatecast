@@ -1707,6 +1707,7 @@ dependencies = [
  "gatecast-codec",
  "gatecast-core",
  "gatecast-http3",
+ "gatecast-napi-pubsub",
  "gatecast-proxy",
  "http 1.5.0",
  "http-body-util",
@@ -1718,6 +1719,27 @@ dependencies = [
  "rustls-pemfile",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "gatecast-napi-kafka"
+version = "0.1.0"
+dependencies = [
+ "gatecast-napi-pubsub",
+ "gatecast-proxy",
+ "napi",
+ "napi-build",
+ "napi-derive",
+]
+
+[[package]]
+name = "gatecast-napi-pubsub"
+version = "0.1.0"
+dependencies = [
+ "gatecast-core",
+ "gatecast-proxy",
+ "napi",
+ "napi-derive",
 ]
 
 [[package]]

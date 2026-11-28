@@ -14,7 +14,7 @@
   "description": "Optional native (Rust) accelerators for gatecast. Never required — gatecast runs every stage in JavaScript when this package is absent.",
   "license": "MIT OR Apache-2.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",

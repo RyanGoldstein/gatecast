@@ -1,0 +1,51 @@
+{
+  "name": "@gatecast/native-kafka",
+  "version": "0.1.0",
+  "description": "The kafka transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, kafka runs in JavaScript.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "author": "Xylin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RyanGoldstein/gatecast.git",
+    "directory": "packages/native-kafka"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "napi": {
+    "name": "gatecast-native-kafka",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "scripts": {
+    "build": "napi build --platform --release --cargo-cwd ../../crates/gatecast-napi-kafka",
+    "build:debug": "napi build --platform --cargo-cwd ../../crates/gatecast-napi-kafka",
+    "build:all": "./scripts/build-all"
+  },
+  "optionalDependencies": {
+    "@gatecast/native-kafka-darwin-arm64": "0.1.0",
+    "@gatecast/native-kafka-darwin-x64": "0.1.0",
+    "@gatecast/native-kafka-linux-arm64-gnu": "0.1.0",
+    "@gatecast/native-kafka-linux-arm64-musl": "0.1.0",
+    "@gatecast/native-kafka-linux-x64-gnu": "0.1.0",
+    "@gatecast/native-kafka-linux-x64-musl": "0.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

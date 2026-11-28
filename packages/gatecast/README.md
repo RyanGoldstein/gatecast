@@ -2431,7 +2431,7 @@ npm run publish:npm    # Publish to gatecast on npm
 
 ## Publishing
 
-The TypeScript package is published to npm as `gatecast`, the addon as `@gatecast/native` (with one `@gatecast/native-<platform>` package per target); the Rust crates go to crates.io as `gatecast-*`. Releases are tag-driven from CI — see the repository README.
+The TypeScript package is published to npm as `gatecast`, the addon as `@gatecast/native` (with one `@gatecast/native-<platform>` package per target), and each broker client's native transport as its own optional `@gatecast/native-<transport>` (Kafka today; install it to run that transport in Rust with `engine: { pubsub: 'native' }`); the Rust crates go to crates.io as `gatecast-*`. Releases are tag-driven from CI — see the repository README.
 
 ```bash
 npm run publish

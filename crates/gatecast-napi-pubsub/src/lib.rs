@@ -4,9 +4,10 @@
 //! runs — same wire format, same broker behaviour — delivering through a
 //! callback into JavaScript instead of a Rust control plane.
 //!
-//! Only the transports compiled into THIS addon are available here (redis and
-//! elasticsearch); each broker client ships as its own optional addon package,
-//! so the main addon never grows by one.
+//! Shared by every gatecast addon: the main one (`@gatecast/native`, redis and
+//! elasticsearch) and one per broker client (`@gatecast/native-<transport>`,
+//! built with that transport's gatecast-proxy feature), so the main addon
+//! never grows by a broker client.
 
 use std::sync::Arc;
 
@@ -16,6 +17,17 @@ use gatecast_proxy::pubsub::{PubSubTransport, SubscriberRef, TransportContext};
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ErrorStrategy, ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
+
+/// The `NativePubSub` interface version, the same in every addon that links
+/// this crate. `native-plugin.ts` refuses an addon whose version differs from
+/// the one it was written against — a transport package from another build
+/// would otherwise be called with a shape it does not have.
+pub const PUBSUB_ABI: u32 = 1;
+
+#[napi]
+pub fn pubsub_abi() -> u32 {
+    PUBSUB_ABI
+}
 
 fn reason(e: impl std::fmt::Display) -> Error {
     Error::from_reason(e.to_string())

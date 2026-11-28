@@ -1,0 +1,17 @@
+[package]
+name = "gatecast-napi-pubsub"
+description = "The NativePubSub class shared by gatecast's native addons: a gatecast-proxy transport for a TypeScript server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A plain library linked into each addon (the main one, and one per broker
+# client — @gatecast/native-<transport>), so every addon exports the SAME class.
+# Which transports an addon can build is decided by the features it enables on
+# gatecast-proxy, not here.
+[dependencies]
+gatecast-core = { path = "../gatecast-core", version = "0.1.0" }
+gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0" }
+napi = { version = "2", default-features = false, features = ["napi4", "tokio_rt", "async"] }
+napi-derive = "2"

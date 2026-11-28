@@ -27,8 +27,9 @@ jobs:
           want="${GITHUB_REF_NAME#v}"
           bad=$(node -e '
             const fs=require("fs"),p=require("path");
-            const files=["packages/gatecast/package.json","packages/native/package.json",
-              ...fs.readdirSync("packages/native/npm").map(d=>p.join("packages/native/npm",d,"package.json"))];
+            const addons=fs.readdirSync("packages").filter(d=>d==="native"||d.startsWith("native-"));
+            const files=["packages/gatecast/package.json",...addons.flatMap(a=>[p.join("packages",a,"package.json"),
+              ...fs.readdirSync(p.join("packages",a,"npm")).map(d=>p.join("packages",a,"npm",d,"package.json"))])];
             const off=files.filter(f=>JSON.parse(fs.readFileSync(f)).version!==process.argv[1]);
             console.log(off.join(" "));' "$want")
           grep -q "^version = \"$want\"" Cargo.toml || bad="$bad Cargo.toml"
@@ -50,33 +51,36 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        include:
+        # Every native addon: the main one, and one per broker client
+        # (packages/native-<transport>, scripts/new-transport-addon.mjs).
+        addon: [native, native-kafka]
+        target:
           - { os: macos-14, platform: darwin-arm64, triple: aarch64-apple-darwin }
           - { os: macos-14, platform: darwin-x64, triple: x86_64-apple-darwin }
           - { os: ubuntu-latest, platform: linux-x64-gnu, triple: x86_64-unknown-linux-gnu }
           - { os: ubuntu-latest, platform: linux-arm64-gnu, triple: aarch64-unknown-linux-gnu }
           - { os: ubuntu-latest, platform: linux-x64-musl, triple: x86_64-unknown-linux-musl }
           - { os: ubuntu-latest, platform: linux-arm64-musl, triple: aarch64-unknown-linux-musl }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.triple }}
+          targets: ${{ matrix.target.triple }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.triple }}
+          key: ${{ matrix.addon }}-${{ matrix.target.triple }}
       - if: runner.os == 'Linux'
         uses: mlugg/setup-zig@v2
       - if: runner.os == 'Linux'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-zigbuild
-      - run: packages/native/scripts/build-all ${{ matrix.platform }}
+      - run: packages/${{ matrix.addon }}/scripts/build-all ${{ matrix.target.platform }}
       - uses: actions/upload-artifact@v4
         with:
-          name: addon-${{ matrix.platform }}
-          path: packages/native/npm/${{ matrix.platform }}/*.node
+          name: addon-${{ matrix.addon }}--${{ matrix.target.platform }}
+          path: packages/${{ matrix.addon }}/npm/${{ matrix.target.platform }}/*.node
           if-no-files-found: error
 
   publish:
@@ -104,12 +108,16 @@ jobs:
       - name: Place each binary in its platform package
         run: |
           for d in artifacts/addon-*; do
-            platform="${d#artifacts/addon-}"
-            cp "$d"/*.node "packages/native/npm/$platform/"
+            name="${d#artifacts/addon-}"
+            addon="${name%%--*}"
+            platform="${name#*--}"
+            cp "$d"/*.node "packages/$addon/npm/$platform/"
           done
-          ls -la packages/native/npm/*/*.node
-      - name: Generate the addon loader (index.js, index.d.ts)
-        run: npm run build:debug -w @gatecast/native
+          ls -la packages/native*/npm/*/*.node
+      - name: Generate the addon loaders (index.js, index.d.ts)
+        run: |
+          npm run build:debug -w @gatecast/native
+          npm run build:debug -w @gatecast/native-kafka
       - name: Build the TypeScript package
         run: npm run build -w gatecast
       - name: npm (${{ env.PUBLISH == '1' && 'PUBLISH' || 'dry run' }})

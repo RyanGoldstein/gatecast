@@ -1,11 +1,16 @@
 /**
- * The `pubsub` stage in either engine, on a live Redis: a TypeScript server
+ * The `pubsub` stage in either engine, on a live broker: a TypeScript server
  * whose transport runs in Rust (`engine: { pubsub: 'native' }`), one whose
  * transport is JavaScript, and the Rust server — one fleet. A publish on any
  * reaches subscribers on all the others, with the same message.
  *
- * Needs `REDIS_TEST_URL` (a scratch Redis) and the Rust binary
- * (`cargo build -p gatecast-server`); skipped otherwise.
+ * Per transport, each when its broker is given:
+ * - redis — `REDIS_TEST_URL`; native from the main addon (`@gatecast/native`);
+ * - kafka — `KAFKA_TEST_BROKERS`; native from its own package
+ *   (`@gatecast/native-kafka`), JavaScript from `kafkajs` (`npm install
+ *   --no-save kafkajs`), Rust from `cargo build -p gatecast-server --features
+ *   transports-all`.
+ * Needs the Rust binary; skipped otherwise.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -14,12 +19,31 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { createRequire } from 'node:module';
 import { nativeBindings } from '../../src/native.js';
 
 const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
-const REDIS = process.env.REDIS_TEST_URL;
-const ready = Boolean(REDIS) && existsSync(RUST_BIN) && Boolean(nativeBindings()?.NativePubSub);
-const keyPrefix = `gc-pubsub-native-${Date.now().toString(36)}:`;
+const run = Date.now().toString(36);
+const requireHere = createRequire(import.meta.url);
+const optional = (id: string): { NativePubSub?: { prototype: unknown } } | undefined => {
+  try { return requireHere(id) as { NativePubSub?: { prototype: unknown } }; } catch { return undefined; }
+};
+
+/** Each transport: its broker, its config (TypeScript and Rust read the same shape), and the addon class carrying it. */
+const TRANSPORTS = [
+  {
+    name: 'redis',
+    broker: process.env.REDIS_TEST_URL,
+    config: (broker: string) => ({ redis: { url: broker, keyPrefix: `gc-pubsub-native-${run}:` } }),
+    native: () => nativeBindings()?.NativePubSub as { prototype: unknown } | undefined,
+  },
+  {
+    name: 'kafka',
+    broker: process.env.KAFKA_TEST_BROKERS,
+    config: (broker: string) => ({ kafka: { brokers: broker, topic: `gc-pubsub-native-${run}`, groupPrefix: `gc-${run}` } }),
+    native: () => optional('@gatecast/native-kafka')?.NativePubSub,
+  },
+].filter((t) => t.broker && existsSync(RUST_BIN) && t.native());
 
 type Frame = Record<string, unknown>;
 
@@ -54,7 +78,8 @@ async function socket(url: string): Promise<{ send(f: Frame): void; next(): Prom
   };
 }
 
-describe.skipIf(!ready)('pubsub — a native transport in a mixed fleet on one Redis', () => {
+describe.skipIf(TRANSPORTS.length === 0).each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet on one broker', (transport) => {
+  const brokerConfig = transport.config(transport.broker!);
   let native: StartServerResult;
   let js: StartServerResult;
   let rust: ChildProcess;
@@ -66,7 +91,7 @@ describe.skipIf(!ready)('pubsub — a native transport in a mixed fleet on one R
     hooks: { messaging: true },
     backends: { default: 'http://127.0.0.1:9' },
     engine: { pubsub: engine },
-    pubsubConfig: { redis: { url: REDIS!, keyPrefix } },
+    pubsubConfig: brokerConfig,
   });
 
   beforeAll(async () => {
@@ -81,13 +106,15 @@ describe.skipIf(!ready)('pubsub — a native transport in a mixed fleet on one R
       port, backend: '127.0.0.1:9',
       routes: [{ name: 'all', path: '/', messaging: true }],
       control: { endpoints: ['callback', 'message'] },
-      pubsub: { redis: { url: REDIS, keyPrefix } },
+      pubsub: brokerConfig,
     }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
       rust.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      let errors = '';
+      rust.stderr!.on('data', (chunk: Buffer) => { errors += chunk.toString(); });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${errors.trim().split('\n').slice(-3).join(' | ')}`)));
     });
     bases.rust = `ws://127.0.0.1:${port}`;
     await new Promise((r) => setTimeout(r, 300)); // transports connect after listening
@@ -118,7 +145,7 @@ describe.skipIf(!ready)('pubsub — a native transport in a mixed fleet on one R
       await new Promise((r) => setTimeout(r, 200)); // the transports' own subscriptions
       const publisher = await socket(`${bases[from]}/`);
       await publisher.next();
-      const proto = nativeBindings()!.NativePubSub!.prototype as { publish: (...a: unknown[]) => unknown };
+      const proto = transport.native()!.prototype as { publish: (...a: unknown[]) => unknown };
       const spy = vi.spyOn(proto, 'publish');
       publisher.send({ topic, data: { from }, _ref: 'p' });
       await publisher.next(); // the ack
