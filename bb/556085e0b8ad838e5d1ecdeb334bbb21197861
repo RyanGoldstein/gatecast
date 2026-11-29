@@ -1,0 +1,21 @@
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_4a74fcd6aee667 159-163
+CHANGELOG.md
+  s_c839e404d51af9::t_4a74fcd6aee667 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bb556085e0b8ad838e5d1ecdeb334bbb21197861",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
