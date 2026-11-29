@@ -122,7 +122,7 @@ import {
   type TelemetryClient,
   recordBytes,
 } from './telemetry.js';
-import { SpanKind, context } from '@opentelemetry/api';
+import { SpanKind } from '@opentelemetry/api';
 
 /**
  * Default `Alt-Svc` cache lifetime, in seconds (24h).
@@ -1498,6 +1498,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       { kind: SpanKind.SERVER },
       parentCtx,
       async (span) => {
+        // The status the client was answered, as the Rust listener records it.
+        const end = () => {
+          span.setAttribute('http.status_code', statusCode);
+          span.end();
+        };
         span.setAttribute('http.method', method);
         span.setAttribute('http.url', url);
         span.setAttribute('http.route_type', routeType);
@@ -1512,7 +1517,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Not found' }));
             statusCode = pathFilter.status;
-            span.end();
+            end();
             return;
           }
 
@@ -1520,7 +1525,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           for (const surface of mainSurfaces) {
             if (await tryControlSurface(req, res, surface, controlCtx)) {
               statusCode = res.statusCode;
-              span.end();
+              end();
               return;
             }
           }
@@ -1532,7 +1537,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             debug('[server] control path bound to another surface %s', url);
             refuseRelocated(res);
             statusCode = 404;
-            span.end();
+            end();
             return;
           }
 
@@ -1540,7 +1545,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           if (!proxySurface || proxySurface.port !== config.port) {
             refuseRelocated(res);
             statusCode = 404;
-            span.end();
+            end();
             return;
           }
 
@@ -1548,7 +1553,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           const hookPath = webhooks && webhookPath(webhooks, url);
           if (webhooks && hookPath !== undefined) {
             statusCode = await serveWebhook(webhooks, hookPath, req, res, publishWebhook, deliverWebhook);
-            span.end();
+            end();
             return;
           }
 
@@ -1567,7 +1572,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
               res.writeHead(404, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Not found' }));
               statusCode = 404;
-              span.end();
+              end();
               return;
             }
 
@@ -1578,7 +1583,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
               statusCode = 403;
-              span.end();
+              end();
               return;
             }
             getInstruments().httpAuthorized.add(1);
@@ -1587,16 +1592,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
             establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl));
             statusCode = 200;
-            span.end();
+            end();
             return;
           }
 
-          // 6. Normal proxy handling
-          await context.with(parentCtx, async () => {
-            await proxyHandler(req, res);
-          });
+          // 6. Normal proxy handling — under this request's span, which
+          // `startActiveSpan` made active, so `proxy.forwardRequest` (and the
+          // `traceparent` the backend receives) is its child. ⚠ It ran under
+          // the CALLER's context, which made the server span a sibling.
+          await proxyHandler(req, res);
           statusCode = res.statusCode;
-          span.end();
+          end();
         } catch (err) {
           getInstruments().errors.add(1, { source: 'server' });
           console.error(`${logPrefix()}: unhandled error:`, err);
@@ -1606,7 +1612,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           }
           statusCode = 500;
           span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
-          span.end();
+          end();
         } finally {
           const elapsed = performance.now() - requestStart;
           getInstruments().httpInFlight.add(-1, { route_type: routeType });
@@ -1831,7 +1837,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     });
     console.log(`${logPrefix()}: native listener on tcp/${nativeTcp.port}${tls ? ' (TLS)' : ''} — `
       + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
-        : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`));
+        : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`)
+      + `; spans: ${nativeTcp.traces}`);
+    if (nativeTcp.traces === 'flattened') {
+      console.warn(`${logPrefix()}: native listener: this OpenTelemetry SDK cannot take span ids, so a backend's spans are parented to the caller's span, not the proxy's (docs/NATIVE-LISTENER.md)`);
+    }
     onListening();
   } else if (attachTarget) {
     // The host's server owns the socket; requests arrive by `emit` (attach.ts).

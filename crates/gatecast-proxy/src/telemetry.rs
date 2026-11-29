@@ -47,9 +47,65 @@ fn scope() -> opentelemetry::InstrumentationScope {
     }
 }
 
-/// The tracer.
+/// The tracer: this connection's override when it has one, else the global one.
 pub fn tracer() -> opentelemetry::global::BoxedTracer {
-    opentelemetry::global::tracer_with_scope(scope())
+    match current_override() {
+        Some(o) => (o.tracer)(),
+        None => opentelemetry::global::tracer_with_scope(scope()),
+    }
+}
+
+/// Recording for one listener in place of the global providers — how a host
+/// that owns its SDK elsewhere (a Node process, for the native listener)
+/// receives what this pipeline records. Scoped per request (`scoped`), so a
+/// stage the host drives itself (the native forwarder) keeps the global
+/// providers and is never recorded twice.
+pub struct TelemetryOverride {
+    instruments: Instruments,
+    tracer: Box<dyn Fn() -> opentelemetry::global::BoxedTracer + Send + Sync>,
+    /// Send backends this pipeline's own span ids (`traceparent`). `false`
+    /// passes the caller's `traceparent` through unchanged — for a host that
+    /// records the spans under ids of its own choosing.
+    inject: bool,
+}
+
+impl TelemetryOverride {
+    /// Instruments from `meter`; spans from `tracer`.
+    pub fn new(meter: &Meter, tracer: impl Fn() -> opentelemetry::global::BoxedTracer + Send + Sync + 'static, inject: bool) -> Self {
+        TelemetryOverride { instruments: create(meter), tracer: Box::new(tracer), inject }
+    }
+}
+
+tokio::task_local! {
+    static OVERRIDE: Option<std::sync::Arc<TelemetryOverride>>;
+}
+
+fn current_override() -> Option<std::sync::Arc<TelemetryOverride>> {
+    OVERRIDE.try_with(Clone::clone).ok().flatten()
+}
+
+/// Run `f` recording to `o` (or the globals, when `None`).
+pub(crate) fn scoped<F: std::future::Future>(
+    o: Option<std::sync::Arc<TelemetryOverride>>,
+    f: F,
+) -> impl std::future::Future<Output = F::Output> {
+    OVERRIDE.scope(o, f)
+}
+
+/// The instruments in force: an override's, or the global ones.
+pub enum InstrumentsRef {
+    Global(&'static Instruments),
+    Override(std::sync::Arc<TelemetryOverride>),
+}
+
+impl std::ops::Deref for InstrumentsRef {
+    type Target = Instruments;
+    fn deref(&self) -> &Instruments {
+        match self {
+            InstrumentsRef::Global(i) => i,
+            InstrumentsRef::Override(o) => &o.instruments,
+        }
+    }
 }
 
 macro_rules! instruments {
@@ -123,9 +179,13 @@ instruments! {
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
 
-/// The instruments, created from the global meter on first use.
-pub fn instruments() -> &'static Instruments {
-    INSTRUMENTS.get_or_init(|| create(&opentelemetry::global::meter_with_scope(scope())))
+/// The instruments in force: this connection's override when it has one,
+/// else those created from the global meter on first use.
+pub fn instruments() -> InstrumentsRef {
+    match current_override() {
+        Some(o) => InstrumentsRef::Override(o),
+        None => InstrumentsRef::Global(INSTRUMENTS.get_or_init(|| create(&opentelemetry::global::meter_with_scope(scope())))),
+    }
 }
 
 /// Milliseconds since `start`, as TypeScript's `performance.now()` deltas.
@@ -205,8 +265,12 @@ pub fn extract(traceparent: Option<&str>, tracestate: Option<&str>) -> Context {
     Context::new().with_remote_span_context(remote)
 }
 
-/// `traceparent` (and `tracestate`) for the span active in `cx`, if any.
+/// `traceparent` (and `tracestate`) for the span active in `cx`, if any —
+/// none when this connection's override passes the caller's through.
 pub fn inject(cx: &Context) -> Option<(String, Option<String>)> {
+    if current_override().is_some_and(|o| !o.inject) {
+        return None;
+    }
     let span = cx.span();
     let sc = span.span_context();
     if !sc.is_valid() {
@@ -226,28 +290,19 @@ pub fn inject(cx: &Context) -> Option<(String, Option<String>)> {
 
 /// Recorded when the response body finishes (or the client goes away):
 /// `proxy.http.in_flight` released, `proxy.http.requests`,
-/// `proxy.http.request.duration`, outbound bytes, and the server span ended
-/// with its status — TypeScript's `finally` around the request handler.
-/// One request this pipeline served, as the HTTP instruments record it —
-/// for a host whose metrics live elsewhere (the TypeScript gateway hosting the
-/// native listener records it with its own SDK).
-#[derive(Debug, Clone)]
-pub struct RequestDone {
-    pub route_type: &'static str,
-    pub method: String,
-    pub status: u16,
-    pub protocol: &'static str,
-    pub duration_ms: f64,
-    pub bytes_out: Option<u64>,
-}
-
-/// Told of every request this pipeline served (not one it handed over).
-pub type RequestObserver = std::sync::Arc<dyn Fn(RequestDone) + Send + Sync>;
-
+/// `proxy.http.request.duration`, bytes, and the server span ended with its
+/// status — TypeScript's `finally` around the request handler.
 pub(crate) struct RequestRecord {
     /// `false` for a request handed to another pipeline, which counts it.
     pub counted: bool,
-    pub observer: Option<RequestObserver>,
+    /// Released once — here, or at a hand-over (`InFlight::release`).
+    pub in_flight: InFlight,
+    /// Inbound bytes, recorded only for a request this pipeline served (a
+    /// receiving pipeline records its own).
+    pub bytes_in: Option<u64>,
+    /// The override in force when the request began: the body finishes
+    /// outside the request's scope, so it is carried here.
+    pub telemetry: Option<std::sync::Arc<TelemetryOverride>>,
     pub route_type: &'static str,
     /// `network.protocol.version`: `1.0`, `1.1`, `2` or `3`.
     pub protocol: &'static str,
@@ -260,26 +315,45 @@ pub(crate) struct RequestRecord {
 
 impl Drop for RequestRecord {
     fn drop(&mut self) {
+        OVERRIDE.sync_scope(self.telemetry.clone(), || self.record());
+    }
+}
+
+/// A request's `proxy.http.in_flight` count, released exactly once: when the
+/// request ends, or earlier when it is handed to another pipeline (which
+/// counts it from then on).
+#[derive(Clone)]
+pub(crate) struct InFlight {
+    pub route_type: &'static str,
+    released: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl InFlight {
+    /// Count a request in.
+    pub fn begin(route_type: &'static str) -> InFlight {
+        instruments().http_in_flight.add(1, &[KeyValue::new("route_type", route_type)]);
+        InFlight { route_type, released: Default::default() }
+    }
+
+    pub fn release(&self) {
+        if !self.released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            instruments().http_in_flight.add(-1, &[KeyValue::new("route_type", self.route_type)]);
+        }
+    }
+}
+
+impl RequestRecord {
+    fn record(&mut self) {
         use opentelemetry::trace::TraceContextExt;
         let i = instruments();
-        i.http_in_flight
-            .add(-1, &[KeyValue::new("route_type", self.route_type)]);
+        self.in_flight.release();
         let span = self.cx.span();
         if !self.counted {
             span.set_attribute(KeyValue::new("gatecast.delegated", true));
             span.end();
             return;
         }
-        if let Some(observer) = &self.observer {
-            observer(RequestDone {
-                route_type: self.route_type,
-                method: self.method.clone(),
-                status: self.status,
-                protocol: self.protocol,
-                duration_ms: ms_since(self.started),
-                bytes_out: self.content_length,
-            });
-        }
+        record_bytes("in", "http", self.bytes_in);
         record_bytes("out", "http", self.content_length);
         i.http_requests.add(
             1,

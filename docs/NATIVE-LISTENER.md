@@ -52,7 +52,15 @@ So `internal` auth sees the real client address, `mtls` the real certificate, an
 
 ## Telemetry
 
-Each request is counted once, by the side that served it. Requests served in Rust are recorded with the host's OpenTelemetry SDK (`proxy.http.requests`, `proxy.http.request.duration`, `proxy.bytes`), reported from Rust as each finishes. Not yet bridged: their spans, and the `proxy.http.in_flight` gauge.
+Each request is recorded once, by the side that served it, with the host's OpenTelemetry SDK. A request served in Rust gets everything the JavaScript pipeline records: the same instruments with the same attributes (`proxy.http.*`, `proxy.http.in_flight`, `proxy.backend.*`, `proxy.bytes`, …) and the same spans (`proxy.http.request`, with `proxy.forwardRequest` under it). Rust queues them, and they are applied in batches (`native-telemetry.ts`, `telemetry_bridge.rs`). A handed-over request leaves the in-flight count the moment it is handed over, and its Rust span is dropped, so the JavaScript pipeline records it exactly once.
+
+The backend's `traceparent` names Rust's client span, so the host's span must carry Rust's id. At start, the listener checks whether the host's SDK allows that; the startup line says which mode applies (`spans: …`):
+
+- `exact`: the OpenTelemetry JS SDK (1.x, 2.x). Spans take Rust's ids, and traces link exactly.
+- `flattened`: any other SDK, with a warning at start. The backend receives the caller's `traceparent` unchanged, so its spans hang off the caller's span. The proxy's spans keep their own nesting.
+- `off`: the host records no spans.
+
+`test/native-telemetry.test.ts` compares a native-listener server with a JavaScript one against a real SDK.
 
 ## Cost
 
@@ -61,5 +69,4 @@ Measured in `docs/PERFORMANCE.md`: a route Rust serves costs what the Rust stand
 ## Not covered yet
 
 - Routes using custom auth plugins, `onAuthorize`, `matchPrincipal` or per-route `authConfig` are handed over.
-- Spans and the in-flight gauge for natively served requests.
 - HTTP/3 keeps its own bridge (`listener.http3`), and surfaces on dedicated ports keep JavaScript listeners.

@@ -208,9 +208,9 @@ pub struct ProxyConfig {
     /// `delegate` — the in-process native listener's JavaScript pipeline.
     /// Takes precedence over `delegate`. See [`exchange`].
     pub delegate_exchange: Option<Arc<dyn exchange::Delegate>>,
-    /// Told of each request served here, for a host that records metrics with
-    /// its own SDK (see [`telemetry::RequestDone`]).
-    pub request_observer: Option<crate::telemetry::RequestObserver>,
+    /// Record to these instead of the global providers, for every request
+    /// this listener serves (`telemetry::TelemetryOverride`).
+    pub telemetry: Option<Arc<crate::telemetry::TelemetryOverride>>,
     /// How a credential is found and checked. `None` means a route requiring
     /// authentication is refused rather than served.
     pub oidc: Option<crate::auth::OidcSettings>,
@@ -402,7 +402,7 @@ impl ProxyConfig {
             handlers: Vec::new(),
             delegate: None,
             delegate_exchange: None,
-            request_observer: None,
+            telemetry: None,
             oidc: None,
             jwks: Arc::new(crate::jwks::JwksCache::new(
                 gatecast_core::jwks::CachePolicy::default(),
@@ -840,14 +840,11 @@ async fn serve_request(
         None => gatecast_core::telemetry::route_type(&url, is_sse, gatecast_core::surfaces::DEFAULT_PREFIX, &[]),
     };
     let instruments = crate::telemetry::instruments();
-    instruments
-        .http_in_flight
-        .add(1, &[KeyValue::new("route_type", route_type)]);
-    crate::telemetry::record_bytes(
-        "in",
-        "http",
-        crate::telemetry::content_length(req.headers()),
-    );
+    // Released when the request ends, or at a hand-over (`exchange::hand_over`).
+    let in_flight = crate::telemetry::InFlight::begin(route_type);
+    let bytes_in = crate::telemetry::content_length(req.headers());
+    let mut req = req;
+    req.extensions_mut().insert(in_flight.clone());
 
     let header = |name: &str| {
         req.headers()
@@ -873,7 +870,9 @@ async fn serve_request(
     let cx = parent.with_span(span);
     let mut record = crate::telemetry::RequestRecord {
         counted: true,
-        observer: config.request_observer.clone(),
+        in_flight,
+        bytes_in,
+        telemetry: config.telemetry.clone(),
         route_type,
         protocol,
         method,
@@ -2684,13 +2683,16 @@ pub(crate) fn serve_io<I>(
         let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             // Only HTTP/3 arrives here; telemetry records it as such.
             req.extensions_mut().insert(crate::telemetry::ViaHttp3);
-            crate::tls::PEER_CERT.scope(
-                cert.clone(),
-                serve(
-                    req.map(upstream_body),
-                    Arc::clone(&config),
-                    client.clone(),
-                    Some(peer),
+            crate::telemetry::scoped(
+                config.telemetry.clone(),
+                crate::tls::PEER_CERT.scope(
+                    cert.clone(),
+                    serve(
+                        req.map(upstream_body),
+                        Arc::clone(&config),
+                        client.clone(),
+                        Some(peer),
+                    ),
                 ),
             )
         });
@@ -2918,13 +2920,16 @@ impl HttpServer {
                         req.extensions_mut().insert(accepted.clone());
                         // The connection's verified client certificate, for the
                         // `mtls` auth method — per request, over HTTP/2 too.
-                        crate::tls::PEER_CERT.scope(
-                            cert.clone(),
-                            serve(
-                                req.map(upstream_body),
-                                Arc::clone(&config),
-                                client.clone(),
-                                Some(peer),
+                        crate::telemetry::scoped(
+                            config.telemetry.clone(),
+                            crate::tls::PEER_CERT.scope(
+                                cert.clone(),
+                                serve(
+                                    req.map(upstream_body),
+                                    Arc::clone(&config),
+                                    client.clone(),
+                                    Some(peer),
+                                ),
                             ),
                         )
                     })

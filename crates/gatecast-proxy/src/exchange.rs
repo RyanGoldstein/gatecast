@@ -132,6 +132,10 @@ pub(crate) async fn hand_over(
     body: crate::UpstreamBody,
 ) -> http::Response<ProxyBody> {
     let upgrade = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
+    // The receiving pipeline counts it in flight from here.
+    if let Some(in_flight) = parts.extensions.get::<crate::telemetry::InFlight>() {
+        in_flight.release();
+    }
     let mut response = delegate.exchange(head, body, upgrade).await;
     response.extensions_mut().insert(Delegated);
     response
