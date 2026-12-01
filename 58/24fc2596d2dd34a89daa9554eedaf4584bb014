@@ -1,0 +1,23 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_97150f7cfdb7b4 7
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_14cbb83bd263e5 131-134
+packages/gatecast/test/route-topic-auth.test.ts
+  s_c839e404d51af9::t_7b19ea2c7447a2 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5824fc2596d2dd34a89daa9554eedaf4584bb014",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
