@@ -24,7 +24,8 @@ Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.m
 - **Resuming a pattern subscription** (`chat.*`), reported as a gap today.
 
 ### The native listener
-Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
+Wired (`docs/NATIVE-LISTENER.md`): plain proxying is served in Rust with built-in auth, `stripPrefix`, `upstreamTls`, full telemetry and HTTP/3. Still handed to JavaScript: hooks, messaging connections, custom auth plugins and per-route auth settings. Next:
+- **Surfaces on dedicated ports** served by native listeners too (today they keep JavaScript listeners).
 
 ### HTTP/3
 In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). Shown in a real browser (2026-11-24, `scripts/h3-browser-check.mjs`): Chromium loads pages and fetches over `h3` from both runtimes, and on a returning visit races HTTP/3 from the remembered `Alt-Svc`.
