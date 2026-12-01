@@ -156,7 +156,11 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
-    /// Named auth scheme. `None` is unauthenticated.
+    /// Named auth scheme. `None` names none: the server's default method
+    /// applies (`control.defaultAuth`), as TypeScript's `auth` left unset —
+    /// unauthenticated only when there is no default. ⚠ A route public on
+    /// purpose says so: `auth_selector` returning
+    /// `Some(AuthSelector::none())`, TypeScript's `auth: false`.
     fn auth(&self) -> Option<&str> {
         None
     }
