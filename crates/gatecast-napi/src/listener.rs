@@ -60,6 +60,12 @@ pub struct NativeListenerOptions {
     pub tls_client_cert: Option<String>,
     /// ALPN. Default `h2`, `http/1.1`.
     pub tls_alpn: Option<Vec<String>>,
+    /// Serve HTTP/3 (QUIC) on this UDP port too, with `tlsCert`/`tlsKey`,
+    /// through the SAME pipeline: what Rust serves on TCP it serves here, and
+    /// the rest is handed over as data, as TCP is. `0` binds an ephemeral port
+    /// (`http3Port()`). ⚠ Advertising it (`altSvcPort`) is separate: the port a
+    /// client can reach may differ behind a load balancer.
+    pub http3_port: Option<u32>,
     /// Headers set on every response this listener serves itself — the
     /// TypeScript `responseHeaders`.
     pub response_headers: Option<Vec<crate::forwarder::HeaderPair>>,
@@ -120,6 +126,7 @@ pub struct NativeListenerOptions {
 #[napi]
 pub struct NativeListener {
     port: u16,
+    http3_port: Option<u16>,
     shutdown: Arc<Notify>,
     /// Set and notified when serving has ended — the drain included.
     closed: Arc<(std::sync::atomic::AtomicBool, Notify)>,
@@ -246,8 +253,38 @@ impl NativeListener {
             }
         }
 
+        // QUIC first, synchronously, so a UDP port clash fails `start()`
+        // rather than leaving TCP serving while every client silently falls
+        // back from HTTP/3.
+        let quic = match options.http3_port {
+            None => None,
+            Some(requested) => {
+                let udp_port = u16::try_from(requested).map_err(|err| Error::from_reason(format!("http3Port: {err}")))?;
+                let (Some(cert), Some(key)) = (options.tls_cert.as_deref(), options.tls_key.as_deref()) else {
+                    return Err(Error::from_reason("http3Port needs tlsCert and tlsKey: HTTP/3 has no plaintext form"));
+                };
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                let cert = gatecast_proxy::tls::read_pem(cert).map_err(|why| Error::from_reason(format!("tlsCert: {why}")))?;
+                let key = gatecast_proxy::tls::read_pem(key).map_err(|why| Error::from_reason(format!("tlsKey: {why}")))?;
+                let certs = rustls_pemfile::certs(&mut cert.as_bytes())
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|err| Error::from_reason(format!("tlsCert: {err}")))?;
+                let key = rustls_pemfile::private_key(&mut key.as_bytes())
+                    .map_err(|err| Error::from_reason(format!("tlsKey: {err}")))?
+                    .ok_or_else(|| Error::from_reason("tlsKey: no private key found in PEM"))?;
+                Some(
+                    gatecast_http3::Http3Server::bind_any(udp_port, certs, key)
+                        .map_err(|err| Error::from_reason(format!("bind udp/{udp_port}: {err}")))?,
+                )
+            }
+        };
+        let http3_port = quic.as_ref().map(|q| q.local_addr().port());
+
         let tcp_port = u16::try_from(options.port).map_err(|err| Error::from_reason(format!("port: {err}")))?;
-        let server = gatecast_proxy::HttpServer::bind_any(tcp_port, config)
+        // ONE configuration for TCP and QUIC: the same routes, auth, hand-over
+        // and telemetry on both, as gatecast-server shares it.
+        let config = Arc::new(config);
+        let server = gatecast_proxy::HttpServer::bind_any_shared(tcp_port, Arc::clone(&config))
             .await
             .map_err(|err| Error::from_reason(format!("bind tcp/{tcp_port}: {err}")))?;
         let port = server.local_addr().port();
@@ -267,21 +304,41 @@ impl NativeListener {
         // only thing that ends it.
         let closed = Arc::new((std::sync::atomic::AtomicBool::new(false), Notify::new()));
         let done = Arc::clone(&closed);
+        let quic_signal = Arc::clone(&shutdown);
+        let quic_drain = gatecast_http3::DrainOptions { pre_stop: drain.pre_stop, drain_timeout: drain.drain_timeout };
         tokio::spawn(async move {
-            server
-                .serve_with_drain(async move { signal.notified().await }, drain)
-                .await;
+            // Both protocols drain on one signal and `closed()` waits for both:
+            // graceful on one and abrupt on the other is how HTTP/3 clients
+            // lost requests at shutdown in gatecast-server.
+            let tcp = server.serve_with_drain(async move { signal.notified().await }, drain);
+            let h3 = async move {
+                if let Some(quic) = quic {
+                    quic.serve_with_shutdown(
+                        Arc::new(gatecast_proxy::H3Proxy::shared(config)),
+                        async move { quic_signal.notified().await },
+                        quic_drain,
+                    )
+                    .await;
+                }
+            };
+            tokio::join!(tcp, h3);
             done.0.store(true, std::sync::atomic::Ordering::SeqCst);
             done.1.notify_waiters();
         });
 
-        Ok(NativeListener { port, shutdown, closed })
+        Ok(NativeListener { port, http3_port, shutdown, closed })
     }
 
     /// The bound port. Meaningful when `0` was requested.
     #[napi(getter)]
     pub fn port(&self) -> u32 {
         u32::from(self.port)
+    }
+
+    /// The bound UDP port of the HTTP/3 listener, when `http3Port` was given.
+    #[napi(getter)]
+    pub fn http3_port(&self) -> Option<u32> {
+        self.http3_port.map(u32::from)
     }
 
     /// Begin shutting down.

@@ -85,6 +85,8 @@ export class Http3PipeSocket extends Duplex {
  */
 export function protocolVersion(req: { socket?: unknown; httpVersion?: string; httpVersionMajor?: number }): string {
   if (req.socket instanceof Http3PipeSocket) return '3';
+  // Handed over by the native listener's QUIC (exchange.ts sets 3.0).
+  if (req.httpVersionMajor === 3) return '3';
   if (req.httpVersionMajor === 2) return '2';
   return req.httpVersion ?? '1.1';
 }

@@ -44,7 +44,7 @@ import type { UpstreamTlsOptions } from './upstream-tls.js';
 /** What the native addon provides for this. */
 export interface NativeTcpBindings {
   NativeListener: {
-    start(options: Record<string, unknown>): Promise<{ readonly port: number; stop(): void; closed(): Promise<void> }>;
+    start(options: Record<string, unknown>): Promise<{ readonly port: number; readonly http3Port?: number | null; stop(): void; closed(): Promise<void> }>;
   };
   /** The built-in auth methods Rust performs with these settings (`authConfig`, JSON). */
   nativeAuthMethods?(authConfig: string): string[];
@@ -225,6 +225,8 @@ function upstreamTlsOptions(upstream: UpstreamTlsOptions | undefined): Record<st
 
 export interface NativeTcp {
   readonly port: number;
+  /** The bound UDP port, when HTTP/3 is served. */
+  readonly http3Port?: number;
   /** How requests served in Rust are traced (`native-telemetry.ts`). */
   readonly traces: TraceMode;
   /** Stop accepting, drain, and release; resolves once drained. */
@@ -253,6 +255,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   responseHeaders?: Readonly<Record<string, string>>;
   forwarded?: ForwardedMode;
   altSvc?: { port: number; maxAge: number };
+  /** Serve HTTP/3 on this UDP port too, through the same pipeline (needs `tls`). */
+  http3Port?: number;
   preStopMs: number;
   drainTimeoutMs: number;
 }): Promise<NativeTcp> {
@@ -291,6 +295,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       responseHeaders: Object.entries(settings.responseHeaders ?? {}).map(([name, value]) => ({ name, value })),
       forwarded: settings.forwarded,
       altSvcPort: settings.altSvc?.port,
+      http3Port: settings.http3Port,
       altSvcMaxAge: settings.altSvc?.maxAge,
       ...(tls ? {
         tlsCert: readPem(tls.cert),
@@ -313,6 +318,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   let stopping: Promise<void> | undefined;
   return {
     port,
+    http3Port: listener.http3Port ?? undefined,
     traces: telemetry ? mode : 'off',
     stop() {
       stopping ??= (async () => {

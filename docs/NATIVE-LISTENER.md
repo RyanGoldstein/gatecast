@@ -50,6 +50,12 @@ The request is the client's, not one from the listener. It crosses as data (`src
 
 So `internal` auth sees the real client address, `mtls` the real certificate, and the forwarding headers carry one hop. `req.httpVersion` is what the client spoke (`1.1` or `2.0`). The body streams both ways with backpressure; trailers come back; a WebSocket upgrade is served by the server's own `upgrade` listener over a byte pipe.
 
+## HTTP/3
+
+With `listener: { engine: 'native', http3: true }`, the native listener serves QUIC as well (`http3BindPort`, default the TCP port, over UDP), using the same TLS material and the same pipeline as its TCP. A route Rust serves over TCP is served in Rust over HTTP/3, and everything else is handed over as data, as over TCP. Handed-over requests report HTTP version `3` and TLS 1.3 with ALPN `h3` to JavaScript; QUIC carries no client certificate. Without the native listener, HTTP/3 still reaches the JavaScript pipeline as HTTP/1.1 over an in-memory pipe (`h3-socket.ts`).
+
+On `stop()` both protocols drain on one schedule. Each QUIC connection is sent GOAWAY (RFC 9114 §5.2): requests already accepted finish, and the connection is then closed, so an idle connection no longer holds the drain for its whole timeout. `test/native-h3.test.ts` compares the two listeners over real HTTP/3 and pins the drain.
+
 ## Telemetry
 
 Each request is recorded once, by the side that served it, with the host's OpenTelemetry SDK. A request served in Rust gets everything the JavaScript pipeline records: the same instruments with the same attributes (`proxy.http.*`, `proxy.http.in_flight`, `proxy.backend.*`, `proxy.bytes`, …) and the same spans (`proxy.http.request`, with `proxy.forwardRequest` under it). Rust queues them, and they are applied in batches (`native-telemetry.ts`, `telemetry_bridge.rs`). A handed-over request leaves the in-flight count the moment it is handed over, and its Rust span is dropped, so the JavaScript pipeline records it exactly once.
@@ -69,4 +75,4 @@ Measured in `docs/PERFORMANCE.md`: a route Rust serves costs what the Rust stand
 ## Not covered yet
 
 - Routes using custom auth plugins, `onAuthorize`, `matchPrincipal` or per-route `authConfig` are handed over.
-- HTTP/3 keeps its own bridge (`listener.http3`), and surfaces on dedicated ports keep JavaScript listeners.
+- Surfaces on dedicated ports keep JavaScript listeners.

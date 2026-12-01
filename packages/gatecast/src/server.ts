@@ -996,7 +996,16 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   let http3Listener: { readonly port: number; stop(): void } | undefined;
   // The server HTTP/3 connections are served by (assigned once created, below).
   let mainServer: Server | undefined;
-  if (options.listener?.http3 === true) {
+  // With the native listener, QUIC is served by it instead (`startNativeTcp`):
+  // the same pipeline as its TCP, Rust serving what it can and handing the
+  // rest over as data — not every request as HTTP/1.1 over a pipe.
+  if (options.listener?.http3 === true && nativeTcpBindings && tls === undefined) {
+    throw new Error(
+      'listener.http3 requires TLS material (cert and key): HTTP/3 mandates TLS and '
+        + 'there is no plaintext QUIC to fall back to.',
+    );
+  }
+  if (options.listener?.http3 === true && !nativeTcpBindings) {
     const bindings = nativeBindings();
     const tlsMaterial = tls;
     if (bindings?.Http3Listener === undefined) {
@@ -1828,6 +1837,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       controlEndpoints: [...new Set(mainSurfaces.flatMap((surface) => [...surface.endpoints]))],
       responseHeaders: options.responseHeaders,
       forwarded: options.forwarded,
+      http3Port: options.listener?.http3 === true ? options.listener.http3BindPort ?? config.port : undefined,
       altSvc: options.listener?.http3 === true && nativeAvailable()
         ? { port: options.listener.http3Port ?? DEFAULT_HTTPS_PORT, maxAge: options.listener.altSvcMaxAge ?? DEFAULT_ALT_SVC_MAX_AGE }
         : undefined,
@@ -1839,6 +1849,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
         : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`)
       + `; spans: ${nativeTcp.traces}`);
+    if (nativeTcp.http3Port !== undefined) console.log(`${logPrefix()}: HTTP/3 listening on udp/${nativeTcp.http3Port} (native listener: served in Rust, or handed to JavaScript as data)`);
     if (nativeTcp.traces === 'flattened') {
       console.warn(`${logPrefix()}: native listener: this OpenTelemetry SDK cannot take span ids, so a backend's spans are parented to the caller's span, not the proxy's (docs/NATIVE-LISTENER.md)`);
     }
@@ -1942,7 +1953,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       if (event !== 'topic') return;
       removeTopicHandler(handler);
     },
-    ...(http3Listener ? { http3: { port: http3Listener.port } } : {}),
+    ...(http3Listener ? { http3: { port: http3Listener.port } }
+      : nativeTcp?.http3Port !== undefined ? { http3: { port: nativeTcp.http3Port } } : {}),
     ...(stunServer ? { stun: { port: stunServer.port } } : {}),
     routePlans,
     runtime(): RuntimeState {

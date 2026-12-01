@@ -239,8 +239,12 @@ impl Http3Server {
     ///  1. **Keep accepting** for `pre_stop`. Kubernetes removes the pod from
     ///     its endpoints and signals CONCURRENTLY, so a QUIC handshake routed
     ///     here microseconds earlier still arrives after the signal.
-    ///  2. **Stop accepting**, then `wait_idle()` — which returns once every
-    ///     connection has closed, letting in-flight requests finish.
+    ///  2. **Stop accepting**, tell every connection to go away (HTTP/3
+    ///     GOAWAY, RFC 9114 §5.2: no new requests), then `wait_idle()` — which
+    ///     returns once every connection has closed, letting in-flight requests
+    ///     finish. ⚠ Without the GOAWAY an IDLE connection (a browser keeps
+    ///     one) stays open, and the drain always lasted its full timeout —
+    ///     where TCP's graceful shutdown closes idle connections at once.
     ///  3. **`close()`** only after the timeout, and with an explicit code, so
     ///     a client that is still going is told the peer went away rather than
     ///     left to time out. A connection abandoned without a CONNECTION_CLOSE
@@ -253,6 +257,7 @@ impl Http3Server {
     ) {
         let endpoint = self.endpoint;
         tokio::pin!(shutdown);
+        let (draining, drain_signal) = tokio::sync::watch::channel(false);
 
         let mut stop_accepting_at: Option<tokio::time::Instant> = None;
         loop {
@@ -277,10 +282,11 @@ impl Http3Server {
 
             let Some(incoming) = incoming else { break };
             let handler = Arc::clone(&handler);
+            let drain_signal = drain_signal.clone();
             tokio::spawn(async move {
                 match incoming.await {
                     Ok(conn) => {
-                        if let Err(err) = serve_connection(conn, handler).await {
+                        if let Err(err) = serve_connection(conn, handler, drain_signal).await {
                             // One bad connection must never take the listener
                             // down — a peer can always send nonsense.
                             gatecast_core::dp_error!("gatecast-http3: connection ended: {err}");
@@ -291,6 +297,8 @@ impl Http3Server {
             });
         }
 
+        // Every connection: no new requests (GOAWAY); in-flight ones finish.
+        let _ = draining.send(true);
         // In-flight requests finish, bounded — a wedged connection must not
         // hold a rollout open indefinitely.
         let _ = tokio::time::timeout(drain.drain_timeout, endpoint.wait_idle()).await;
@@ -322,8 +330,13 @@ impl Default for DrainOptions {
 async fn serve_connection<H: StreamHandler>(
     conn: quinn::Connection,
     handler: Arc<H>,
+    mut draining: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let remote = conn.remote_address();
+    // To close it ourselves once drained (below).
+    let quic = conn.clone();
+    // Requests being served on this connection, and a wake-up when one ends.
+    let in_flight = Arc::new((std::sync::atomic::AtomicUsize::new(0), tokio::sync::Notify::new()));
     // Extended CONNECT advertised (SETTINGS_ENABLE_CONNECT_PROTOCOL), which
     // is what lets a client open a WebSocket over HTTP/3 (RFC 9220).
     let mut h3_conn = h3::server::builder()
@@ -331,11 +344,54 @@ async fn serve_connection<H: StreamHandler>(
         .build(h3_quinn::Connection::new(conn))
         .await?;
 
+    let mut told_to_go = false;
     loop {
-        match h3_conn.accept().await {
+        // Draining: GOAWAY once (no new requests), then — once the requests
+        // in flight have finished — close the connection ourselves (RFC 9114
+        // §5.2). ⚠ `accept` alone would wait for the CLIENT to close, which an
+        // idle browser connection never does.
+        let accepted = if told_to_go {
+            tokio::select! {
+                accepted = h3_conn.accept() => accepted,
+                _ = all_done(&in_flight) => {
+                    // ⚠ Not at once: a request "done" has QUEUED its last
+                    // bytes, and `close` discards what is not yet
+                    // acknowledged — the response just written could be lost.
+                    // The client closes now if it will (as browsers do on
+                    // GOAWAY); otherwise a few round trips lets the data land.
+                    let linger = (quic.rtt() * 3 + std::time::Duration::from_millis(100))
+                        .min(std::time::Duration::from_secs(2));
+                    tokio::select! {
+                        _ = quic.closed() => {}
+                        _ = tokio::time::sleep(linger) => quic.close(0x100u32.into(), b""),
+                    }
+                    return Ok(());
+                }
+            }
+        } else {
+            tokio::select! {
+                accepted = h3_conn.accept() => accepted,
+                // Only `true` is ever sent, so any change means draining (a
+                // closed channel too: the listener has stopped).
+                _ = draining.changed() => {
+                    told_to_go = true;
+                    // ⚠ 1, not 0: GOAWAY carries the first stream id NOT
+                    // processed (RFC 9114 §5.2), and `shutdown(n)` sends the
+                    // last accepted + n. With 0 a request already being
+                    // served was announced as refused, and the client
+                    // abandoned it.
+                    h3_conn.shutdown(1).await?;
+                    continue;
+                }
+            }
+        };
+        match accepted {
             Ok(Some(resolver)) => {
                 let handler = Arc::clone(&handler);
+                in_flight.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let ended = InFlightGuard(Arc::clone(&in_flight));
                 tokio::spawn(async move {
+                    let _ended = ended;
                     let (mut req, stream) = match resolver.resolve_request().await {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -356,6 +412,31 @@ async fn serve_connection<H: StreamHandler>(
             Ok(None) => return Ok(()),
             Err(err) => return Err(err.into()),
         }
+    }
+}
+
+/// Counts a request out of its connection when its task ends, however it ends.
+struct InFlightGuard(Arc<(std::sync::atomic::AtomicUsize, tokio::sync::Notify)>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0 .0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0 .1.notify_waiters();
+    }
+}
+
+/// Resolves once no request is in flight on the connection.
+async fn all_done(in_flight: &(std::sync::atomic::AtomicUsize, tokio::sync::Notify)) {
+    loop {
+        // Registered BEFORE the check (`enable`), so an end between the two
+        // still wakes it.
+        let ended = in_flight.1.notified();
+        tokio::pin!(ended);
+        ended.as_mut().enable();
+        if in_flight.0.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return;
+        }
+        ended.await;
     }
 }
 
