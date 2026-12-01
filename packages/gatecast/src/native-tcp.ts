@@ -66,6 +66,8 @@ export interface NativeRoutePlan {
   served: string[];
   /** Why native serving is off for every route, when it is. */
   disabled?: string;
+  /** The `graphql` guards of the routes Rust serves, by name — run there too. */
+  graphql: Record<string, unknown>;
 }
 
 /** `shouldHandle` as a Rust route matcher, or undefined when Rust cannot express it. */
@@ -153,6 +155,7 @@ export function planNativeRoutes(
 ): NativeRoutePlan {
   const routes: Record<string, unknown>[] = [];
   const served: string[] = [];
+  const graphql: Record<string, unknown> = {};
   for (const [index, entry] of entries.entries()) {
     const name = entry.handler.name ?? entry.file;
     const match = matcher(entry.handler.shouldHandle);
@@ -171,9 +174,13 @@ export function planNativeRoutes(
         ...(entry.handler.auth !== undefined ? { auth: selectorJson(entry.handler.auth) } : {}),
       }),
     });
-    if (!reason) served.push(name);
+    if (!reason) {
+      served.push(name);
+      // ⚠ Served in Rust only WITH its guard: Rust runs the same one.
+      if (entry.handler.graphql !== undefined) graphql[name] = entry.handler.graphql;
+    }
   }
-  return { routes, served, ...(serverWide ? { disabled: serverWide } : {}) };
+  return { routes, served, graphql, ...(serverWide ? { disabled: serverWide } : {}) };
 }
 
 /** The auth methods Rust performs natively. */
@@ -277,6 +284,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       exchangeHandler: handler.id,
       telemetry: telemetry?.id,
       routes: JSON.stringify(settings.plan.routes),
+      graphql: JSON.stringify(settings.plan.graphql),
       // Plain URLs only; a route using any other backend is handed over.
       backends: JSON.stringify(Object.fromEntries(Object.entries(settings.backends).filter(([, url]) => plainBackend(url)))),
       allowPaths: list(settings.allowPaths),

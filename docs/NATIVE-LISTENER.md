@@ -12,7 +12,7 @@ Needs `@gatecast/native`; without it the gateway serves from JavaScript, as befo
 
 Rust serves a route only when it can do so **exactly**:
 
-- no hooks (`onAuthorize` included), no messaging, no transcoding, no `matchPrincipal` or per-route `authConfig`;
+- no hooks (`onAuthorize` included), no messaging, no transcoding, no `matchPrincipal` or per-route `authConfig` (a `graphql` guard is fine: it runs in Rust too);
 - no auth, or auth by built-in methods only (below);
 - a backend that is a plain `scheme://host[:port]` (no base path, not inline);
 - matched by a path string (prefix or glob) or a `host` pattern.

@@ -33,6 +33,7 @@ pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
 pub mod exchange;
+pub mod graphql;
 pub mod replay;
 pub mod log;
 pub mod handler;
@@ -269,6 +270,8 @@ pub struct ProxyConfig {
     pub signed: Option<crate::auth::SignedSettings>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
+    /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
+    pub graphql: std::collections::HashMap<String, Arc<gatecast_core::graphql::GuardPolicy>>,
     /// Reloadable TLS: when set, each new connection takes its material (and
     /// client-certificate check) from here, so rotated certificates are
     /// served without a restart. Overrides `tls` / `client_certs`.
@@ -395,6 +398,7 @@ impl ProxyConfig {
             mtls: crate::auth::MtlsSettings::default(),
             signed: None,
             transcodes: std::collections::HashMap::new(),
+            graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
             fallback_to_default: false,
             tls_reload: None,
@@ -1208,6 +1212,11 @@ async fn forward(
             selector,
             Arc::clone(&config),
         ));
+    }
+    // What the CLIENT sent is judged, after authentication and before hooks,
+    // as TypeScript orders it.
+    if let Some(policy) = config.graphql.get(&route_name) {
+        modules.push(crate::graphql::GraphqlModule::new(Arc::clone(policy)));
     }
     if let Some(handler) = handler {
         if handler.hook_mask() & (crate::handler::hook::REQUEST | crate::handler::hook::RESPONSE)

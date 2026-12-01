@@ -52,6 +52,7 @@ beforeAll(async () => {
   const routes = join(dir, 'routes');
   mkdirSync(routes);
   writeFileSync(join(routes, 'plain.js'), `export default { name: 'plain', shouldHandle: '/plain', backend: 'web', auth: false };`);
+  writeFileSync(join(routes, 'gql.js'), `export default { name: 'gql', shouldHandle: '/graphql', backend: 'web', auth: false, graphql: {} };`);
   writeFileSync(join(routes, 'hooked.js'), `export default { name: 'hooked', shouldHandle: '/hooked', backend: 'web', auth: false, onRequest: () => ({ kind: 'next' }) };`);
   const options = { port: 0, handlersDir: routes, backends: { web: backendUrl } };
   js = await startServer({ ...options, logPrefix: 'telemetry-js' });
@@ -147,6 +148,20 @@ describe.skipIf(!nativeAvailable())('native listener telemetry', () => {
       names: ['proxy.forwardRequest', 'proxy.http.request'],
       serverParentIsCaller: true, clientParentIsServer: true, backendParentIsClient: true,
     });
+  });
+
+  it('a GraphQL request\'s span names its operation, on both listeners', async () => {
+    for (const server of [js, native]) {
+      const traceId = hex(32);
+      const res = await fetch(`http://127.0.0.1:${portOf(server)}/graphql`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', traceparent: `00-${traceId}-${hex(16)}-01`, 'x-case': `gql:${traceId}` },
+        body: JSON.stringify({ query: 'query Q { a }' }),
+      });
+      expect(res.status).toBe(200);
+      const span = await until(() => ofTrace(traceId).find((s) => s.name === 'proxy.http.request'));
+      expect(span.attributes).toMatchObject({ 'graphql.operation.type': 'query', 'graphql.operation.name': 'Q' });
+    }
   });
 
   it('⚠ a handed-over request is traced once (by JavaScript), still linked', async () => {

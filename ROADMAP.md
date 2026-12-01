@@ -23,6 +23,11 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.md`) and replay (`docs/REPLAY.md`) are in. Next:
 - **Resuming a pattern subscription** (`chat.*`), reported as a gap today.
 
+### GraphQL (Track 181, `docs/GRAPHQL.md`)
+- **The guard** in both runtimes: limits, introspection, persisted queries, telemetry. Next: auth by operation type.
+- **Subscriptions over gatecast messaging** (`graphql-ws`).
+- **GraphQL from OpenAPI** (`transcode: { expose: 'graphql' }`).
+
 ### The native listener
 Wired (`docs/NATIVE-LISTENER.md`): plain proxying is served in Rust with built-in auth, `stripPrefix`, `upstreamTls`, full telemetry and HTTP/3. Still handed to JavaScript: hooks, messaging connections, custom auth plugins and per-route auth settings. Next:
 - **Surfaces on dedicated ports** served by native listeners too (today they keep JavaScript listeners).

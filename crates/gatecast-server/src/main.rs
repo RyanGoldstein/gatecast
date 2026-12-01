@@ -713,6 +713,19 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         };
         // `transcode` on a route: compiled HERE, before anything listens — a
         // spec that does not compile refuses the start, naming the route.
+        // `graphql` on a route: checked HERE too (`docs/GRAPHQL.md`).
+        for (raw, route) in config.routes.iter().zip(&routes) {
+            let Some(option) = raw.get("graphql") else { continue };
+            match gatecast_core::graphql::GuardPolicy::from_json(option) {
+                Ok(policy) => {
+                    proxy.graphql.insert(route.name.clone(), std::sync::Arc::new(policy));
+                }
+                Err(why) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — route {:?}: {why}", route.name);
+                    std::process::exit(2);
+                }
+            }
+        }
         for (raw, route) in config.routes.iter().zip(&routes) {
             let Some(option) = raw.get("transcode") else { continue };
             match compile_route_transcode(&route.name, option) {

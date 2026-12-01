@@ -1,5 +1,6 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
+import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
@@ -1121,6 +1122,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (options.hooks) {
     // Programmatic usage — caller provides hooks directly
     hooksInput = { ...defaultHooks, ...options.hooks };
+    // The `graphql` option, checked now as a loaded route's is.
+    if (typeof options.hooks === 'object' && options.hooks.graphql !== undefined) {
+      compileRouteGraphql(options.hooks.name ?? 'hooks', options.hooks);
+      hooksInput = { ...hooksInput, graphqlGuard: routeGraphql(options.hooks) };
+    }
     // ⚠ Its `auth` names plugins exactly as a loaded route's does: they must be
     // validated, started and gated. Left out, the gate below was skipped and the
     // route was served with NO authentication (SSE admitted, upgrades proxied).
@@ -1136,6 +1142,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       if (entry.handler.transcode) {
         setRouteTranscode(entry.handler, compileTranscode(entry.handler.name ?? entry.file, entry.handler.transcode));
       }
+      compileRouteGraphql(entry.handler.name ?? entry.file, entry.handler);
     }
     routeAuthNames = routeEntries.map((entry) => entry.handler.auth);
     routePubSub = routeEntries

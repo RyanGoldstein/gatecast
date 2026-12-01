@@ -12,6 +12,7 @@ import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifie
 import { authorizeStage, forwardStage, hookStage, pathFilterStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
+import { graphqlStage } from './graphql/stage.js';
 
 
 // The backend-facing half lives in `upstream.ts`; re-exported here because
@@ -41,6 +42,10 @@ export interface ResolvedRoute extends ProxyHooks {
   name?: string;
   /** The compiled `transcode` option, when the route has one. */
   transcode?: import('./route-transcode.js').RouteTranscode;
+  /** The `graphql` guard option, as given. */
+  graphql?: import('./graphql/guard.js').GraphqlGuardOption;
+  /** The same, checked and compiled — what the stage runs. */
+  graphqlGuard?: import('./graphql/guard.js').GraphqlGuardPolicy;
   /** `replay` as configured: its connections may resume (see replay.ts). */
   replay?: import('./replay.js').ReplayOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
@@ -167,6 +172,10 @@ export function createProxyHandler(
         respondStage,
         authorizeStage(req, route, authorize),
         ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
+        // What the CLIENT sent is judged, after authentication and before
+        // hooks: a caller refused there costs no parse, and a hook's own
+        // rewrite is the application's decision.
+        ...(route.graphqlGuard ? [graphqlStage(req, route.graphqlGuard)] : []),
         hookStage(route),
         // gRPC-Web ⇄ REST, last before the wire: hooks see what the client sent.
         ...(route.transcode ? [transcodeStage(req, route.transcode)] : []),

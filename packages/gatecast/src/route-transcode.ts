@@ -157,7 +157,7 @@ export function routeTranscode(handler: object): RouteTranscode | undefined {
 }
 
 /** Read the request body, refusing once it passes `limit` bytes. */
-function readBounded(req: IncomingMessage, limit: number): Promise<Buffer | 'too-large'> {
+export function readBounded(req: IncomingMessage, limit: number): Promise<Buffer | 'too-large'> {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > limit) {
