@@ -128,6 +128,10 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     onMessage: handler.onMessage,
     onConnected: handler.onConnected,
     onDisconnected: handler.onDisconnected,
+    // ⚠ Was missing: a route loaded from a handler file had its topic
+    // authorization DROPPED, so every subscribe and publish on it was allowed
+    // (programmatic `hooks` routes, which skip this function, were unaffected).
+    onTopicAuth: handler.onTopicAuth,
     backend: handler.backend,
     disconnectDelay: handler.disconnectDelay,
     auth: handler.auth,
