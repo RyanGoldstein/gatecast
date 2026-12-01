@@ -25,7 +25,7 @@ Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.m
 
 ### GraphQL (Track 181, `docs/GRAPHQL.md`)
 - **The guard** in both runtimes: limits, introspection, persisted queries, telemetry. Next: auth by operation type.
-- **Subscriptions over gatecast messaging** (`graphql-ws`).
+- **Subscriptions over gatecast messaging** (`graphql-transport-ws`), both runtimes. Next: queries and mutations over the socket.
 - **GraphQL from OpenAPI** (`transcode: { expose: 'graphql' }`).
 
 ### The native listener

@@ -1388,6 +1388,7 @@ async fn admit(
             config.ws_limits,
             admission,
             base_url,
+            config.graphql.get(&found.name).filter(|p| !p.subscriptions.is_empty()).cloned(),
         )
     } else {
         open_sse(Arc::clone(control), admission, &base_url)

@@ -17,6 +17,8 @@ import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import { connectionMetadata } from './auth/connection.js';
 import { selectSubprotocol } from './auth/token-sources.js';
+import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from './graphql/ws-session.js';
+import type { GraphqlGuardPolicy } from './graphql/guard.js';
 import { ProxyConfig } from './config.js';
 import type { BackendEntry } from './config.js';
 import { logPrefix } from './log.js';
@@ -35,8 +37,17 @@ import { context as otelContext } from '@opentelemetry/api';
  */
 const wss = new WebSocketServer({
   noServer: true,
-  handleProtocols: (protocols) => selectSubprotocol(protocols),
+  // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
+  // when offered (a credential entry beside it has already been read).
+  handleProtocols: (protocols, req) =>
+    graphqlUpgrades.has(req) && protocols.has(GRAPHQL_WS_SUBPROTOCOL) ? GRAPHQL_WS_SUBPROTOCOL : selectSubprotocol(protocols),
 });
+
+/** Upgrades to a route that serves GraphQL subscriptions. */
+const graphqlUpgrades = new WeakSet<IncomingMessage>();
+
+/** How long a GraphQL client has to send `connection_init`. */
+const GRAPHQL_INIT_TIMEOUT_MS = 3_000;
 
 /**
  * Handle the HTTP upgrade event for WebSocket connections.
@@ -57,7 +68,12 @@ export function handleUpgrade(
   // Captured before the upgrade completes — the frame handlers below need the
   // provenance of the original HTTP request, not of anything sent later.
   const origin = connectionMetadata(req, 'main', 'ws');
+  if (route.graphqlGuard && route.graphqlGuard.subscriptions.length > 0) graphqlUpgrades.add(req);
   wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+    if (ws.protocol === GRAPHQL_WS_SUBPROTOCOL && route.graphqlGuard) {
+      serveGraphqlWs(ws, route, route.graphqlGuard, reqCtx, pubsubHooks, { origin });
+      return;
+    }
     const push = (data: string) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(data);
@@ -272,3 +288,72 @@ export function rejectUpgrade(socket: Duplex, status = 403): void {
   );
   socket.destroy();
 }
+
+/**
+ * A connection speaking `graphql-transport-ws` (`graphql/ws-session.ts`):
+ * the session decides; this carries its actions out. Subscribing goes through
+ * the same path — and the same topic authorization — as a gatecast
+ * `subscribe` frame; deliveries and revocations reach the session, not the
+ * client. ⇄ Rust `gatecast_proxy::control` (`serve_graphql_ws`).
+ */
+function serveGraphqlWs(
+  ws: WebSocket,
+  route: ResolvedRoute,
+  policy: GraphqlGuardPolicy,
+  reqCtx: Context,
+  pubsubHooks: PubSubServerHooks,
+  caller: { origin: ReturnType<typeof connectionMetadata> },
+): void {
+  const session = new GraphqlWsSession();
+  // Frames handled strictly in order: a subscribe awaits its authorization.
+  let queue: Promise<void> = Promise.resolve();
+  const enqueue = (work: () => Promise<void> | void) => {
+    queue = queue.then(work).catch((err) => console.error(`${logPrefix()}: graphql-ws error:`, err));
+  };
+  const pubsub = (action: 'subscribe' | 'unsubscribe', topic: string) =>
+    tryHandlePubSub(route, entry.connectionId, Buffer.from(JSON.stringify({ action, topic })), pubsubHooks, { origin: caller.origin, principal: entry.principal });
+  const run = async (actions: GraphqlWsAction[]): Promise<void> => {
+    for (const action of actions) {
+      if ('send' in action) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(action.send);
+      } else if ('close' in action) {
+        ws.close(action.close[0], action.close[1]);
+      } else if ('subscribe' in action) {
+        const [id, topic] = action.subscribe;
+        const result = await pubsub('subscribe', topic);
+        await run(session.subscribed(id, result?.action === 'subscribed'));
+      } else {
+        await pubsub('unsubscribe', action.unsubscribe);
+      }
+    }
+  };
+  // What gatecast pushes to this connection: a published message
+  // (`{ topic, data, id? }`) or a revocation (`{ topic, action: 'revoked' }`).
+  const deliver = (frame: string) => {
+    let message: unknown;
+    try { message = JSON.parse(frame); } catch { return; }
+    if (!message || typeof message !== 'object') return;
+    const m = message as { topic?: unknown; action?: unknown; data?: unknown };
+    if (typeof m.topic !== 'string') return;
+    const topic = m.topic;
+    if (m.action === 'revoked') enqueue(() => run(session.revoked(topic)));
+    else if ('data' in m && m.action === undefined) enqueue(() => run(session.publish(topic, JSON.stringify(m.data ?? null))));
+  };
+  const entry = createConnection(route, reqCtx, deliver, 'ws');
+  debug('[ws] graphql-transport-ws connectionId=%s', entry.connectionId);
+  const timer = setTimeout(() => enqueue(() => run(session.timeout())), GRAPHQL_INIT_TIMEOUT_MS);
+  timer.unref?.();
+
+  ws.on('message', (raw: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+    const text = (Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)).toString('utf8');
+    getInstruments().messagesReceived.add(1, { transport: 'ws' });
+    // The protocol is text; a binary frame is not one of its messages.
+    enqueue(() => run(isBinary ? [{ close: [4400, 'Invalid message received'] }] : session.frame(text, policy)));
+  });
+  ws.on('close', () => {
+    clearTimeout(timer);
+    removeConnection(entry.connectionId);
+    scheduleDisconnect(entry);
+  });
+}
+

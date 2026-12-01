@@ -1,0 +1,2129 @@
+{
+ "about": "Shared graphql-transport-ws session corpus: each session's steps run through test/graphql-ws.test.ts (GraphqlWsSession) and crates/gatecast-core/tests/graphql_ws.rs (graphql_ws::Session), which must produce `expect` (the actions per step) exactly. Written by GRAPHQL_GOLDEN=write, then reviewed.",
+ "sessions": [
+  {
+   "name": "handshake, ping with and without payload, pong ignored",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"ping\"}"
+    },
+    {
+     "frame": "{\"type\":\"ping\",\"payload\":{\"n\":1.0,\"t\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"pong\"}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"pong\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"pong\",\"payload\":{\"n\":1,\"t\":\"x\"}}"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "⚠ subscribe before connection_init",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"id\": \"1\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "close": [
+       4401,
+       "Unauthorized"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a second connection_init",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4429,
+       "Too many initialisation requests"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "timeout before and after init",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "timeout": true
+    }
+   ],
+   "expect": [
+    [
+     {
+      "close": [
+       4408,
+       "Connection initialisation timeout"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "no timeout once initialised",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "timeout": true
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "malformed frames",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "not json"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a frame without a type",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\":\"1\"}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "an unknown type",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"next\",\"id\":\"1\",\"payload\":{}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a lone surrogate in a frame",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"ping\",\"payload\":{\"x\":\"\\ud800\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a ping payload that is not an object",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"ping\",\"payload\":[1]}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "subscribe without an id",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "subscribe with an empty id",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"subscribe\",\"id\":\"\",\"payload\":{\"query\":\"subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "close": [
+       4400,
+       "Invalid message received"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "subscribe, publish, complete",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription OnMsg($room: ID!) { messages(room: $room) { id text author { name } } }\", \"variables\": {\"room\": \"lobby\"}}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "room.lobby",
+      "{\"id\":7,\"text\":\"hi\",\"author\":{\"name\":\"Ann\",\"secret\":\"x\"},\"extra\":1}"
+     ]
+    },
+    {
+     "publish": [
+      "room.other",
+      "{\"id\":8}"
+     ]
+    },
+    {
+     "frame": "{\"type\":\"complete\",\"id\":\"a\"}"
+    },
+    {
+     "publish": [
+      "room.lobby",
+      "{\"id\":9}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.lobby"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":{\"id\":7,\"text\":\"hi\",\"author\":{\"name\":\"Ann\"}}}}}"
+     }
+    ],
+    [],
+    [
+     {
+      "unsubscribe": "room.lobby"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "an alias names the response key; literal, enum and boolean arguments",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { m: messages(room: \\\"r1\\\") { id } }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: R2) { id } }\"}}"
+    },
+    {
+     "subscribed": [
+      "b",
+      true
+     ]
+    },
+    {
+     "frame": "{\"id\": \"c\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: true) { id } }\"}}"
+    },
+    {
+     "publish": [
+      "room.r1",
+      "{\"id\":1}"
+     ]
+    },
+    {
+     "publish": [
+      "room.R2",
+      "{\"id\":2}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.r1"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "subscribe": [
+       "b",
+       "room.R2"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "subscribe": [
+       "c",
+       "room.true"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"m\":{\"id\":1}}}}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"b\",\"payload\":{\"data\":{\"messages\":{\"id\":2}}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a number variable is written as JavaScript writes it",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription($id: Int) { user(id: $id) { kind } }\", \"variables\": {\"id\": 42.0}}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "user.42.events",
+      "{\"kind\":\"login\"}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "user.42.events"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"user\":{\"kind\":\"login\"}}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a block string argument is dedented",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"\\\"\\\"\\n    lobby\\n  \\\"\\\"\\\") { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.lobby"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "projection: missing fields, lists, nested lists, __typename, fragments and merged keys",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { id ...F tags items { n } __typename ... on M { author { name } } author { id } } } fragment F on M { text missing }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "{\"id\":1,\"text\":\"t\",\"tags\":[\"a\",\"b\"],\"items\":[{\"n\":1,\"m\":2},{\"n\":3}],\"__typename\":\"Msg\",\"author\":{\"name\":\"A\",\"id\":5,\"x\":0}}"
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "{\"id\":2,\"items\":null,\"author\":null}"
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "[{\"id\":3},{\"id\":4,\"text\":\"u\"}]"
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "\"a scalar\""
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.x"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":{\"id\":1,\"text\":\"t\",\"missing\":null,\"tags\":[\"a\",\"b\"],\"items\":[{\"n\":1},{\"n\":3}],\"__typename\":\"Msg\",\"author\":{\"name\":\"A\",\"id\":5}}}}}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":{\"id\":2,\"text\":null,\"missing\":null,\"tags\":null,\"items\":null,\"__typename\":null,\"author\":null}}}}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":[{\"id\":3,\"text\":null,\"missing\":null,\"tags\":null,\"items\":null,\"__typename\":null,\"author\":null},{\"id\":4,\"text\":\"u\",\"missing\":null,\"tags\":null,\"items\":null,\"__typename\":null,\"author\":null}]}}}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":\"a scalar\"}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "projection keeps JavaScript key order and __proto__ as a key",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { b a __proto__ { z } } }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "{\"a\":1,\"b\":2,\"__proto__\":{\"z\":3,\"y\":4}}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.x"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"messages\":{\"b\":2,\"a\":1,\"__proto__\":{\"z\":3}}}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a subscription with no selection set gets the data as published",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "counter",
+      "{\"n\":1.50,\"big\":1e21}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"counter\":{\"n\":1.5,\"big\":1e+21}}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "two subscriptions on one topic: both receive; the topic is left with the last",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { c: counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "b",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "counter",
+      "5"
+     ]
+    },
+    {
+     "frame": "{\"type\":\"complete\",\"id\":\"a\"}"
+    },
+    {
+     "publish": [
+      "counter",
+      "6"
+     ]
+    },
+    {
+     "frame": "{\"type\":\"complete\",\"id\":\"b\"}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "subscribe": [
+       "b",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"counter\":5}}}"
+     },
+     {
+      "send": "{\"type\":\"next\",\"id\":\"b\",\"payload\":{\"data\":{\"c\":5}}}"
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"b\",\"payload\":{\"data\":{\"c\":6}}}"
+     }
+    ],
+    [
+     {
+      "unsubscribe": "counter"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a duplicate id closes the connection",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [
+     {
+      "close": [
+       4409,
+       "Subscriber for a already exists"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "completing an unknown id does nothing",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"type\":\"complete\",\"id\":\"zzz\"}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "⚠ a refused subscription is told Forbidden and the topic left",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      false
+     ]
+    },
+    {
+     "publish": [
+      "counter",
+      "1"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"Forbidden\",\"extensions\":{\"code\":\"FORBIDDEN\"}}]}"
+     },
+     {
+      "unsubscribe": "counter"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "⚠ a refused one leaves a topic another still uses",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "b",
+      false
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "subscribe": [
+       "b",
+       "counter"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"b\",\"payload\":[{\"message\":\"Forbidden\",\"extensions\":{\"code\":\"FORBIDDEN\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ revocation ends every subscription on the topic",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\"}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { id } }\"}}"
+    },
+    {
+     "subscribed": [
+      "b",
+      true
+     ]
+    },
+    {
+     "revoked": "counter"
+    },
+    {
+     "publish": [
+      "counter",
+      "1"
+     ]
+    },
+    {
+     "publish": [
+      "room.x",
+      "{\"id\":1}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "subscribe": [
+       "b",
+       "room.x"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"Forbidden\",\"extensions\":{\"code\":\"FORBIDDEN\"}}]}"
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"b\",\"payload\":{\"data\":{\"messages\":{\"id\":1}}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "queries and mutations go over HTTP",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ counter }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"m\", \"type\": \"subscribe\", \"payload\": {\"query\": \"mutation { send }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"q\",\"payload\":[{\"message\":\"queries and mutations are sent over HTTP\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"m\",\"payload\":[{\"message\":\"queries and mutations are sent over HTTP\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ two root fields",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter messages(room: \\\"x\\\") { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"a subscription selects exactly one field\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "one root field through a fragment",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { ...F } fragment F on Subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ two root fields through a fragment",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter ...F } fragment F on Subscription { counter }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"a subscription selects exactly one field\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "an unknown subscription field",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { nope }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the subscription field is not served here\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a missing argument",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the subscription needs the argument room\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a variable that was not sent",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription($r: ID) { messages(room: $r) { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the subscription needs the argument room\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ an object variable",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription($r: ID) { messages(room: $r) { id } }\", \"variables\": {\"r\": {\"x\": 1}}}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the subscription needs the argument room\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ an argument reaching another topic",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription($r: ID) { messages(room: $r) { id } }\", \"variables\": {\"r\": \"a.b\"}}}"
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"*\\\") { id } }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"c\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\">\\\") { id } }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"d\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"\\\") { id } }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"e\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription($r: Float) { messages(room: $r) { id } }\", \"variables\": {\"r\": 1.5}}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"b\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"c\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"d\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"e\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ the guard's limits apply",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    },
+    "maxDepth": 3
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { a { b { c } } } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"query depth 4 exceeds the limit of 3\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ introspection is refused when off",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    },
+    "introspection": false
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { __schema { types { name } } } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a syntax error",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { \"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"Syntax error at line 1, column 16\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a payload that is not a request",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": 5}}"
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\", \"variables\": [1]}}"
+    },
+    {
+     "frame": "{\"id\": \"c\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { counter }\", \"extensions\": {\"persistedQuery\": {}}}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the subscribe payload is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"b\",\"payload\":[{\"message\":\"the subscribe payload is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"c\",\"payload\":[{\"message\":\"the subscribe payload is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a persisted subscription by hash",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    },
+    "persisted": {
+     "queries": {
+      "01f2de0883b8c6029b40e9245dac8b86fd69ed4ebc0b887898381ce961337f66": "subscription Count { counter }"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"01f2de0883b8c6029b40e9245dac8b86fd69ed4ebc0b887898381ce961337f66\"}}}}"
+    },
+    {
+     "subscribed": [
+      "a",
+      true
+     ]
+    },
+    {
+     "publish": [
+      "counter",
+      "1"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "counter"
+      ]
+     }
+    ],
+    [],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"a\",\"payload\":{\"data\":{\"counter\":1}}}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ an unknown hash, and a hash with no list",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    },
+    "persisted": {
+     "queries": {
+      "01f2de0883b8c6029b40e9245dac8b86fd69ed4ebc0b887898381ce961337f66": "subscription Count { counter }"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a hash with no list here",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"01f2de0883b8c6029b40e9245dac8b86fd69ed4ebc0b887898381ce961337f66\"}}}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ only: an unlisted subscription",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    },
+    "persisted": {
+     "queries": {
+      "01f2de0883b8c6029b40e9245dac8b86fd69ed4ebc0b887898381ce961337f66": "subscription Count { counter }"
+     },
+     "only": true
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"x\\\") { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the query is not on the persisted-query list\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_ALLOWED\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a string argument with escapes",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"r\\\\u0031\\\") { id } }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"\\\\ud83d\\\\ude00\\\") { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "subscribe": [
+       "a",
+       "room.r1"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"b\",\"payload\":[{\"message\":\"the argument room is not a plain topic segment\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a lone surrogate escape in the query",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     },
+     "counter": {
+      "topic": "counter"
+     },
+     "user": {
+      "topic": "user.{id}.events"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\":\"connection_init\",\"payload\":{\"token\":\"x\"}}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"subscription { messages(room: \\\"\\\\ud800\\\") { id } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"Syntax error at line 1, column 32\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+     }
+    ]
+   ]
+  }
+ ]
+}

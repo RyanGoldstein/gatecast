@@ -1,0 +1,152 @@
+/**
+ * GraphQL subscriptions over real WebSockets (`graphql-transport-ws`): a
+ * TypeScript server and `gatecast-server` (when built), the same session,
+ * compared frame for frame — the handshake, a subscription receiving what a
+ * plain gatecast client publishes (projected to the selection), an error,
+ * `complete`, and a close. The protocol decisions themselves are pinned step
+ * by step by the shared corpus (`graphql-ws.test.ts`); this pins the wiring.
+ * Refusal by topic authorization needs a hook (code), so it is pinned on the
+ * TypeScript server alone.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocket } from 'ws';
+import { startServer, type StartServerResult } from '../../src/server.js';
+
+const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
+const GRAPHQL = { subscriptions: { messages: { topic: 'room.{room}' } }, maxDepth: 4 };
+
+let dir: string;
+
+function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const s = createNetServer();
+    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)); });
+  });
+}
+
+beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'gatecast-graphql-ws-')); });
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** A socket whose frames (and close) queue up to be read in order. */
+async function open(url: string, protocols?: string[]) {
+  const ws = new WebSocket(url, protocols);
+  const queue: string[] = [];
+  const waiters: ((s: string) => void)[] = [];
+  const put = (s: string) => { const w = waiters.shift(); if (w) w(s); else queue.push(s); };
+  ws.on('message', (data) => put(String(data)));
+  ws.on('close', (code, reason) => put(`CLOSE ${code} ${String(reason)}`));
+  await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+  return {
+    protocol: ws.protocol,
+    send: (s: string) => ws.send(s),
+    next: () => {
+      const s = queue.shift();
+      if (s !== undefined) return Promise.resolve(s);
+      return new Promise<string>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('no frame within 3s')), 3000);
+        waiters.push((v) => { clearTimeout(t); resolve(v); });
+      });
+    },
+    close: () => ws.close(),
+  };
+}
+
+/** One scripted session; the frames it received, in order. */
+async function session(base: string): Promise<unknown[]> {
+  const out: unknown[] = [];
+  const ws = base.replace(/^http/, 'ws');
+  const client = await open(`${ws}/`, ['graphql-transport-ws']);
+  out.push(['protocol', client.protocol]);
+  client.send('{"type":"connection_init"}');
+  out.push(await client.next());
+  client.send('{"type":"ping","payload":{"n":1.0}}');
+  out.push(await client.next());
+  client.send(JSON.stringify({ id: 'a', type: 'subscribe', payload: { query: 'subscription($r: ID!) { messages(room: $r) { id text author { name } } }', variables: { r: 'lobby' } } }));
+  client.send(JSON.stringify({ id: 'deep', type: 'subscribe', payload: { query: 'subscription { messages(room: "x") { a { b { c { d } } } } }' } }));
+  out.push(await client.next());
+  // A plain gatecast client publishes; the subscription receives it, projected.
+  const publisher = await open(`${ws}/`);
+  await publisher.next(); // connection details
+  await new Promise((r) => setTimeout(r, 100));
+  publisher.send(JSON.stringify({ topic: 'room.lobby', data: { id: 7, text: 'hi', author: { name: 'Ann', secret: 'x' }, extra: 1 } }));
+  out.push(await client.next());
+  client.send('{"type":"complete","id":"a"}');
+  await new Promise((r) => setTimeout(r, 100));
+  publisher.send(JSON.stringify({ topic: 'room.lobby', data: { id: 8 } }));
+  client.send('{"type":"ping"}');
+  out.push(await client.next()); // the pong — the unsubscribed message never came
+  client.send('{"type":"connection_init"}');
+  out.push(await client.next());
+  publisher.close();
+  return out;
+}
+
+describe('graphql-transport-ws — the same session on both runtimes', () => {
+  let ts: StartServerResult;
+  let rust: ChildProcess | undefined;
+  let rustBase = '';
+
+  beforeAll(async () => {
+    const routes = join(dir, 'routes');
+    mkdirSync(routes, { recursive: true });
+    writeFileSync(join(routes, 'live.js'), `export default { name: 'live', shouldHandle: '/', messaging: true, auth: false, graphql: ${JSON.stringify(GRAPHQL)},
+      onTopicAuth: (ctx) => ctx.topic !== 'room.secret' };`);
+    ts = await startServer({ port: 0, logPrefix: 'graphql-ws-ts', handlersDir: routes, backends: { default: 'http://127.0.0.1:9' } });
+    if (existsSync(RUST_BIN)) {
+      const port = await freePort();
+      const config = join(dir, 'gatecast-server.json');
+      writeFileSync(config, JSON.stringify({
+        port, backend: '127.0.0.1:9',
+        routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GRAPHQL }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+      }));
+      rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
+        rust!.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+        rust!.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      });
+      rustBase = `http://127.0.0.1:${port}`;
+    }
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill();
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+
+  it('⚠ the same frames from both', async () => {
+    const fromTs = await session(`http://127.0.0.1:${(ts.server.address() as AddressInfo).port}`);
+    if (process.env.PARITY_DUMP) console.log(JSON.stringify(fromTs, null, 1));
+    expect(fromTs).toEqual([
+      ['protocol', 'graphql-transport-ws'],
+      '{"type":"connection_ack"}',
+      '{"type":"pong","payload":{"n":1}}',
+      '{"type":"error","id":"deep","payload":[{"message":"query depth 5 exceeds the limit of 4","extensions":{"code":"GRAPHQL_TOO_DEEP"}}]}',
+      '{"type":"next","id":"a","payload":{"data":{"messages":{"id":7,"text":"hi","author":{"name":"Ann"}}}}}',
+      '{"type":"pong"}',
+      'CLOSE 4429 Too many initialisation requests',
+    ]);
+    if (rustBase) expect(await session(rustBase)).toEqual(fromTs);
+  }, 20_000);
+
+  it('⚠ a topic the route\'s authorization refuses is told Forbidden (TypeScript: a hook)', async () => {
+    const client = await open(`ws://127.0.0.1:${(ts.server.address() as AddressInfo).port}/`, ['graphql-transport-ws']);
+    client.send('{"type":"connection_init"}');
+    await client.next();
+    client.send(JSON.stringify({ id: 's', type: 'subscribe', payload: { query: 'subscription { messages(room: "secret") { id } }' } }));
+    expect(await client.next()).toBe('{"type":"error","id":"s","payload":[{"message":"Forbidden","extensions":{"code":"FORBIDDEN"}}]}');
+    client.close();
+  });
+
+  it('a client offering no graphql protocol gets gatecast messaging as before', async () => {
+    const client = await open(`ws://127.0.0.1:${(ts.server.address() as AddressInfo).port}/`);
+    expect(JSON.parse(await client.next())).toHaveProperty('connectionId');
+    client.close();
+  });
+});

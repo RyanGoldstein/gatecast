@@ -57,8 +57,10 @@ impl Refusal {
 enum Tok {
     Punct(&'static str),
     Name(String),
-    Number,
-    Str,
+    /// The number as written, and whether it is a float.
+    Number(String, bool),
+    /// The string's value: escapes decoded, a block string dedented.
+    Str(String),
     Eof,
 }
 
@@ -181,6 +183,17 @@ impl Lexer {
         Err(syntax(pos))
     }
 
+    /// Four hex digits, as a code unit.
+    fn hex4(&mut self) -> Result<u32, Refusal> {
+        let mut code = 0;
+        for _ in 0..4 {
+            let Some(d) = self.peek(0).and_then(|c| c.to_digit(16)) else { return Err(syntax(self.pos())) };
+            code = code * 16 + d;
+            self.bump();
+        }
+        Ok(code)
+    }
+
     fn digits(&mut self) -> Result<(), Refusal> {
         if !self.peek(0).is_some_and(|c| c.is_ascii_digit()) {
             return Err(syntax(self.pos()));
@@ -192,6 +205,8 @@ impl Lexer {
     }
 
     fn number(&mut self, pos: Pos) -> Result<(Tok, Pos), Refusal> {
+        let start = self.i;
+        let mut float = false;
         if self.peek(0) == Some('-') {
             self.bump();
         }
@@ -204,10 +219,12 @@ impl Lexer {
             self.digits()?;
         }
         if self.peek(0) == Some('.') {
+            float = true;
             self.bump();
             self.digits()?;
         }
         if matches!(self.peek(0), Some('e') | Some('E')) {
+            float = true;
             self.bump();
             if matches!(self.peek(0), Some('+') | Some('-')) {
                 self.bump();
@@ -218,7 +235,7 @@ impl Lexer {
         if self.peek(0).is_some_and(|c| c == '.' || name_start(c)) {
             return Err(syntax(self.pos()));
         }
-        Ok((Tok::Number, pos))
+        Ok((Tok::Number(self.chars[start..self.i].iter().collect(), float), pos))
     }
 
     fn string(&mut self, pos: Pos) -> Result<(Tok, Pos), Refusal> {
@@ -227,6 +244,7 @@ impl Lexer {
             self.bump();
             self.bump();
             self.bump();
+            let mut raw = String::new();
             loop {
                 match self.peek(0) {
                     None => return Err(syntax(self.pos())),
@@ -234,54 +252,135 @@ impl Lexer {
                         self.bump();
                         self.bump();
                         self.bump();
-                        return Ok((Tok::Str, pos));
+                        return Ok((Tok::Str(block_string_value(&raw)), pos));
                     }
                     Some('\\') if self.peek(1) == Some('"') && self.peek(2) == Some('"') && self.peek(3) == Some('"') => {
                         for _ in 0..4 {
                             self.bump();
                         }
+                        raw.push_str("\"\"\"");
                     }
                     Some(c) if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => return Err(syntax(self.pos())),
-                    Some(_) => self.bump(),
+                    Some(c) => {
+                        raw.push(c);
+                        self.bump();
+                    }
                 }
             }
         }
         self.bump();
+        let mut value = String::new();
         loop {
             match self.peek(0) {
                 None | Some('\n') | Some('\r') => return Err(syntax(self.pos())),
                 Some('"') => {
                     self.bump();
-                    return Ok((Tok::Str, pos));
+                    return Ok((Tok::Str(value), pos));
                 }
                 Some('\\') => {
+                    let escape = self.pos();
                     self.bump();
                     match self.peek(0) {
-                        Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => self.bump(),
+                        Some(c @ ('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't')) => {
+                            value.push(match c {
+                                'b' => '\u{8}',
+                                'f' => '\u{c}',
+                                'n' => '\n',
+                                'r' => '\r',
+                                't' => '\t',
+                                other => other,
+                            });
+                            self.bump();
+                        }
                         Some('u') => {
                             self.bump();
-                            for _ in 0..4 {
-                                if !self.peek(0).is_some_and(|c| c.is_ascii_hexdigit()) {
-                                    return Err(syntax(self.pos()));
-                                }
+                            let mut code = self.hex4()?;
+                            // A surrogate pair is one character; a lone
+                            // surrogate is no character at all.
+                            if (0xD800..0xDC00).contains(&code)
+                                && self.peek(0) == Some('\\')
+                                && self.peek(1) == Some('u')
+                            {
+                                let save = (self.i, self.line, self.line_start);
                                 self.bump();
+                                self.bump();
+                                let low = self.hex4()?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                } else {
+                                    (self.i, self.line, self.line_start) = save;
+                                }
+                            }
+                            match char::from_u32(code) {
+                                Some(c) => value.push(c),
+                                None => return Err(syntax(escape)),
                             }
                         }
                         _ => return Err(syntax(self.pos())),
                     }
                 }
                 Some(c) if (c as u32) < 0x20 && c != '\t' => return Err(syntax(self.pos())),
-                Some(_) => self.bump(),
+                Some(c) => {
+                    value.push(c);
+                    self.bump();
+                }
             }
         }
     }
 }
 
+/// A block string's value (the spec's `BlockStringValue`): the common
+/// indentation of every line but the first removed, then leading and trailing
+/// blank lines.
+fn block_string_value(raw: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find(['\n', '\r']) {
+        lines.push(&rest[..at]);
+        let skip = if rest[at..].starts_with("\r\n") { 2 } else { 1 };
+        rest = &rest[at + skip..];
+    }
+    lines.push(rest);
+    let indent = |l: &str| l.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let blank = |l: &str| indent(l) == l.chars().count();
+    let common = lines.iter().skip(1).filter(|l| !blank(l)).map(|l| indent(l)).min();
+    let mut out: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match common {
+            Some(n) if i > 0 => l.chars().skip(n).collect(),
+            _ => l.to_string(),
+        })
+        .collect();
+    while out.first().is_some_and(|l| blank(l)) {
+        out.remove(0);
+    }
+    while out.last().is_some_and(|l| blank(l)) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
 // ── Parser ────────────────────────────────────────────────────────────
+
+/// An argument's value, as written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Variable(String),
+    Int(String),
+    Float(String),
+    String(String),
+    Boolean(bool),
+    Null,
+    Enum(String),
+    List(Vec<Value>),
+    Object(Vec<(String, Value)>),
+}
 
 #[derive(Debug, Clone)]
 pub enum Selection {
-    Field { name: String, aliased: bool, selections: Vec<Selection> },
+    /// `alias` is `Some` only when the field was aliased.
+    Field { name: String, alias: Option<String>, arguments: Vec<(String, Value)>, selections: Vec<Selection> },
     Spread(String),
     Inline(Vec<Selection>),
 }
@@ -441,52 +540,68 @@ impl Parser {
         Ok(())
     }
 
-    fn arguments(&mut self) -> Result<(), Refusal> {
+    fn arguments(&mut self) -> Result<Vec<(String, Value)>, Refusal> {
         self.expect("(")?;
         if self.is(")") {
             return Err(syntax(self.pos));
         }
+        let mut out = Vec::new();
         while !self.is(")") {
-            self.name()?;
+            let name = self.name()?;
             self.expect(":")?;
-            self.value()?;
+            out.push((name, self.value()?));
         }
-        self.advance()
+        self.advance()?;
+        Ok(out)
     }
 
-    fn value(&mut self) -> Result<(), Refusal> {
-        match &self.tok {
+    fn value(&mut self) -> Result<Value, Refusal> {
+        let value = match self.tok.clone() {
             Tok::Punct("$") => {
                 self.advance()?;
-                self.name()?;
+                return Ok(Value::Variable(self.name()?));
             }
-            Tok::Number | Tok::Str | Tok::Name(_) => self.advance()?,
+            Tok::Number(text, float) => {
+                if float { Value::Float(text) } else { Value::Int(text) }
+            }
+            Tok::Str(s) => Value::String(s),
+            Tok::Name(n) => match n.as_str() {
+                "true" => Value::Boolean(true),
+                "false" => Value::Boolean(false),
+                "null" => Value::Null,
+                _ => Value::Enum(n),
+            },
             Tok::Punct("[") => {
                 self.enter()?;
                 self.advance()?;
+                let mut items = Vec::new();
                 while !self.is("]") {
                     if self.tok == Tok::Eof {
                         return Err(syntax(self.pos));
                     }
-                    self.value()?;
+                    items.push(self.value()?);
                 }
                 self.advance()?;
                 self.nesting -= 1;
+                return Ok(Value::List(items));
             }
             Tok::Punct("{") => {
                 self.enter()?;
                 self.advance()?;
+                let mut fields = Vec::new();
                 while !self.is("}") {
-                    self.name()?;
+                    let name = self.name()?;
                     self.expect(":")?;
-                    self.value()?;
+                    fields.push((name, self.value()?));
                 }
                 self.advance()?;
                 self.nesting -= 1;
+                return Ok(Value::Object(fields));
             }
             _ => return Err(syntax(self.pos)),
-        }
-        Ok(())
+        };
+        self.advance()?;
+        Ok(value)
     }
 
     fn selection_set(&mut self) -> Result<Vec<Selection>, Refusal> {
@@ -520,18 +635,16 @@ impl Parser {
             return Ok(Selection::Inline(self.selection_set()?));
         }
         let first = self.name()?;
-        let (name, aliased) = if self.is(":") {
+        let (name, alias) = if self.is(":") {
             self.advance()?;
-            (self.name()?, true)
+            (self.name()?, Some(first))
         } else {
-            (first, false)
+            (first, None)
         };
-        if self.is("(") {
-            self.arguments()?;
-        }
+        let arguments = if self.is("(") { self.arguments()? } else { Vec::new() };
         self.directives()?;
         let selections = if self.is("{") { self.selection_set()? } else { Vec::new() };
-        Ok(Selection::Field { name, aliased, selections })
+        Ok(Selection::Field { name, alias, arguments, selections })
     }
 }
 
@@ -569,12 +682,12 @@ impl<'a> Analyzer<'a> {
         let mut out = Stats::default();
         for selection in selections {
             let s = match selection {
-                Selection::Field { name, aliased, selections } => {
+                Selection::Field { name, alias, selections, .. } => {
                     let child = self.selections(selections)?;
                     Stats {
                         depth: 1 + child.depth,
                         fields: 1u64.saturating_add(child.fields),
-                        aliases: u64::from(*aliased).saturating_add(child.aliases),
+                        aliases: u64::from(alias.is_some()).saturating_add(child.aliases),
                         introspection: name == "__schema" || name == "__type" || child.introspection,
                     }
                 }
@@ -649,6 +762,34 @@ pub struct GuardPolicy {
     /// sha256 (lower-case hex) → query.
     pub persisted: Option<HashMap<String, String>>,
     pub persisted_only: bool,
+    /// Subscription field → topic template (`room.{room}`): GraphQL
+    /// subscriptions served from gatecast topics (`graphql_ws`).
+    pub subscriptions: Vec<(String, String)>,
+}
+
+/// Whether `s` is a GraphQL name.
+pub fn is_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(name_start) && chars.all(name_continue)
+}
+
+/// The placeholders of a topic template, or why it is malformed.
+pub fn template_names(template: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find(['{', '}']) {
+        if rest[open..].starts_with('}') {
+            return Err(format!("topic {template:?} has an unmatched }}"));
+        }
+        let close = rest[open..].find('}').ok_or_else(|| format!("topic {template:?} has an unmatched {{"))? + open;
+        let name = &rest[open + 1..close];
+        if !is_name(name) {
+            return Err(format!("topic {template:?}: {{{name}}} is not an argument name"));
+        }
+        names.push(name.to_string());
+        rest = &rest[close + 1..];
+    }
+    Ok(names)
 }
 
 impl Default for GuardPolicy {
@@ -665,6 +806,7 @@ impl Default for GuardPolicy {
             introspection: true,
             persisted: None,
             persisted_only: false,
+            subscriptions: Vec::new(),
         }
     }
 }
@@ -706,6 +848,24 @@ impl GuardPolicy {
                         }
                     }
                     policy.persisted = Some(queries);
+                }
+                "subscriptions" => {
+                    let fields = v.as_object().ok_or("graphql.subscriptions must be an object")?;
+                    for (field, spec) in fields {
+                        if !is_name(field) {
+                            return Err(format!("graphql.subscriptions: {field:?} is not a field name"));
+                        }
+                        let spec = spec.as_object().ok_or(format!("graphql.subscriptions.{field} must be an object"))?;
+                        for k in spec.keys() {
+                            if k != "topic" {
+                                return Err(format!("graphql.subscriptions.{field}: unknown field {k:?}"));
+                            }
+                        }
+                        let topic = spec.get("topic").and_then(|t| t.as_str()).filter(|t| !t.is_empty())
+                            .ok_or(format!("graphql.subscriptions.{field}.topic must be a non-empty string"))?;
+                        template_names(topic).map_err(|why| format!("graphql.subscriptions.{field}: {why}"))?;
+                        policy.subscriptions.push((field.clone(), topic.to_string()));
+                    }
                 }
                 other => return Err(format!("graphql: unknown field {other:?}")),
             }
@@ -896,6 +1056,74 @@ fn read(method: &str, content_type: Option<&str>, query_string: &str, body: &[u8
     }
 }
 
+/// The query a request runs: its own, or the persisted one its hash names
+/// (`Some(query)` as the second value when filled in from the list).
+/// `Ok(None)`: a hash with no list here, forwarded unchecked — the backend's
+/// own cache can only hold queries that passed this guard in full.
+pub fn resolve_query(req: &Request, policy: &GuardPolicy) -> Result<Option<(String, Option<String>)>, Refusal> {
+    match (&req.query, &req.hash) {
+        (None, None) => Err(Refusal::bad("a GraphQL request needs a query")),
+        (None, Some(hash)) => match policy.persisted.as_ref() {
+            None => Ok(None),
+            Some(known) => match known.get(hash) {
+                Some(q) => Ok(Some((q.clone(), Some(q.clone())))),
+                None => Err(Refusal::new(200, "PERSISTED_QUERY_NOT_FOUND", "PersistedQueryNotFound")),
+            },
+        },
+        (Some(q), hash) => {
+            if hash.is_some() || policy.persisted_only {
+                let digest = sha256_hex(q);
+                if hash.as_ref().is_some_and(|h| *h != digest) {
+                    return Err(Refusal::bad("the persisted query hash does not match the query"));
+                }
+                if policy.persisted_only && !policy.persisted.as_ref().is_some_and(|p| p.contains_key(&digest)) {
+                    return Err(Refusal::new(400, "PERSISTED_QUERY_NOT_ALLOWED", "the query is not on the persisted-query list"));
+                }
+            }
+            Ok(Some((q.clone(), None)))
+        }
+    }
+}
+
+/// A query that passed [`check`]: its document and the operation it runs.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub doc: Document,
+    pub index: usize,
+}
+
+impl Checked {
+    pub fn operation(&self) -> &Operation {
+        &self.doc.operations[self.index]
+    }
+}
+
+/// Parse `query` and hold it to `policy`'s limits; `via_get` refuses a mutation.
+pub fn check(query: &str, operation_name: Option<&str>, via_get: bool, policy: &GuardPolicy) -> Result<Checked, Refusal> {
+    if query.len() > policy.max_query_bytes {
+        return Err(Refusal::new(400, "GRAPHQL_TOO_LARGE", format!("query of {} bytes exceeds the limit of {}", query.len(), policy.max_query_bytes)));
+    }
+    let doc = parse(query, policy.max_tokens)?;
+    let (operation, stats) = analyze(&doc, operation_name)?;
+    if via_get && operation.kind == "mutation" {
+        return Err(Refusal::new(405, "GRAPHQL_BAD_REQUEST", "a mutation needs POST"));
+    }
+    if stats.depth > policy.max_depth {
+        return Err(Refusal::new(400, "GRAPHQL_TOO_DEEP", format!("query depth {} exceeds the limit of {}", stats.depth, policy.max_depth)));
+    }
+    if stats.fields > policy.max_fields {
+        return Err(Refusal::new(400, "GRAPHQL_TOO_MANY_FIELDS", format!("query selects {} fields, more than the limit of {}", stats.fields, policy.max_fields)));
+    }
+    if stats.aliases > policy.max_aliases {
+        return Err(Refusal::new(400, "GRAPHQL_TOO_MANY_ALIASES", format!("query uses {} aliases, more than the limit of {}", stats.aliases, policy.max_aliases)));
+    }
+    if stats.introspection && !policy.introspection {
+        return Err(Refusal::new(400, "GRAPHQL_INTROSPECTION_DISABLED", "introspection is disabled"));
+    }
+    let index = doc.operations.iter().position(|op| std::ptr::eq(op, operation)).expect("analyze returns one of the document's operations");
+    Ok(Checked { doc, index })
+}
+
 /// Decide one HTTP request against `policy`. `Ok(None)`: not a GraphQL
 /// request, passed untouched. `body` is the whole request body (the caller
 /// enforces `max_body_bytes` while reading it).
@@ -907,57 +1135,12 @@ pub fn guard(method: &str, content_type: Option<&str>, query_string: &str, body:
     let mut passed = Passed::default();
     let mut filled: Vec<Option<String>> = Vec::new();
     for req in &requests {
-        let mut fill = None;
-        let query = match (&req.query, &req.hash) {
-            (None, None) => return Err(Refusal::bad("a GraphQL request needs a query")),
-            (None, Some(hash)) => match policy.persisted.as_ref() {
-                // The backend's own cache: it can only hold queries that
-                // passed this guard when they were sent in full.
-                None => {
-                    filled.push(None);
-                    continue;
-                }
-                Some(known) => match known.get(hash) {
-                    Some(q) => {
-                        fill = Some(q.clone());
-                        q.clone()
-                    }
-                    None => return Err(Refusal::new(200, "PERSISTED_QUERY_NOT_FOUND", "PersistedQueryNotFound")),
-                },
-            },
-            (Some(q), hash) => {
-                if hash.is_some() || policy.persisted_only {
-                    let digest = sha256_hex(q);
-                    if hash.as_ref().is_some_and(|h| *h != digest) {
-                        return Err(Refusal::bad("the persisted query hash does not match the query"));
-                    }
-                    if policy.persisted_only && !policy.persisted.as_ref().is_some_and(|p| p.contains_key(&digest)) {
-                        return Err(Refusal::new(400, "PERSISTED_QUERY_NOT_ALLOWED", "the query is not on the persisted-query list"));
-                    }
-                }
-                q.clone()
-            }
+        let Some((query, fill)) = resolve_query(req, policy)? else {
+            filled.push(None);
+            continue;
         };
-        if query.len() > policy.max_query_bytes {
-            return Err(Refusal::new(400, "GRAPHQL_TOO_LARGE", format!("query of {} bytes exceeds the limit of {}", query.len(), policy.max_query_bytes)));
-        }
-        let doc = parse(&query, policy.max_tokens)?;
-        let (operation, stats) = analyze(&doc, req.operation_name.as_deref())?;
-        if method == "GET" && operation.kind == "mutation" {
-            return Err(Refusal::new(405, "GRAPHQL_BAD_REQUEST", "a mutation needs POST"));
-        }
-        if stats.depth > policy.max_depth {
-            return Err(Refusal::new(400, "GRAPHQL_TOO_DEEP", format!("query depth {} exceeds the limit of {}", stats.depth, policy.max_depth)));
-        }
-        if stats.fields > policy.max_fields {
-            return Err(Refusal::new(400, "GRAPHQL_TOO_MANY_FIELDS", format!("query selects {} fields, more than the limit of {}", stats.fields, policy.max_fields)));
-        }
-        if stats.aliases > policy.max_aliases {
-            return Err(Refusal::new(400, "GRAPHQL_TOO_MANY_ALIASES", format!("query uses {} aliases, more than the limit of {}", stats.aliases, policy.max_aliases)));
-        }
-        if stats.introspection && !policy.introspection {
-            return Err(Refusal::new(400, "GRAPHQL_INTROSPECTION_DISABLED", "introspection is disabled"));
-        }
+        let checked = check(&query, req.operation_name.as_deref(), method == "GET", policy)?;
+        let operation = checked.operation();
         passed.operations.push((operation.kind.clone(), operation.name.clone()));
         filled.push(fill);
     }

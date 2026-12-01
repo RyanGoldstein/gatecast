@@ -3,7 +3,7 @@
 gatecast understands GraphQL in three ways. Each one works the same in both runtimes, and a shared corpus holds both to it (`packages/gatecast/test/fixtures/graphql/`).
 
 1. **The guard** (this document, shipped first): in front of an existing GraphQL backend, gatecast parses each request and refuses the ones that are too expensive, introspective or not on an allowlist, before the backend sees them.
-2. **Subscriptions over gatecast messaging** (planned): the `graphql-ws` protocol on a route, with subscriptions served from gatecast topics. Queries and mutations are forwarded.
+2. **Subscriptions over gatecast messaging** (below): the `graphql-transport-ws` protocol on a messaging route, with subscriptions served from gatecast topics.
 3. **GraphQL from OpenAPI** (planned): `transcode: { expose: 'graphql' }`, a GraphQL API generated from a REST backend's OpenAPI spec.
 
 gatecast has its own parser for executable documents (operations and fragments, not schema definitions), the same algorithm in TypeScript (`src/graphql/`) and Rust (`gatecast_core::graphql`). Using one implementation in two languages, rather than two libraries, is what lets both runtimes refuse exactly the same requests with exactly the same messages.
@@ -77,3 +77,23 @@ A batch is refused whole if any of its operations is refused. A repeated JSON ke
 ### Not yet
 
 - Auth by operation type (say, mutations need a signed-in caller while queries are open). Not by operation name: the client chooses the name.
+
+## Subscriptions
+
+```ts
+{ name: 'live', shouldHandle: '/graphql', messaging: true, auth: 'oidc',
+  graphql: { subscriptions: { messages: { topic: 'room.{room}' } } },
+  onTopicAuth: ({ principal, topic }) => mayRead(principal, topic) }
+```
+
+A client that offers the `graphql-transport-ws` subprotocol (the `graphql-ws` library's: Apollo, urql, Relay) on a route with `graphql.subscriptions` speaks GraphQL. A client that does not gets gatecast messaging, as before. The route needs `messaging: true`, because only a messaging route accepts a WebSocket, and its `auth` decides who may connect. A credential can travel as a `bearer.` subprotocol beside `graphql-transport-ws`.
+
+- **Topics.** A subscription selects exactly one root field, which `subscriptions` maps to a topic template. Each `{placeholder}` is filled from the field's argument of that name, written in the query or passed as a variable: a string, an integer, an enum or a boolean. ⚠ The value must be a plain topic segment (letters, digits, `_`, `-`), so an argument cannot reach another topic (`a.b`, `*`, `>`). `messages(room: $r)` with `r: "lobby"` subscribes to `room.lobby`.
+- **Authorization** is the route's own topic authorization (`onTopicAuth`, or Rust's `RouteHandler::on_topic_auth`), applied as to any gatecast subscribe. A refusal ends that subscription with the error `Forbidden` (`FORBIDDEN`). So does a later revocation.
+- **Data.** Each message published on the topic is sent as `next`, with its `data` shaped to the selection, as a GraphQL server would shape a result: fields in selection order, keyed by alias, `null` where missing, lists element by element, fragments merged. gatecast has no schema; the published message is the value.
+- **The guard's limits** apply to every `subscribe`, as do persisted queries (a hash must be on the list).
+- **Protocol.** `connection_init` within 3 s (else close 4408); one only (4429); nothing before it (4401); a subscription id used twice (4409); anything malformed (4400); `ping` answered with `pong`.
+- **Not yet:** queries and mutations over the socket. They get the error "queries and mutations are sent over HTTP"; most clients send only subscriptions over a WebSocket.
+
+Both runtimes run one state machine (TypeScript `graphql/ws-session.ts`, Rust `gatecast_core::graphql_ws`), held to the shared session corpus `test/fixtures/graphql/ws.json`. `test/cross-runtime/graphql-ws.parity.test.ts` runs a real session against a TypeScript server and `gatecast-server`.
+

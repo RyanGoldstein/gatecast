@@ -39,8 +39,10 @@ const invalid = (message: string) => new GraphqlRefusal(400, 'GRAPHQL_INVALID', 
 type Tok =
   | { kind: 'punct'; value: string }
   | { kind: 'name'; value: string }
-  | { kind: 'number' }
-  | { kind: 'string' }
+  /** As written, and whether it is a float. */
+  | { kind: 'number'; text: string; float: boolean }
+  /** The value: escapes decoded, a block string dedented. */
+  | { kind: 'string'; value: string }
   | { kind: 'eof' };
 
 interface Pos { line: number; column: number }
@@ -123,69 +125,128 @@ class Lexer {
   }
 
   private number(pos: Pos): [Tok, Pos] {
+    const start = this.i;
+    let float = false;
     if (this.peek() === '-') this.bump();
     if (this.peek() === '0') {
       this.bump();
       if (isDigit(this.peek())) throw syntax(this.pos());
     } else this.digits();
-    if (this.peek() === '.') { this.bump(); this.digits(); }
+    if (this.peek() === '.') { float = true; this.bump(); this.digits(); }
     if (this.peek() === 'e' || this.peek() === 'E') {
+      float = true;
       this.bump();
       if (this.peek() === '+' || this.peek() === '-') this.bump();
       this.digits();
     }
     // A number runs straight into neither a name nor a dot (`1x`, `1.2.3`).
     if (this.peek() === '.' || nameStart(this.peek())) throw syntax(this.pos());
-    return [{ kind: 'number' }, pos];
+    return [{ kind: 'number', text: this.chars.slice(start, this.i).join(''), float }, pos];
   }
 
   private string(pos: Pos): [Tok, Pos] {
     const control = (c: string) => c.codePointAt(0)! < 0x20;
     if (this.peek(1) === '"' && this.peek(2) === '"') {
       this.bump(); this.bump(); this.bump();
+      let raw = '';
       for (;;) {
         const c = this.peek();
         if (c === undefined) throw syntax(this.pos());
         if (c === '"' && this.peek(1) === '"' && this.peek(2) === '"') {
           this.bump(); this.bump(); this.bump();
-          return [{ kind: 'string' }, pos];
+          return [{ kind: 'string', value: blockStringValue(raw) }, pos];
         }
         if (c === '\\' && this.peek(1) === '"' && this.peek(2) === '"' && this.peek(3) === '"') {
           for (let n = 0; n < 4; n++) this.bump();
+          raw += '"""';
           continue;
         }
         if (control(c) && c !== '\t' && c !== '\n' && c !== '\r') throw syntax(this.pos());
+        raw += c;
         this.bump();
       }
     }
     this.bump();
+    let value = '';
     for (;;) {
       const c = this.peek();
       if (c === undefined || c === '\n' || c === '\r') throw syntax(this.pos());
-      if (c === '"') { this.bump(); return [{ kind: 'string' }, pos]; }
+      if (c === '"') { this.bump(); return [{ kind: 'string', value }, pos]; }
       if (c === '\\') {
+        const escape = this.pos();
         this.bump();
         const e = this.peek();
-        if (e !== undefined && '"\\/bfnrt'.includes(e)) this.bump();
-        else if (e === 'u') {
+        if (e !== undefined && '"\\/bfnrt'.includes(e)) {
+          value += ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' } as Record<string, string>)[e] ?? e;
           this.bump();
-          for (let n = 0; n < 4; n++) {
-            if (!isHex(this.peek())) throw syntax(this.pos());
-            this.bump();
+        } else if (e === 'u') {
+          this.bump();
+          let code = this.hex4();
+          // A surrogate pair is one character; a lone surrogate is no
+          // character at all.
+          if (code >= 0xd800 && code < 0xdc00 && this.peek() === '\\' && this.peek(1) === 'u') {
+            const save = [this.i, this.line, this.lineStart];
+            this.bump(); this.bump();
+            const low = this.hex4();
+            if (low >= 0xdc00 && low < 0xe000) code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            else [this.i, this.line, this.lineStart] = save;
           }
+          if (code >= 0xd800 && code < 0xe000) throw syntax(escape);
+          value += String.fromCodePoint(code);
         } else throw syntax(this.pos());
         continue;
       }
       if (control(c) && c !== '\t') throw syntax(this.pos());
+      value += c;
       this.bump();
     }
   }
+
+  /** Four hex digits, as a code unit. */
+  private hex4(): number {
+    let code = 0;
+    for (let n = 0; n < 4; n++) {
+      const c = this.peek();
+      if (!isHex(c)) throw syntax(this.pos());
+      code = code * 16 + parseInt(c!, 16);
+      this.bump();
+    }
+    return code;
+  }
+}
+
+/**
+ * A block string's value (the spec's `BlockStringValue`): the common
+ * indentation of every line but the first removed, then leading and trailing
+ * blank lines. ⇄ Rust `block_string_value`.
+ */
+function blockStringValue(raw: string): string {
+  const lines = raw.split(/\r\n|\n|\r/);
+  const indent = (l: string) => Array.from(l).findIndex((c) => c !== ' ' && c !== '\t') === -1 ? Array.from(l).length : Array.from(l).findIndex((c) => c !== ' ' && c !== '\t');
+  const blank = (l: string) => indent(l) === Array.from(l).length;
+  let common: number | undefined;
+  for (const l of lines.slice(1)) if (!blank(l)) common = common === undefined ? indent(l) : Math.min(common, indent(l));
+  const out = lines.map((l, i) => (common !== undefined && i > 0 ? Array.from(l).slice(common).join('') : l));
+  while (out.length > 0 && blank(out[0])) out.shift();
+  while (out.length > 0 && blank(out[out.length - 1])) out.pop();
+  return out.join('\n');
 }
 
 // ── Parser ────────────────────────────────────────────────────────────
 
+/** An argument's value, as written. */
+export type GraphqlValue =
+  | { kind: 'variable'; name: string }
+  | { kind: 'int' | 'float' | 'enum'; text: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'boolean'; value: boolean }
+  | { kind: 'null' }
+  | { kind: 'list'; items: GraphqlValue[] }
+  | { kind: 'object'; fields: [string, GraphqlValue][] };
+
 export type Selection =
-  | { kind: 'field'; name: string; aliased: boolean; selections: Selection[] }
+  /** `alias` only when the field was aliased. */
+  | { kind: 'field'; name: string; alias?: string; arguments: [string, GraphqlValue][]; selections: Selection[] }
   | { kind: 'spread'; name: string }
   | { kind: 'inline'; selections: Selection[] };
 
@@ -307,42 +368,54 @@ class Parser {
     }
   }
 
-  private arguments(): void {
+  private arguments(): [string, GraphqlValue][] {
     this.expect('(');
     if (this.is(')')) throw syntax(this.pos);
+    const out: [string, GraphqlValue][] = [];
     while (!this.is(')')) {
-      this.name();
+      const name = this.name();
       this.expect(':');
-      this.value();
+      out.push([name, this.value()]);
     }
     this.advance();
+    return out;
   }
 
-  private value(): void {
-    if (this.is('$')) { this.advance(); this.name(); return; }
-    if (this.tok.kind === 'number' || this.tok.kind === 'string' || this.tok.kind === 'name') { this.advance(); return; }
+  private value(): GraphqlValue {
+    if (this.is('$')) { this.advance(); return { kind: 'variable', name: this.name() }; }
+    const tok = this.tok;
+    if (tok.kind === 'number') { this.advance(); return { kind: tok.float ? 'float' : 'int', text: tok.text }; }
+    if (tok.kind === 'string') { this.advance(); return { kind: 'string', value: tok.value }; }
+    if (tok.kind === 'name') {
+      this.advance();
+      if (tok.value === 'true' || tok.value === 'false') return { kind: 'boolean', value: tok.value === 'true' };
+      if (tok.value === 'null') return { kind: 'null' };
+      return { kind: 'enum', text: tok.value };
+    }
     if (this.is('[')) {
       this.enter();
       this.advance();
+      const items: GraphqlValue[] = [];
       while (!this.is(']')) {
         if (this.tok.kind === 'eof') throw syntax(this.pos);
-        this.value();
+        items.push(this.value());
       }
       this.advance();
       this.nesting -= 1;
-      return;
+      return { kind: 'list', items };
     }
     if (this.is('{')) {
       this.enter();
       this.advance();
+      const fields: [string, GraphqlValue][] = [];
       while (!this.is('}')) {
-        this.name();
+        const name = this.name();
         this.expect(':');
-        this.value();
+        fields.push([name, this.value()]);
       }
       this.advance();
       this.nesting -= 1;
-      return;
+      return { kind: 'object', fields };
     }
     throw syntax(this.pos);
   }
@@ -372,12 +445,12 @@ class Parser {
     }
     const first = this.name();
     let name = first;
-    let aliased = false;
-    if (this.is(':')) { this.advance(); name = this.name(); aliased = true; }
-    if (this.is('(')) this.arguments();
+    let alias: string | undefined;
+    if (this.is(':')) { this.advance(); name = this.name(); alias = first; }
+    const args = this.is('(') ? this.arguments() : [];
     this.directives();
     const selections = this.is('{') ? this.selectionSet() : [];
-    return { kind: 'field', name, aliased, selections };
+    return { kind: 'field', name, ...(alias !== undefined ? { alias } : {}), arguments: args, selections };
   }
 }
 
@@ -435,7 +508,7 @@ export function analyzeGraphql(doc: GraphqlDocument, operationName: string | und
         s = {
           depth: 1 + child.depth,
           fields: add(1, child.fields),
-          aliases: add(selection.aliased ? 1 : 0, child.aliases),
+          aliases: add(selection.alias !== undefined ? 1 : 0, child.aliases),
           introspection: selection.name === '__schema' || selection.name === '__type' || child.introspection,
         };
       } else if (selection.kind === 'spread') s = fragment(selection.name);
@@ -467,6 +540,8 @@ export interface GraphqlGuardOption {
   introspection?: boolean;
   /** `queries`: SHA-256 (hex) → query. `only`: refuse every other query. */
   persisted?: { queries: Readonly<Record<string, string>>; only?: boolean };
+  /** Subscription field → `{ topic }` template (`room.{room}`): GraphQL subscriptions served from gatecast topics. */
+  subscriptions?: Readonly<Record<string, { topic: string }>>;
 }
 
 export interface GraphqlGuardPolicy {
@@ -481,6 +556,27 @@ export interface GraphqlGuardPolicy {
   introspection: boolean;
   persisted?: ReadonlyMap<string, string>;
   persistedOnly: boolean;
+  /** Subscription field → topic template. */
+  subscriptions: [string, string][];
+}
+
+const NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
+
+/** The placeholders of a topic template; throws if it is malformed. ⇄ Rust `template_names`. */
+export function templateNames(template: string): string[] {
+  const names: string[] = [];
+  let rest = template;
+  for (;;) {
+    const open = rest.search(/[{}]/);
+    if (open < 0) return names;
+    if (rest[open] === '}') throw new Error(`topic ${JSON.stringify(template)} has an unmatched }`);
+    const close = rest.indexOf('}', open);
+    if (close < 0) throw new Error(`topic ${JSON.stringify(template)} has an unmatched {`);
+    const name = rest.slice(open + 1, close);
+    if (!NAME.test(name)) throw new Error(`topic ${JSON.stringify(template)}: {${name}} is not an argument name`);
+    names.push(name);
+    rest = rest.slice(close + 1);
+  }
 }
 
 /** The option, checked and with its defaults (⇄ `GuardPolicy::from_json`). */
@@ -488,7 +584,7 @@ export function graphqlGuardPolicy(option: GraphqlGuardOption): GraphqlGuardPoli
   if (!option || typeof option !== 'object') throw new Error('graphql must be an object');
   const policy: GraphqlGuardPolicy = {
     maxDepth: 15, maxFields: 500, maxAliases: 30, maxQueryBytes: 100_000, maxTokens: 10_000, maxBatch: 10,
-    maxBodyBytes: 1_048_576, introspection: true, persistedOnly: false,
+    maxBodyBytes: 1_048_576, introspection: true, persistedOnly: false, subscriptions: [],
   };
   const count = (key: string, v: unknown, min = 1) => {
     if (!Number.isInteger(v) || (v as number) < min) throw new Error(`graphql.${key} must be a ${min === 1 ? 'positive' : 'non-negative'} integer`);
@@ -526,6 +622,19 @@ export function graphqlGuardPolicy(option: GraphqlGuardOption): GraphqlGuardPoli
         policy.persistedOnly = p.only === true;
         break;
       }
+      case 'subscriptions': {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('graphql.subscriptions must be an object');
+        for (const [field, spec] of Object.entries(v as Record<string, unknown>)) {
+          if (!NAME.test(field)) throw new Error(`graphql.subscriptions: ${JSON.stringify(field)} is not a field name`);
+          if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error(`graphql.subscriptions.${field} must be an object`);
+          for (const k of Object.keys(spec)) if (k !== 'topic') throw new Error(`graphql.subscriptions.${field}: unknown field ${JSON.stringify(k)}`);
+          const topic = (spec as { topic?: unknown }).topic;
+          if (typeof topic !== 'string' || topic === '') throw new Error(`graphql.subscriptions.${field}.topic must be a non-empty string`);
+          try { templateNames(topic); } catch (err) { throw new Error(`graphql.subscriptions.${field}: ${(err as Error).message}`); }
+          policy.subscriptions.push([field, topic]);
+        }
+        break;
+      }
       default:
         throw new Error(`graphql: unknown field ${JSON.stringify(key)}`);
     }
@@ -534,7 +643,7 @@ export function graphqlGuardPolicy(option: GraphqlGuardOption): GraphqlGuardPoli
 }
 
 /** One GraphQL request, as read from HTTP. */
-interface GraphqlRequest { query?: string; operationName?: string; hash?: string }
+export interface GraphqlRequest { query?: string; operationName?: string; hash?: string }
 
 /** What the guard decided for a request it lets through. */
 export interface GraphqlPassed {
@@ -673,6 +782,45 @@ function read(method: string, contentType: string | undefined, queryString: stri
 }
 
 /**
+ * The query a request runs: its own, or the persisted one its hash names
+ * (the second value, when filled in from the list). `undefined`: a hash with
+ * no list here, forwarded unchecked — the backend's own cache can only hold
+ * queries that passed this guard in full. ⇄ Rust `resolve_query`.
+ */
+export function resolveQuery(req: GraphqlRequest, policy: GraphqlGuardPolicy): [string, string | undefined] | undefined {
+  if (req.query === undefined && req.hash === undefined) throw bad('a GraphQL request needs a query');
+  if (req.query === undefined) {
+    if (!policy.persisted) return undefined;
+    const known = policy.persisted.get(req.hash!);
+    if (known === undefined) throw new GraphqlRefusal(200, 'PERSISTED_QUERY_NOT_FOUND', 'PersistedQueryNotFound');
+    return [known, known];
+  }
+  if (req.hash !== undefined || policy.persistedOnly) {
+    const digest = sha256Hex(req.query);
+    if (req.hash !== undefined && req.hash !== digest) throw bad('the persisted query hash does not match the query');
+    if (policy.persistedOnly && !policy.persisted?.has(digest)) {
+      throw new GraphqlRefusal(400, 'PERSISTED_QUERY_NOT_ALLOWED', 'the query is not on the persisted-query list');
+    }
+  }
+  return [req.query, undefined];
+}
+
+/** Parse `query` and hold it to the policy's limits; `viaGet` refuses a mutation. ⇄ Rust `check`. */
+export function checkGraphql(query: string, operationName: string | undefined, viaGet: boolean, policy: GraphqlGuardPolicy):
+  { doc: GraphqlDocument; operation: Operation } {
+  const bytes = utf8Length(query);
+  if (bytes > policy.maxQueryBytes) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_LARGE', `query of ${bytes} bytes exceeds the limit of ${policy.maxQueryBytes}`);
+  const doc = parseGraphql(query, policy.maxTokens);
+  const { operation, stats } = analyzeGraphql(doc, operationName);
+  if (viaGet && operation.kind === 'mutation') throw new GraphqlRefusal(405, 'GRAPHQL_BAD_REQUEST', 'a mutation needs POST');
+  if (stats.depth > policy.maxDepth) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_DEEP', `query depth ${stats.depth} exceeds the limit of ${policy.maxDepth}`);
+  if (stats.fields > policy.maxFields) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_MANY_FIELDS', `query selects ${stats.fields} fields, more than the limit of ${policy.maxFields}`);
+  if (stats.aliases > policy.maxAliases) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_MANY_ALIASES', `query uses ${stats.aliases} aliases, more than the limit of ${policy.maxAliases}`);
+  if (stats.introspection && !policy.introspection) throw new GraphqlRefusal(400, 'GRAPHQL_INTROSPECTION_DISABLED', 'introspection is disabled');
+  return { doc, operation };
+}
+
+/**
  * Decide one HTTP request against `policy`. `undefined`: not a GraphQL
  * request, passed untouched. Throws a `GraphqlRefusal` to refuse.
  */
@@ -683,35 +831,10 @@ export function guardGraphql(method: string, contentType: string | undefined, qu
   const passed: GraphqlPassed = { operations: [] };
   const filled: (string | undefined)[] = [];
   for (const req of got.requests) {
-    let fill: string | undefined;
-    let query: string;
-    if (req.query === undefined && req.hash === undefined) throw bad('a GraphQL request needs a query');
-    if (req.query === undefined) {
-      // The backend's own cache, when there is no list here: it can only hold
-      // queries that passed this guard when they were sent in full.
-      if (!policy.persisted) { filled.push(undefined); continue; }
-      const known = policy.persisted.get(req.hash!);
-      if (known === undefined) throw new GraphqlRefusal(200, 'PERSISTED_QUERY_NOT_FOUND', 'PersistedQueryNotFound');
-      fill = known;
-      query = known;
-    } else {
-      query = req.query;
-      if (req.hash !== undefined || policy.persistedOnly) {
-        const digest = sha256Hex(query);
-        if (req.hash !== undefined && req.hash !== digest) throw bad('the persisted query hash does not match the query');
-        if (policy.persistedOnly && !policy.persisted?.has(digest)) {
-          throw new GraphqlRefusal(400, 'PERSISTED_QUERY_NOT_ALLOWED', 'the query is not on the persisted-query list');
-        }
-      }
-    }
-    const bytes = utf8Length(query);
-    if (bytes > policy.maxQueryBytes) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_LARGE', `query of ${bytes} bytes exceeds the limit of ${policy.maxQueryBytes}`);
-    const { operation, stats } = analyzeGraphql(parseGraphql(query, policy.maxTokens), req.operationName);
-    if (method === 'GET' && operation.kind === 'mutation') throw new GraphqlRefusal(405, 'GRAPHQL_BAD_REQUEST', 'a mutation needs POST');
-    if (stats.depth > policy.maxDepth) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_DEEP', `query depth ${stats.depth} exceeds the limit of ${policy.maxDepth}`);
-    if (stats.fields > policy.maxFields) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_MANY_FIELDS', `query selects ${stats.fields} fields, more than the limit of ${policy.maxFields}`);
-    if (stats.aliases > policy.maxAliases) throw new GraphqlRefusal(400, 'GRAPHQL_TOO_MANY_ALIASES', `query uses ${stats.aliases} aliases, more than the limit of ${policy.maxAliases}`);
-    if (stats.introspection && !policy.introspection) throw new GraphqlRefusal(400, 'GRAPHQL_INTROSPECTION_DISABLED', 'introspection is disabled');
+    const resolved = resolveQuery(req, policy);
+    if (!resolved) { filled.push(undefined); continue; }
+    const [query, fill] = resolved;
+    const { operation } = checkGraphql(query, req.operationName, method === 'GET', policy);
     passed.operations.push([operation.kind, operation.name]);
     filled.push(fill);
   }
