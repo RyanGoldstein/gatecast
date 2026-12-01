@@ -82,6 +82,7 @@ pub(crate) fn accept(
     limits: WsLimits,
     admission: Admission,
     base_url: String,
+    graphql: Option<Arc<gatecast_core::graphql::GuardPolicy>>,
 ) -> Response<ProxyBody> {
     // §4.2.1: version 13 is the only version there is. A client asking for
     // another is told which one to ask for rather than merely refused.
@@ -115,11 +116,18 @@ pub(crate) fn accept(
     let offered: Vec<&str> = header(&parts.headers, "sec-websocket-protocol")
         .map(|value| value.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
-    let agreed = offered
-        .iter()
-        .find(|p| p.starts_with(CREDENTIAL_SUBPROTOCOL_PREFIX))
-        .or_else(|| offered.first())
-        .map(|p| p.to_string());
+    // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
+    // when offered, and the connection speaks it (`serve_graphql`).
+    let graphql = graphql.filter(|_| offered.contains(&gatecast_core::graphql_ws::SUBPROTOCOL));
+    let agreed = if graphql.is_some() {
+        Some(gatecast_core::graphql_ws::SUBPROTOCOL.to_string())
+    } else {
+        offered
+            .iter()
+            .find(|p| p.starts_with(CREDENTIAL_SUBPROTOCOL_PREFIX))
+            .or_else(|| offered.first())
+            .map(|p| p.to_string())
+    };
 
     let Some(on_upgrade) = parts.extensions.remove::<OnUpgrade>() else {
         // HTTP/2 carries no Upgrade mechanism, and a server not built with
@@ -146,10 +154,16 @@ pub(crate) fn accept(
         let id = gatecast_core::messaging::random_connection_id();
         let callback_base = admission.callback_base.clone();
         let rx = control.open_admitted(id.clone(), Transport::WebSocket, admission);
+        let _span = crate::telemetry::connection_span("ws", &id);
+        if let Some(policy) = graphql {
+            control.connected(&id);
+            serve_graphql(TokioIo::new(upgraded), &id, &control, rx, limits, &policy).await;
+            control.close(&id);
+            return;
+        }
         control.deliver_hello(&id, connection_details(&control, &id, &callback_base, &base_url).as_bytes());
         control.connected(&id);
 
-        let _span = crate::telemetry::connection_span("ws", &id);
         run(TokioIo::new(upgraded), &id, &control, rx, limits).await;
         control.close(&id);
     });
@@ -176,6 +190,145 @@ pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base
     fields.insert("callbackUrl".to_string(), Value::String(control.callback_url(callback_base, id)));
     fields.insert("messageUrl".to_string(), Value::String(control.message_url(base_url, id)));
     Value::Object(fields).to_string()
+}
+
+/// How long a GraphQL client has to send `connection_init`.
+const GRAPHQL_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A connection speaking `graphql-transport-ws` (`gatecast_core::graphql_ws`):
+/// the session decides; this carries its actions out. Subscribing goes through
+/// the control plane's own subscribe — and its topic authorization — as a
+/// gatecast `subscribe` frame does; deliveries and revocations reach the
+/// session, not the client. Frames are handled in order, inline: a subscribe
+/// awaits its authorization. ⇄ TypeScript `ws.ts` `serveGraphqlWs`.
+async fn serve_graphql<S>(
+    mut io: S,
+    id: &str,
+    control: &Arc<ControlPlane>,
+    mut rx: mpsc::UnboundedReceiver<Bytes>,
+    limits: WsLimits,
+    policy: &gatecast_core::graphql::GuardPolicy,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    use gatecast_core::graphql_ws::{Action, Session};
+    let mut session = Session::new();
+    let mut assembler = Assembler::new(limits);
+    let mut pending = Vec::new();
+    let mut chunk = vec![0u8; 8192];
+    let init_deadline = tokio::time::sleep(GRAPHQL_INIT_TIMEOUT);
+    tokio::pin!(init_deadline);
+    let mut init_fired = false;
+
+    // Carries actions out; `false` once the connection is to end.
+    async fn act<S: AsyncWrite + Unpin>(
+        actions: Vec<Action>,
+        session: &mut Session,
+        io: &mut S,
+        control: &Arc<ControlPlane>,
+        id: &str,
+    ) -> bool {
+        let mut queue: std::collections::VecDeque<Action> = actions.into();
+        while let Some(action) = queue.pop_front() {
+            match action {
+                Action::Send(text) => {
+                    if io.write_all(&ws::encode_frame(OpCode::Text, text.as_bytes())).await.is_err() {
+                        return false;
+                    }
+                }
+                Action::Close(code, reason) => {
+                    let _ = io.write_all(&ws::close_frame(code, &reason)).await;
+                    return false;
+                }
+                Action::Subscribe { id: sub, topic } => {
+                    let reply = control.subscribe_action_since(id, &topic, None, None).await;
+                    let allowed = gatecast_core::json::parse(&reply)
+                        .and_then(|v| v.as_object().and_then(|o| o.get("action").cloned()))
+                        == Some(Value::String("subscribed".into()));
+                    queue.extend(session.subscribed(&sub, allowed));
+                }
+                Action::Unsubscribe(topic) => {
+                    control.unsubscribe_action(id, &topic, None).await;
+                }
+            }
+        }
+        true
+    }
+
+    loop {
+        let actions = tokio::select! {
+            _ = &mut init_deadline, if !init_fired => {
+                init_fired = true;
+                session.timeout()
+            }
+            outgoing = rx.recv() => {
+                let Some(frame) = outgoing else { break };
+                // What gatecast pushes: a published message (`{topic, data,
+                // id?}`) or a revocation (`{topic, action: "revoked"}`).
+                let parsed = std::str::from_utf8(&frame).ok().and_then(gatecast_core::json::parse);
+                match parsed.as_ref().and_then(Value::as_object) {
+                    Some(m) => match (m.get("topic"), m.get("action"), m.get("data")) {
+                        (Some(Value::String(topic)), Some(Value::String(a)), _) if a == "revoked" => session.revoked(topic),
+                        (Some(Value::String(topic)), None, Some(data)) => session.publish(topic, &data.to_string()),
+                        _ => Vec::new(),
+                    },
+                    None => Vec::new(),
+                }
+            }
+            read = io.read(&mut chunk) => {
+                let count = match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => count,
+                };
+                pending.extend_from_slice(&chunk[..count]);
+                let mut actions = Vec::new();
+                loop {
+                    let (frame, consumed) = match ws::decode_frame(&pending, &limits) {
+                        Decoded::Frame { frame, consumed } => (frame, consumed),
+                        Decoded::Incomplete => break,
+                        Decoded::Error(err) => {
+                            let _ = io.write_all(&ws::close_frame(err.close_code(), &err.to_string())).await;
+                            let _ = io.shutdown().await;
+                            return;
+                        }
+                    };
+                    pending.drain(..consumed);
+                    let message = match assembler.accept(frame) {
+                        Ok(Some(message)) => message,
+                        Ok(None) => continue,
+                        Err(err) => {
+                            let _ = io.write_all(&ws::close_frame(err.close_code(), &err.to_string())).await;
+                            let _ = io.shutdown().await;
+                            return;
+                        }
+                    };
+                    match message {
+                        Message::Ping(payload) => {
+                            let _ = io.write_all(&ws::encode_frame(OpCode::Pong, &payload)).await;
+                        }
+                        Message::Pong(_) => {}
+                        Message::Close { code, .. } => {
+                            let _ = io.write_all(&ws::close_frame(code.unwrap_or(1000), "")).await;
+                            let _ = io.shutdown().await;
+                            return;
+                        }
+                        Message::Text(text) => actions.extend(session.frame(&text, policy)),
+                        // The protocol is text; a binary frame is not one of its messages.
+                        Message::Binary(_) => actions.push(Action::Close(4400, "Invalid message received".into())),
+                    }
+                }
+                if pending.len() > limits.max_frame + 14 {
+                    let _ = io.write_all(&ws::close_frame(ProtocolError::FrameTooLarge.close_code(), "frame too large")).await;
+                    break;
+                }
+                actions
+            }
+        };
+        if !act(actions, &mut session, &mut io, control, id).await {
+            break;
+        }
+    }
+    let _ = io.shutdown().await;
 }
 
 /// Drive one socket until either end stops.
