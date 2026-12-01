@@ -180,6 +180,14 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// Guard this route's GraphQL backend — TypeScript's `graphql` route
+    /// option (`docs/GRAPHQL.md`), as JSON in that shape. Checked by
+    /// `start_server` before it listens; a bad option is an error naming the
+    /// route.
+    fn graphql(&self) -> Option<serde_json::Value> {
+        None
+    }
+
     /// ⚠ May this route hold a realtime connection? **Default false**, matching
     /// `RouteHandler.messaging` in TypeScript and for the same reason: a route
     /// carrying `auth: false` must never also mean "unauthenticated anyone may
@@ -421,6 +429,14 @@ pub async fn start_server(
             transcodes.insert(handler.name().to_string(), Arc::new(compiled));
         }
     }
+    let mut graphql = std::collections::HashMap::new();
+    for handler in &handlers {
+        if let Some(option) = handler.graphql() {
+            let policy = gatecast_core::graphql::GuardPolicy::from_json(&option)
+                .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("route {:?}: {why}", handler.name())))?;
+            graphql.insert(handler.name().to_string(), Arc::new(policy));
+        }
+    }
     let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
 
     // Which surface hosts which endpoint: the shared resolution, so this
@@ -496,6 +512,7 @@ pub async fn start_server(
     config.webhooks = options.webhooks.map(Arc::new);
     config.signed = options.signed.clone();
     config.transcodes = transcodes;
+    config.graphql = graphql;
     if let Some(tls) = &options.tls {
         let reloading = crate::tls::ReloadingTls::new(tls.clone()).map_err(|e| invalid(e.to_string()))?;
         let built = reloading.current();

@@ -19,6 +19,7 @@ pub mod config;
 pub mod connections;
 pub mod fanout;
 pub mod glob;
+pub mod graphql;
 pub mod host;
 pub mod json;
 pub mod jwks;

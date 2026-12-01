@@ -1,0 +1,1560 @@
+{
+ "about": "Shared GraphQL guard corpus: each case is run by test/graphql-guard.test.ts and crates/gatecast-core/tests/graphql_guard.rs, which must produce `expect` exactly. Expectations are written by GRAPHQL_GOLDEN=write npx vitest run test/graphql-guard.test.ts, then reviewed.",
+ "cases": [
+  {
+   "name": "a simple query",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ me { id } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "named operation with variables and directives",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"query Q($id: ID!, $n: [Int!] = [1, 2]) @live { user(id: $id, first: $n) @include(if: true) { id ...on User { name } } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Q"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "block strings, comments, commas and a BOM",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"\\ufeff# a comment\\n{ a(s: \\\"\\\"\\\"multi\\nline \\\\\\\"\\\"\\\" quote\\\"\\\"\\\"), b(x: \\\"esc \\\\\\\" \\\\u00e9\\\") , }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "empty document",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 1\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "only a comment",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"# nothing\\n\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 2, column 1\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "unterminated string",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"abc) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 15\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "string broken by a newline",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"ab\\ncd\\\") }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 11\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "unterminated block string",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"\\\"\\\"abc) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 17\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a bad escape",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"\\\\q\\\") }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 10\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a short unicode escape",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"\\\\u12\\\") }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 13\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a stray character",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a ^ }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 5\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a number running into a name",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(n: 1x) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 9\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a leading zero",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(n: 01) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 9\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a dot after a number",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(n: 1.) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 10\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "two dots",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ..a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 3\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an error after CRLF lines",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{\\r\\n  a\\r\\n  b(\\r\\n}\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 4, column 1\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an error after a lone CR",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{\\r a(\\r}\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 3, column 1\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "columns count characters, not UTF-16 units",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"\\ud83d\\ude00\\ud83d\\ude00\\\") ^ }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 14\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an empty selection set",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 3\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "empty arguments",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a() }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 5\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a fragment named on",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...F } fragment on on T { a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 19\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a fragment without on",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...F } fragment F T { a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 21\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an inline fragment without a type",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ... { a } ... @skip(if: false) { b } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "a schema definition",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"type Query { a: Int }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the document defines a schema, not an operation\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a description before a definition",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"\\\"desc\\\" query { a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 1\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "nesting past the parser's bound",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a { a }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query nests more than 256 levels\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "values nested past the parser's bound",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(x: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query nests more than 256 levels\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an unclosed list value",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(x: [1, 2 }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"Syntax error at line 1, column 14\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "depth at the limit",
+   "policy": {
+    "maxDepth": 3
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a { b { c } } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "depth over the limit",
+   "policy": {
+    "maxDepth": 3
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a { b { c { d } } } }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query depth 4 exceeds the limit of 3\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "depth through fragments",
+   "policy": {
+    "maxDepth": 3
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a { ...F } } fragment F on T { b { ...G } } fragment G on T { c { d } }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query depth 4 exceeds the limit of 3\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "fields counted per use of a fragment",
+   "policy": {
+    "maxFields": 8
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...F ...F ...F } fragment F on T { a b c }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query selects 9 fields, more than the limit of 8\",\"extensions\":{\"code\":\"GRAPHQL_TOO_MANY_FIELDS\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a fragment bomb within the limit",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...A } fragment A on T { ...B ...B ...B ...B } fragment B on T { ...C ...C ...C ...C } fragment C on T { ...D ...D ...D ...D } fragment D on T { a b c d }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "aliases over the limit",
+   "policy": {
+    "maxAliases": 2
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a1: a a2: a a3: a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query uses 3 aliases, more than the limit of 2\",\"extensions\":{\"code\":\"GRAPHQL_TOO_MANY_ALIASES\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "no aliases allowed",
+   "policy": {
+    "maxAliases": 0
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ x: a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query uses 1 aliases, more than the limit of 0\",\"extensions\":{\"code\":\"GRAPHQL_TOO_MANY_ALIASES\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "introspection allowed by default",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ __schema { types { name } } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "__schema refused",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ __schema { types { name } } }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "__type in a fragment refused",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...F } fragment F on Query { __type(name: \\\"User\\\") { name } }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "__typename is not introspection",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ me { __typename id } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "a fragment cycle",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...A } fragment A on T { ...B } fragment B on T { a ...A }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"fragment spreads form a cycle\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "an unknown fragment",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...Missing }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query spreads a fragment it does not define\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a fragment defined twice",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ ...F } fragment F on T { a } fragment F on T { b }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a fragment is defined more than once\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "two operations without operationName",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"query A { a } query B { b }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"operationName is required when the query has several operations\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "two operations, one named",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"query A { a } mutation B { b }\",\"operationName\":\"B\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "mutation",
+       "B"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "operationName naming nothing",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"query A { a }\",\"operationName\":\"Nope\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"operationName names no operation in the query\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "only fragments",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"fragment F on T { a }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query has no operation\",\"extensions\":{\"code\":\"GRAPHQL_INVALID\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a subscription",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"subscription S { messages { id } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "subscription",
+       "S"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "query bytes over the limit",
+   "policy": {
+    "maxQueryBytes": 10
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ aaaaaaaaaa }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query of 14 bytes exceeds the limit of 10\",\"extensions\":{\"code\":\"GRAPHQL_TOO_LARGE\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "tokens over the limit",
+   "policy": {
+    "maxTokens": 5
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a b c d e }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query of more than 5 tokens\",\"extensions\":{\"code\":\"GRAPHQL_TOO_LARGE\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "GET with a query",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query=%7B%20me%20%7B%20id%20%7D%20%7D&operationName=",
+   "body": "",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "GET with + as space",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query={+me+{+id+}+}",
+   "body": "",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "GET of a mutation is refused",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query=mutation+%7B+a+%7D",
+   "body": "",
+   "expect": {
+    "refused": {
+     "status": 405,
+     "body": "{\"errors\":[{\"message\":\"a mutation needs POST\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "GET without GraphQL parameters passes",
+   "policy": {},
+   "method": "GET",
+   "queryString": "page=1",
+   "body": "",
+   "expect": {
+    "notGraphql": true
+   }
+  },
+  {
+   "name": "GET with no query string passes",
+   "policy": {},
+   "method": "GET",
+   "queryString": "",
+   "body": "",
+   "expect": {
+    "notGraphql": true
+   }
+  },
+  {
+   "name": "GET with a malformed escape",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query=%7",
+   "body": "",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query string is malformed\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "GET with extensions that are not JSON",
+   "policy": {},
+   "method": "GET",
+   "queryString": "extensions=%7Bnope",
+   "body": "",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"extensions is not JSON\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "PUT is not GraphQL",
+   "policy": {},
+   "method": "PUT",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\"}",
+   "expect": {
+    "notGraphql": true
+   }
+  },
+  {
+   "name": "application/graphql",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/graphql",
+   "queryString": "",
+   "body": "{ me { id } }",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "content type with a charset",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json; charset=utf-8",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "text/plain is refused",
+   "policy": {},
+   "method": "POST",
+   "contentType": "text/plain",
+   "queryString": "",
+   "body": "{ a }",
+   "expect": {
+    "refused": {
+     "status": 415,
+     "body": "{\"errors\":[{\"message\":\"a GraphQL request is application/json or application/graphql\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "no content type is refused",
+   "policy": {},
+   "method": "POST",
+   "queryString": "",
+   "body": "{ a }",
+   "expect": {
+    "refused": {
+     "status": 415,
+     "body": "{\"errors\":[{\"message\":\"a GraphQL request is application/json or application/graphql\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "malformed JSON",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": ",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the request body is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a query that is not a string",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": 5}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the request body is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a JSON string body",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "\"{ a }\"",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the request body is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "no query",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"variables\": {}}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a GraphQL request needs a query\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "null query and null extensions",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": null, \"extensions\": null}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a GraphQL request needs a query\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "extensions that are not an object",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\",\"extensions\":[1]}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"extensions must be an object\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a lone surrogate",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a(s: \\\"\\ud800\\\") }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the request body is not a GraphQL request\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a batch",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[{\"query\": \"{ a }\"}, {\"query\": \"query N { b }\", \"operationName\": \"N\"}]",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ],
+      [
+       "query",
+       "N"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "an empty batch",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[]",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"an empty batch\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a batch over the limit",
+   "policy": {
+    "maxBatch": 2
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[{\"query\": \"{ a }\"}, {\"query\": \"{ a }\"}, {\"query\": \"{ a }\"}]",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a batch of 3 operations exceeds the limit of 2\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a batch with one refused",
+   "policy": {
+    "maxDepth": 2
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[{\"query\": \"{ a }\"}, {\"query\": \"{ a { b { c } } }\"}]",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query depth 3 exceeds the limit of 2\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a body over the limit",
+   "policy": {
+    "maxBodyBytes": 10
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ aaaaaaaaaaaaaaaaaaaa }\"}",
+   "expect": {
+    "refused": {
+     "status": 413,
+     "body": "{\"errors\":[{\"message\":\"the request body exceeds 10 bytes\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a known hash is filled in, numbers as JavaScript writes them",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     }
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"operationName\":\"Me\",\"variables\":{\"n\":1.0,\"big\":1e21,\"small\":1.5e-7,\"x\":100E-2},\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60EF33A4050D1CFDDF0DBF20373CFA01DAD4E013B84359D7AC73A0B823EAD6D8\"}}}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": "{\"operationName\":\"Me\",\"variables\":{\"n\":1,\"big\":1e+21,\"small\":1.5e-7,\"x\":1},\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60EF33A4050D1CFDDF0DBF20373CFA01DAD4E013B84359D7AC73A0B823EAD6D8\"}},\"query\":\"query Me { me { id name } }\"}"
+    }
+   }
+  },
+  {
+   "name": "a known hash with query: null keeps its place",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     }
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":null,\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}},\"z\":\"\\b\\f\\u0001\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": "{\"query\":\"query Me { me { id name } }\",\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}},\"z\":\"\\b\\f\\u0001\"}"
+    }
+   }
+  },
+  {
+   "name": "an unknown hash",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     }
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}}",
+   "expect": {
+    "refused": {
+     "status": 200,
+     "body": "{\"errors\":[{\"message\":\"PersistedQueryNotFound\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_FOUND\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a hash with no list here is forwarded unchecked",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}}",
+   "expect": {
+    "passed": {
+     "operations": [],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "a hash that does not match its query",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": \"{ a }\", \"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the persisted query hash does not match the query\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a matching hash with its query",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": \"query Me { me { id name } }\", \"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}}}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "persistedQuery without a hash",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\",\"extensions\":{\"persistedQuery\":{\"version\":1}}}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"persistedQuery needs a sha256Hash\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "only: a listed query sent in full",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     },
+     "only": true
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"query Me { me { id name } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "only: an unlisted query",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     },
+     "only": true
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\":\"{ me { id } }\"}",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query is not on the persisted-query list\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_ALLOWED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "GET with a known hash is filled in",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     }
+    }
+   },
+   "method": "GET",
+   "queryString": "extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%2260ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8%22%7D%7D&operationName=Me",
+   "body": "",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": "extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%2260ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8%22%7D%7D&operationName=Me&query=query%20Me%20%7B%20me%20%7B%20id%20name%20%7D%20%7D"
+    }
+   }
+  },
+  {
+   "name": "a batch with one filled in",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     }
+    }
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[{\"query\":\"{ a }\"},{\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}}}]",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ],
+      [
+       "query",
+       "Me"
+      ]
+     ],
+     "rewritten": "[{\"query\":\"{ a }\"},{\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}},\"query\":\"query Me { me { id name } }\"}]"
+    }
+   }
+  },
+  {
+   "name": "⚠ a fragment bomb past the limit is counted, not expanded",
+   "policy": {},
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\": \"{ ...A } fragment A on T {  ...B ...B ...B ...B ...B ...B ...B ...B } fragment B on T {  ...C ...C ...C ...C ...C ...C ...C ...C } fragment C on T {  ...D ...D ...D ...D ...D ...D ...D ...D } fragment D on T {  ...E ...E ...E ...E ...E ...E ...E ...E } fragment E on T {  ...F ...F ...F ...F ...F ...F ...F ...F } fragment F on T { a b }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query selects 65536 fields, more than the limit of 500\",\"extensions\":{\"code\":\"GRAPHQL_TOO_MANY_FIELDS\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ introspection behind an alias",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\": \"{ x: __schema { types { name } } }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ introspection in an inline fragment",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\": \"{ ... on Query { __type(name: \\\"U\\\") { name } } }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ introspection in the second operation of a batch",
+   "policy": {
+    "introspection": false
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "[{\"query\": \"{ a }\"}, {\"query\": \"{ __schema { types { name } } }\"}]",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"introspection is disabled\",\"extensions\":{\"code\":\"GRAPHQL_INTROSPECTION_DISABLED\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ aliases spread through a fragment",
+   "policy": {
+    "maxAliases": 3
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\": \"{ ...F ...F } fragment F on T { a: x b: x }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query uses 4 aliases, more than the limit of 3\",\"extensions\":{\"code\":\"GRAPHQL_TOO_MANY_ALIASES\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ a repeated JSON key: the last value is the query, as JSON.parse reads it",
+   "policy": {
+    "maxDepth": 2
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\",\"query\":\"{ a { b { c } } }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"query depth 3 exceeds the limit of 2\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ a POST with a query in the URL",
+   "policy": {},
+   "method": "POST",
+   "queryString": "query=%7B+a+%7B+b+%7D+%7D",
+   "body": "{\"query\": \"{ a }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a POST carries its GraphQL request in the body, not the URL\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "⚠ a POST with extensions in the URL",
+   "policy": {},
+   "method": "POST",
+   "queryString": "extensions=%7B%7D",
+   "body": "{\"query\": \"{ a }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"a POST carries its GraphQL request in the body, not the URL\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "a POST with other URL parameters",
+   "policy": {},
+   "method": "POST",
+   "queryString": "trace=1",
+   "body": "{\"query\": \"{ a }\"}",
+   "contentType": "application/json",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "⚠ GET repeating query",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query=%7Ba%7D&query=%7Ba%7Bb%7Bc%7D%7D%7D",
+   "body": "",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query string repeats a GraphQL parameter\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+    }
+   }
+  },
+  {
+   "name": "GET with an empty operationName",
+   "policy": {},
+   "method": "GET",
+   "queryString": "query=%7B+me+%7B+id+%7D+%7D&operationName=",
+   "body": "",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "an empty operationName in JSON",
+   "policy": {},
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\":\"{ a }\",\"operationName\":\"\"}",
+   "contentType": "application/json",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    }
+   }
+  },
+  {
+   "name": "⚠ the persisted list is matched exactly: one space more is not listed",
+   "policy": {
+    "persisted": {
+     "queries": {
+      "60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8": "query Me { me { id name } }"
+     },
+     "only": true
+    }
+   },
+   "method": "POST",
+   "queryString": "",
+   "body": "{\"query\": \"query Me { me { id name } } \"}",
+   "contentType": "application/json",
+   "expect": {
+    "refused": {
+     "status": 400,
+     "body": "{\"errors\":[{\"message\":\"the query is not on the persisted-query list\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_ALLOWED\"}}]}"
+    }
+   }
+  }
+ ]
+}

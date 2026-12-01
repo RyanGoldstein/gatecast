@@ -89,6 +89,9 @@ pub struct NativeListenerOptions {
     /// ⚠ The caller hands over every route needing a method that
     /// `nativeAuthMethods` did not list for these same settings.
     pub auth_config: Option<String>,
+    /// Routes' `graphql` guards: JSON `{ <route name>: <option> }`, run in
+    /// Rust as TypeScript runs them (`docs/GRAPHQL.md`).
+    pub graphql: Option<String>,
     /// TypeScript's `principalHeader`: the header carrying the verified
     /// principal (default `proxy-principal-id`) and, when set, its claims.
     /// ⚠ Both are stripped from EVERY inbound request, so a renamed header
@@ -220,6 +223,15 @@ impl NativeListener {
             }));
         }
 
+        if let Some(json) = options.graphql.as_deref() {
+            let routes: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(json).map_err(|e| Error::from_reason(format!("graphql: {e}")))?;
+            for (name, option) in routes {
+                let policy = gatecast_core::graphql::GuardPolicy::from_json(&option)
+                    .map_err(|why| Error::from_reason(format!("graphql: route {name:?}: {why}")))?;
+                config.graphql.insert(name, Arc::new(policy));
+            }
+        }
         if let Some(json) = options.auth_config.as_deref() {
             gatecast_proxy::auth_config::AuthPluginConfig::from_json(json).apply(&mut config);
         }

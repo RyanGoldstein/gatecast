@@ -419,6 +419,13 @@ export interface RouteHandler {
   transcode?: import('./route-transcode.js').TranscodeOption;
 
   /**
+   * Guard a GraphQL backend: parse each GraphQL request and refuse ones over
+   * the limits, introspective, or off a persisted-query list — before the
+   * backend sees them (`docs/GRAPHQL.md`). Checked at start-up.
+   */
+  graphql?: import('./graphql/guard.js').GraphqlGuardOption;
+
+  /**
    * Record messages so a client that reconnects receives what it missed (and
    * let this route's connections resume) — `true`, limits, or narrowed by topic
    * pattern. See `docs/REPLAY.md`.

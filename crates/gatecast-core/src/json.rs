@@ -71,6 +71,58 @@ impl Value {
     }
 }
 
+/// `JSON.stringify` of what `JSON.parse` would make of `value`: as
+/// [`Value::to_string`], with every number written as JavaScript writes it
+/// (`1.0` → `1`, `1e2` → `100`, `1e21` → `1e+21`), since JavaScript keeps no
+/// number's original spelling.
+pub fn stringify_js(value: &Value) -> String {
+    fn normalize(value: &Value) -> Value {
+        match value {
+            Value::Number(n) => Value::Number(n.parse::<f64>().map(js_number).unwrap_or_else(|_| n.clone())),
+            Value::Array(items) => Value::Array(items.iter().map(normalize).collect()),
+            Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), normalize(v))).collect()),
+            other => other.clone(),
+        }
+    }
+    normalize(value).to_string()
+}
+
+/// ECMAScript's `Number::toString` for a finite number (ECMA-262 §6.1.6.1.20):
+/// the shortest digits that round-trip, written fixed between 1e-7 and 1e21
+/// and exponential (`1e+21`, `1.5e-7`) outside.
+pub fn js_number(x: f64) -> String {
+    if !x.is_finite() {
+        // JSON has no Infinity or NaN; `JSON.stringify` writes null.
+        return "null".into();
+    }
+    if x == 0.0 {
+        return "0".into();
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    // Rust's `{:e}` is the shortest round-trip form: `d.ddde±x`.
+    let sci = format!("{:e}", x.abs());
+    let (mantissa, exp) = sci.split_once('e').expect("{:e} has an exponent");
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i64;
+    let n = exp.parse::<i64>().expect("{:e} exponent") + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat((-n) as usize))
+    } else {
+        let e = n - 1;
+        let e = if e >= 0 { format!("+{e}") } else { e.to_string() };
+        if k == 1 {
+            format!("{digits}e{e}")
+        } else {
+            format!("{}.{}e{e}", &digits[..1], &digits[1..])
+        }
+    };
+    format!("{sign}{body}")
+}
+
 /// An ECMAScript array index: the canonical decimal form of 0..=2^32-2.
 /// Objects list these keys first, ascending, whatever order they arrived in.
 fn array_index(key: &str) -> Option<u32> {
@@ -89,6 +141,9 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            // As `JSON.stringify` writes them.
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -210,7 +265,18 @@ fn parse_string(b: &[char], i: &mut usize) -> Option<String> {
                     'u' => {
                         let hex: String = b.get(*i..*i + 4)?.iter().collect();
                         *i += 4;
-                        let code = u32::from_str_radix(&hex, 16).ok()?;
+                        let mut code = u32::from_str_radix(&hex, 16).ok()?;
+                        // A surrogate PAIR (`\ud83d\ude00`) is one character, as
+                        // JSON.parse reads it — escaped emoji are common. A lone
+                        // surrogate cannot be held by a Rust string and is refused.
+                        if (0xD800..0xDC00).contains(&code) && b.get(*i) == Some(&'\\') && b.get(*i + 1) == Some(&'u') {
+                            let low: String = b.get(*i + 2..*i + 6)?.iter().collect();
+                            let low = u32::from_str_radix(&low, 16).ok()?;
+                            if (0xDC00..0xE000).contains(&low) {
+                                *i += 6;
+                                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                            }
+                        }
                         out.push(char::from_u32(code)?);
                     }
                     other => out.push(other),
@@ -259,4 +325,23 @@ mod key_order {
             assert_eq!(parse(input).unwrap().to_string(), *node, "{input}");
         }
     }
+
+    #[test]
+    fn js_number_writes_numbers_as_javascript_does() {
+        for (x, s) in [
+            (1.0, "1"), (100.0, "100"), (0.5, "0.5"), (-0.0, "0"), (1e21, "1e+21"), (1e20, "100000000000000000000"),
+            (1.5e-7, "1.5e-7"), (1e-6, "0.000001"), (123.456, "123.456"), (12345678901234567890.0, "12345678901234567000"),
+            (-2.5e30, "-2.5e+30"), (0.1 + 0.2, "0.30000000000000004"),
+        ] {
+            assert_eq!(super::js_number(x), s, "{x}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_surrogate_pair_is_one_character_and_a_lone_one_is_refused() {
+        assert_eq!(super::parse(r#""\ud83d\ude00""#), Some(super::Value::String("😀".into())));
+        assert_eq!(super::parse(r#""\ud800""#), None);
+        assert_eq!(super::parse(r#""\ud800\u0041""#), None);
+    }
 }
+
