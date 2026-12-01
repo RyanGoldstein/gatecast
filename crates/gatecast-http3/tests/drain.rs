@@ -143,3 +143,73 @@ async fn the_drain_is_BOUNDED() {
     // where the kubelet SIGKILLs and the drain was worse than useless.
     assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
 }
+
+#[tokio::test]
+async fn a_draining_connection_is_told_to_GO_and_what_is_IN_FLIGHT_finishes() {
+    common::install_crypto();
+    let (certs, key) = common::test_cert();
+    let cert = certs[0].clone();
+    let server = Http3Server::bind("127.0.0.1:0".parse().unwrap(), certs, key).expect("bind");
+    let addr = server.local_addr();
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        server
+            .serve_with_shutdown(
+                Arc::new(|r: Request<()>, _b: Bytes| async move {
+                    if r.uri().path() == "/slow" {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                    }
+                    Reply::text(Bytes::from(r.uri().path().to_string()))
+                }),
+                async { let _ = rx.await; },
+                // ⚠ A LONG drain timeout: finishing well inside it is the point.
+                quick_drain(0, 10_000),
+            )
+            .await;
+    });
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).expect("trust the test cert");
+    let mut tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).expect("client endpoint");
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(
+        quinn::crypto::rustls::QuicClientConfig::try_from(tls).expect("quic client config"),
+    )));
+    let conn = endpoint.connect(addr, "localhost").expect("connect").await.expect("handshake");
+    let (mut driver, send_request) = h3::client::new(h3_quinn::Connection::new(conn)).await.expect("h3 client");
+    // Kept alive by the client, as a browser keeps one: it never closes it.
+    tokio::spawn(async move {
+        let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+    });
+    let get = |path: &'static str| {
+        let mut send_request = send_request.clone();
+        async move {
+            let req = Request::builder().uri(format!("https://localhost{path}")).body(()).expect("request");
+            let mut stream = send_request.send_request(req).await.expect("send_request");
+            stream.finish().await.expect("finish");
+            let status = stream.recv_response().await.expect("response").status();
+            let mut body = Vec::new();
+            while let Some(mut chunk) = stream.recv_data().await.expect("data") {
+                use bytes::Buf;
+                body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+            }
+            (status, String::from_utf8(body).expect("utf-8"))
+        }
+    };
+    assert_eq!(get("/").await.1, "/");
+
+    let slow = tokio::spawn(get("/slow"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    tx.send(()).expect("signal");
+
+    // The request in flight when draining began is answered…
+    assert_eq!(slow.await.expect("slow request"), (http::StatusCode::OK, "/slow".to_string()));
+    // …and the connection is then closed by the server (GOAWAY, RFC 9114
+    // §5.2), so the drain ends with it — not at its 10 s timeout, which an
+    // idle connection held open every time before.
+    serving.await.expect("serve task");
+    assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+}

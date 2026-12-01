@@ -2683,6 +2683,17 @@ pub(crate) fn serve_io<I>(
         let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             // Only HTTP/3 arrives here; telemetry records it as such.
             req.extensions_mut().insert(crate::telemetry::ViaHttp3);
+            // What a hand-over reports about the connection: QUIC is always
+            // TLS 1.3, its ALPN `h3` (client certificates are checked on TCP
+            // only, so none is claimed here).
+            req.extensions_mut().insert(crate::exchange::Accepted {
+                local: None,
+                tls: Some(crate::exchange::TlsFacts {
+                    version: Some("TLSv1.3".into()),
+                    alpn: Some("h3".into()),
+                    ..Default::default()
+                }),
+            });
             crate::telemetry::scoped(
                 config.telemetry.clone(),
                 crate::tls::PEER_CERT.scope(

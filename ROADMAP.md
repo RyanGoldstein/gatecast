@@ -25,7 +25,6 @@ Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.m
 
 ### The native listener
 Wired (`docs/NATIVE-LISTENER.md`). Next, so more routes are served in Rust:
-- **HTTP/3 through exchanges**, replacing its HTTP/1.1-over-a-pipe bridge.
 
 ### HTTP/3
 In both runtimes, off by default (`http3` feature in the Rust crates; TLS terminates in the gateway, as HTTP/3 requires). Shown in a real browser (2026-11-24, `scripts/h3-browser-check.mjs`): Chromium loads pages and fetches over `h3` from both runtimes, and on a returning visit races HTTP/3 from the remembered `Alt-Svc`.
