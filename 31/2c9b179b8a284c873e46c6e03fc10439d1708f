@@ -1,0 +1,70 @@
+packages/gatecast/src/browser-bundle.ts
+  s_c839e404d51af9::t_9bc63e36f6d8bc 17-18,35-58,124-127,137-140
+  s_c839e404d51af9::t_018b42d18f4b36 141
+packages/gatecast/src/surfaces.ts
+  s_c839e404d51af9::t_6ccb7918b70c62 354
+packages/gatecast/test/client-served.test.ts
+  s_c839e404d51af9::t_8c17523380adfc 1-17,20-62,74-82,84-131
+  s_c839e404d51af9::t_31592c697b8770 18-19,63-73
+  s_c839e404d51af9::t_c96bc78ff3e247 83
+packages/gatecast/test/react-hooks.test.tsx
+  s_c839e404d51af9::t_43c047c2754eb9 10,12,70-92
+  s_c839e404d51af9::t_7f3c32ed25976b 93-94
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_4a5070ddbbaedd 612-622
+  s_c839e404d51af9::t_27a5439cf9f6b5 318-325,333-336,345-346
+  s_c839e404d51af9::t_81e256647bf325 611
+CHANGELOG.md
+  s_c839e404d51af9::t_738d50759a1e89 7
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_9bc63e36f6d8bc 299
+packages/gatecast/scripts/build-client.mjs
+  s_c839e404d51af9::t_9bc63e36f6d8bc 6,14,45-48
+  s_c839e404d51af9::t_18727eac7b86d3 49
+crates/gatecast-core/src/surfaces.rs
+  s_c839e404d51af9::t_e51a9d9bd5744c 374
+  s_c839e404d51af9::t_c89e4ed600822b 358-360,367-373
+  s_c839e404d51af9::t_31592c697b8770 467-483
+  s_c839e404d51af9::t_af13268d1b7e07 375-376
+packages/gatecast/README.md
+  s_c839e404d51af9::t_738d50759a1e89 2035-2037,2042,2280-2281
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_cb51a9d97dea76 2021-2023,2025,2027-2042
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_6ccb7918b70c62 73,956-959,1473,2321-2322,2564-2574,2581
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_27a5439cf9f6b5 149-157,162,186-189,192-193,208-219,471-476,823-828
+packages/gatecast/src/browser/served.ts
+  s_c839e404d51af9::t_0c13bd7586de73 1-29
+packages/gatecast/src/react/MessageClientProvider.tsx
+  s_c839e404d51af9::t_1c55745c7017eb 10-19,64,76,110,128-156,160,193
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_c89e4ed600822b 433-445
+  s_c839e404d51af9::t_cb51a9d97dea76 87,235
+packages/gatecast/scripts/check-served.mjs
+  s_c839e404d51af9::t_a69f0adafb9049 11,39-42
+packages/gatecast/src/browser/global.ts
+  s_c839e404d51af9::t_0c13bd7586de73 8
+  s_c839e404d51af9::t_5b7cfc29dcd42c 10-19,25-26
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_9ae7a7f62cdc3b 76,191-213
+  s_c839e404d51af9::t_70f17e3cbf5c4a 214-215
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_ce6ae3f6520996 127-139,142-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "312c9b179b8a284c873e46c6e03fc10439d1708f",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
