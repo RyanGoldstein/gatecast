@@ -666,7 +666,8 @@ async fn start_signed_proxy(backend: SocketAddr) -> SocketAddr {
     config.backends = HashMap::from([("primary".to_string(), Backend::http(backend.to_string()))]);
     config.signed = Some(gatecast_proxy::auth::SignedSettings {
         jwks_json: serde_json::json!({ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": SIGNED_TEST_X, "kid": "test-ed", "alg": "EdDSA" }] }).to_string(),
-        policy: gatecast_core::oidc::SignedPolicy { audience: "gateway".into(), max_lifetime_secs: 300, leeway_secs: 5 },
+        policy: gatecast_core::oidc::SignedPolicy { audience: "gateway".into(), max_lifetime_secs: 300, leeway_secs: 5, user_claim: None },
+        cookie_name: None,
     });
     let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config).await.unwrap();
     let addr = server.local_addr();

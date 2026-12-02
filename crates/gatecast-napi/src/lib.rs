@@ -765,6 +765,7 @@ pub fn signed_verify(
         audience,
         max_lifetime_secs: u64::from(max_lifetime_secs),
         leeway_secs: u64::from(leeway_secs),
+        user_claim: None,
     };
     match verify_signed(&token, &jwks_json, &policy, now_secs.max(0) as u64) {
         Ok(principal) => format!("ok:{}", principal.id),

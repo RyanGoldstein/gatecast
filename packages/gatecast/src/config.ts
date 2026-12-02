@@ -58,6 +58,8 @@ export interface ProxyConfig {
    * it is seeing the caller's certificate when it is seeing the proxy's.
    */
   upstreamTls?: import('./upstream-tls.js').UpstreamTlsOptions;
+  /** Removed from the `Cookie` header of every forwarded request: the session handoff's cookie (docs/SESSION.md). */
+  sessionCookie?: string;
   /**
    * Which forwarding headers to emit — `both` by default.
    *

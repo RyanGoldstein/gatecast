@@ -227,6 +227,10 @@ pub struct SignedPolicy {
     /// The longest lifetime (`exp − iat`) a token may declare.
     pub max_lifetime_secs: u64,
     pub leeway_secs: u64,
+    /// The principal is this claim's value (a session handoff's `uid`),
+    /// instead of `anonymous:<audience>`. A token without it, as a non-empty
+    /// string, is refused — never made anonymous.
+    pub user_claim: Option<String>,
 }
 
 /// Default `max_lifetime_secs`: five minutes, with the page refreshing.
@@ -288,16 +292,52 @@ pub fn verify_signed(
         return Err(Rejection::WrongAudience);
     }
 
+    let id = match &policy.user_claim {
+        Some(claim) => match claims.get(claim).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            Some(user) => user.to_string(),
+            None => return Err(Rejection::NoUsableClaim),
+        },
+        None => format!("anonymous:{}", policy.audience),
+    };
     let mut principal_claims = serde_json::Map::new();
     principal_claims.insert("via".into(), serde_json::Value::String("signed".into()));
     if let Some(sub) = claims.get("sub").and_then(|v| v.as_str()) {
         principal_claims.insert("sub".into(), serde_json::Value::String(sub.into()));
     }
     Ok(Principal {
-        id: format!("anonymous:{}", policy.audience),
+        id,
         claims: serde_json::Value::Object(principal_claims).to_string(),
         token: None,
     })
+}
+
+/// [`verify_signed`] against each key on its own, so a set of raw keys (no
+/// `kid`, as a rotation list of public keys arrives) verifies a token whatever
+/// `kid` it names. A key with a DIFFERENT `kid` is skipped; one without is
+/// tried. The signature is still required. The first key that verifies the
+/// signature decides; otherwise the last refusal. ⇄ TypeScript `verifySignedAny`.
+pub fn verify_signed_any(token: &str, jwks_json: &str, policy: &SignedPolicy, now_secs: u64) -> Result<Principal, Rejection> {
+    let kid = unverified_kid(token);
+    let set: serde_json::Value = serde_json::from_str(jwks_json).map_err(|_| Rejection::UnknownKey)?;
+    let keys = set.get("keys").and_then(|k| k.as_array()).ok_or(Rejection::UnknownKey)?;
+    let mut last = Rejection::UnknownKey;
+    for key in keys {
+        let key_kid = key.get("kid").and_then(|k| k.as_str());
+        if let (Some(wanted), Some(have)) = (kid.as_deref(), key_kid) {
+            if wanted != have {
+                continue;
+            }
+        }
+        let mut attempt = key.clone();
+        if let (Some(wanted), None, Some(object)) = (kid.as_deref(), key_kid, attempt.as_object_mut()) {
+            object.insert("kid".into(), serde_json::Value::String(wanted.into()));
+        }
+        match verify_signed(token, &serde_json::json!({ "keys": [attempt] }).to_string(), policy, now_secs) {
+            Err(miss @ (Rejection::BadSignature | Rejection::UnknownKey)) => last = miss,
+            verdict => return verdict,
+        }
+    }
+    Err(last)
 }
 
 /// `aud` is a string OR an array of strings (RFC 7519 §4.1.3).
@@ -859,6 +899,7 @@ mod tests {
             audience: f["policy"]["audience"].as_str().unwrap().into(),
             max_lifetime_secs: f["policy"]["maxLifetimeSec"].as_u64().unwrap(),
             leeway_secs: f["policy"]["leewaySec"].as_u64().unwrap(),
+            user_claim: None,
         };
         verify_signed(f["tokens"][name].as_str().unwrap(), &f["jwks"].to_string(), &policy, f["now"].as_u64().unwrap())
     }

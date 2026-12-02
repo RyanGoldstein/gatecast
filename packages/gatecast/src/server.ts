@@ -1,6 +1,7 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
+import { handleSession, resolveSession } from './session.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
@@ -108,6 +109,7 @@ import {
   createAuthPathPolicy,
   createPathFilter,
   mergeRules,
+  pathOf,
   stripPathPrefix,
   warnIfControlPathsExcluded,
   type AuthPathPolicy,
@@ -374,6 +376,14 @@ export interface ServerOptions {
    * body intact. Off unless set.
    */
   webhooks?: WebhookOptions;
+
+  /**
+   * Session handoff (`docs/SESSION.md`): `<prefix>/session` mints a short-lived
+   * token on `mint.hosts` and, on `accept.hosts`, keeps it as a host-only
+   * cookie the `signed` method reads (`cookieName`). Off unless set. ⚠ Refused
+   * on a trusted surface.
+   */
+  session?: import('./session.js').SessionOptions;
 
   /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
   onWebhook?: (webhook: Webhook) => void | Promise<void>;
@@ -1283,7 +1293,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const auth: AuthRuntime = await createAuthRuntime({
     config: options.authConfig,
     defaultPlugin: options.auth,
-    names: [...routeAuthNames, publishAuth],
+    names: [...routeAuthNames, publishAuth, ...(options.session?.mint ? [options.session.mint.auth] : [])],
     dirs: options.authPluginsDir,
     inline: options.authPlugins,
     builtins: options.builtinPlugins,
@@ -1472,6 +1482,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const mainSurfaces = surfacesOn(surfaces, config.port);
   const proxySurface = surfaces.find((surface) => surface.proxy);
 
+  // Session handoff: one path, on the main port. ⚠ Never on a trusted surface:
+  // a trusted surface takes provenance as identity, and a session endpoint
+  // there would mint for whoever reached it.
+  const session = options.session ? resolveSession(options.session) : undefined;
+  if (session && mainSurfaces.some((surface) => surface.trusted)) {
+    throw new Error('session: the main port is a trusted surface; the session endpoint is refused there (docs/SESSION.md)');
+  }
+  const sessionPath = `${mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX}/session`;
+  // The backend never sees the credential.
+  if (session?.accept) config.sessionCookie = session.accept.cookieName;
+
   // Webhooks: recorded and fanned out as a server publish is, and carried to
   // other instances by the transport.
   const webhooks = options.webhooks ? webhookIntake(options.webhooks) : undefined;
@@ -1533,6 +1554,19 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Not found' }));
             statusCode = pathFilter.status;
+            end();
+            return;
+          }
+
+          // 0b. Session handoff (docs/SESSION.md): after the path filter, before
+          //     the control endpoints and every route.
+          if (session && pathOf(url) === sessionPath) {
+            await handleSession(req, res, session, async (selector) => {
+              const outcome = await auth.authenticate(req, selector, connectionMetadata(req, 'main', 'http'));
+              if (outcome.ok) return outcome.principal ? { id: outcome.principal.id } : undefined;
+              return outcome.unavailable ? 'unavailable' : undefined;
+            });
+            statusCode = res.statusCode;
             end();
             return;
           }
@@ -1838,6 +1872,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       authConfig: nativeAuth.config,
       principalHeader: config.principalHeader,
       stripPrefix: config.stripPrefix,
+      ...(session ? { sessionPath, sessionCookie: session.accept?.cookieName } : {}),
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,

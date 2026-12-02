@@ -89,6 +89,9 @@ pub struct ServerConfig {
     /// The `signed` auth method — TypeScript's `SignedConfig`.
     #[serde(default)]
     pub signed: Option<SignedFileConfig>,
+    /// The session handoff endpoint (`docs/SESSION.md`) — TypeScript's `session`.
+    #[serde(default)]
+    pub session: Option<SessionFileConfig>,
     /// Removed from the front of the path hooks and backends see —
     /// TypeScript's `stripPrefix`.
     #[serde(default, rename = "stripPrefix")]
@@ -154,6 +157,57 @@ pub struct ForwardClientCertFileConfig {
 pub struct SignedFileConfig {
     pub keys: Vec<serde_json::Value>,
     pub audience: String,
+    #[serde(default)]
+    pub max_lifetime_sec: Option<u64>,
+    #[serde(default)]
+    pub leeway_sec: Option<u64>,
+    /// The principal is this claim's value (`uid` for a session handoff).
+    #[serde(default)]
+    pub user_claim: Option<String>,
+    /// Also read the token from this cookie.
+    #[serde(default)]
+    pub cookie_name: Option<String>,
+}
+
+/// `session` — mint, accept or both (`docs/SESSION.md`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionFileConfig {
+    #[serde(default)]
+    pub mint: Option<SessionMintFileConfig>,
+    #[serde(default)]
+    pub accept: Option<SessionAcceptFileConfig>,
+}
+
+/// `session.mint` — signs with a local Ed25519 key (PKCS#8 PEM file); a KMS
+/// signer is a library caller's `SessionSigner`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionMintFileConfig {
+    pub hosts: Vec<String>,
+    /// A method name or a list, tried in order (required).
+    pub auth: serde_json::Value,
+    /// One audience or a list.
+    pub audience: serde_json::Value,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    pub private_key_file: String,
+}
+
+/// `session.accept`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionAcceptFileConfig {
+    pub hosts: Vec<String>,
+    pub audience: String,
+    /// Ed25519 JWKs, or base64 DER SPKI strings.
+    pub keys: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub origins: Vec<String>,
+    #[serde(default)]
+    pub cookie_name: Option<String>,
     #[serde(default)]
     pub max_lifetime_sec: Option<u64>,
     #[serde(default)]
@@ -538,6 +592,23 @@ mod tests {
             serde_json::from_str::<ServerConfig>(r#"{"backend":"x","stun":{"prot":3478}}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn session_parses_and_a_typo_inside_it_is_caught() {
+        let config: ServerConfig = serde_json::from_str(
+            r#"{"backend":"x","session":{
+                "mint":{"hosts":["site.test"],"auth":"oidc","audience":["apm","metrics"],"keyId":"k1","privateKeyFile":"/k.pem"},
+                "accept":{"hosts":["apm.test"],"audience":"apm","keys":["MCowBQYDK2VwAyEA"],"origins":["https://site.test"]}}}"#,
+        )
+        .unwrap();
+        let session = config.session.unwrap();
+        assert_eq!(session.mint.unwrap().private_key_file, "/k.pem");
+        assert_eq!(session.accept.unwrap().origins, vec!["https://site.test".to_string()]);
+        assert!(serde_json::from_str::<ServerConfig>(
+            r#"{"backend":"x","session":{"accept":{"hosts":["a"],"audience":"a","keys":[],"origin":["https://a"]}}}"#
+        )
+        .is_err());
     }
 
     #[test]

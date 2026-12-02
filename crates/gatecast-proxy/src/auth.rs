@@ -251,6 +251,9 @@ pub const SIGNED_METHOD: &str = "signed";
 pub struct SignedSettings {
     pub jwks_json: String,
     pub policy: gatecast_core::oidc::SignedPolicy,
+    /// Also read the token from this cookie (a session handoff's), beside
+    /// `Authorization: Signed …`.
+    pub cookie_name: Option<String>,
 }
 
 /// Where a request arrived — TypeScript's `ConnectionMetadata`, the part the
@@ -369,7 +372,7 @@ pub async fn authenticate_at(
         } else if method == MTLS_METHOD {
             authenticate_mtls(connection, header)
         } else if method == SIGNED_METHOD {
-            authenticate_signed(connection, header("authorization"), now)
+            authenticate_signed(connection, header("authorization"), header("cookie"), now)
         } else {
             authenticate_oidc(settings, jwks, url, headers, now).await
         };
@@ -428,17 +431,23 @@ fn authenticate_mtls<'h>(connection: &Connection<'_>, header: impl Fn(&str) -> O
     }
 }
 
-/// `Authorization: Signed <token>` against the configured keys and rules.
-fn authenticate_signed(connection: &Connection<'_>, authorization: Option<&str>, now: u64) -> Outcome {
+/// `Authorization: Signed <token>` — or the configured cookie (a session
+/// handoff's) — against the configured keys and rules.
+fn authenticate_signed(connection: &Connection<'_>, authorization: Option<&str>, cookie: Option<&str>, now: u64) -> Outcome {
     let Some(settings) = connection.signed else {
         return Outcome::Unsupported("signed is required but no keys are configured".into());
     };
+    let from_cookie = settings
+        .cookie_name
+        .as_deref()
+        .and_then(|name| cookie.and_then(|c| gatecast_core::session::cookie_value(c, name)));
     let token = authorization
-        .and_then(|h| h.get(..7).filter(|s| s.eq_ignore_ascii_case("signed ")).map(|_| h[7..].trim()));
+        .and_then(|h| h.get(..7).filter(|s| s.eq_ignore_ascii_case("signed ")).map(|_| h[7..].trim().to_string()))
+        .or(from_cookie);
     let Some(token) = token.filter(|t| !t.is_empty()) else {
         return Outcome::Rejected("no credential presented".into());
     };
-    match oidc::verify_signed(token, &settings.jwks_json, &settings.policy, now) {
+    match oidc::verify_signed_any(&token, &settings.jwks_json, &settings.policy, now) {
         Ok(principal) => Outcome::Authenticated(Box::new(crate::module::Principal {
             id: principal.id,
             claims: principal.claims,

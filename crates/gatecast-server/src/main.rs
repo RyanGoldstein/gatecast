@@ -966,8 +966,32 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                 audience: signed.audience.clone(),
                 max_lifetime_secs: signed.max_lifetime_sec.unwrap_or(gatecast_core::oidc::SIGNED_DEFAULT_LIFETIME_SECS),
                 leeway_secs: signed.leeway_sec.unwrap_or(60),
+                user_claim: signed.user_claim.clone(),
             },
+            cookie_name: signed.cookie_name.clone(),
         });
+    }
+    if let Some(session) = &config.session {
+        // ⚠ Never on a trusted surface: provenance there is identity, and a
+        // session endpoint would mint for whoever reached it.
+        if config.provenance.surface_trusted {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — session: the surface is trusted; the session endpoint is refused there (docs/SESSION.md)");
+            std::process::exit(2);
+        }
+        if proxy.policy.is_none() {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — session needs routes (the endpoint is served by the routing pipeline)");
+            std::process::exit(2);
+        }
+        match session_config(session, &config.control.prefix) {
+            Ok(resolved) => {
+                proxy.session_cookie = resolved.accept.as_ref().map(|a| a.cookie_name.clone());
+                proxy.session = Some(Arc::new(resolved));
+            }
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — session: {why}");
+                std::process::exit(2);
+            }
+        }
     }
     if let Some(tls) = config.tls.as_ref().filter(|t| !t.tcp) {
         // QUIC only: a TLS block that secures nothing, or asks for client
@@ -1141,6 +1165,78 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         transport.stop(ctx).await;
     }
     gatecast_core::dp_info!("gatecast-server: stopped");
+}
+
+/// The `session` block, checked — TypeScript's `resolveSession`.
+fn session_config(file: &config::SessionFileConfig, prefix: &str) -> Result<gatecast_proxy::session::SessionConfig, String> {
+    fn strings(value: &serde_json::Value, what: &str) -> Result<Vec<String>, String> {
+        let list: Vec<String> = match value {
+            serde_json::Value::String(one) => vec![one.clone()],
+            serde_json::Value::Array(many) => many
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{what} must be strings")))
+                .collect::<Result<_, _>>()?,
+            _ => return Err(format!("{what} must be a string or a list")),
+        };
+        if list.is_empty() || list.iter().any(String::is_empty) {
+            return Err(format!("{what} is empty"));
+        }
+        Ok(list)
+    }
+    let mint = match &file.mint {
+        None => None,
+        Some(m) => {
+            if m.hosts.is_empty() {
+                return Err("mint.hosts is empty".into());
+            }
+            let pem = std::fs::read_to_string(&m.private_key_file)
+                .map_err(|e| format!("mint.privateKeyFile {:?}: {e}", m.private_key_file))?;
+            let signer = gatecast_proxy::session::LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("mint.privateKeyFile: {e}"))?;
+            Some(gatecast_proxy::session::Mint {
+                hosts: m.hosts.clone(),
+                auth: gatecast_core::auth::AuthSelector { methods: strings(&m.auth, "mint.auth")?, required: true },
+                audience: strings(&m.audience, "mint.audience")?,
+                ttl_seconds: m.ttl_seconds.unwrap_or(gatecast_core::session::DEFAULT_TTL_SECONDS),
+                key_id: m.key_id.clone(),
+                signer: std::sync::Arc::new(signer),
+            })
+        }
+    };
+    let accept = match &file.accept {
+        None => None,
+        Some(a) => {
+            if a.hosts.is_empty() {
+                return Err("accept.hosts is empty".into());
+            }
+            if a.audience.is_empty() {
+                return Err("accept.audience is required".into());
+            }
+            if a.keys.is_empty() {
+                return Err("accept.keys is empty".into());
+            }
+            let keys = a
+                .keys
+                .iter()
+                .map(|k| match k {
+                    serde_json::Value::String(spki) => gatecast_proxy::session::spki_to_jwk(spki).map_err(|e| format!("accept.keys: {e}")),
+                    other => Ok(other.clone()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(gatecast_proxy::session::Accept {
+                hosts: a.hosts.clone(),
+                audience: a.audience.clone(),
+                jwks_json: serde_json::json!({ "keys": keys }).to_string(),
+                origins: a.origins.clone(),
+                cookie_name: a.cookie_name.clone().unwrap_or_else(|| gatecast_core::session::DEFAULT_COOKIE.into()),
+                max_lifetime_secs: a.max_lifetime_sec.unwrap_or(gatecast_core::session::DEFAULT_TTL_SECONDS),
+                leeway_secs: a.leeway_sec.unwrap_or(60),
+            })
+        }
+    };
+    if mint.is_none() && accept.is_none() {
+        return Err("needs mint, accept or both".into());
+    }
+    Ok(gatecast_proxy::session::SessionConfig { path: format!("{prefix}/session"), mint, accept })
 }
 
 /// A surface's control-endpoint selector: the listed methods, required.
