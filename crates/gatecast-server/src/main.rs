@@ -487,6 +487,13 @@ async fn main() {
                 "gatecast-server:   origin allowlist: {}",
                 config.origin_policy.describe()
             );
+            match client_address_config(&gatecast_core::net::parse_rules(env("CLIENT_TRUSTED_PROXIES").as_deref()), env("CLIENT_ADDRESS_HEADER").as_deref()) {
+                Ok(client_address) => config.client_address = client_address,
+                Err(why) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — clientAddress: {why}");
+                    std::process::exit(2);
+                }
+            }
             config.webhooks = webhooks_config(env("WEBHOOKS"), config.control.is_some());
             config.internal_cidrs = gatecast_core::net::expand_rules(&gatecast_core::config::split_list(
                 env("INTERNAL_CIDRS").as_deref(),
@@ -1002,6 +1009,13 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             cookie_name: signed.cookie_name.clone(),
         });
     }
+    match client_address_config(&config.client_address.trusted_proxies, config.client_address.header.as_deref()) {
+        Ok(client_address) => proxy.client_address = client_address,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — clientAddress: {why}");
+            std::process::exit(2);
+        }
+    }
     if let Some(session) = &config.session {
         // ⚠ Never on a trusted surface: provenance there is identity, and a
         // session endpoint would mint for whoever reached it.
@@ -1196,6 +1210,20 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         transport.stop(ctx).await;
     }
     gatecast_core::dp_info!("gatecast-server: stopped");
+}
+
+/// `clientAddress`, checked — refuses `*` and anything that is not an address
+/// or CIDR rather than trusting more than was meant.
+fn client_address_config(trusted: &[String], header: Option<&str>) -> Result<gatecast_core::client_address::ClientAddressConfig, String> {
+    let header = match header {
+        None => gatecast_core::client_address::ClientHeader::default(),
+        Some(h) => gatecast_core::client_address::ClientHeader::parse(h).ok_or_else(|| format!("header {h:?} is not x-forwarded-for or forwarded"))?,
+    };
+    let config = gatecast_core::client_address::ClientAddressConfig::new(trusted, header)?;
+    if !config.trusted.is_empty() {
+        gatecast_core::dp_info!("gatecast-server:   client address: {} behind {}", header.name(), trusted.join(", "));
+    }
+    Ok(config)
 }
 
 /// The `session` block, checked — TypeScript's `resolveSession`.

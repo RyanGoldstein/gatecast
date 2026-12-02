@@ -96,3 +96,8 @@ export const PRIVATE_RANGES: readonly string[] = [
   '192.168.0.0/16',
   '::1',
 ];
+
+/** Expand the `private` shorthand into the ranges everyone means by "inside". */
+export function expandRules(rules: readonly string[]): string[] {
+  return rules.flatMap((rule) => (rule === 'private' ? [...PRIVATE_RANGES] : [rule]));
+}

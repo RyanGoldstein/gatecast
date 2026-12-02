@@ -278,6 +278,9 @@ pub struct ProxyConfig {
     /// A session endpoint served by the receiving pipeline (`delegate_exchange`):
     /// its path is handed over whatever route would match it.
     pub session_handover_path: Option<String>,
+    /// Who the client is behind trusted proxies (`docs/LIMITS.md` §1) — for
+    /// limits, IP lists and logs, ⚠ never for auth. Default: the socket peer.
+    pub client_address: gatecast_core::client_address::ClientAddressConfig,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -410,6 +413,7 @@ impl ProxyConfig {
             session: None,
             session_cookie: None,
             session_handover_path: None,
+            client_address: Default::default(),
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -727,6 +731,7 @@ async fn collect_bounded(
             .upper()
             .is_some_and(|upper| upper > MAX_CONTROL_BODY_BYTES)
     {
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
         return Err(error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             "body exceeds the control-endpoint limit",
@@ -736,10 +741,10 @@ async fn collect_bounded(
     let limited = http_body_util::Limited::new(body, MAX_CONTROL_BODY_BYTES as usize);
     match limited.collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
-        Err(_) => Err(error_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "body exceeds the control-endpoint limit",
-        )),
+        Err(_) => {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+            Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "body exceeds the control-endpoint limit"))
+        }
     }
 }
 
@@ -874,15 +879,20 @@ async fn serve_request(
         header("tracestate").as_deref(),
     );
     let tracer = crate::telemetry::tracer();
+    let mut attributes = vec![
+        KeyValue::new("http.method", method.clone()),
+        KeyValue::new("http.url", url.clone()),
+        KeyValue::new("http.route_type", route_type),
+        KeyValue::new("network.protocol.version", protocol),
+    ];
+    // The client behind trusted proxies (OpenTelemetry `client.address`).
+    if let Some(client_address) = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), req.headers()) {
+        attributes.push(KeyValue::new("client.address", client_address));
+    }
     let span = tracer
         .span_builder("proxy.http.request")
         .with_kind(SpanKind::Server)
-        .with_attributes([
-            KeyValue::new("http.method", method.clone()),
-            KeyValue::new("http.url", url.clone()),
-            KeyValue::new("http.route_type", route_type),
-            KeyValue::new("network.protocol.version", protocol),
-        ])
+        .with_attributes(attributes)
         .start_with_context(&tracer, &parent);
     let cx = parent.with_span(span);
     let mut record = crate::telemetry::RequestRecord {
@@ -1035,6 +1045,7 @@ async fn forward(
         }
         match decision {
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
                 return Ok(error_response(status, "not found"));
             }
@@ -1089,6 +1100,7 @@ async fn forward(
                         .get(http::header::ORIGIN)
                         .and_then(|v| v.to_str().ok());
                     if !config.origin_policy.allows(origin) {
+                        crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
                         return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
                     }
                 }
@@ -1134,6 +1146,7 @@ async fn forward(
                             crate::telemetry::instruments()
                                 .http_unauthorized
                                 .add(1, &[]);
+                            crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
                             return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
                         }
                     }
@@ -1308,6 +1321,7 @@ async fn admit(
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
     if !config.origin_policy.allows(origin) {
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
         gatecast_core::dp_error!(
             "gatecast-proxy: realtime connection refused on {}: origin {origin:?} is not allowed",
             found.name
@@ -1368,6 +1382,7 @@ async fn admit(
                 crate::telemetry::instruments()
                     .http_unauthorized
                     .add(1, &[]);
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
                 return error_response(StatusCode::FORBIDDEN, "Forbidden");
             }
         }
@@ -2456,6 +2471,7 @@ async fn serve_message(
             crate::telemetry::instruments()
                 .http_unauthorized
                 .add(1, &[]);
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
             return error_response(StatusCode::FORBIDDEN, "Forbidden");
         }
         crate::telemetry::instruments().http_authorized.add(1, &[]);
@@ -2582,6 +2598,7 @@ async fn serve_webhook(
     if !intake.allow_cidrs.is_empty() {
         let address = peer.map(|p| gatecast_core::net::normalize_address(&p.ip().to_string()));
         if !gatecast_core::net::matches_any(address.as_deref(), &intake.allow_cidrs) {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::IpDenied);
             return error_response(StatusCode::FORBIDDEN, "Forbidden");
         }
     }
@@ -2592,7 +2609,10 @@ async fn serve_webhook(
         },
         None => None,
     };
-    let too_large = || error_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large");
+    let too_large = || {
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+        error_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload too large")
+    };
     let declared = parts.headers.get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > intake.max_body_bytes as u64) {
         return too_large();

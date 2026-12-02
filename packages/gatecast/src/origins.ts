@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import type { RequestAuthorizer } from './auth/gate.js';
 import type { RequestKind } from './auth/types.js';
 import { globMatch } from './router.js';
@@ -123,6 +124,18 @@ export function originOf(headers: Record<string, string | string[] | undefined>)
  * Rejection is indistinguishable from an auth failure by design — a caller that
  * can tell the two apart learns whether its origin is on the list.
  */
+/**
+ * Requests the origin check refused. They reach the caller as "not
+ * authorized", by design; this is how they are counted as `origin_denied`
+ * rather than `unauthorized` (`refusalOf`).
+ */
+const refusedByOrigin = new WeakSet<IncomingMessage>();
+
+/** Why an authorizer said no to `req`: its origin, or its credential. */
+export function refusalOf(req: IncomingMessage): 'origin_denied' | 'unauthorized' {
+  return refusedByOrigin.has(req) ? 'origin_denied' : 'unauthorized';
+}
+
 export function withOriginCheck(
   authorize: RequestAuthorizer,
   policy: OriginPolicy,
@@ -133,6 +146,7 @@ export function withOriginCheck(
     if (kind !== 'http') {
       const origin = originOf(req.headers);
       if (!policy.allows(origin)) {
+        refusedByOrigin.add(req);
         onReject?.(origin, kind);
         return false;
       }

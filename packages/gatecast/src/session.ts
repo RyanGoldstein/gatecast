@@ -13,6 +13,7 @@ import {
 } from './session-core.js';
 import { verifySignedAny } from './auth/plugins/signed.js';
 import type { AuthSelector } from './auth/registry.js';
+import { recordRefusal } from './telemetry.js';
 
 /** Signs a token's signing input; returns the 64-byte Ed25519 signature. */
 export type SessionSigner = (signingInput: Buffer) => Promise<Uint8Array> | Uint8Array;
@@ -162,7 +163,10 @@ export async function handleSession(
       const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
       if (type !== 'application/json') return send(res, 415, { ...cors, 'content-type': 'application/json' }, json('Unsupported media type'));
       const body = await readBody(req, MAX_SESSION_BODY_BYTES);
-      if (body === 'too-large') return send(res, 413, { ...cors, 'content-type': 'application/json' }, json('Payload too large'));
+      if (body === 'too-large') {
+        recordRefusal('body_too_large');
+        return send(res, 413, { ...cors, 'content-type': 'application/json' }, json('Payload too large'));
+      }
       const token = sessionTokenFromBody(body);
       if (!token) return send(res, 401, { ...cors, 'content-type': 'application/json' }, json('Unauthorized'));
       const now = Math.floor(Date.now() / 1000);

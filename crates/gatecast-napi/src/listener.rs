@@ -105,6 +105,10 @@ pub struct NativeListenerOptions {
     pub session_path: Option<String>,
     /// The session cookie, stripped from every forwarded `Cookie` header.
     pub session_cookie: Option<String>,
+    /// `clientAddress.trustedProxies`, comma-separated (unexpanded).
+    pub client_trusted_proxies: Option<String>,
+    /// `clientAddress.header`: `x-forwarded-for` (default) or `forwarded`.
+    pub client_header: Option<String>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -246,6 +250,16 @@ impl NativeListener {
         config.strip_prefix = options.strip_prefix.clone().unwrap_or_default();
         config.session_handover_path = options.session_path.clone().filter(|p| !p.is_empty());
         config.session_cookie = options.session_cookie.clone().filter(|c| !c.is_empty());
+        let header = match options.client_header.as_deref() {
+            None => gatecast_core::client_address::ClientHeader::default(),
+            Some(h) => gatecast_core::client_address::ClientHeader::parse(h)
+                .ok_or_else(|| napi::Error::from_reason(format!("clientHeader: {h:?} is not x-forwarded-for or forwarded")))?,
+        };
+        config.client_address = gatecast_core::client_address::ClientAddressConfig::new(
+            &gatecast_core::net::parse_rules(options.client_trusted_proxies.as_deref()),
+            header,
+        )
+        .map_err(napi::Error::from_reason)?;
         if let Some(pem) = options.upstream_ca_pem.as_deref() {
             config.upstream_roots = Some(crate::forwarder::roots_from_pem(pem, "upstreamCaPem")?);
         }

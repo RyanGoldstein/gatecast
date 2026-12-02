@@ -10,6 +10,7 @@
 
 pub mod log;
 pub mod broadcast;
+pub mod client_address;
 pub mod altsvc;
 pub mod forwarded;
 pub mod h3eligible;

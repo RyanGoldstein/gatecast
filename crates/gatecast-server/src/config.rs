@@ -92,6 +92,10 @@ pub struct ServerConfig {
     /// The session handoff endpoint (`docs/SESSION.md`) — TypeScript's `session`.
     #[serde(default)]
     pub session: Option<SessionFileConfig>,
+    /// Who the client is behind trusted proxies (`docs/LIMITS.md` §1) —
+    /// TypeScript's `clientAddress`.
+    #[serde(default, rename = "clientAddress")]
+    pub client_address: ClientAddressFileConfig,
     /// Removed from the front of the path hooks and backends see —
     /// TypeScript's `stripPrefix`.
     #[serde(default, rename = "stripPrefix")]
@@ -167,6 +171,16 @@ pub struct SignedFileConfig {
     /// Also read the token from this cookie.
     #[serde(default)]
     pub cookie_name: Option<String>,
+}
+
+/// `clientAddress` — `{ trustedProxies: [...], header: "x-forwarded-for" }`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ClientAddressFileConfig {
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+    #[serde(default)]
+    pub header: Option<String>,
 }
 
 /// `session` — mint, accept or both (`docs/SESSION.md`).

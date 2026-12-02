@@ -141,6 +141,7 @@ instruments! {
     http_requests: counter = "httpRequests",
     http_authorized: counter = "httpAuthorized",
     http_unauthorized: counter = "httpUnauthorized",
+    refusals: counter = "refusals",
     messages_received: counter = "messagesReceived",
     messages_forwarded: counter = "messagesForwarded",
     pubsub_actions: counter = "pubsubActions",
@@ -506,5 +507,33 @@ mod tests {
             assert!(inject(&extract(Some(bad), None)).is_none(), "{bad}");
         }
     }
+}
+
+/// Why something was refused — `proxy.refusals`' `reason` (`docs/LIMITS.md` §7).
+/// ⇄ TypeScript `RefusalReason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Unauthorized,
+    PathFiltered,
+    OriginDenied,
+    BodyTooLarge,
+    IpDenied,
+}
+
+impl Refusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Refusal::Unauthorized => "unauthorized",
+            Refusal::PathFiltered => "path_filtered",
+            Refusal::OriginDenied => "origin_denied",
+            Refusal::BodyTooLarge => "body_too_large",
+            Refusal::IpDenied => "ip_denied",
+        }
+    }
+}
+
+/// Count one refusal.
+pub fn record_refusal(reason: Refusal) {
+    instruments().refusals.add(1, &[KeyValue::new("reason", reason.as_str())]);
 }
 

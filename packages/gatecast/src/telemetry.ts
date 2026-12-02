@@ -56,6 +56,7 @@ export interface Instruments {
   principalExpirations: Counter;
   pubsubFanout: Counter;
   callbacksReceived: Counter;
+  refusals: Counter;
   errors: Counter;
   connectionsActive: UpDownCounter;
   subscriptionsActive: UpDownCounter;
@@ -242,6 +243,9 @@ function createInstruments(meter: Meter): Instruments {
     }),
     callbacksReceived: meter.createCounter('proxy.callbacks.received', {
       description: 'Backend callback POSTs received',
+    }),
+    refusals: meter.createCounter('proxy.refusals', {
+      description: 'Requests, connections and actions refused, by reason (docs/LIMITS.md)',
     }),
     errors: meter.createCounter('proxy.errors', {
       description: 'Total errors',
@@ -599,3 +603,12 @@ export function restoreConsole(): void {
 // Re-export commonly used OTel types and values for convenience
 export { SpanStatusCode };
 export type { Meter, Tracer, Context };
+
+/** Why something was refused — `proxy.refusals`' `reason` (`docs/LIMITS.md` §7). ⇄ Rust `telemetry::Refusal`. */
+export type RefusalReason = 'unauthorized' | 'path_filtered' | 'origin_denied' | 'body_too_large' | 'ip_denied';
+
+/** Count one refusal. */
+export function recordRefusal(reason: RefusalReason): void {
+  getInstruments().refusals.add(1, { reason });
+}
+

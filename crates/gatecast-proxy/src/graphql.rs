@@ -22,6 +22,9 @@ impl GraphqlModule {
 }
 
 fn refuse(refusal: &Refusal) -> Flow {
+    if refusal.status == 413 {
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+    }
     let mut headers = HeaderMap::new();
     headers.insert(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Flow::Respond {

@@ -8,6 +8,7 @@ import { trace } from '@opentelemetry/api';
 import { next, respond, type Module } from '../module.js';
 import { readBounded } from '../route-transcode.js';
 import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, type GraphqlGuardOption, type GraphqlGuardPolicy } from './guard.js';
+import { recordRefusal } from '../telemetry.js';
 
 const compiled = new WeakMap<object, GraphqlGuardPolicy>();
 
@@ -67,5 +68,6 @@ export function graphqlStage(req: IncomingMessage, policy: GraphqlGuardPolicy): 
 }
 
 function refuse(refusal: GraphqlRefusal) {
+  if (refusal.status === 413) recordRefusal('body_too_large');
   return respond(refusal.status, Buffer.from(refusal.body(), 'utf8'), { 'content-type': 'application/json' });
 }

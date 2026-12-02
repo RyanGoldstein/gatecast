@@ -49,7 +49,8 @@ import type { PathFilter } from './paths.js';
 import { applyPrincipalHeader } from './principal-header.js';
 import { upstreamSecureContext } from './upstream-tls.js';
 import { shouldRetry } from './retry.js';
-import { getInstruments, getTracer, injectTraceContext, SpanStatusCode, timeStageAsync } from './telemetry.js';
+import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
+import { refusalOf } from './origins.js';
 import type { NativeForwarder } from './native.js';
 import { forwardNatively } from './native-forwarder.js';
 import {
@@ -119,11 +120,13 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
         // 403 when authentication passed but the route's onAuthorize said no.
         switch (getAuthFailure(req)) {
           case 'unauthenticated':
+            recordRefusal(refusalOf(req));
             return reject(401, 'unauthenticated');
           case 'unavailable':
             return respond(503, Buffer.from(JSON.stringify({ error: 'authentication is temporarily unavailable' })),
               { 'content-type': 'application/json' });
           default:
+            recordRefusal(refusalOf(req));
             return reject(403, 'unauthorized');
         }
       }
@@ -157,6 +160,7 @@ export function pathFilterStage(req: IncomingMessage, route: ResolvedRoute, path
       const url = req.url ?? '/';
       if (pathFilter.allowsForRoute(url, route.name)) return next;
       debug('[proxy] path disabled for route %s: %s', route.name, url);
+      recordRefusal('path_filtered');
       return jsonResponse(pathFilter.status, { error: 'Not found' });
     },
   };

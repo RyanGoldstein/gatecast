@@ -133,6 +133,13 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         unit: None,
     },
     InstrumentSpec {
+        key: "refusals",
+        name: "proxy.refusals",
+        kind: Kind::Counter,
+        description: "Requests, connections and actions refused, by reason (docs/LIMITS.md)",
+        unit: None,
+    },
+    InstrumentSpec {
         key: "errors",
         name: "proxy.errors",
         kind: Kind::Counter,
@@ -366,7 +373,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 37);
+        assert_eq!(INSTRUMENTS.len(), 38);
     }
 
     #[test]

@@ -23,6 +23,7 @@ import { frameGrpcMessage, GrpcStatus, httpToGrpcStatus, Transcoder, unframeGrpc
 import { buildResponse, decodeText, encodeText, grpcWebContentType, parseGrpcWebContentType, type GrpcWebEncoding } from './schema/grpc-web.js';
 import type { HttpRule } from './schema/types.js';
 import { next, respond, type Module } from './module.js';
+import { recordRefusal } from './telemetry.js';
 
 /** How the call arrived: gRPC-Web (binary or text), or native gRPC. */
 type Wire = { kind: 'web'; encoding: GrpcWebEncoding } | { kind: 'native' };
@@ -217,7 +218,10 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
       if (!rule) return fail(wire, GrpcStatus.UNIMPLEMENTED, `unknown method ${ctx.path}`);
       if (rule.streaming !== 'none') return fail(wire, GrpcStatus.UNIMPLEMENTED, 'streaming rpcs are not transcoded');
       const raw = await readBounded(req, transcode.maxBodyBytes);
-      if (raw === 'too-large') return fail(wire, GrpcStatus.RESOURCE_EXHAUSTED, 'request too large');
+      if (raw === 'too-large') {
+        recordRefusal('body_too_large');
+        return fail(wire, GrpcStatus.RESOURCE_EXHAUSTED, 'request too large');
+      }
       const frame = wire.kind === 'web' && wire.encoding === 'text' ? decodeText(raw.toString('latin1')) : raw;
       if (frame.length >= 1 && (frame[0] & 1) === 1) {
         return fail(wire, GrpcStatus.UNIMPLEMENTED, 'compressed messages are not supported');

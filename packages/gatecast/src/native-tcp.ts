@@ -259,6 +259,9 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   sessionPath?: string;
   /** The session cookie, stripped from what Rust forwards. */
   sessionCookie?: string;
+  /** `clientAddress`: checked rules (unexpanded) and the header. */
+  clientTrustedProxies?: readonly string[];
+  clientHeader?: string;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -302,6 +305,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       stripPrefix: settings.stripPrefix || undefined,
       sessionPath: settings.sessionPath,
       sessionCookie: settings.sessionCookie,
+      clientTrustedProxies: settings.clientTrustedProxies?.length ? settings.clientTrustedProxies.join(',') : undefined,
+      clientHeader: settings.clientHeader,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

@@ -222,7 +222,10 @@ impl Module for AuthModule {
         }
         match &outcome {
             Outcome::Authenticated(_) => i.http_authorized.add(1, &[]),
-            Outcome::Rejected(_) => i.http_unauthorized.add(1, &[]),
+            Outcome::Rejected(_) => {
+                i.http_unauthorized.add(1, &[]);
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
+            }
             _ => {}
         }
         match outcome {

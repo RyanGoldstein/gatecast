@@ -178,7 +178,10 @@ pub(crate) async fn serve(
             let limited = http_body_util::Limited::new(body, core::MAX_BODY_BYTES);
             let bytes = match limited.collect().await {
                 Ok(collected) => collected.to_bytes(),
-                Err(_) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, cors, "Payload too large"),
+                Err(_) => {
+                    crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+                    return json_error(StatusCode::PAYLOAD_TOO_LARGE, cors, "Payload too large");
+                }
             };
             let Some(token) = core::token_from_body(&bytes) else {
                 return json_error(StatusCode::UNAUTHORIZED, cors, "Unauthorized");

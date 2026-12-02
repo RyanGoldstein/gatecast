@@ -45,7 +45,7 @@ describe.runIf(nativeAvailable())('telemetry — TypeScript vs Rust', () => {
     const rust = (JSON.parse(native().telemetryInstruments()) as (Seen & { key: string })[])
       .map(({ key: _key, ...rest }) => rest);
     expect(rust).toEqual(seen);
-    expect(seen.length).toBe(37);
+    expect(seen.length).toBe(38);
   });
 
   it('⚠ the same route_type for every control path, SSE and proxied URL', () => {

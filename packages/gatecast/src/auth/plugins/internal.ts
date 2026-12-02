@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import type { AuthPlugin, AuthPluginContext, AuthResult, SurfaceName } from '../types.js';
-import { matchesAny, parseRules, PRIVATE_RANGES } from '../net.js';
+import { expandRules, matchesAny, parseRules } from '../net.js';
 
 /**
  * Configuration for the `InternalAuthConfig` consumer.
@@ -58,7 +58,7 @@ function header(req: IncomingMessage, name: string): string | undefined {
 function configuredCidrs(ctx: AuthPluginContext<InternalAuthConfig>): string[] {
   const rules = parseRules(ctx.config.cidrs);
   // `private` is a shorthand for the ranges everyone means by "inside".
-  return rules.flatMap((rule) => (rule === 'private' ? [...PRIVATE_RANGES] : [rule]));
+  return expandRules(rules);
 }
 
 const plugin: AuthPlugin<InternalAuthConfig> = {

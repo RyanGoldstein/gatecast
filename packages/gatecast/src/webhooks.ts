@@ -12,6 +12,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { matchesAny } from './auth/net.js';
+import { recordRefusal } from './telemetry.js';
 
 export interface WebhookOptions {
   /** The path prefix webhooks arrive under, e.g. `/hooks`; what follows it is the webhook's `path`. */
@@ -153,6 +154,7 @@ export async function serveWebhook(
     return 405;
   }
   if (intake.allowCidrs.length > 0 && !matchesAny(req.socket.remoteAddress, intake.allowCidrs)) {
+    recordRefusal('ip_denied');
     reply(res, 403, { error: 'Forbidden' });
     return 403;
   }
@@ -163,6 +165,7 @@ export async function serveWebhook(
   }
   const body = await readBody(req, intake.maxBodyBytes);
   if (body === 'too large') {
+    recordRefusal('body_too_large');
     reply(res, 413, { error: 'Payload too large' });
     return 413;
   }

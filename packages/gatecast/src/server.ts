@@ -2,6 +2,8 @@ import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
 import { handleSession, resolveSession } from './session.js';
+import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
+import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
@@ -62,6 +64,7 @@ import type { TopicHandler } from './topic-handlers.js';
 import { isSSERequest, establishSSE } from './sse.js';
 import {
   createOriginPolicy,
+  refusalOf,
   withOriginCheck,
   type OriginPolicy,
 } from './origins.js';
@@ -124,6 +127,7 @@ import {
   type TelemetryOptions,
   type TelemetryClient,
   recordBytes,
+  recordRefusal,
 } from './telemetry.js';
 import { SpanKind } from '@opentelemetry/api';
 
@@ -384,6 +388,12 @@ export interface ServerOptions {
    * on a trusted surface.
    */
   session?: import('./session.js').SessionOptions;
+  /**
+   * Who the client is behind trusted proxies (`docs/LIMITS.md` §1): for
+   * limits, IP lists and logs (`client.address` on the request span), ⚠ never
+   * for auth, which reads the socket's peer only. Default: the socket peer.
+   */
+  clientAddress?: import('./client-address.js').ClientAddressOptions;
 
   /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
   onWebhook?: (webhook: Webhook) => void | Promise<void>;
@@ -1480,6 +1490,20 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   };
 
   const mainSurfaces = surfacesOn(surfaces, config.port);
+
+  // The client behind trusted proxies: checked at startup, so a `*` or a typo
+  // refuses to start rather than trusting more than was meant.
+  const trustedProxyRules = [options.clientAddress?.trustedProxies ?? []].flat().map((rule) => rule.trim()).filter((rule) => rule !== '');
+  checkTrustedProxies(trustedProxyRules);
+  const trustedProxies = expandRules(trustedProxyRules);
+  const clientHeader: ClientHeader = options.clientAddress?.header ?? 'x-forwarded-for';
+  if (clientHeader !== 'x-forwarded-for' && clientHeader !== 'forwarded') {
+    throw new Error(`clientAddress.header: ${JSON.stringify(clientHeader)} is not x-forwarded-for or forwarded`);
+  }
+  const clientOf = (req: IncomingMessage): string | undefined => {
+    const raw = trustedProxies.length === 0 ? undefined : req.headers[clientHeader];
+    return clientAddress(req.socket?.remoteAddress, trustedProxies, clientHeader, raw === undefined ? [] : [raw].flat());
+  };
   const proxySurface = surfaces.find((surface) => surface.proxy);
 
   // Session handoff: one path, on the main port. ⚠ Never on a trusted surface:
@@ -1541,6 +1565,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           span.end();
         };
         span.setAttribute('http.method', method);
+        const client = clientOf(req);
+        if (client !== undefined) span.setAttribute('client.address', client);
         span.setAttribute('http.url', url);
         span.setAttribute('http.route_type', routeType);
         span.setAttribute('network.protocol.version', protocol);
@@ -1551,6 +1577,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           //    authenticated, or forwarded.
           if (!pathFilter.allows(url)) {
             debug('[server] path disabled %s', url);
+            recordRefusal('path_filtered');
             res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Not found' }));
             statusCode = pathFilter.status;
@@ -1629,6 +1656,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             const authorized = await authorize(req, route, 'sse', surfaceName, proxySurface.trusted);
             if (!authorized) {
               getInstruments().httpUnauthorized.add(1);
+              recordRefusal(refusalOf(req));
               debug('[server] SSE unauthorized %s', url);
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
@@ -1687,6 +1715,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // path off would still leave a live socket reachable on it.
       if (!pathFilter.allows(req.url ?? '/')) {
         debug('[server] WS path disabled %s', req.url);
+        recordRefusal('path_filtered');
         rejectUpgrade(socket, pathFilter.status);
         return;
       }
@@ -1716,6 +1745,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       );
       if (!authorized) {
         getInstruments().httpUnauthorized.add(1);
+        recordRefusal(refusalOf(req));
         debug('[server] WS unauthorized %s', req.url);
         rejectUpgrade(socket);
         return;
@@ -1873,6 +1903,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       principalHeader: config.principalHeader,
       stripPrefix: config.stripPrefix,
       ...(session ? { sessionPath, sessionCookie: session.accept?.cookieName } : {}),
+      clientTrustedProxies: trustedProxyRules,
+      clientHeader,
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,
@@ -1914,6 +1946,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       stampResponseHeaders(res, responseHeaders);
       try {
         if (!pathFilter.allows(req.url ?? '/')) {
+          recordRefusal('path_filtered');
           res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Not found' }));
           return;
@@ -2199,6 +2232,7 @@ async function handleMessage(
   const authorized = await authorize(req, route, 'message', surface.name, surface.trusted);
   if (!authorized) {
     getInstruments().httpUnauthorized.add(1);
+    recordRefusal(refusalOf(req));
     debug('[server] message unauthorized id=%s', id);
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Forbidden' }));
@@ -2460,6 +2494,7 @@ async function tryControlSurface(
       return true;
     }
     getInstruments().httpUnauthorized.add(1);
+    recordRefusal('unauthorized');
     debug('[server] surface %s rejected %s', surface.name, url);
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Forbidden' }));

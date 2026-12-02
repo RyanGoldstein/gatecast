@@ -25,7 +25,13 @@ The client address is used **only** for limits, IP lists and logs. It is
 recorded on the request as `clientAddress`, beside the socket's
 `remoteAddress`, which auth keeps using.
 
-`trustedProxies` can also be set per surface. One list for the whole
+**Built (part 1):** `clientAddress: { trustedProxies, header }` in both
+runtimes (`gatecast-server`: config `clientAddress`, env
+`CLIENT_TRUSTED_PROXIES` / `CLIENT_ADDRESS_HEADER`; napi `clientTrustedProxies`
+/ `clientHeader`). The address is on the request span as `client.address`.
+`*` and anything that is not an address or CIDR refuse to start.
+
+`trustedProxies` could later be set per surface as well (not built). One list for the whole
 listener is only safe when **every** connection from a trusted range really
 came through a proxy that writes the header.
 
@@ -153,7 +159,9 @@ is `403`, before auth.
 
 ## 7. Refusal metrics
 
-One counter, `proxy.refusals`, with attributes `reason` and `route`.
+One counter, `proxy.refusals`, with attribute `reason`. (`route` is added
+with the rate limits, where every refusal knows its route; today's earliest
+refusals happen before routing.)
 
 `reason` is one of:
 - `rate_limited`

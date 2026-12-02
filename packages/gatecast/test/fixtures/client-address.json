@@ -1,0 +1,373 @@
+{
+  "cases": [
+    {
+      "name": "no trusted proxies: the socket peer, whatever the header says",
+      "peer": "203.0.113.5",
+      "trusted": [],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.2.3.4"
+      ],
+      "expected": "203.0.113.5"
+    },
+    {
+      "name": "⚠ a peer that is not trusted: its header is never read",
+      "peer": "203.0.113.5",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.2.3.4"
+      ],
+      "expected": "203.0.113.5"
+    },
+    {
+      "name": "a trusted peer: the hop it wrote",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "198.51.100.9"
+      ],
+      "expected": "198.51.100.9"
+    },
+    {
+      "name": "⚠ fd-proxy via CloudFront and the ALB: the viewer CloudFront added, not what the viewer wrote",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "6.6.6.6, 198.51.100.9, 172.16.137.5"
+      ],
+      "expected": "198.51.100.9"
+    },
+    {
+      "name": "a trusted peer with no header: the peer",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "⚠ a rightmost hop that is not an address: the trusted peer",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "unknown"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "⚠ a non-address in the middle stops the walk at the last trusted hop",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.1.1.1, not-an-ip, 172.16.137.5"
+      ],
+      "expected": "172.16.137.5"
+    },
+    {
+      "name": "IPv4 with a port",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "203.0.113.7:4711"
+      ],
+      "expected": "203.0.113.7"
+    },
+    {
+      "name": "IPv6 in brackets with a port",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "[2001:db8::1]:443"
+      ],
+      "expected": "2001:db8::1"
+    },
+    {
+      "name": "bare IPv6, lowercased",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "2001:DB8::1"
+      ],
+      "expected": "2001:db8::1"
+    },
+    {
+      "name": "an IPv4-mapped peer is its IPv4 address",
+      "peer": "::ffff:172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "198.51.100.9"
+      ],
+      "expected": "198.51.100.9"
+    },
+    {
+      "name": "an IPv4-mapped peer that is not trusted, normalised",
+      "peer": "::ffff:203.0.113.5",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.2.3.4"
+      ],
+      "expected": "203.0.113.5"
+    },
+    {
+      "name": "several header fields are one list",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "198.51.100.9",
+        "172.16.137.5"
+      ],
+      "expected": "198.51.100.9"
+    },
+    {
+      "name": "empty elements are skipped",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "198.51.100.9, , 172.16.137.5"
+      ],
+      "expected": "198.51.100.9"
+    },
+    {
+      "name": "⚠ a zone index is not an address",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "fe80::1%eth0"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "an empty port is not an address",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.2.3.4:"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "a bracket without its close is not an address",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "[2001:db8::1"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "private expands to loopback and RFC1918",
+      "peer": "10.0.0.5",
+      "trusted": [
+        "private"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "203.0.113.9, 10.1.2.3"
+      ],
+      "expected": "203.0.113.9"
+    },
+    {
+      "name": "every hop trusted: the leftmost",
+      "peer": "10.0.0.5",
+      "trusted": [
+        "private"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "10.0.0.9, 10.0.0.8"
+      ],
+      "expected": "10.0.0.9"
+    },
+    {
+      "name": "no peer: none",
+      "peer": null,
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "x-forwarded-for",
+      "values": [
+        "1.2.3.4"
+      ],
+      "expected": null
+    },
+    {
+      "name": "Forwarded: the for= of the rightmost untrusted element",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [
+        "for=192.0.2.60;proto=http;by=203.0.113.43, for=\"[2001:db8:cafe::17]:4711\""
+      ],
+      "expected": "2001:db8:cafe::17"
+    },
+    {
+      "name": "Forwarded: for= in any case, quoted IPv4 with a port",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [
+        "For=\"192.0.2.43:47011\""
+      ],
+      "expected": "192.0.2.43"
+    },
+    {
+      "name": "Forwarded: for=unknown stops at the peer",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [
+        "for=unknown"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "Forwarded: an obfuscated identifier stops at the peer",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [
+        "for=_hidden"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "Forwarded: an element without for= stops at the peer",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [
+        "proto=https"
+      ],
+      "expected": "172.16.140.2"
+    },
+    {
+      "name": "⚠ Forwarded configured, X-Forwarded-For sent: not read (the values passed are Forwarded's, none)",
+      "peer": "172.16.140.2",
+      "trusted": [
+        "172.16.136.0/21",
+        "172.16.152.0/21"
+      ],
+      "header": "forwarded",
+      "values": [],
+      "expected": "172.16.140.2"
+    }
+  ],
+  "checkTrustedProxies": {
+    "valid": [
+      [
+        "10.0.0.0/8",
+        "::1",
+        "private",
+        "1.2.3.4"
+      ],
+      [
+        " 172.16.136.0/21 "
+      ],
+      [
+        "2001:db8::1"
+      ]
+    ],
+    "invalid": [
+      [
+        "*"
+      ],
+      [
+        "10.0.0.0/33"
+      ],
+      [
+        "10.0.0.0/"
+      ],
+      [
+        "example.com"
+      ],
+      [
+        "10.0.0/8"
+      ],
+      [
+        "2001:db8::/32"
+      ],
+      [
+        "fe80::1%eth0"
+      ]
+    ]
+  }
+}

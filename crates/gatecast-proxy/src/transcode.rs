@@ -158,6 +158,7 @@ impl Module for TranscodeModule {
             Err(e) => return fail(wire, status::INTERNAL, &e.to_string()),
         };
         if raw.len() > self.transcode.max_body {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
             return fail(wire, status::RESOURCE_EXHAUSTED, "request too large");
         }
         let frame = match wire {
