@@ -25,6 +25,21 @@ The client address is used **only** for limits, IP lists and logs. It is
 recorded on the request as `clientAddress`, beside the socket's
 `remoteAddress`, which auth keeps using.
 
+`trustedProxies` can also be set per surface. One list for the whole
+listener is only safe when **every** connection from a trusted range really
+came through a proxy that writes the header.
+
+⚠ **The trap.** If an L4 balancer's traffic arrives from the same ranges as a
+header-writing proxy's, trusting those ranges trusts a client-forged header
+on every L4 connection. That happens with an NLB through kube-proxy with
+`externalTrafficPolicy: Cluster`, which rewrites the source to a node IP. The
+fix is to keep the real client address on the L4 path
+(`externalTrafficPolicy: Local` with client-IP preservation, or PROXY
+protocol), or to give the two paths different surfaces (ports).
+
+Per-IP limits are meaningless where every client shares a few node
+addresses. In that case key by user, or fix the address first.
+
 ## 2. Rate limits
 
 A list of limits, each one a GCRA token bucket (rate + burst, one stored
@@ -186,10 +201,27 @@ limits: {
 },
 ```
 
-The numbers are starting points to tune against real traffic. The DevOps
-Engineer needs to confirm the hop chain in front of fd-proxy (ALB, NLB,
-CloudFront) for `trustedProxies`. A wrong list either limits everyone as
-one load-balancer address or lets a client choose its own address.
+The numbers are starting points to tune against real traffic.
+
+**The hop chains (DevOps Engineer, read 12-01, us-west-2):**
+- **messages, apm and metrics:** an internet-facing NLB terminates TLS onto
+  instance targets with client-IP preservation on. The Service has
+  `externalTrafficPolicy: Cluster`, so pods see a node IP in the private
+  subnets (172.16.136.0/21, 172.16.152.0/21), never the client, and no
+  forwarding header is added.
+- **`/_/session` on the main site:** CloudFront (appends the viewer IP to
+  `X-Forwarded-For`) → VPC origin → the internal ALB in the same private
+  subnets (appends its peer) → the pod.
+
+**So for fd-proxy:**
+- The Service moves to `externalTrafficPolicy: Local`. Path A then shows the
+  real client IP as the socket peer.
+- `trustedProxies` becomes those two private subnets, which is right for
+  the ALB path and never matches a path-A client.
+- Until that change, `trustedProxies` stays empty and limits key on the user
+  only: an `ip` key would put every client in a few shared buckets.
+- prod's us-east-1 standby has its own VPC range; it is checked before any
+  range is configured.
 
 ## Order of work
 
