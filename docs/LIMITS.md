@@ -116,6 +116,17 @@ Not built, or different from the design above:
 Per pod, the effective fleet limit grows with the pod count. That is the
 accepted trade for `local`.
 
+**Built (part 5):** `limits.store: "redis"` in both runtimes, using the
+pub-sub transport's Redis (`pubsubConfig.redis` / `gatecast-server`
+`pubsub.redis`) and its key prefix: keys `<prefix>:ratelimit:<limit>|<key>`.
+One `EVAL` of the GCRA script per decision, on Redis's own clock (the same
+script in both runtimes, held equal by a test). Each step is bounded at 50 ms;
+on a failure the local bucket answers, `proxy.limits.store_errors` counts it
+once, and Redis rests for 5 s. Connection caps stay per process. ⚠ Each
+process uses one Redis connection for its decisions, so they are serialised
+per process; enough for fd-proxy's rates, a pool if it is not. The live tests
+(two instances sharing a bucket) need a Redis: `RATE_REDIS_URL=…`.
+
 ## 3. Connection caps
 
 ```ts

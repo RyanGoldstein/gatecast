@@ -200,8 +200,8 @@ async fn connection_caps_and_the_connections_rate_limit_and_a_closed_connection_
         "connections": { "perKey": 2, "key": "global" }
     });
     let proxy = start_configured(false, &[], |config| {
-        let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
-        config.limiter = limiter.map(Arc::new);
+        let (limiter, caps, store) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
+        config.limiter = gatecast_proxy::rate_store::build(limiter, store, None).unwrap();
         config.connection_caps = Arc::new(caps);
     })
     .await;
@@ -243,8 +243,8 @@ where
 
 async fn limited_proxy(limits: serde_json::Value) -> SocketAddr {
     start_configured(false, &[], move |config| {
-        let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
-        config.limiter = limiter.map(Arc::new);
+        let (limiter, caps, store) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
+        config.limiter = gatecast_proxy::rate_store::build(limiter, store, None).unwrap();
         config.connection_caps = Arc::new(caps);
     })
     .await

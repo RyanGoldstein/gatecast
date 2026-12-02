@@ -312,15 +312,20 @@ impl RedisLists {
     }
 
     async fn call(&self, args: &[&[u8]]) -> Result<Reply, String> {
+        self.call_within(args, LIST_STEP).await
+    }
+
+    /// `call`, each step (connecting, the command) bounded by `step`.
+    async fn call_within(&self, args: &[&[u8]], step: Duration) -> Result<Reply, String> {
         let mut slot = self.conn.lock().await;
         if slot.is_none() {
-            let opened = tokio::time::timeout(LIST_STEP, Conn::open(&self.url))
+            let opened = tokio::time::timeout(step, Conn::open(&self.url))
                 .await
                 .map_err(|_| "redis: connect timed out".to_string())??;
             *slot = Some(opened);
         }
         let conn = slot.as_mut().expect("opened above");
-        let result = match tokio::time::timeout(LIST_STEP, conn.call(args)).await {
+        let result = match tokio::time::timeout(step, conn.call(args)).await {
             Ok(Ok(Reply::Error(e))) => Err(format!("redis: {e}")),
             Ok(result) => result,
             Err(_) => Err("redis: timed out".to_string()),
@@ -338,6 +343,24 @@ impl RedisLists {
         self.call(&[b"LTRIM", key.as_bytes(), start.as_bytes(), b"-1"]).await?;
         self.call(&[b"PEXPIRE", key.as_bytes(), ttl_ms.to_string().as_bytes()]).await?;
         Ok(())
+    }
+
+    /// Run `GCRA_LUA` on `key`: `Ok(None)` allowed, `Ok(Some(us))` refused
+    /// for that long. Each step bounded by `step`.
+    pub(crate) async fn gcra(&self, key: &str, interval_us: u64, burst: u32, step: Duration) -> Result<Option<u64>, String> {
+        let interval = interval_us.to_string();
+        let burst = burst.to_string();
+        let reply = self
+            .call_within(&[b"EVAL", gatecast_core::rate_limit::GCRA_LUA.as_bytes(), b"1", key.as_bytes(), interval.as_bytes(), burst.as_bytes()], step)
+            .await?;
+        match reply {
+            Reply::Array(Some(items)) => match items.as_slice() {
+                [Reply::Integer(1), _] => Ok(None),
+                [Reply::Integer(0), Reply::Integer(retry)] => Ok(Some((*retry).max(0) as u64)),
+                _ => Err("redis: the rate-limit script answered something else".into()),
+            },
+            _ => Err("redis: the rate-limit script answered something else".into()),
+        }
     }
 
     /// Open the connection now, so the first write does not wait for it.

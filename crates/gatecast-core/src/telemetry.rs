@@ -140,6 +140,13 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         unit: None,
     },
     InstrumentSpec {
+        key: "limitsStoreErrors",
+        name: "proxy.limits.store_errors",
+        kind: Kind::Counter,
+        description: "Rate-limit decisions the shared store could not make, answered by this process's buckets instead",
+        unit: None,
+    },
+    InstrumentSpec {
         key: "errors",
         name: "proxy.errors",
         kind: Kind::Counter,
@@ -373,7 +380,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 38);
+        assert_eq!(INSTRUMENTS.len(), 39);
     }
 
     #[test]

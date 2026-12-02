@@ -147,7 +147,7 @@ export function handleUpgrade(
 
       // `limits.rate` on messages: every client frame counts, before anything
       // acts on it. ⇄ Rust `handle_frame`.
-      const messageLimited = limitedAction(entry, 'messages', '', undefined);
+      const messageLimited = await limitedAction(entry, 'messages', '', undefined);
       if (messageLimited) {
         push(JSON.stringify(messageLimited));
         return;

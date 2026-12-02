@@ -183,7 +183,15 @@ export interface Limited { name: string; retryAfterSecs: number }
 export class Limiter {
   private readonly store = new LocalStore();
 
-  constructor(private readonly limits: readonly RateLimit[], private readonly matchPath: (pattern: string, path: string) => boolean) {
+  /**
+   * `fleet`: a shared store (`rate-store.ts`), asked first; when it cannot
+   * answer, this process's bucket does.
+   */
+  constructor(
+    private readonly limits: readonly RateLimit[],
+    private readonly matchPath: (pattern: string, path: string) => boolean,
+    private readonly fleet?: { check(bucket: string, intervalUs: number, burst: number): Promise<Decision | undefined> },
+  ) {
     const names = new Set<string>();
     for (const limit of limits) {
       if (names.has(limit.name)) throw new Error(`rate limit ${JSON.stringify(limit.name)}: two limits share the name`);
@@ -201,7 +209,7 @@ export class Limiter {
   }
 
   /** Check every limit that applies; the first refusal wins. */
-  check(counted: Counted, path: string, caller: Caller, nowUs: number): Limited | undefined {
+  async check(counted: Counted, path: string, caller: Caller): Promise<Limited | undefined> {
     const bare = path.split('?')[0];
     for (const limit of this.limits) {
       if (limit.counted !== counted) continue;
@@ -209,7 +217,9 @@ export class Limiter {
       if (limit.paths.length > 0 && !limit.paths.some((p) => this.matchPath(p, bare))) continue;
       const key = keyFor(limit.key, caller);
       if (key === undefined) continue;
-      const decision = this.store.check(`${limit.name}|${key}`, nowUs, limit.intervalUs, limit.burst);
+      const bucket = `${limit.name}|${key}`;
+      const decision = (this.fleet && await this.fleet.check(bucket, limit.intervalUs, limit.burst))
+        ?? this.store.check(bucket, nowUs(), limit.intervalUs, limit.burst);
       if (!decision.allow) return { name: limit.name, retryAfterSecs: retryAfterSecs(decision.retryAfterUs) };
     }
     return undefined;

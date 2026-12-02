@@ -57,6 +57,7 @@ export interface Instruments {
   pubsubFanout: Counter;
   callbacksReceived: Counter;
   refusals: Counter;
+  limitsStoreErrors: Counter;
   errors: Counter;
   connectionsActive: UpDownCounter;
   subscriptionsActive: UpDownCounter;
@@ -246,6 +247,9 @@ function createInstruments(meter: Meter): Instruments {
     }),
     refusals: meter.createCounter('proxy.refusals', {
       description: 'Requests, connections and actions refused, by reason (docs/LIMITS.md)',
+    }),
+    limitsStoreErrors: meter.createCounter('proxy.limits.store_errors', {
+      description: "Rate-limit decisions the shared store could not make, answered by this process's buckets instead",
     }),
     errors: meter.createCounter('proxy.errors', {
       description: 'Total errors',

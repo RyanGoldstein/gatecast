@@ -865,10 +865,12 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         max_frame: config.websocket.max_frame_bytes,
         max_message: config.websocket.max_message_bytes,
     };
+    // The limiter is built once the pub-sub Redis is known (below).
+    let mut rate_limits = None;
     if let Some(limits) = &config.limits {
         match gatecast_core::rate_limit::limits_from_json(limits) {
-            Ok((limiter, caps)) => {
-                proxy.limiter = limiter.map(Arc::new);
+            Ok((limiter, caps, store)) => {
+                rate_limits = Some((limiter, store));
                 proxy.connection_caps = Arc::new(caps);
             }
             Err(why) => {
@@ -1185,6 +1187,16 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     proxy.callback_base_url = config.callback_base_url.clone();
     proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
     let pubsub = config.pubsub.unwrap_or_default().into_config();
+    if let Some((limiter, store)) = rate_limits {
+        let redis = pubsub.redis.url.as_deref().map(|url| (url, pubsub.redis.key_prefix.as_deref()));
+        match gatecast_proxy::rate_store::build(limiter, store, redis) {
+            Ok(limiter) => proxy.limiter = limiter,
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        }
+    }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
     let shared = Arc::new(proxy);

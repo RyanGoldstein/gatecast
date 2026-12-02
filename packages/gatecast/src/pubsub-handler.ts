@@ -238,7 +238,7 @@ async function handleSubscribe(
     recordRefusal('subscription_cap');
     return { topic, action: 'error', _ref, data: 'TooManySubscriptions' };
   }
-  const subscribeLimited = limitedAction(entry, 'subscribes', topic, _ref);
+  const subscribeLimited = await limitedAction(entry, 'subscribes', topic, _ref);
   if (subscribeLimited) return subscribeLimited;
 
   const info = buildConnectionInfo(entry);
@@ -375,7 +375,7 @@ async function handlePublish(
     debug('[pubsub] publish rejected — unknown connection id=%s topic=%s', id, topic);
     return { topic, action: 'error', _ref, data: 'Connection not found' };
   }
-  const publishLimited = limitedAction(entry, 'publishes', topic, _ref);
+  const publishLimited = await limitedAction(entry, 'publishes', topic, _ref);
   if (publishLimited) return publishLimited;
 
   const noop = () => {};

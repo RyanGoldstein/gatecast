@@ -5,6 +5,7 @@ import { handleSession, resolveSession } from './session.js';
 import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
+import { FleetStore } from './rate-store.js';
 import { globMatch } from './glob.js';
 import { admitConnection, connectionLimits, limitedAction } from './limits.js';
 import { ipPermits, resolveIpList } from './ip-list.js';
@@ -436,6 +437,13 @@ export interface ServerOptions {
     rate?: readonly import('./rate-limit-core.js').RateLimitOption[];
     connections?: import('./rate-limit-core.js').ConnectionCapsOption;
     subscriptionsPerConnection?: number;
+    /**
+     * Where the rate-limit buckets live: `'local'` (default, per process) or
+     * `'redis'` (the whole fleet, in the pub-sub transport's Redis —
+     * `pubsubConfig.redis`). When Redis cannot answer within 50 ms, this
+     * process's bucket answers (`proxy.limits.store_errors`).
+     */
+    store?: 'local' | 'redis';
   };
 
   /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
@@ -1552,10 +1560,19 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // Rate limits and connection caps (docs/LIMITS.md §2, §3): checked at
   // startup, so a typo refuses to start rather than limiting nothing.
   for (const field of Object.keys(options.limits ?? {})) {
-    if (!['rate', 'connections', 'subscriptionsPerConnection'].includes(field)) throw new Error(`limits: unknown field ${JSON.stringify(field)}`);
+    if (!['rate', 'connections', 'subscriptionsPerConnection', 'store'].includes(field)) throw new Error(`limits: unknown field ${JSON.stringify(field)}`);
   }
+  const limitsStore = options.limits?.store ?? 'local';
+  if (limitsStore !== 'local' && limitsStore !== 'redis') throw new Error(`limits.store ${JSON.stringify(limitsStore)} is not "local" or "redis"`);
+  const limitsRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
   const rateLimits = (options.limits?.rate ?? []).map(resolveRateLimit);
-  config.limiter = rateLimits.length > 0 ? new Limiter(rateLimits, (pattern, path) => globMatch(pattern, path)) : undefined;
+  if (rateLimits.length > 0 && limitsStore === 'redis' && !limitsRedis?.url) {
+    throw new Error('limits.store "redis" needs the pub-sub transport\'s Redis (pubsubConfig.redis.url)');
+  }
+  config.limiter = rateLimits.length > 0
+    ? new Limiter(rateLimits, (pattern, path) => globMatch(pattern, path),
+      limitsStore === 'redis' ? new FleetStore(limitsRedis!.url!, redisKeyBase(limitsRedis!.keyPrefix)) : undefined)
+    : undefined;
   config.connectionCaps = new ConnectionCaps(options.limits?.connections, options.limits?.subscriptionsPerConnection);
   // Server-wide IP lists (docs/LIMITS.md §6): every request, after the path filter.
   const serverIpList = resolveIpList(options.allowCidrs, options.denyCidrs, 'server');
@@ -1756,7 +1773,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             debug('[server] SSE authorized %s', url);
 
             // Rate limits and caps on opening a connection (docs/LIMITS.md).
-            const admission = admitConnection(req, route, config);
+            const admission = await admitConnection(req, route, config);
             if (!admission.ok) {
               res.writeHead(admission.status, {
                 'Content-Type': 'application/json',
@@ -1865,7 +1882,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       getInstruments().httpAuthorized.add(1);
 
       // Rate limits and caps on opening a connection (docs/LIMITS.md).
-      const admission = admitConnection(req, route, config);
+      const admission = await admitConnection(req, route, config);
       if (!admission.ok) {
         rejectUpgrade(socket, admission.status, admission.retryAfter);
         return;
@@ -2030,6 +2047,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       maxHeaderBytes,
       wsMaxMessageBytes: options.websocket?.maxMessageBytes,
       limits: options.limits === undefined ? undefined : JSON.stringify(options.limits),
+      limitsRedisUrl: limitsRedis?.url,
+      limitsRedisKeyPrefix: limitsRedis?.keyPrefix,
       ipLists: serverIpList ? JSON.stringify({ allowCidrs: options.allowCidrs ?? [], denyCidrs: options.denyCidrs ?? [] }) : undefined,
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
@@ -2389,7 +2408,7 @@ async function handleMessage(
 
   // `limits.rate` on messages, as a socket's frames are: 429, the reply as the
   // body. ⇄ Rust `serve_message`.
-  const messageLimited = limitedAction(getConnection(id), 'messages', '', undefined);
+  const messageLimited = await limitedAction(getConnection(id), 'messages', '', undefined);
   if (messageLimited) {
     res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(messageLimited.retryAfterMs / 1000) });
     res.end(JSON.stringify(messageLimited));

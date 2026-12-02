@@ -51,7 +51,6 @@ import { upstreamSecureContext } from './upstream-tls.js';
 import { shouldRetry } from './retry.js';
 import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
 import { refusalOf } from './origins.js';
-import { nowUs } from './rate-limit-core.js';
 import { ipPermits } from './ip-list.js';
 import type { NativeForwarder } from './native.js';
 import { forwardNatively } from './native-forwarder.js';
@@ -165,13 +164,13 @@ export function rateLimitStage(req: IncomingMessage, route: ResolvedRoute, confi
   return {
     name: 'rateLimit',
     engine: 'js',
-    onRequest(ctx) {
-      const limited = config.limiter!.check('requests', req.url ?? '/', {
+    async onRequest(ctx) {
+      const limited = await config.limiter!.check('requests', req.url ?? '/', {
         address: config.clientAddressOf?.(req) ?? req.socket?.remoteAddress,
         user: ctx.principal?.id,
         route: route.name ?? 'route',
         header: (name) => headerValue(req.headers[name]),
-      }, nowUs());
+      });
       if (!limited) return next;
       recordRefusal('rate_limited');
       return respond(429, Buffer.from(JSON.stringify({ error: 'Too many requests' })), {

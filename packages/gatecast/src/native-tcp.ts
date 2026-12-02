@@ -273,6 +273,9 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   limits?: string;
   /** Server-wide `allowCidrs` / `denyCidrs`, as JSON. */
   ipLists?: string;
+  /** The pub-sub Redis, for `limits.store: 'redis'`. */
+  limitsRedisUrl?: string;
+  limitsRedisKeyPrefix?: string;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -324,6 +327,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       wsMaxMessageBytes: settings.wsMaxMessageBytes,
       limits: settings.limits,
       ipLists: settings.ipLists,
+      limitsRedisUrl: settings.limitsRedisUrl,
+      limitsRedisKeyPrefix: settings.limitsRedisKeyPrefix,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

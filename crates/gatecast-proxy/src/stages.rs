@@ -444,7 +444,7 @@ impl BodySource for StreamSlot {
 /// authentication so a `user` key knows the caller. ⇄ TypeScript
 /// `rateLimitStage`.
 pub struct RateLimitModule {
-    limiter: Arc<gatecast_core::rate_limit::Limiter>,
+    limiter: Arc<crate::rate_store::RateLimiter>,
     config: Arc<ProxyConfig>,
     route: String,
     /// The path the CLIENT sent (before `stripPrefix`), which `paths` match.
@@ -452,7 +452,7 @@ pub struct RateLimitModule {
 }
 
 impl RateLimitModule {
-    pub fn new(limiter: Arc<gatecast_core::rate_limit::Limiter>, config: Arc<ProxyConfig>, route: String, path: String) -> Arc<Self> {
+    pub fn new(limiter: Arc<crate::rate_store::RateLimiter>, config: Arc<ProxyConfig>, route: String, path: String) -> Arc<Self> {
         Arc::new(RateLimitModule { limiter, config, route, path })
     }
 }
@@ -466,16 +466,19 @@ impl Module for RateLimitModule {
         Engine::Native
     }
     async fn on_request(&self, ctx: &mut Context) -> Flow {
-        let address = self.config.client_address.of(ctx.peer.map(|p| p.ip().to_string()).as_deref(), &ctx.headers);
-        let headers = &ctx.headers;
-        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let caller = gatecast_core::rate_limit::Caller {
-            address: address.as_deref(),
-            user: ctx.principal.as_ref().map(|p| p.id.as_str()),
-            route: &self.route,
-            header: &header,
+        let buckets = {
+            let address = self.config.client_address.of(ctx.peer.map(|p| p.ip().to_string()).as_deref(), &ctx.headers);
+            let headers = &ctx.headers;
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let caller = gatecast_core::rate_limit::Caller {
+                address: address.as_deref(),
+                user: ctx.principal.as_ref().map(|p| p.id.as_str()),
+                route: &self.route,
+                header: &header,
+            };
+            self.limiter.limiter.buckets(gatecast_core::rate_limit::Counted::Requests, &self.path, &caller)
         };
-        match self.limiter.check(gatecast_core::rate_limit::Counted::Requests, &self.path, &caller, gatecast_core::rate_limit::now_us()) {
+        match self.limiter.check(buckets).await {
             None => Flow::Next,
             Some(limited) => {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);

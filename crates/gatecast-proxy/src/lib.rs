@@ -41,6 +41,7 @@ pub mod jwks;
 pub mod module;
 pub mod mtls;
 pub mod pubsub;
+pub mod rate_store;
 pub mod session;
 pub mod stages;
 pub mod telemetry;
@@ -292,7 +293,7 @@ pub struct ProxyConfig {
     /// `maxHeaderBytes`. HTTP/1.1; larger is 431. Default 16 KiB, Node's.
     pub max_header_bytes: usize,
     /// `limits.rate` (`docs/LIMITS.md` §2). `None`: no rate limits.
-    pub limiter: Option<Arc<gatecast_core::rate_limit::Limiter>>,
+    pub limiter: Option<Arc<crate::rate_store::RateLimiter>>,
     /// `limits.connections` and `limits.subscriptionsPerConnection` (§3).
     pub connection_caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
     /// Server-wide `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), against
@@ -1504,7 +1505,7 @@ async fn admit(
     // Rate limits and caps on opening a connection (docs/LIMITS.md), after
     // authentication: a `user` key needs the caller. ⇄ TypeScript `admitConnection`.
     let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
-    let slot = {
+    let (buckets, caps_key) = {
         let headers = &parts.headers;
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let caller = gatecast_core::rate_limit::Caller {
@@ -1514,13 +1515,22 @@ async fn admit(
             header: &header,
         };
         let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-        if let Some(limited) = config.limiter.as_ref().and_then(|l| l.check(gatecast_core::rate_limit::Counted::Connections, path, &caller, gatecast_core::rate_limit::now_us())) {
-            crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
-            let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
-            response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
-            return response;
+        let buckets = config.limiter.as_ref().map(|l| l.limiter.buckets(gatecast_core::rate_limit::Counted::Connections, path, &caller));
+        (buckets, config.connection_caps.open(&caller))
+    };
+    let slot = {
+        if let (Some(limiter), Some(buckets)) = (config.limiter.as_ref(), buckets) {
+            if let Some(limited) = limiter.check(buckets).await {
+                if let Ok(key) = caps_key {
+                    config.connection_caps.release(key.as_deref());
+                }
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+                let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
+                response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
+                return response;
+            }
         }
-        match config.connection_caps.open(&caller) {
+        match caps_key {
             Ok(key) => crate::control::ConnectionSlot::new(Arc::clone(&config.connection_caps), key),
             Err(refusal) => {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::ConnectionCap);
@@ -2631,7 +2641,7 @@ async fn serve_message(
 
     // `limits.rate` on messages, as a socket's frames are: 429, the reply as
     // the body.
-    if let Some((reply, retry_after_secs)) = control.limited_for(id, gatecast_core::rate_limit::Counted::Messages, "", None) {
+    if let Some((reply, retry_after_secs)) = control.limited_for(id, gatecast_core::rate_limit::Counted::Messages, "", None).await {
         let mut response = json(StatusCode::TOO_MANY_REQUESTS, reply);
         response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(retry_after_secs));
         return response;

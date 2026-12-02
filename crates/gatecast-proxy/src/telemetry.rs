@@ -142,6 +142,7 @@ instruments! {
     http_authorized: counter = "httpAuthorized",
     http_unauthorized: counter = "httpUnauthorized",
     refusals: counter = "refusals",
+    limits_store_errors: counter = "limitsStoreErrors",
     messages_received: counter = "messagesReceived",
     messages_forwarded: counter = "messagesForwarded",
     pubsub_actions: counter = "pubsubActions",

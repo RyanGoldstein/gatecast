@@ -120,6 +120,9 @@ pub struct NativeListenerOptions {
     pub limits: Option<String>,
     /// Server-wide `{ allowCidrs, denyCidrs }` (§6), as JSON.
     pub ip_lists: Option<String>,
+    /// The pub-sub Redis, for `limits.store: "redis"`.
+    pub limits_redis_url: Option<String>,
+    pub limits_redis_key_prefix: Option<String>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -271,8 +274,9 @@ impl NativeListener {
         config.max_header_bytes = options.max_header_bytes.map_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES, |b| b as usize);
         if let Some(limits) = options.limits.as_deref() {
             let value: serde_json::Value = serde_json::from_str(limits).map_err(|e| napi::Error::from_reason(format!("limits: {e}")))?;
-            let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&value).map_err(napi::Error::from_reason)?;
-            config.limiter = limiter.map(std::sync::Arc::new);
+            let (limiter, caps, store) = gatecast_core::rate_limit::limits_from_json(&value).map_err(napi::Error::from_reason)?;
+            let redis = options.limits_redis_url.as_deref().map(|url| (url, options.limits_redis_key_prefix.as_deref()));
+            config.limiter = gatecast_proxy::rate_store::build(limiter, store, redis).map_err(napi::Error::from_reason)?;
             config.connection_caps = std::sync::Arc::new(caps);
         }
         if let Some(lists) = options.ip_lists.as_deref() {

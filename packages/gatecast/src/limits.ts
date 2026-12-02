@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import type { ProxyConfig } from './config.js';
 import type { ResolvedRoute } from './proxy.js';
 import { getPrincipal } from './auth/principal.js';
-import { nowUs, type Caller, type Counted, type Limiter } from './rate-limit-core.js';
+import type { Caller, Counted, Limiter } from './rate-limit-core.js';
 import type { ConnectionEntry } from './connections.js';
 import { recordRefusal } from './telemetry.js';
 
@@ -31,9 +31,9 @@ export type Admission =
  * Whether a new WebSocket or SSE connection may open. On `ok`, call `release`
  * when it closes (once; later calls do nothing).
  */
-export function admitConnection(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Admission {
+export async function admitConnection(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Promise<Admission> {
   const caller = callerOf(req, route, config);
-  const limited = config.limiter?.check('connections', req.url ?? '/', caller, nowUs());
+  const limited = await config.limiter?.check('connections', req.url ?? '/', caller);
   if (limited) {
     recordRefusal('rate_limited');
     return { ok: false, status: 429, retryAfter: limited.retryAfterSecs };
@@ -79,20 +79,20 @@ export function connectionLimits(req: IncomingMessage, config: ProxyConfig): Con
  * `subscribes`): the refusal reply, or undefined. ⇄ Rust `ControlPlane::limited`.
  * Header keys do not apply: a frame has no headers.
  */
-export function limitedAction(
+export async function limitedAction(
   entry: ConnectionEntry | undefined,
   counted: Counted,
   topic: string,
   _ref: string | undefined,
-): { topic: string; action: 'error'; _ref?: string; data: 'RateLimited'; retryAfterMs: number } | undefined {
+): Promise<{ topic: string; action: 'error'; _ref?: string; data: 'RateLimited'; retryAfterMs: number } | undefined> {
   const limits = entry?.limits;
   if (!entry || !limits?.limiter?.counts(counted)) return undefined;
-  const limited = limits.limiter.check(counted, limits.requestPath ?? '/', {
+  const limited = await limits.limiter.check(counted, limits.requestPath ?? '/', {
     address: limits.clientAddress,
     user: entry.principal?.id,
     route: entry.route.name ?? 'route',
     header: () => undefined,
-  }, nowUs());
+  });
   if (!limited) return undefined;
   recordRefusal('rate_limited');
   return { topic, action: 'error', ...(_ref === undefined ? {} : { _ref }), data: 'RateLimited', retryAfterMs: limited.retryAfterSecs * 1000 };

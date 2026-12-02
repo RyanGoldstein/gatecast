@@ -243,6 +243,15 @@ impl RateLimit {
     }
 }
 
+/// One bucket a request draws from: `limit name|key`, and its limit's rate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bucket {
+    pub id: String,
+    pub name: String,
+    pub interval_us: u64,
+    pub burst: u32,
+}
+
 /// A refusal: which limit, and when to try again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limited {
@@ -277,18 +286,34 @@ impl Limiter {
         self.limits.iter().any(|l| l.counted == counted)
     }
 
-    /// Check every limit that applies; the first refusal wins.
+    /// Check every limit that applies against the local buckets; the first
+    /// refusal wins.
     pub fn check(&self, counted: Counted, path: &str, caller: &Caller<'_>, now_us: u64) -> Option<Limited> {
-        let path = path.split('?').next().unwrap_or("");
-        for limit in self.limits.iter().filter(|l| l.applies(counted, caller.route, path)) {
-            let Some(key) = key_for(&limit.key, caller) else { continue };
-            let bucket = format!("{}|{key}", limit.name);
-            let decision = self.store.lock().expect("rate-limit store").check(&bucket, now_us, limit.interval_us, limit.burst);
-            if let Decision::Refuse { retry_after_us } = decision {
-                return Some(Limited { name: limit.name.clone(), retry_after_secs: retry_after_secs(retry_after_us) });
+        for bucket in self.buckets(counted, path, caller) {
+            if let Decision::Refuse { retry_after_us } = self.check_local(&bucket, now_us) {
+                return Some(Limited { name: bucket.name, retry_after_secs: retry_after_secs(retry_after_us) });
             }
         }
         None
+    }
+
+    /// The buckets a request draws from, in the limits' order — for a store
+    /// other than the local one (`gatecast_proxy::rate_store`).
+    pub fn buckets(&self, counted: Counted, path: &str, caller: &Caller<'_>) -> Vec<Bucket> {
+        let path = path.split('?').next().unwrap_or("");
+        self.limits
+            .iter()
+            .filter(|l| l.applies(counted, caller.route, path))
+            .filter_map(|limit| {
+                let key = key_for(&limit.key, caller)?;
+                Some(Bucket { id: format!("{}|{key}", limit.name), name: limit.name.clone(), interval_us: limit.interval_us, burst: limit.burst })
+            })
+            .collect()
+    }
+
+    /// One bucket, in this process.
+    pub fn check_local(&self, bucket: &Bucket, now_us: u64) -> Decision {
+        self.store.lock().expect("rate-limit store").check(&bucket.id, now_us, bucket.interval_us, bucket.burst)
     }
 }
 
@@ -390,13 +415,19 @@ impl ConnectionCaps {
 /// The `limits` block (`{ rate?, connections?, subscriptionsPerConnection? }`),
 /// checked: the rate limiter (`None` when there are no rate limits) and the
 /// connection caps. ⇄ TypeScript `startServer`'s `limits`.
-pub fn limits_from_json(value: &serde_json::Value) -> Result<(Option<Limiter>, ConnectionCaps), String> {
+pub fn limits_from_json(value: &serde_json::Value) -> Result<(Option<Limiter>, ConnectionCaps, Store), String> {
     let object = value.as_object().ok_or("limits must be an object")?;
     for key in object.keys() {
-        if !["rate", "connections", "subscriptionsPerConnection"].contains(&key.as_str()) {
+        if !["rate", "connections", "subscriptionsPerConnection", "store"].contains(&key.as_str()) {
             return Err(format!("limits: unknown field {key:?}"));
         }
     }
+    let store = match object.get("store") {
+        None => Store::Local,
+        Some(serde_json::Value::String(s)) if s == "local" => Store::Local,
+        Some(serde_json::Value::String(s)) if s == "redis" => Store::Redis,
+        Some(other) => return Err(format!("limits.store {other} is not \"local\" or \"redis\"")),
+    };
     let rate = match object.get("rate") {
         None => Vec::new(),
         Some(list) => list
@@ -408,5 +439,32 @@ pub fn limits_from_json(value: &serde_json::Value) -> Result<(Option<Limiter>, C
     };
     let limiter = if rate.is_empty() { None } else { Some(Limiter::new(rate)?) };
     let caps = ConnectionCaps::from_json(object.get("connections"), object.get("subscriptionsPerConnection"))?;
-    Ok((limiter, caps))
+    Ok((limiter, caps, store))
 }
+
+/// Where the rate-limit buckets live: this process, or Redis for the fleet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    Local,
+    Redis,
+}
+
+/// GCRA as a Redis script (`docs/LIMITS.md` §2, `store: "redis"`): `decide`,
+/// on Redis's own clock so every pod agrees. `KEYS[1]` the bucket,
+/// `ARGV[1]` the interval (µs), `ARGV[2]` the burst. Answers `{1, 0}`
+/// (allowed) or `{0, retry_after_us}`. ⚠ The same text as TypeScript's
+/// `GCRA_LUA` (a test holds them equal).
+pub const GCRA_LUA: &str = r#"-- gatecast GCRA
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
+local interval = tonumber(ARGV[1])
+local burst = math.max(1, tonumber(ARGV[2]))
+local tat = tonumber(redis.call('GET', KEYS[1]))
+if tat == nil or tat < now then tat = now end
+local nxt = tat + interval
+local allow_at = nxt - burst * interval
+if allow_at < 0 then allow_at = 0 end
+if now < allow_at then return {0, allow_at - now} end
+redis.call('SET', KEYS[1], string.format('%.0f', nxt), 'PX', math.floor((nxt - now) / 1000) + 1)
+return {1, 0}
+"#;

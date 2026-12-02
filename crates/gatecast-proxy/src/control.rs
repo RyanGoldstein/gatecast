@@ -158,7 +158,7 @@ pub struct Admission {
 /// The limits a control plane applies to what connections send
 /// (`docs/LIMITS.md` §2, §3); given by `HttpServer::bind`.
 pub struct PlaneLimits {
-    pub limiter: Option<Arc<gatecast_core::rate_limit::Limiter>>,
+    pub limiter: Option<Arc<crate::rate_store::RateLimiter>>,
     pub caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
 }
 
@@ -463,12 +463,12 @@ impl ControlPlane {
     /// A rate limit on what connection `id` sends (`messages`, `publishes`,
     /// `subscribes`): `Some(reply)` when it is refused. ⇄ TypeScript
     /// `limitedAction`. Header keys do not apply: a frame has no headers.
-    pub fn limited(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<String> {
-        self.limited_for(id, counted, topic, reference).map(|(reply, _)| reply)
+    pub async fn limited(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<String> {
+        self.limited_for(id, counted, topic, reference).await.map(|(reply, _)| reply)
     }
 
     /// `limited`, with the `Retry-After` seconds for an HTTP answer.
-    pub fn limited_for(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<(String, u64)> {
+    pub async fn limited_for(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<(String, u64)> {
         let limiter = self.limits.get()?.limiter.as_ref()?;
         if !limiter.counts(counted) {
             return None;
@@ -479,9 +479,12 @@ impl ControlPlane {
             let route = inner.registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
             (route, meta.principal.as_ref().map(|p| p.id.clone()), meta.client_address.clone(), meta.path.clone())
         };
-        let no_header = |_: &str| None;
-        let caller = gatecast_core::rate_limit::Caller { address: address.as_deref(), user: user.as_deref(), route: &route, header: &no_header };
-        let limited = limiter.check(counted, &path, &caller, gatecast_core::rate_limit::now_us())?;
+        let buckets = {
+            let no_header = |_: &str| None;
+            let caller = gatecast_core::rate_limit::Caller { address: address.as_deref(), user: user.as_deref(), route: &route, header: &no_header };
+            limiter.limiter.buckets(counted, &path, &caller)
+        };
+        let limited = limiter.check(buckets).await?;
         crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
         let mut fields = gatecast_core::json::Map::new();
         fields.insert("topic".to_string(), Value::String(topic.to_string()));
@@ -862,7 +865,7 @@ impl ControlPlane {
                 return reply_envelope(topic, "error", reference, Some(Value::String("TooManySubscriptions".into())));
             }
         }
-        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Subscribes, topic, reference) {
+        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Subscribes, topic, reference).await {
             return refused;
         }
         let decision = self.decide(id, "subscribe", topic, None).await;
@@ -944,7 +947,7 @@ impl ControlPlane {
         if !self.exists(id) {
             return not_found(topic, reference);
         }
-        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Publishes, topic, reference) {
+        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Publishes, topic, reference).await {
             return refused;
         }
         let raw = Value::Object(message.clone()).to_string();
