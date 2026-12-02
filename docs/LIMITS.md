@@ -220,8 +220,11 @@ The numbers are starting points to tune against real traffic.
   the ALB path and never matches a path-A client.
 - Until that change, `trustedProxies` stays empty and limits key on the user
   only: an `ip` key would put every client in a few shared buckets.
-- prod's us-east-1 standby has its own VPC range; it is checked before any
-  range is configured.
+- prod's us-east-1 standby has the same layout and the same trap: its own
+  NLB in public subnets 172.17.0.0/19 and 172.17.64.0/19, with nodes and the
+  ALB in private subnets 172.17.32.0/19 and 172.17.96.0/19. prod's
+  `trustedProxies` is therefore all four private ranges, us-west-2's two plus
+  us-east-1's two.
 
 ## Order of work
 
