@@ -216,9 +216,11 @@ describe.skipIf(!native)('native listener auth — the same requests on both lis
   });
 
   it('optional: anonymous admitted, a valid credential identified, a bad one admitted anonymously', async () => {
+    // One token for both listeners: its `iat` reaches the backend's claims.
+    const valid = bearer(await oidcToken());
     const run = async (s: StartServerResult): Promise<[string, Reply][]> => [
       ['none', await send(s, 'none', '/optional/x')],
-      ['valid', await send(s, 'valid', '/optional/x', bearer(await oidcToken()))],
+      ['valid', await send(s, 'valid', '/optional/x', valid)],
       ['forged', await send(s, 'forged', '/optional/x', bearer(await oidcToken({}, { key: otherRsa })))],
       ['spoofed', await send(s, 'spoofed', '/optional/x', { 'x-user': 'admin', 'x-user-claims': '{"admin":true}' })],
     ];
@@ -229,8 +231,9 @@ describe.skipIf(!native)('native listener auth — the same requests on both lis
   });
 
   it('⚠ signed: valid, expired, another gateway, too long-lived, another key', async () => {
+    const valid = signedAuth(await signedToken());
     const run = async (s: StartServerResult): Promise<[string, Reply][]> => [
-      ['valid', await send(s, 'valid', '/signed/x', signedAuth(await signedToken()))],
+      ['valid', await send(s, 'valid', '/signed/x', valid)],
       ['missing', await send(s, 'missing', '/signed/x')],
       ['expired', await send(s, 'expired', '/signed/x', signedAuth(await signedToken({ iat: now() - 400, exp: now() - 100 })))],
       ['another gateway', await send(s, 'aud', '/signed/x', signedAuth(await signedToken({ aud: 'other' })))],
@@ -244,12 +247,13 @@ describe.skipIf(!native)('native listener auth — the same requests on both lis
   });
 
   it('⚠ internal: by source only — an asserted identity from outside is refused', async () => {
+    const token = bearer(await oidcToken());
     const run = async (s: StartServerResult): Promise<[string, Reply][]> => [
       ['inside', await send(s, 'inside', '/internal/x')],
       ['inside, acting for bob', await send(s, 'bob', '/internal/x', { 'x-internal-principal': 'bob' })],
       ['outside (::1)', await send(s, 'outside', '/internal/x', {}, undefined, '::1')],
       ['outside, asserting bob', await send(s, 'outside-bob', '/internal/x', { 'x-internal-principal': 'bob' }, undefined, '::1')],
-      ['either: outside with a token', await send(s, 'either-token', '/either/x', bearer(await oidcToken()), undefined, '::1')],
+      ['either: outside with a token', await send(s, 'either-token', '/either/x', token, undefined, '::1')],
       ['either: inside without one', await send(s, 'either-inside', '/either/x')],
       ['either: outside without one', await send(s, 'either-none', '/either/x', {}, undefined, '::1')],
     ];
@@ -312,9 +316,10 @@ describe.skipIf(!native)('native listener auth — 401 against 503', () => {
 
   it('⚠ no credential is 401; a credential that cannot be checked is 503, never 200 or 401', async () => {
     expect(unreachable.served).toContain('oidc');
+    const token = bearer(await oidcToken());
     const run = async (s: StartServerResult): Promise<[string, Reply][]> => [
       ['missing', await send(s, 'missing', '/oidc/x')],
-      ['uncheckable', await send(s, 'uncheckable', '/oidc/x', bearer(await oidcToken()))],
+      ['uncheckable', await send(s, 'uncheckable', '/oidc/x', token)],
     ];
     const { js, native: nat } = await both(unreachable, run);
     expect(nat).toEqual(js);
