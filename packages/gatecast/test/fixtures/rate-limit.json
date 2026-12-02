@@ -1,0 +1,530 @@
+{
+  "rates": [
+    {
+      "rate": "10/s",
+      "intervalUs": 100000
+    },
+    {
+      "rate": "600/min",
+      "intervalUs": 100000
+    },
+    {
+      "rate": "5000/h",
+      "intervalUs": 720000
+    },
+    {
+      "rate": "1/s",
+      "intervalUs": 1000000
+    },
+    {
+      "rate": "3/s",
+      "intervalUs": 333333
+    },
+    {
+      "rate": "7/min",
+      "intervalUs": 8571428
+    },
+    {
+      "rate": " 20 / sec ",
+      "intervalUs": 50000
+    },
+    {
+      "rate": "1000000/s",
+      "intervalUs": 1
+    },
+    {
+      "rate": "0/s",
+      "intervalUs": null
+    },
+    {
+      "rate": "10",
+      "intervalUs": null
+    },
+    {
+      "rate": "10/day",
+      "intervalUs": null
+    },
+    {
+      "rate": "-1/s",
+      "intervalUs": null
+    },
+    {
+      "rate": "1.5/s",
+      "intervalUs": null
+    },
+    {
+      "rate": "1000001/s",
+      "intervalUs": null
+    },
+    {
+      "rate": "abc/s",
+      "intervalUs": null
+    },
+    {
+      "rate": "+5/s",
+      "intervalUs": null
+    }
+  ],
+  "sequences": [
+    {
+      "name": "10/s burst 1: one per 100 ms",
+      "intervalUs": 100000,
+      "burst": 1,
+      "events": [
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 100000
+        },
+        {
+          "t": 0,
+          "allow": false,
+          "retryAfterUs": 100000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 50000,
+          "allow": false,
+          "retryAfterUs": 50000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 100000,
+          "allow": true,
+          "tat": 200000
+        },
+        {
+          "t": 150000,
+          "allow": false,
+          "retryAfterUs": 50000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 200000,
+          "allow": true,
+          "tat": 300000
+        },
+        {
+          "t": 1000000,
+          "allow": true,
+          "tat": 1100000
+        }
+      ]
+    },
+    {
+      "name": "burst 3 at once, then the rate",
+      "intervalUs": 100000,
+      "burst": 3,
+      "events": [
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 100000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 200000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 300000
+        },
+        {
+          "t": 0,
+          "allow": false,
+          "retryAfterUs": 100000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 100000,
+          "allow": true,
+          "tat": 400000
+        },
+        {
+          "t": 100001,
+          "allow": false,
+          "retryAfterUs": 99999,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 250000,
+          "allow": true,
+          "tat": 500000
+        }
+      ]
+    },
+    {
+      "name": "a quiet key refills to the burst, not beyond",
+      "intervalUs": 1000000,
+      "burst": 2,
+      "events": [
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 1000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 2000000
+        },
+        {
+          "t": 0,
+          "allow": false,
+          "retryAfterUs": 1000000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 10000000,
+          "allow": true,
+          "tat": 11000000
+        },
+        {
+          "t": 10000000,
+          "allow": true,
+          "tat": 12000000
+        },
+        {
+          "t": 10000000,
+          "allow": false,
+          "retryAfterUs": 1000000,
+          "retryAfterSecs": 1
+        }
+      ]
+    },
+    {
+      "name": "30/min burst 30 (fd-proxy connect)",
+      "intervalUs": 2000000,
+      "burst": 30,
+      "events": [
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 2000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 4000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 6000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 8000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 10000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 12000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 14000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 16000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 18000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 20000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 22000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 24000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 26000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 28000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 30000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 32000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 34000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 36000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 38000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 40000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 42000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 44000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 46000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 48000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 50000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 52000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 54000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 56000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 58000000
+        },
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 60000000
+        },
+        {
+          "t": 0,
+          "allow": false,
+          "retryAfterUs": 2000000,
+          "retryAfterSecs": 2
+        },
+        {
+          "t": 1000000,
+          "allow": false,
+          "retryAfterUs": 1000000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 2000000,
+          "allow": true,
+          "tat": 62000000
+        }
+      ]
+    },
+    {
+      "name": "burst 0 behaves as 1",
+      "intervalUs": 500000,
+      "burst": 0,
+      "events": [
+        {
+          "t": 0,
+          "allow": true,
+          "tat": 500000
+        },
+        {
+          "t": 0,
+          "allow": false,
+          "retryAfterUs": 500000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 500000,
+          "allow": true,
+          "tat": 1000000
+        }
+      ]
+    },
+    {
+      "name": "large clock (epoch microseconds)",
+      "intervalUs": 100000,
+      "burst": 2,
+      "events": [
+        {
+          "t": 1764633600000000,
+          "allow": true,
+          "tat": 1764633600100000
+        },
+        {
+          "t": 1764633600000000,
+          "allow": true,
+          "tat": 1764633600200000
+        },
+        {
+          "t": 1764633600000000,
+          "allow": false,
+          "retryAfterUs": 100000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 1764633600050000,
+          "allow": false,
+          "retryAfterUs": 50000,
+          "retryAfterSecs": 1
+        },
+        {
+          "t": 1764633600100000,
+          "allow": true,
+          "tat": 1764633600300000
+        }
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "kind": "ip",
+      "address": "203.0.113.5",
+      "user": "alice",
+      "route": "r",
+      "headers": {},
+      "expected": "ip:203.0.113.5"
+    },
+    {
+      "kind": "ip",
+      "address": null,
+      "user": "alice",
+      "route": "r",
+      "headers": {},
+      "expected": null
+    },
+    {
+      "kind": "user",
+      "address": "203.0.113.5",
+      "user": "alice",
+      "route": "r",
+      "headers": {},
+      "expected": "u:alice"
+    },
+    {
+      "kind": "user",
+      "address": "203.0.113.5",
+      "user": null,
+      "route": "r",
+      "headers": {},
+      "expected": null
+    },
+    {
+      "kind": "user-or-ip",
+      "address": "203.0.113.5",
+      "user": "alice",
+      "route": "r",
+      "headers": {},
+      "expected": "u:alice"
+    },
+    {
+      "kind": "user-or-ip",
+      "address": "203.0.113.5",
+      "user": null,
+      "route": "r",
+      "headers": {},
+      "expected": "ip:203.0.113.5"
+    },
+    {
+      "kind": "header:X-Api-Key",
+      "address": "203.0.113.5",
+      "user": null,
+      "route": "r",
+      "headers": {
+        "x-api-key": "k1"
+      },
+      "expected": "h:k1"
+    },
+    {
+      "kind": "header:x-api-key",
+      "address": "203.0.113.5",
+      "user": null,
+      "route": "r",
+      "headers": {},
+      "expected": null
+    },
+    {
+      "kind": "header:x-api-key",
+      "address": "203.0.113.5",
+      "user": null,
+      "route": "r",
+      "headers": {
+        "x-api-key": ""
+      },
+      "expected": null
+    },
+    {
+      "kind": "route",
+      "address": null,
+      "user": null,
+      "route": "rooms",
+      "headers": {},
+      "expected": "r:rooms"
+    },
+    {
+      "kind": "global",
+      "address": null,
+      "user": null,
+      "route": "rooms",
+      "headers": {},
+      "expected": "*"
+    }
+  ],
+  "badKinds": [
+    "header:",
+    "users",
+    "IP",
+    "header: ",
+    "*"
+  ]
+}
