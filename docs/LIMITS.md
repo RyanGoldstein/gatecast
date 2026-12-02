@@ -1,6 +1,6 @@
 # Limits: rate limiting, connection caps, timeouts and IP lists
 
-**Status: design, not built.** Every part lands in both runtimes, as usual.
+**Status: design, decided; being built.** Every part lands in both runtimes, as usual.
 
 gatecast today has no rate limiting and no connection caps of any kind. It
 sets no timeout for slow clients and none for backends. Its limits are on
@@ -235,11 +235,12 @@ The numbers are starting points to tune against real traffic.
 4. IP lists (§6).
 5. The Redis store (§2).
 
-## Decisions
+## Decisions (Ryan, 2026-12-01)
 
-1. **The two behaviour-changing defaults:** a 10 s header timeout and a 60 s
-   backend-headers timeout (§4). Alternatively, both stay off unless
-   configured.
-2. **TypeScript WebSocket caps:** take Rust's 1 MiB / 8 MiB defaults (§5), or
-   stay uncapped unless configured.
-3. **Redis failure:** fall back to the local bucket (proposed), or refuse.
+1. The header timeout (10 s) and the backend-headers timeout (60 s) are on
+   by default.
+2. TypeScript's WebSocket caps default to Rust's 1 MiB / 8 MiB.
+3. When Redis cannot answer, the decision falls back to the local bucket.
+4. fd-proxy's Service moves to `externalTrafficPolicy: Local` (the DevOps
+   Engineer, with the port rename).
+5. All five parts are built before fd-proxy moves to gatecast.
