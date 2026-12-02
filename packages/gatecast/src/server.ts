@@ -8,7 +8,7 @@ import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js'
 import { compileRouteOptions, type CompiledRouteOptions } from './route-options.js';
 import { FleetStore } from './rate-store.js';
 import { globMatch } from './glob.js';
-import { admitConnection, connectionLimits, limitedAction } from './limits.js';
+import { admitConnection, callerOf, connectionLimits, limitedAction } from './limits.js';
 import { ipPermits, resolveIpList } from './ip-list.js';
 import { corsAllows, corsResponseHeaders } from './cors-core.js';
 import { expandRules } from './auth/net.js';
@@ -1719,7 +1719,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
               recordRefusal('ip_denied');
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
-            } else if (routed) await handleSession(req, res, routed, mintAuth, true);
+            } else if (routed && matched) {
+              // The route's request rate limits cover its session endpoint too. ⇄ Rust.
+              const limited = await config.limiter?.check('requests', req.url ?? '/', callerOf(req, matched, config));
+              if (limited) {
+                recordRefusal('rate_limited');
+                res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfterSecs) });
+                res.end(JSON.stringify({ error: 'Too many requests' }));
+              } else await handleSession(req, res, routed, mintAuth, true);
+            }
             else if (session) await handleSession(req, res, session, mintAuth);
             else {
               res.writeHead(404, { 'Content-Type': 'application/json' });

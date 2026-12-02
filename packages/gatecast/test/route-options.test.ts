@@ -42,6 +42,7 @@ beforeAll(async () => {
     limits: { connections: { perKey: 1, key: 'global' } } };`);
   writeFileSync(join(routes, 'd-site.js'), `import { localEd25519Signer } from ${JSON.stringify(new URL('../src/session.ts', import.meta.url).pathname)};
     export default { name: 'site', shouldHandle: { host: 'site.test' }, backend: 'web', auth: false,
+      limits: { rate: [{ name: 'mint', count: 'requests', key: 'ip', rate: '1/min', burst: 2 }] },
       session: { mint: { auth: 'internal', audience: 'apm', sign: localEd25519Signer(${JSON.stringify(pem)}) } } };`);
   writeFileSync(join(routes, 'e-apm.js'), `export default { name: 'apm', shouldHandle: { host: 'apm.test' }, backend: 'web',
     auth: { methods: ['signed'], required: false }, authConfig: undefined,
@@ -121,6 +122,10 @@ describe.each(engines)('route options (%s listener)', (engine) => {
     expect((await send(server, 'PUT', 'site.test', '/_/session')).headers.allow).toBe('POST');
     // A route with no session does not serve it.
     expect((await send(server, 'POST', 'x.test', '/_/session')).status).toBe(404);
+    // ⚠ The minting route's request limit covers its session endpoint (burst 2:
+    // the mint and the PUT-on-site above; this third one is refused).
+    const limited = await send(server, 'POST', 'site.test', '/_/session', { 'x-internal-principal': 'alice' });
+    expect([limited.status, Number(limited.headers['retry-after']) >= 1]).toEqual([429, true]);
   });
 });
 

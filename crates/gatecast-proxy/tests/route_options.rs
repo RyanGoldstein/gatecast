@@ -104,6 +104,9 @@ impl RouteHandler for Site {
     fn auth_selector(&self) -> Option<AuthSelector> {
         Some(AuthSelector::none())
     }
+    fn limits(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "rate": [{ "name": "mint", "count": "requests", "key": "ip", "rate": "1/min", "burst": 2 }] }))
+    }
     fn session(&self) -> Option<SessionConfig> {
         Some(SessionConfig {
             path: String::new(),
@@ -256,6 +259,11 @@ async fn a_routes_limits_ip_lists_and_session() {
     let (_, headers, _) = send(proxy, "PUT", "site.test", "/_/session", &[], "").await;
     assert_eq!(headers["allow"], "POST");
     assert_eq!(send(proxy, "POST", "x.test", "/_/session", &[], "").await.0, StatusCode::NOT_FOUND);
+    // ⚠ The minting route's request limit covers its session endpoint (burst 2:
+    // the mint and the PUT-on-site above; this third one is refused).
+    let (status, headers, _) = send(proxy, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key("retry-after"));
 }
 
 #[tokio::test]

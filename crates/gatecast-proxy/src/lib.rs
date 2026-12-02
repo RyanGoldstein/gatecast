@@ -1129,10 +1129,28 @@ async fn forward(
                     _ => None,
                 };
                 if let Some(session) = matched.and_then(|r| config.route_sessions.get(&r.name)).cloned() {
-                    // The route's IP lists cover its session endpoint too.
+                    // The route's IP lists and request rate limits cover its
+                    // session endpoint too. ⇄ TypeScript.
                     if let Some(list) = matched.and_then(|r| r.ip.as_ref()) {
                         if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
                             return Ok(refused);
+                        }
+                    }
+                    if let (Some(limiter), Some(found)) = (config.limiter.as_ref(), matched) {
+                        let buckets = {
+                            let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
+                            let headers = &parts.headers;
+                            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+                            // The mint's caller is not authenticated yet: a `user` key
+                            // does not apply here, `ip` and `user-or-ip` (as ip) do.
+                            let caller = gatecast_core::rate_limit::Caller { address: address.as_deref(), user: None, route: &found.name, header: &header };
+                            limiter.limiter.buckets(gatecast_core::rate_limit::Counted::Requests, parts.uri.path(), &caller)
+                        };
+                        if let Some(limited) = limiter.check(buckets).await {
+                            crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+                            let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
+                            response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
+                            return Ok(response);
                         }
                     }
                     return Ok(crate::session::serve(&session, &config, &parts, body, peer, true).await);
