@@ -22,12 +22,20 @@ import {
  *    when the machine is busy.
  */
 
-/** Nanoseconds per call, after a warmup so the JIT has settled. */
-function nsPerOp(fn: () => void, iterations: number): number {
+/**
+ * Nanoseconds per call, after a warmup so the JIT has settled: the fastest of
+ * several samples. Load from other work only ever slows a sample down, so the
+ * fastest is the one closest to the code's own cost.
+ */
+function nsPerOp(fn: () => void, iterations: number, samples = 5): number {
   for (let i = 0; i < Math.min(iterations, 1_000); i++) fn();
-  const started = process.hrtime.bigint();
-  for (let i = 0; i < iterations; i++) fn();
-  return Number(process.hrtime.bigint() - started) / iterations;
+  let best = Infinity;
+  for (let sample = 0; sample < samples; sample++) {
+    const started = process.hrtime.bigint();
+    for (let i = 0; i < iterations; i++) fn();
+    best = Math.min(best, Number(process.hrtime.bigint() - started) / iterations);
+  }
+  return best;
 }
 
 afterEach(clearConnections);
