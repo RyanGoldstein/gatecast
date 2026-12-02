@@ -19,6 +19,12 @@ pub fn encode(input: &[u8]) -> String {
     out
 }
 
+/// base64url without padding (RFC 4648 §5) — what a JWT's segments use;
+/// `Buffer.toString('base64url')`.
+pub fn encode_url_unpadded(input: &[u8]) -> String {
+    encode(input).trim_end_matches('=').replace('+', "-").replace('/', "_")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

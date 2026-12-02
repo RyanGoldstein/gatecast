@@ -1649,6 +1649,7 @@ dependencies = [
  "http 1.5.0",
  "indexmap",
  "jsonwebtoken",
+ "ring",
  "serde_json",
  "sha1",
  "sha2 0.10.9",

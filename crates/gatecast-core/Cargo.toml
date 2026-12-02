@@ -42,5 +42,9 @@ getrandom = "0.2"
 sha1 = "0.10"
 sha2 = "0.10"
 
+[dev-dependencies]
+# Ed25519 signing in the session corpus test (tests/session.rs).
+ring = "0.17"
+
 [lints]
 workspace = true

@@ -1,0 +1,567 @@
+{
+ "about": "Shared session-handoff corpus: run by test/session-core.test.ts and crates/gatecast-core/tests/session.rs; expectations written by SESSION_GOLDEN=write, then reviewed.",
+ "cases": [
+  {
+   "fn": "hostMatches",
+   "args": [
+    "cloud.finaldraft.com",
+    "cloud.finaldraft.com"
+   ],
+   "expect": true
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "cloud.finaldraft.com",
+    "CLOUD.finaldraft.com:443"
+   ],
+   "expect": true
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "*.cloud.finaldraft.com",
+    "apm.dev.cloud.finaldraft.com"
+   ],
+   "expect": true
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "*.cloud.finaldraft.com",
+    "cloud.finaldraft.com"
+   ],
+   "expect": false
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "*.cloud.finaldraft.com",
+    "evilcloud.finaldraft.com"
+   ],
+   "expect": false
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "*.cloud.finaldraft.com",
+    ".cloud.finaldraft.com"
+   ],
+   "expect": false
+  },
+  {
+   "fn": "hostMatches",
+   "args": [
+    "apm.dev.cloud.finaldraft.com",
+    "apm.dev.cloud.finaldraft.com.evil.com"
+   ],
+   "expect": false
+  },
+  {
+   "fn": "route",
+   "args": [
+    "POST",
+    "dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "mint"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "PUT",
+    "dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "method-not-allowed",
+    "allow": "POST"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "GET",
+    "dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "method-not-allowed",
+    "allow": "POST"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "PUT",
+    "apm.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "accept"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "DELETE",
+    "metrics.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "clear"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "OPTIONS",
+    "apm.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "preflight"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "POST",
+    "apm.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "method-not-allowed",
+    "allow": "PUT, DELETE, OPTIONS"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "GET",
+    "apm.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "method-not-allowed",
+    "allow": "PUT, DELETE, OPTIONS"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "POST",
+    "messages.dev.cloud.finaldraft.com",
+    [
+     "dev.cloud.finaldraft.com"
+    ],
+    [
+     "apm.dev.cloud.finaldraft.com",
+     "metrics.dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": {
+    "kind": "not-served"
+   }
+  },
+  {
+   "fn": "route",
+   "args": [
+    "PUT",
+    "x.example",
+    [
+     "x.example"
+    ],
+    [
+     "x.example"
+    ]
+   ],
+   "expect": {
+    "kind": "method-not-allowed",
+    "allow": "POST"
+   }
+  },
+  {
+   "fn": "originAllowed",
+   "args": [
+    null,
+    [
+     "https://dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": true
+  },
+  {
+   "fn": "originAllowed",
+   "args": [
+    "https://dev.cloud.finaldraft.com",
+    [
+     "https://dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": true
+  },
+  {
+   "fn": "originAllowed",
+   "args": [
+    "https://evil.example",
+    [
+     "https://dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": false
+  },
+  {
+   "fn": "originAllowed",
+   "args": [
+    "https://dev.cloud.finaldraft.com.evil.example",
+    [
+     "https://dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": false
+  },
+  {
+   "fn": "originAllowed",
+   "args": [
+    "null",
+    [
+     "https://dev.cloud.finaldraft.com"
+    ]
+   ],
+   "expect": false
+  },
+  {
+   "fn": "cors",
+   "args": [
+    null,
+    false
+   ],
+   "expect": []
+  },
+  {
+   "fn": "cors",
+   "args": [
+    "https://dev.cloud.finaldraft.com",
+    false
+   ],
+   "expect": [
+    [
+     "access-control-allow-origin",
+     "https://dev.cloud.finaldraft.com"
+    ],
+    [
+     "access-control-allow-credentials",
+     "true"
+    ],
+    [
+     "vary",
+     "Origin"
+    ]
+   ]
+  },
+  {
+   "fn": "cors",
+   "args": [
+    "https://dev.cloud.finaldraft.com",
+    true
+   ],
+   "expect": [
+    [
+     "access-control-allow-origin",
+     "https://dev.cloud.finaldraft.com"
+    ],
+    [
+     "access-control-allow-credentials",
+     "true"
+    ],
+    [
+     "vary",
+     "Origin"
+    ],
+    [
+     "access-control-allow-methods",
+     "PUT, DELETE"
+    ],
+    [
+     "access-control-allow-headers",
+     "content-type"
+    ],
+    [
+     "access-control-max-age",
+     "600"
+    ]
+   ]
+  },
+  {
+   "fn": "token",
+   "args": [
+    null,
+    [
+     "apm"
+    ],
+    "alice",
+    1795000000,
+    1795000900,
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+   ],
+   "expect": {
+    "signingInput": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhcG0iLCJ1aWQiOiJhbGljZSIsImlhdCI6MTc5NTAwMDAwMCwiZXhwIjoxNzk1MDAwOTAwfQ",
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJhcG0iLCJ1aWQiOiJhbGljZSIsImlhdCI6MTc5NTAwMDAwMCwiZXhwIjoxNzk1MDAwOTAwfQ.3Ckzk5syY7Q7UhkGk3_4jhuy1poON4DXiyQZVg8XASbaRB4UVDxyaQ5EfHYoUM_VsXJEAfhjGh1Pw0-ZE8o7DQ"
+   }
+  },
+  {
+   "fn": "token",
+   "args": [
+    "gatecast-handoff-dev-1",
+    [
+     "apm",
+     "metrics"
+    ],
+    "0oa1b2c3d4ÉÜ😀",
+    1795000000,
+    1795000900,
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+   ],
+   "expect": {
+    "signingInput": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImdhdGVjYXN0LWhhbmRvZmYtZGV2LTEifQ.eyJhdWQiOlsiYXBtIiwibWV0cmljcyJdLCJ1aWQiOiIwb2ExYjJjM2Q0w4nDnPCfmIAiLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDkwMH0",
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImdhdGVjYXN0LWhhbmRvZmYtZGV2LTEifQ.eyJhdWQiOlsiYXBtIiwibWV0cmljcyJdLCJ1aWQiOiIwb2ExYjJjM2Q0w4nDnPCfmIAiLCJpYXQiOjE3OTUwMDAwMDAsImV4cCI6MTc5NTAwMDkwMH0.LWMSyb23uuJJFabWKRLAmGsBNYj6plRCrf4Y0-hh7OcK97n8p6fmLMWBkscKzrPnPOVZJVRMsGZgxk91wwRDCw"
+   }
+  },
+  {
+   "fn": "token",
+   "args": [
+    "k",
+    [
+     "a\"b"
+    ],
+    "u\\\n\u0001",
+    0,
+    1,
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+   ],
+   "expect": {
+    "signingInput": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsifQ.eyJhdWQiOiJhXCJiIiwidWlkIjoidVxcXG5cdTAwMDEiLCJpYXQiOjAsImV4cCI6MX0",
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsifQ.eyJhdWQiOiJhXCJiIiwidWlkIjoidVxcXG5cdTAwMDEiLCJpYXQiOjAsImV4cCI6MX0.gmS-6tUHdpwbliimOX2HUnDMC966WSrlpwOr45Hm1-thNssieUcysx40Do9rr58FSwWBFkb78sk4vEqIhXptCw"
+   }
+  },
+  {
+   "fn": "mintBody",
+   "args": [
+    "abc.def.ghi",
+    1795000900
+   ],
+   "expect": "{\"token\":\"abc.def.ghi\",\"expiresAt\":1795000900000}"
+  },
+  {
+   "fn": "setCookie",
+   "args": [
+    "__Host-gatecast-session",
+    "abc.def.ghi",
+    900
+   ],
+   "expect": "__Host-gatecast-session=abc.def.ghi; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=900"
+  },
+  {
+   "fn": "clearCookie",
+   "args": [
+    "__Host-gatecast-session"
+   ],
+   "expect": "__Host-gatecast-session=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0"
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "{\"token\":\"abc\"}"
+   ],
+   "expect": "abc"
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "{\"token\":\"\"}"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "{\"token\":5}"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "{}"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "[]"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "not json"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "{\"token\":\"t\",\"x\":1}"
+   ],
+   "expect": "t"
+  },
+  {
+   "fn": "tokenFromBody",
+   "args": [
+    "﻿{\"token\":\"t\"}"
+   ],
+   "expect": "t"
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "a=1; __Host-gatecast-session=tok; b=2",
+    "__Host-gatecast-session"
+   ],
+   "expect": "tok"
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "__Host-gatecast-session=tok",
+    "__Host-gatecast-session"
+   ],
+   "expect": "tok"
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "a=1",
+    "__Host-gatecast-session"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "a=1;b=2",
+    "__Host-gatecast-session"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "__Host-gatecast-session=",
+    "__Host-gatecast-session"
+   ],
+   "expect": ""
+  },
+  {
+   "fn": "cookieValue",
+   "args": [
+    "a=__Host-gatecast-session=x",
+    "__Host-gatecast-session"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "stripCookie",
+   "args": [
+    "a=1; __Host-gatecast-session=tok; b=2",
+    "__Host-gatecast-session"
+   ],
+   "expect": "a=1; b=2"
+  },
+  {
+   "fn": "stripCookie",
+   "args": [
+    "__Host-gatecast-session=tok",
+    "__Host-gatecast-session"
+   ],
+   "expect": null
+  },
+  {
+   "fn": "stripCookie",
+   "args": [
+    "a=1;  b=2 ;",
+    "__Host-gatecast-session"
+   ],
+   "expect": "a=1; b=2"
+  },
+  {
+   "fn": "stripCookie",
+   "args": [
+    "__Host-gatecast-session=a; __Host-gatecast-session=b; c=3",
+    "__Host-gatecast-session"
+   ],
+   "expect": "c=3"
+  },
+  {
+   "fn": "stripCookie",
+   "args": [
+    "flag; __Host-gatecast-session=t",
+    "__Host-gatecast-session"
+   ],
+   "expect": "flag"
+  }
+ ]
+}
