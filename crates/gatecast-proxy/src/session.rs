@@ -21,6 +21,9 @@ pub trait SessionSigner: Send + Sync {
     fn sign<'a>(&'a self, input: &'a [u8]) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + 'a>>;
 }
 
+/// An anonymous token's `uid`: this, then a random id. ⇄ TypeScript `ANONYMOUS_PREFIX`.
+pub const ANONYMOUS_PREFIX: &str = "anonymous:";
+
 /// A signer over a local Ed25519 private key (PKCS#8 PEM).
 pub struct LocalEd25519Signer(ring::signature::Ed25519KeyPair);
 
@@ -143,9 +146,17 @@ pub(crate) async fn serve(
                 mtls: &config.mtls,
                 signed: config.signed.as_ref(),
             };
-            let caller = match crate::auth::authenticate_at(&mint.auth, &connection, config.oidc.as_ref(), &config.jwks, path, &headers, crate::auth::now_secs()).await {
-                crate::auth::Outcome::Authenticated(principal) => principal.id,
-                crate::auth::Outcome::Unavailable(_) => return json_error(StatusCode::SERVICE_UNAVAILABLE, Vec::new(), "Service unavailable"),
+            let outcome = if mint.auth.methods.is_empty() {
+                None
+            } else {
+                Some(crate::auth::authenticate_at(&mint.auth, &connection, config.oidc.as_ref(), &config.jwks, path, &headers, crate::auth::now_secs()).await)
+            };
+            let caller = match outcome {
+                Some(crate::auth::Outcome::Authenticated(principal)) => principal.id,
+                // Optional (or no methods): anyone it did not verify gets an
+                // anonymous token. ⇄ TypeScript.
+                _ if !mint.auth.required || mint.auth.methods.is_empty() => format!("{ANONYMOUS_PREFIX}{}", gatecast_core::messaging::random_connection_id()),
+                Some(crate::auth::Outcome::Unavailable(_)) => return json_error(StatusCode::SERVICE_UNAVAILABLE, Vec::new(), "Service unavailable"),
                 _ => return json_error(StatusCode::UNAUTHORIZED, Vec::new(), "Unauthorized"),
             };
             let iat = crate::auth::now_secs();
@@ -270,17 +281,22 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
             let file = m.get("privateKeyFile").and_then(|v| v.as_str()).ok_or("session.mint.privateKeyFile is required")?;
             let pem = std::fs::read_to_string(file).map_err(|e| format!("session.mint.privateKeyFile {file:?}: {e}"))?;
             let signer = LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("session.mint.privateKeyFile: {e}"))?;
-            let auth = strings(m.get("auth"), "session.mint.auth")?;
-            if auth.is_empty() {
-                return Err("session.mint.auth is required: a token is minted for an authenticated caller".into());
-            }
+            // Stated, never defaulted: `false` (every token anonymous) or an
+            // optional selector are choices made on purpose.
+            let auth = match m.get("auth") {
+                None => return Err("session.mint.auth is required: who may mint (a selector; optional or false for anonymous tokens)".into()),
+                Some(serde_json::Value::Bool(false)) => AuthSelector { methods: Vec::new(), required: false },
+                Some(other) => AuthSelector::from_json(Some(&gatecast_core::json::parse(&other.to_string()).ok_or("session.mint.auth is not JSON")?))
+                    .map_err(|why| format!("session.mint.auth: {why}"))?
+                    .ok_or("session.mint.auth is required")?,
+            };
             let audience = strings(m.get("audience"), "session.mint.audience")?;
             if audience.is_empty() {
                 return Err("session.mint.audience is empty".into());
             }
             Some(Mint {
                 hosts: hosts(m, "session.mint")?,
-                auth: AuthSelector { methods: auth, required: true },
+                auth,
                 audience,
                 ttl_seconds: m.get("ttlSeconds").and_then(|v| v.as_u64()).unwrap_or(core::DEFAULT_TTL_SECONDS),
                 key_id: m.get("keyId").and_then(|v| v.as_str()).map(str::to_string),

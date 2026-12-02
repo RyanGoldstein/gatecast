@@ -28,6 +28,19 @@ not on `accept.origins`), 413 (a body over 4 KiB), 415 (not `application/json`).
 and a session endpoint there would mint for whoever reached it. Startup refuses
 the configuration.
 
+## Anonymous tokens
+
+`mint.auth` decides who may mint, and must be stated:
+- a required selector (`'oidc'`): only a caller it verifies; anyone else 401;
+- an optional one (`{ methods: ['oidc'], required: false }`): a caller it
+  verifies gets a token naming them, anyone else an anonymous one;
+- `false`: every token is anonymous.
+
+An anonymous token's `uid` is `anonymous:<uuid>`, new at each mint. It proves
+the browser went through the minting site (same origin) recently, and gives
+limits a per-browser key; it names nobody. ⚠ A non-browser client can mint one
+too: rate-limit the mint route (`limits` on it).
+
 ## The token
 
 An EdDSA (Ed25519) JWT: header `{"alg":"EdDSA","typ":"JWT","kid":…}`, payload

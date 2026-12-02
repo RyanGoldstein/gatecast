@@ -74,6 +74,10 @@ fn keys() -> Keys {
 }
 
 async fn start_proxy(backend: SocketAddr, keys: &Keys, internal: &str) -> SocketAddr {
+    start_proxy_with(backend, keys, internal, AuthSelector::required("internal")).await
+}
+
+async fn start_proxy_with(backend: SocketAddr, keys: &Keys, internal: &str, mint_auth: AuthSelector) -> SocketAddr {
     let mut route = Route::new("apm", ShouldHandle::path("/"));
     route.backend = Some("web".into());
     route.auth = Some(AuthSelector::required("signed"));
@@ -103,7 +107,7 @@ async fn start_proxy(backend: SocketAddr, keys: &Keys, internal: &str) -> Socket
         path: "/_/session".into(),
         mint: Some(Mint {
             hosts: vec!["site.test".into()],
-            auth: AuthSelector::required("internal"),
+            auth: mint_auth,
             audience: vec!["apm".into()],
             ttl_seconds: 900,
             key_id: Some("k1".into()),
@@ -235,4 +239,29 @@ async fn methods_preflight_clear_and_refusals() {
 
 fn keys_other() -> ring::signature::Ed25519KeyPair {
     keys().pair
+}
+
+#[tokio::test]
+async fn an_optional_mint_names_whom_it_verifies_and_makes_anyone_else_anonymous() {
+    let keys = keys();
+    let (backend, _) = start_backend().await;
+    let uid = |body: &str| -> String {
+        let token = serde_json::from_str::<serde_json::Value>(body).unwrap()["token"].as_str().unwrap().to_string();
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["uid"].as_str().unwrap().to_string()
+    };
+    let optional = AuthSelector { methods: vec!["internal".into()], required: false };
+    let inside = start_proxy_with(backend, &keys, "127.0.0.1/32", optional.clone()).await;
+    let named = send(inside, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert_eq!((named.status, uid(&named.body)), (StatusCode::OK, "alice".to_string()));
+    // Not from an internal range: not verified, so anonymous.
+    let outside = start_proxy_with(backend, &keys, "10.0.0.0/8", optional).await;
+    let anonymous = send(outside, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert_eq!(anonymous.status, StatusCode::OK);
+    let id = uid(&anonymous.body);
+    assert!(id.starts_with("anonymous:") && id.len() == "anonymous:".len() + 36, "{id}");
+    // No methods at all (`auth: false`): always anonymous.
+    let never = start_proxy_with(backend, &keys, "127.0.0.1/32", AuthSelector { methods: Vec::new(), required: false }).await;
+    let anyone = send(never, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert!(uid(&anyone.body).starts_with("anonymous:"));
 }

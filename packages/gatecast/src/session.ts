@@ -5,14 +5,17 @@
  * ⇄ Rust `gatecast_proxy::session`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomUUID, sign as cryptoSign } from 'node:crypto';
 import {
   DEFAULT_SESSION_COOKIE, DEFAULT_SESSION_TTL_SECONDS, MAX_SESSION_BODY_BYTES,
   sessionAssemble, sessionClearCookie, sessionCorsHeaders, sessionMintBody, sessionOriginAllowed,
   sessionRoute, sessionRouteByMethod, sessionSetCookie, sessionSigningInput, sessionTokenFromBody,
 } from './session-core.js';
 import { verifySignedAny } from './auth/plugins/signed.js';
-import type { AuthSelector } from './auth/registry.js';
+import { normaliseAuth, type AuthSelector } from './auth/registry.js';
+
+/** An anonymous token's `uid`: this, then a random UUID. ⇄ Rust `ANONYMOUS_PREFIX`. */
+export const ANONYMOUS_PREFIX = 'anonymous:';
 import { recordRefusal } from './telemetry.js';
 
 /** Signs a token's signing input; returns the 64-byte Ed25519 signature. */
@@ -21,7 +24,12 @@ export type SessionSigner = (signingInput: Buffer) => Promise<Uint8Array> | Uint
 export interface SessionMintOptions {
   /** Hosts where `POST` mints (exact, or `*.suffix`). */
   hosts: readonly string[];
-  /** Who may mint: an auth selector (e.g. `'oidc'`, reading the site's cookie). */
+  /**
+   * Who may mint: an auth selector (e.g. `'oidc'`, reading the site's cookie).
+   * Optional (`{ methods, required: false }`): a caller it verifies gets a
+   * token naming them, anyone else an anonymous one (`anonymous:<uuid>`).
+   * `false`: every token is anonymous.
+   */
   auth: AuthSelector;
   /** The token's `aud`: the hosts' audience(s) it is good for. */
   audience: string | readonly string[];
@@ -84,7 +92,10 @@ export function resolveSession(options: SessionOptions, routed = false): Resolve
     if (typeof m.sign !== 'function') throw new Error('session.mint.sign must be a function');
     const audience = typeof m.audience === 'string' ? [m.audience] : [...m.audience];
     if (audience.length === 0 || audience.some((a) => typeof a !== 'string' || a === '')) throw new Error('session.mint.audience is empty');
-    if (m.auth === false || m.auth === undefined) throw new Error('session.mint.auth is required: a token is minted for an authenticated caller');
+    // Stated, never defaulted: `false` (every caller gets an anonymous token)
+    // or an optional selector (a caller it verifies is named, anyone else is
+    // anonymous) are choices a deployment makes on purpose.
+    if (m.auth === undefined) throw new Error('session.mint.auth is required: who may mint (a selector; optional or false for anonymous tokens)');
     out.mint = { ...m, audience, ttlSeconds: m.ttlSeconds ?? DEFAULT_SESSION_TTL_SECONDS };
   }
   if (options.accept) {
@@ -160,12 +171,17 @@ export async function handleSession(
       return send(res, 405, { 'content-type': 'application/json', allow: route.allow }, json('Method not allowed'));
     case 'mint': {
       const mint = session.mint!;
-      const caller = await authenticate(mint.auth);
-      if (caller === 'unavailable') return send(res, 503, { 'content-type': 'application/json' }, json('Service unavailable'));
-      if (!caller) return send(res, 401, { 'content-type': 'application/json' }, json('Unauthorized'));
+      const { methods, required } = normaliseAuth(mint.auth, undefined);
+      const caller = methods.length > 0 ? await authenticate(mint.auth) : undefined;
+      let uid: string;
+      if (caller !== undefined && caller !== 'unavailable') uid = caller.id;
+      // Optional: anyone it did not verify gets an anonymous token. ⇄ Rust.
+      else if (!required) uid = `${ANONYMOUS_PREFIX}${randomUUID()}`;
+      else if (caller === 'unavailable') return send(res, 503, { 'content-type': 'application/json' }, json('Service unavailable'));
+      else return send(res, 401, { 'content-type': 'application/json' }, json('Unauthorized'));
       const iat = Math.floor(Date.now() / 1000);
       const exp = iat + mint.ttlSeconds;
-      const input = sessionSigningInput(mint.keyId, mint.audience, caller.id, iat, exp);
+      const input = sessionSigningInput(mint.keyId, mint.audience, uid, iat, exp);
       const signature = Buffer.from(await mint.sign(Buffer.from(input)));
       return send(res, 200, { 'content-type': 'application/json' }, sessionMintBody(sessionAssemble(input, signature), exp));
     }

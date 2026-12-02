@@ -177,3 +177,44 @@ describe.each(engines)('session handoff (%s listener)', (engine) => {
     })).rejects.toThrow(/trusted/);
   });
 });
+
+describe('anonymous tokens (mint auth optional or false)', () => {
+  const uidOf = (body: string) => (JSON.parse(Buffer.from((JSON.parse(body) as { token: string }).token.split('.')[1], 'base64url').toString()) as { uid: string }).uid;
+
+  it('optional: a verified caller is named, anyone else gets anonymous:<uuid>; false: always anonymous', async () => {
+    const backendPort = (backend.address() as AddressInfo).port;
+    const start = (auth: unknown) => startServer({
+      port: 0, logPrefix: 'session-anon', handlersDir: false, hooks: { name: 'x', auth: false, backend: 'web' },
+      backends: { web: `http://127.0.0.1:${backendPort}` }, authConfig: { internal: { cidrs: '127.0.0.1/32' } },
+      session: { mint: { hosts: ['site.test'], auth: auth as never, audience: 'apm', sign: localEd25519Signer(key.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string) } },
+    });
+    const optional = await start({ methods: ['internal'], required: false });
+    const never = await start(false);
+    try {
+      const mint = (s: StartServerResult, headers: Record<string, string>, address?: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+        httpRequest({ host: address ?? '127.0.0.1', port: (s.server.address() as AddressInfo).port, method: 'POST', path: '/_/session', headers: { host: 'site.test', ...headers } }, (res) => {
+          let body = '';
+          res.on('data', (c: Buffer) => { body += c.toString(); });
+          res.on('end', () => resolve({ status: res.statusCode!, body }));
+        }).on('error', reject).end();
+      });
+      const named = await mint(optional, { 'x-internal-principal': 'alice' });
+      expect([named.status, uidOf(named.body)]).toEqual([200, 'alice']);
+      const outside = await mint(optional, { 'x-internal-principal': 'alice' }, '::1');
+      expect(outside.status).toBe(200);
+      expect(uidOf(outside.body)).toMatch(/^anonymous:[0-9a-f-]{36}$/);
+      const anyone = await mint(never, { 'x-internal-principal': 'alice' });
+      expect(uidOf(anyone.body)).toMatch(/^anonymous:/);
+    } finally {
+      await optional.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+      await never.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+    }
+  });
+
+  it('⚠ a missing mint auth still refuses to start', async () => {
+    await expect(startServer({
+      port: 0, logPrefix: 'session-noauth', handlersDir: false, hooks: { name: 'x', auth: false }, backends: { default: 'http://127.0.0.1:9' },
+      session: { mint: { hosts: ['s.test'], audience: 'a', sign: () => new Uint8Array(64) } as never },
+    })).rejects.toThrow(/mint.auth is required/);
+  });
+});
