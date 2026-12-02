@@ -1,0 +1,33 @@
+crates/gatecast-core/tests/rate_limit.rs
+  s_c839e404d51af9::t_3f33ba836d033f 1-56
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_888d657e5c0908 43
+packages/gatecast/src/rate-limit-core.ts
+  s_c839e404d51af9::t_3ee52ce73de750 1-120
+packages/gatecast/test/rate-limit-core.test.ts
+  s_c839e404d51af9::t_3f33ba836d033f 1-43,48-60
+  s_c839e404d51af9::t_1cfa742c365dbc 44,46
+  s_c839e404d51af9::t_10b57a961ed581 45,47
+crates/gatecast-core/src/rate_limit.rs
+  s_c839e404d51af9::t_3f33ba836d033f 75-79
+  s_c839e404d51af9::t_888d657e5c0908 1-74,80-176
+packages/gatecast/test/fixtures/rate-limit.json
+  s_c839e404d51af9::t_891bf00a06d85c 1-61,66-530
+  s_c839e404d51af9::t_3f33ba836d033f 62-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "63d5638b865792aab10fafe84a99a34ff1987575",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
