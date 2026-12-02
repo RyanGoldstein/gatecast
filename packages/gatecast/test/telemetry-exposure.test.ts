@@ -110,5 +110,5 @@ describe('⚠ upstream discovery is actually WIRED', () => {
     expect(result.runtime().http3Backends).toEqual([]);
     await fetch(`http://127.0.0.1:${port}/x`);
     expect(result.runtime().http3Backends).toEqual(['default']);
-  });
+  }, 20_000); // a real server and backend: under the full gate's load, past 5 s
 });
