@@ -4,6 +4,9 @@ import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
 import { handleSession, resolveSession } from './session.js';
 import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
+import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
+import { globMatch } from './glob.js';
+import { admitConnection } from './limits.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
@@ -410,6 +413,21 @@ export interface ServerOptions {
    * send; past it the connection closes with 1009. Default 8 MiB, Rust's.
    */
   websocket?: { maxMessageBytes?: number };
+  /**
+   * Rate limits and connection caps (`docs/LIMITS.md` §2, §3), per process.
+   * - `rate`: GCRA limits on `requests`, `connections`, `messages`,
+   *   `publishes` or `subscribes`, keyed by `ip` (the client address, see
+   *   `clientAddress`), `user`, `user-or-ip`, `header:<name>`, `route` or
+   *   `global`. Over a limit: 429 with `Retry-After`.
+   * - `connections`: `total` open (503 past it) and `perKey` open per `key`
+   *   (429).
+   * - `subscriptionsPerConnection`: past it a subscribe is refused.
+   */
+  limits?: {
+    rate?: readonly import('./rate-limit-core.js').RateLimitOption[];
+    connections?: import('./rate-limit-core.js').ConnectionCapsOption;
+    subscriptionsPerConnection?: number;
+  };
 
   /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
   onWebhook?: (webhook: Webhook) => void | Promise<void>;
@@ -1522,6 +1540,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   config.backendTimeoutMs = backendHeadersMs > 0 ? backendHeadersMs : undefined;
   const listenerLimits = { headersMs, maxHeaderBytes };
   config.wsMaxMessageBytes = options.websocket?.maxMessageBytes;
+  // Rate limits and connection caps (docs/LIMITS.md §2, §3): checked at
+  // startup, so a typo refuses to start rather than limiting nothing.
+  for (const field of Object.keys(options.limits ?? {})) {
+    if (!['rate', 'connections', 'subscriptionsPerConnection'].includes(field)) throw new Error(`limits: unknown field ${JSON.stringify(field)}`);
+  }
+  const rateLimits = (options.limits?.rate ?? []).map(resolveRateLimit);
+  config.limiter = rateLimits.length > 0 ? new Limiter(rateLimits, (pattern, path) => globMatch(pattern, path)) : undefined;
+  config.connectionCaps = new ConnectionCaps(options.limits?.connections, options.limits?.subscriptionsPerConnection);
 
   // The client behind trusted proxies: checked at startup, so a `*` or a typo
   // refuses to start rather than trusting more than was meant.
@@ -1536,6 +1562,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const raw = trustedProxies.length === 0 ? undefined : req.headers[clientHeader];
     return clientAddress(req.socket?.remoteAddress, trustedProxies, clientHeader, raw === undefined ? [] : [raw].flat());
   };
+  config.clientAddressOf = clientOf;
   const proxySurface = surfaces.find((surface) => surface.proxy);
 
   // Session handoff: one path, on the main port. ⚠ Never on a trusted surface:
@@ -1699,6 +1726,20 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             getInstruments().httpAuthorized.add(1);
             debug('[server] SSE authorized %s', url);
 
+            // Rate limits and caps on opening a connection (docs/LIMITS.md).
+            const admission = admitConnection(req, route, config);
+            if (!admission.ok) {
+              res.writeHead(admission.status, {
+                'Content-Type': 'application/json',
+                ...(admission.retryAfter === undefined ? {} : { 'Retry-After': String(admission.retryAfter) }),
+              });
+              res.end(JSON.stringify({ error: admission.status === 503 ? 'Service unavailable' : 'Too many requests' }));
+              statusCode = admission.status;
+              end();
+              return;
+            }
+            res.once('close', admission.release);
+
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
             establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl));
             statusCode = 200;
@@ -1783,6 +1824,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         return;
       }
       getInstruments().httpAuthorized.add(1);
+
+      // Rate limits and caps on opening a connection (docs/LIMITS.md).
+      const admission = admitConnection(req, route, config);
+      if (!admission.ok) {
+        rejectUpgrade(socket, admission.status, admission.retryAfter);
+        return;
+      }
+      socket.once('close', admission.release);
 
       const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
       handleUpgrade(
@@ -1941,6 +1990,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       backendTimeoutMs: backendHeadersMs,
       maxHeaderBytes,
       wsMaxMessageBytes: options.websocket?.maxMessageBytes,
+      limits: options.limits === undefined ? undefined : JSON.stringify(options.limits),
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,

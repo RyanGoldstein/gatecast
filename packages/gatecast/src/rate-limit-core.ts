@@ -118,3 +118,178 @@ export class LocalStore {
     return this.tats.size;
   }
 }
+
+/** One limit as configured (`docs/LIMITS.md` §2). */
+export interface RateLimitOption {
+  name: string;
+  count: Counted;
+  /** `ip`, `user`, `user-or-ip`, `header:<name>`, `route` or `global`. */
+  key: string;
+  /** `<count>/s`, `/min` or `/h`. */
+  rate: string;
+  /** How many may arrive at once. Default 1. */
+  burst?: number;
+  /** Route names it applies to; omitted: every route. */
+  routes?: readonly string[];
+  /** Path globs it applies to; omitted: every path. */
+  paths?: readonly string[];
+  /** Refusals on one connection before it is closed (4429). Default 20. */
+  closeAfter?: number;
+}
+
+/** `closeAfter`'s default. ⇄ Rust `DEFAULT_CLOSE_AFTER`. */
+export const DEFAULT_CLOSE_AFTER = 20;
+
+export interface RateLimit {
+  name: string;
+  counted: Counted;
+  key: KeyKind;
+  intervalUs: number;
+  burst: number;
+  routes: readonly string[];
+  paths: readonly string[];
+  closeAfter: number;
+}
+
+const LIMIT_FIELDS = new Set(['name', 'count', 'key', 'rate', 'burst', 'routes', 'paths', 'closeAfter']);
+
+/** Checked, as Rust's `RateLimit::from_json`. */
+export function resolveRateLimit(option: RateLimitOption): RateLimit {
+  for (const field of Object.keys(option)) if (!LIMIT_FIELDS.has(field)) throw new Error(`rate limit: unknown field ${JSON.stringify(field)}`);
+  const name = option.name;
+  if (typeof name !== 'string' || name === '' || name.includes('|')) throw new Error('rate limit: name must be non-empty, without `|`');
+  if (!COUNTED.includes(option.count)) throw new Error(`rate limit ${JSON.stringify(name)}: count ${JSON.stringify(option.count)} is not requests, connections, messages, publishes or subscribes`);
+  const key = typeof option.key === 'string' ? parseKeyKind(option.key) : undefined;
+  if (!key) throw new Error(`rate limit ${JSON.stringify(name)}: key ${JSON.stringify(option.key)} is not ip, user, user-or-ip, header:<name>, route or global`);
+  let intervalUs: number;
+  try {
+    intervalUs = parseRate(option.rate);
+  } catch (err) {
+    throw new Error(`rate limit ${JSON.stringify(name)}: ${(err as Error).message}`);
+  }
+  const whole = (field: 'burst' | 'closeAfter', fallback: number): number => {
+    const v = option[field];
+    if (v === undefined) return fallback;
+    if (!Number.isInteger(v) || v < 1 || v > 0xffff_ffff) throw new Error(`rate limit ${JSON.stringify(name)}: ${field} must be a whole number of at least 1`);
+    return v;
+  };
+  const list = (field: 'routes' | 'paths'): readonly string[] => {
+    const v = option[field];
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || !v.every((s) => typeof s === 'string')) throw new Error(`rate limit ${JSON.stringify(name)}: ${field} must be a list of strings`);
+    return [...v];
+  };
+  return { name, counted: option.count, key, intervalUs, burst: whole('burst', 1), routes: list('routes'), paths: list('paths'), closeAfter: whole('closeAfter', DEFAULT_CLOSE_AFTER) };
+}
+
+/** A refusal: which limit, and when to try again. */
+export interface Limited { name: string; retryAfterSecs: number; closeAfter: number }
+
+/** Every limit, with per-process buckets (`store: 'local'`). */
+export class Limiter {
+  private readonly store = new LocalStore();
+
+  constructor(private readonly limits: readonly RateLimit[], private readonly matchPath: (pattern: string, path: string) => boolean) {
+    const names = new Set<string>();
+    for (const limit of limits) {
+      if (names.has(limit.name)) throw new Error(`rate limit ${JSON.stringify(limit.name)}: two limits share the name`);
+      names.add(limit.name);
+    }
+  }
+
+  get isEmpty(): boolean {
+    return this.limits.length === 0;
+  }
+
+  /** Whether any limit counts `counted` at all (to skip the work when none do). */
+  counts(counted: Counted): boolean {
+    return this.limits.some((l) => l.counted === counted);
+  }
+
+  /** Check every limit that applies; the first refusal wins. */
+  check(counted: Counted, path: string, caller: Caller, nowUs: number): Limited | undefined {
+    const bare = path.split('?')[0];
+    for (const limit of this.limits) {
+      if (limit.counted !== counted) continue;
+      if (limit.routes.length > 0 && !limit.routes.includes(caller.route)) continue;
+      if (limit.paths.length > 0 && !limit.paths.some((p) => this.matchPath(p, bare))) continue;
+      const key = keyFor(limit.key, caller);
+      if (key === undefined) continue;
+      const decision = this.store.check(`${limit.name}|${key}`, nowUs, limit.intervalUs, limit.burst);
+      if (!decision.allow) return { name: limit.name, retryAfterSecs: retryAfterSecs(decision.retryAfterUs), closeAfter: limit.closeAfter };
+    }
+    return undefined;
+  }
+}
+
+/** Microseconds since the Unix epoch. */
+export function nowUs(): number {
+  return Date.now() * 1000;
+}
+
+/** `limits.connections` as configured. */
+export interface ConnectionCapsOption {
+  /** Connections open on this process. At it: 503. */
+  total?: number;
+  /** Connections open per key. At it: 429. Needs `key`. */
+  perKey?: number;
+  key?: string;
+}
+
+/** Why a connection was not opened: `total` (503) or `perKey` (429). */
+export type CapRefusal = 'total' | 'perKey';
+
+/** Per-process connection caps (`docs/LIMITS.md` §3). ⇄ Rust `ConnectionCaps`. */
+export class ConnectionCaps {
+  readonly total?: number;
+  readonly perKey?: number;
+  readonly key?: KeyKind;
+  readonly subscriptionsPerConnection?: number;
+  private openCount = 0;
+  private readonly byKey = new Map<string, number>();
+
+  constructor(connections?: ConnectionCapsOption, subscriptionsPerConnection?: number) {
+    const positive = (v: unknown, what: string): number => {
+      if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 0xffff_ffff) throw new Error(`${what} must be a whole number of at least 1`);
+      return v as number;
+    };
+    if (connections !== undefined) {
+      for (const field of Object.keys(connections)) if (!['total', 'perKey', 'key'].includes(field)) throw new Error(`limits.connections: unknown field ${JSON.stringify(field)}`);
+      if (connections.total !== undefined) this.total = positive(connections.total, 'limits.connections.total');
+      if (connections.perKey !== undefined) this.perKey = positive(connections.perKey, 'limits.connections.perKey');
+      if (connections.key !== undefined) {
+        const key = typeof connections.key === 'string' ? parseKeyKind(connections.key) : undefined;
+        if (!key) throw new Error('limits.connections.key is not ip, user, user-or-ip, header:<name>, route or global');
+        this.key = key;
+      }
+      if (this.perKey !== undefined && this.key === undefined) throw new Error('limits.connections.perKey needs a key');
+    }
+    if (subscriptionsPerConnection !== undefined) this.subscriptionsPerConnection = positive(subscriptionsPerConnection, 'limits.subscriptionsPerConnection');
+  }
+
+  /** Take a slot for a new connection; the result names what to give back on close (`release`). */
+  open(caller: Caller): { ok: true; key?: string } | { ok: false; refusal: CapRefusal } {
+    if (this.total !== undefined && this.openCount >= this.total) return { ok: false, refusal: 'total' };
+    let key: string | undefined;
+    if (this.key !== undefined && this.perKey !== undefined) {
+      key = keyFor(this.key, caller);
+      if (key !== undefined && (this.byKey.get(key) ?? 0) >= this.perKey) return { ok: false, refusal: 'perKey' };
+    }
+    this.openCount += 1;
+    if (key !== undefined) this.byKey.set(key, (this.byKey.get(key) ?? 0) + 1);
+    return { ok: true, key };
+  }
+
+  /** Give back the slot `open` took. */
+  release(key: string | undefined): void {
+    this.openCount = Math.max(0, this.openCount - 1);
+    if (key === undefined) return;
+    const n = (this.byKey.get(key) ?? 0) - 1;
+    if (n <= 0) this.byKey.delete(key);
+    else this.byKey.set(key, n);
+  }
+
+  get openNow(): number {
+    return this.openCount;
+  }
+}

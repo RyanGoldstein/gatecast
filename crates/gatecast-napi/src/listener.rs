@@ -116,6 +116,8 @@ pub struct NativeListenerOptions {
     pub max_header_bytes: Option<u32>,
     /// `websocket.maxMessageBytes`. Default 8 MiB.
     pub ws_max_message_bytes: Option<u32>,
+    /// `limits` (`docs/LIMITS.md` §2, §3), as JSON.
+    pub limits: Option<String>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -265,6 +267,12 @@ impl NativeListener {
         config.header_timeout = duration_ms(options.header_timeout_ms, gatecast_proxy::DEFAULT_HEADER_TIMEOUT);
         config.backend_timeout = duration_ms(options.backend_timeout_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT);
         config.max_header_bytes = options.max_header_bytes.map_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES, |b| b as usize);
+        if let Some(limits) = options.limits.as_deref() {
+            let value: serde_json::Value = serde_json::from_str(limits).map_err(|e| napi::Error::from_reason(format!("limits: {e}")))?;
+            let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&value).map_err(napi::Error::from_reason)?;
+            config.limiter = limiter.map(std::sync::Arc::new);
+            config.connection_caps = std::sync::Arc::new(caps);
+        }
         if let Some(max) = options.ws_max_message_bytes {
             config.ws_limits.max_message = max as usize;
         }

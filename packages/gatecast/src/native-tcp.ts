@@ -266,6 +266,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   backendTimeoutMs?: number;
   maxHeaderBytes?: number;
   wsMaxMessageBytes?: number;
+  /** `limits`, as JSON. */
+  limits?: string;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -315,6 +317,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       backendTimeoutMs: settings.backendTimeoutMs,
       maxHeaderBytes: settings.maxHeaderBytes,
       wsMaxMessageBytes: settings.wsMaxMessageBytes,
+      limits: settings.limits,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

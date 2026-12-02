@@ -50,6 +50,10 @@ async fn start(bundles: bool) -> SocketAddr {
 }
 
 async fn start_with(bundles: bool, origins: &[&str]) -> SocketAddr {
+    start_configured(bundles, origins, |_| {}).await
+}
+
+async fn start_configured(bundles: bool, origins: &[&str], tweak: impl FnOnce(&mut ProxyConfig)) -> SocketAddr {
     let mut rooms = Route::new("rooms", ShouldHandle::path("/rooms"));
     rooms.messaging = true;
     let plain = Route::new("plain", ShouldHandle::path("/plain"));
@@ -85,6 +89,7 @@ async fn start_with(bundles: bool, origins: &[&str]) -> SocketAddr {
         false,
     );
 
+    tweak(&mut config);
     let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config)
         .await
         .unwrap();
@@ -186,6 +191,59 @@ async fn the_client_ENDPOINT_serves_the_bundle_and_never_opens_a_connection() {
         body.collect().await.unwrap().to_bytes(),
         Bytes::from("/* client */")
     );
+}
+
+#[tokio::test]
+async fn connection_caps_and_the_connections_rate_limit_and_a_closed_connection_frees_its_slot() {
+    let limits = serde_json::json!({
+        "rate": [{ "name": "connect", "count": "connections", "key": "global", "rate": "1/min", "burst": 3 }],
+        "connections": { "perKey": 2, "key": "global" }
+    });
+    let proxy = start_configured(false, &[], |config| {
+        let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
+        config.limiter = limiter.map(Arc::new);
+        config.connection_caps = Arc::new(caps);
+    })
+    .await;
+    let (first, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (second, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    // ⚠ The per-key cap: 429.
+    assert_eq!(upgrade_status(format!("http://{proxy}/rooms")).await, StatusCode::TOO_MANY_REQUESTS);
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The slot is back; the rate limit's burst of 3 is spent: 429 with Retry-After.
+    let response = client()
+        .request(
+            Request::builder()
+                .uri(format!("http://{proxy}/rooms"))
+                .header("connection", "Upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key("retry-after"));
+    drop(second);
+}
+
+#[tokio::test]
+async fn the_total_cap_is_503_and_frees_on_close() {
+    let proxy = start_configured(false, &[], |config| {
+        config.connection_caps = Arc::new(
+            gatecast_core::rate_limit::ConnectionCaps::from_json(Some(&serde_json::json!({ "total": 1 })), None).unwrap(),
+        );
+    })
+    .await;
+    let (first, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    assert_eq!(upgrade_status(format!("http://{proxy}/rooms")).await, StatusCode::SERVICE_UNAVAILABLE);
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (again, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    drop(again);
 }
 
 #[tokio::test]

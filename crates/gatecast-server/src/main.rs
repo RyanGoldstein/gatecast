@@ -865,6 +865,18 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         max_frame: config.websocket.max_frame_bytes,
         max_message: config.websocket.max_message_bytes,
     };
+    if let Some(limits) = &config.limits {
+        match gatecast_core::rate_limit::limits_from_json(limits) {
+            Ok((limiter, caps)) => {
+                proxy.limiter = limiter.map(Arc::new);
+                proxy.connection_caps = Arc::new(caps);
+            }
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        }
+    }
     proxy.header_timeout = config.timeouts.headers();
     proxy.backend_timeout = config.timeouts.backend_headers();
     proxy.max_header_bytes = config.max_header_bytes.unwrap_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES);

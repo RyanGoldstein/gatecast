@@ -605,7 +605,8 @@ export { SpanStatusCode };
 export type { Meter, Tracer, Context };
 
 /** Why something was refused — `proxy.refusals`' `reason` (`docs/LIMITS.md` §7). ⇄ Rust `telemetry::Refusal`. */
-export type RefusalReason = 'unauthorized' | 'path_filtered' | 'origin_denied' | 'body_too_large' | 'ip_denied' | 'backend_timeout';
+export type RefusalReason = 'unauthorized' | 'path_filtered' | 'origin_denied' | 'body_too_large' | 'ip_denied' | 'backend_timeout'
+  | 'rate_limited' | 'connection_cap' | 'subscription_cap';
 
 /** Count one refusal. */
 export function recordRefusal(reason: RefusalReason): void {

@@ -51,6 +51,7 @@ import { upstreamSecureContext } from './upstream-tls.js';
 import { shouldRetry } from './retry.js';
 import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
 import { refusalOf } from './origins.js';
+import { nowUs } from './rate-limit-core.js';
 import type { NativeForwarder } from './native.js';
 import { forwardNatively } from './native-forwarder.js';
 import {
@@ -135,6 +136,37 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
       return next;
     },
   };
+}
+
+
+/**
+ * `limits.rate` with `count: 'requests'` (`docs/LIMITS.md` §2), after
+ * authentication so a `user` key knows the caller. ⇄ Rust `RateLimitModule`.
+ */
+export function rateLimitStage(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Module {
+  return {
+    name: 'rateLimit',
+    engine: 'js',
+    onRequest(ctx) {
+      const limited = config.limiter!.check('requests', req.url ?? '/', {
+        address: config.clientAddressOf?.(req) ?? req.socket?.remoteAddress,
+        user: ctx.principal?.id,
+        route: route.name ?? 'route',
+        header: (name) => headerValue(req.headers[name]),
+      }, nowUs());
+      if (!limited) return next;
+      recordRefusal('rate_limited');
+      return respond(429, Buffer.from(JSON.stringify({ error: 'Too many requests' })), {
+        'content-type': 'application/json',
+        'retry-after': String(limited.retryAfterSecs),
+      });
+    },
+  };
+}
+
+/** One header's value: the first, when repeated. */
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
 }
 
 /**

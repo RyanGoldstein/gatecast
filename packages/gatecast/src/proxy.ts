@@ -10,7 +10,7 @@ import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
 import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
-import { authorizeStage, forwardStage, hookStage, pathFilterStage, respondStage } from './stages.js';
+import { authorizeStage, forwardStage, hookStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
 import { graphqlStage } from './graphql/stage.js';
@@ -180,6 +180,9 @@ export function createProxyHandler(
         respondStage,
         authorizeStage(req, route, authorize),
         ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
+        // Rate limits after authentication (a `user` key needs the caller),
+        // before anything that costs work.
+        ...(config.limiter?.counts('requests') ? [rateLimitStage(req, route, config)] : []),
         // What the CLIENT sent is judged, after authentication and before
         // hooks: a caller refused there costs no parse, and a hook's own
         // rewrite is the application's decision.

@@ -289,6 +289,7 @@ export function handleUpgrade(
 /** Status lines for the codes an upgrade can be refused with. */
 const REJECT_REASONS: Record<number, string> = {
   403: 'Forbidden',
+  429: 'Too Many Requests',
   404: 'Not Found',
   410: 'Gone',
   503: 'Service Unavailable',
@@ -301,16 +302,20 @@ const REJECT_REASONS: Record<number, string> = {
  * that is switched off looks absent rather than advertising that it exists and is
  * being withheld.
  */
-export function rejectUpgrade(socket: Duplex, status = 403): void {
+export function rejectUpgrade(socket: Duplex, status = 403, retryAfter?: number): void {
   const reason = REJECT_REASONS[status] ?? 'Forbidden';
   socket.write(
     `HTTP/1.1 ${status} ${reason}\r\n` +
       'Content-Type: application/json\r\n' +
+      (retryAfter === undefined ? '' : `Retry-After: ${retryAfter}\r\n`) +
       'Connection: close\r\n' +
       '\r\n' +
       JSON.stringify({ error: reason }),
   );
-  socket.destroy();
+  // Ended, then destroyed once flushed: the response is not lost, and the
+  // connection closes at once (a handed-over socket ends on `end`).
+  socket.once('finish', () => socket.destroy());
+  socket.end();
 }
 
 /**

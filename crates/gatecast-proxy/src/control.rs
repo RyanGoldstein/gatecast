@@ -146,6 +146,27 @@ pub struct Admission {
     pub backend: Option<String>,
     /// The allowlisted handshake headers (`ConnectionInfo.headers`).
     pub headers: Option<Vec<(String, String)>>,
+    /// The connection-cap slot it holds (`docs/LIMITS.md` §3), given back
+    /// when the connection's state is dropped.
+    pub slot: Option<Arc<ConnectionSlot>>,
+}
+
+/// A slot taken from `ConnectionCaps::open`; dropping it gives it back.
+pub struct ConnectionSlot {
+    caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
+    key: Option<String>,
+}
+
+impl ConnectionSlot {
+    pub fn new(caps: Arc<gatecast_core::rate_limit::ConnectionCaps>, key: Option<String>) -> Self {
+        ConnectionSlot { caps, key }
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.caps.release(self.key.as_deref());
+    }
 }
 
 /// What a client's `signal` frame earned.
@@ -172,6 +193,8 @@ struct Meta {
     path: String,
     backend: Option<String>,
     headers: Option<Vec<(String, String)>>,
+    /// Held for the connection's life (`Admission::slot`).
+    _slot: Option<Arc<ConnectionSlot>>,
     /// Bumped whenever expiry is re-armed or the connection closes, so a
     /// sleeping expiry task can tell it has been superseded.
     expiry_generation: u64,
@@ -483,6 +506,7 @@ impl ControlPlane {
                 path: admission.path,
                 backend: admission.backend,
                 headers: admission.headers,
+                _slot: admission.slot,
                 expiry_generation: 0,
                 expires_at_ms: None,
             },

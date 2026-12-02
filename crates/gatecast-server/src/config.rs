@@ -62,6 +62,10 @@ pub struct ServerConfig {
     /// Request/response over a connection — TypeScript's `rpc`.
     #[serde(default)]
     pub rpc: RpcFileConfig,
+    /// Rate limits and connection caps (`docs/LIMITS.md` §2, §3) —
+    /// TypeScript's `limits`, checked by `gatecast_core::rate_limit::limits_from_json`.
+    #[serde(default)]
+    pub limits: Option<serde_json::Value>,
     #[serde(default)]
     pub tls: Option<TlsConfig>,
     #[serde(default)]

@@ -519,6 +519,9 @@ pub enum Refusal {
     BodyTooLarge,
     IpDenied,
     BackendTimeout,
+    RateLimited,
+    ConnectionCap,
+    SubscriptionCap,
 }
 
 impl Refusal {
@@ -530,6 +533,9 @@ impl Refusal {
             Refusal::BodyTooLarge => "body_too_large",
             Refusal::IpDenied => "ip_denied",
             Refusal::BackendTimeout => "backend_timeout",
+            Refusal::RateLimited => "rate_limited",
+            Refusal::ConnectionCap => "connection_cap",
+            Refusal::SubscriptionCap => "subscription_cap",
         }
     }
 }

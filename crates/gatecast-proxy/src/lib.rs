@@ -291,6 +291,10 @@ pub struct ProxyConfig {
     /// Largest request head (request line and headers) — TypeScript's
     /// `maxHeaderBytes`. HTTP/1.1; larger is 431. Default 16 KiB, Node's.
     pub max_header_bytes: usize,
+    /// `limits.rate` (`docs/LIMITS.md` §2). `None`: no rate limits.
+    pub limiter: Option<Arc<gatecast_core::rate_limit::Limiter>>,
+    /// `limits.connections` and `limits.subscriptionsPerConnection` (§3).
+    pub connection_caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -427,6 +431,8 @@ impl ProxyConfig {
             backend_timeout: Some(DEFAULT_BACKEND_TIMEOUT),
             header_timeout: Some(DEFAULT_HEADER_TIMEOUT),
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
+            limiter: None,
+            connection_caps: Default::default(),
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -1320,6 +1326,16 @@ async fn forward(
             Arc::clone(&config),
         ));
     }
+    // Rate limits on requests, after authentication (a `user` key needs the
+    // caller) and before anything that costs work.
+    if let Some(limiter) = config.limiter.as_ref().filter(|l| l.counts(gatecast_core::rate_limit::Counted::Requests)) {
+        modules.push(crate::stages::RateLimitModule::new(
+            Arc::clone(limiter),
+            Arc::clone(&config),
+            route_name.clone(),
+            parts.uri.path().to_string(),
+        ));
+    }
     // What the CLIENT sent is judged, after authentication and before hooks,
     // as TypeScript orders it.
     if let Some(policy) = config.graphql.get(&route_name) {
@@ -1457,7 +1473,38 @@ async fn admit(
         }
     }
 
+    // Rate limits and caps on opening a connection (docs/LIMITS.md), after
+    // authentication: a `user` key needs the caller. ⇄ TypeScript `admitConnection`.
+    let slot = {
+        let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
+        let headers = &parts.headers;
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let caller = gatecast_core::rate_limit::Caller {
+            address: address.as_deref(),
+            user: principal.as_ref().map(|p| p.id.as_str()),
+            route: &found.name,
+            header: &header,
+        };
+        let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        if let Some(limited) = config.limiter.as_ref().and_then(|l| l.check(gatecast_core::rate_limit::Counted::Connections, path, &caller, gatecast_core::rate_limit::now_us())) {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+            let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
+            response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
+            return response;
+        }
+        match config.connection_caps.open(&caller) {
+            Ok(key) => crate::control::ConnectionSlot::new(Arc::clone(&config.connection_caps), key),
+            Err(refusal) => {
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::ConnectionCap);
+                return match refusal {
+                    gatecast_core::rate_limit::CapRefusal::Total => error_response(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable"),
+                    gatecast_core::rate_limit::CapRefusal::PerKey => error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
+                };
+            }
+        }
+    };
     let admission = crate::control::Admission {
+        slot: Some(Arc::new(slot)),
         route: found.name.clone(),
         handler: config.handlers.get(route).cloned(),
         principal,

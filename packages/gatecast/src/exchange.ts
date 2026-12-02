@@ -178,6 +178,13 @@ export class ExchangeSocket extends Duplex {
     if (!this.bytes) { done(); return; }
     this.bytes.pipeEnd().then(() => done(), () => done());
   }
+
+  // ⚠ Destroyed without ending: Rust is told now. Otherwise the client's
+  // connection stays open until this object is garbage-collected (seconds).
+  override _destroy(err: Error | null, done: (err?: Error | null) => void): void {
+    if (!this.bytes || this.writableFinished) { done(err); return; }
+    this.bytes.pipeEnd().then(() => done(err), () => done(err));
+  }
 }
 
 /** Header pairs into a request, with Node's own rules for repeats. */

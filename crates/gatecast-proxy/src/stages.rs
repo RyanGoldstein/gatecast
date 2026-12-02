@@ -438,6 +438,57 @@ impl BodySource for StreamSlot {
     }
 }
 
+// ── rate limits ──────────────────────────────────────────────────────────────
+
+/// `limits.rate` with `count: "requests"` (`docs/LIMITS.md` §2), after
+/// authentication so a `user` key knows the caller. ⇄ TypeScript
+/// `rateLimitStage`.
+pub struct RateLimitModule {
+    limiter: Arc<gatecast_core::rate_limit::Limiter>,
+    config: Arc<ProxyConfig>,
+    route: String,
+    /// The path the CLIENT sent (before `stripPrefix`), which `paths` match.
+    path: String,
+}
+
+impl RateLimitModule {
+    pub fn new(limiter: Arc<gatecast_core::rate_limit::Limiter>, config: Arc<ProxyConfig>, route: String, path: String) -> Arc<Self> {
+        Arc::new(RateLimitModule { limiter, config, route, path })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for RateLimitModule {
+    fn name(&self) -> &str {
+        "rateLimit"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        let address = self.config.client_address.of(ctx.peer.map(|p| p.ip().to_string()).as_deref(), &ctx.headers);
+        let headers = &ctx.headers;
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let caller = gatecast_core::rate_limit::Caller {
+            address: address.as_deref(),
+            user: ctx.principal.as_ref().map(|p| p.id.as_str()),
+            route: &self.route,
+            header: &header,
+        };
+        match self.limiter.check(gatecast_core::rate_limit::Counted::Requests, &self.path, &caller, gatecast_core::rate_limit::now_us()) {
+            None => Flow::Next,
+            Some(limited) => {
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+                let mut flow = json_respond(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
+                if let Flow::Respond { headers, .. } = &mut flow {
+                    headers.insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
+                }
+                flow
+            }
+        }
+    }
+}
+
 /// A direct JSON answer — the shape `error_response` produces, as a `Flow`.
 fn json_respond(status: StatusCode, message: &str) -> Flow {
     let mut headers = HeaderMap::new();

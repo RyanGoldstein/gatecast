@@ -64,6 +64,12 @@ export interface ProxyConfig {
   backendTimeoutMs?: number;
   /** Largest WebSocket message accepted (`websocket.maxMessageBytes`). */
   wsMaxMessageBytes?: number;
+  /** `limits.rate` (`docs/LIMITS.md` §2); undefined: none. */
+  limiter?: import('./rate-limit-core.js').Limiter;
+  /** `limits.connections` and `limits.subscriptionsPerConnection` (§3). */
+  connectionCaps?: import('./rate-limit-core.js').ConnectionCaps;
+  /** The client's address behind trusted proxies (`clientAddress`). */
+  clientAddressOf?: (req: import('node:http').IncomingMessage) => string | undefined;
   /**
    * Which forwarding headers to emit — `both` by default.
    *
