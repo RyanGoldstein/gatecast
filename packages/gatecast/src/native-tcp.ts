@@ -134,6 +134,8 @@ function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Recor
   if (handler.messaging === true || handler.pubsub || handler.rpc || handler.onTopicAuth) return 'messaging';
   if (handler.transcode) return 'transcoding';
   if (handler.matchPrincipal || handler.authConfig) return 'per-route auth settings';
+  // Hostname lists are Rust's too; a RegExp or a custom check is not.
+  if (handler.cors && (typeof handler.cors.origins === 'function' || handler.cors.origins.some((o) => typeof o !== 'string'))) return 'cors origins Rust does not read';
   if (handler.auth !== undefined && selectorJson(handler.auth) === undefined) return 'an auth setting Rust does not read';
   const unserved = methodsNeeded(handler.auth, auth).find((method) => !auth.methods.has(method));
   if (unserved !== undefined) return `auth method "${unserved}" is not performed natively`;
@@ -175,6 +177,8 @@ export function planNativeRoutes(
         // ⚠ Served in Rust only WITH its IP lists: Rust checks the same ones.
         ...(entry.handler.allowCidrs !== undefined ? { allowCidrs: [...entry.handler.allowCidrs] } : {}),
         ...(entry.handler.denyCidrs !== undefined ? { denyCidrs: [...entry.handler.denyCidrs] } : {}),
+        // ⚠ Served in Rust only WITH its CORS policy: Rust answers its preflights.
+        ...(entry.handler.cors !== undefined ? { cors: { ...entry.handler.cors, origins: [...(entry.handler.cors.origins as readonly string[])] } } : {}),
       }),
     });
     if (!reason) {

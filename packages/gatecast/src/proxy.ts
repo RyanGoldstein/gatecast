@@ -10,7 +10,7 @@ import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
 import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
-import { authorizeStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
+import { authorizeStage, corsStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
 import { graphqlStage } from './graphql/stage.js';
@@ -51,6 +51,8 @@ export interface ResolvedRoute extends ProxyHooks {
   ipList?: import('./ip-list.js').IpList;
   /** `limits.connections` / `subscriptionsPerConnection`, with this route's open counts. */
   connectionCaps?: import('./rate-limit-core.js').ConnectionCaps;
+  /** `cors`, checked. */
+  cors?: import('./cors-core.js').CorsPolicy;
   /** The route's `session` option, checked (a different shape, so a different name). */
   handoff?: import('./session.js').ResolvedSession;
   /** `replay` as configured: its connections may resume (see replay.ts). */
@@ -186,6 +188,8 @@ export function createProxyHandler(
         respondStage,
         // IP lists before anything else on the route, authentication included.
         ...(route.ipList ? [ipListStage(req, route, config)] : []),
+        // CORS before authentication: a preflight never carries credentials.
+        ...(route.cors ? [corsStage(req, route.cors)] : []),
         authorizeStage(req, route, authorize),
         ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
         // Rate limits after authentication (a `user` key needs the caller),

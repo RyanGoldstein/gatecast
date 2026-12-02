@@ -164,6 +164,11 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
             .map_err(ConfigError)?;
         route.limits = as_serde.get("limits").cloned();
         route.session = as_serde.get("session").cloned();
+        route.cors = as_serde
+            .get("cors")
+            .map(crate::cors::CorsPolicy::from_json)
+            .transpose()
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

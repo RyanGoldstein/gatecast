@@ -1,0 +1,313 @@
+{
+  "originAllowed": [
+    {
+      "origin": "https://cloud.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": true
+    },
+    {
+      "origin": "https://dev.cloud.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": true
+    },
+    {
+      "origin": "https://dev.cloud.finaldraft.com:8443",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": true
+    },
+    {
+      "origin": "https://CLOUD.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": true
+    },
+    {
+      "origin": "http://cloud.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://cloud.finaldraft.com.evil.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://evilcloud.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://cloud.finaldraft.com/path",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://user@cloud.finaldraft.com",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "null",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://",
+      "hostnames": [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://finaldraft.com",
+      "hostnames": [
+        "*.finaldraft.com"
+      ],
+      "expected": false
+    },
+    {
+      "origin": "https://a.finaldraft.com",
+      "hostnames": [],
+      "expected": false
+    }
+  ],
+  "checkHostnames": {
+    "valid": [
+      [
+        "cloud.finaldraft.com",
+        "*.cloud.finaldraft.com",
+        "localhost"
+      ]
+    ],
+    "invalid": [
+      [
+        "*"
+      ],
+      [
+        "https://cloud.finaldraft.com"
+      ],
+      [
+        "cloud.finaldraft.com/x"
+      ],
+      [
+        "*.*.com"
+      ],
+      [
+        "a..b"
+      ],
+      [
+        ""
+      ],
+      [
+        "host:443"
+      ]
+    ]
+  },
+  "preflight": [
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ]
+      },
+      "origin": "https://cloud.finaldraft.com",
+      "requested": "content-type, x-a",
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ],
+        [
+          "access-control-allow-methods",
+          "GET, HEAD, POST, PUT, PATCH, DELETE"
+        ],
+        [
+          "access-control-allow-headers",
+          "content-type, x-a"
+        ]
+      ]
+    },
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ],
+        "methods": [
+          "post",
+          "options"
+        ],
+        "headers": [
+          "Content-Type"
+        ],
+        "credentials": true,
+        "maxAge": 600
+      },
+      "origin": "https://dev.cloud.finaldraft.com",
+      "requested": "x-other",
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://dev.cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ],
+        [
+          "access-control-allow-methods",
+          "POST, OPTIONS"
+        ],
+        [
+          "access-control-allow-headers",
+          "Content-Type"
+        ],
+        [
+          "access-control-allow-credentials",
+          "true"
+        ],
+        [
+          "access-control-max-age",
+          "600"
+        ]
+      ]
+    },
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ],
+        "headers": []
+      },
+      "origin": "https://cloud.finaldraft.com",
+      "requested": "x-a",
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ],
+        [
+          "access-control-allow-methods",
+          "GET, HEAD, POST, PUT, PATCH, DELETE"
+        ]
+      ]
+    },
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ]
+      },
+      "origin": "https://cloud.finaldraft.com",
+      "requested": null,
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ],
+        [
+          "access-control-allow-methods",
+          "GET, HEAD, POST, PUT, PATCH, DELETE"
+        ]
+      ]
+    }
+  ],
+  "response": [
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ]
+      },
+      "origin": "https://cloud.finaldraft.com",
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ]
+      ]
+    },
+    {
+      "policy": {
+        "origins": [
+          "cloud.finaldraft.com",
+          "*.cloud.finaldraft.com"
+        ],
+        "credentials": true,
+        "exposeHeaders": [
+          "x-request-id",
+          "retry-after"
+        ]
+      },
+      "origin": "https://cloud.finaldraft.com",
+      "expected": [
+        [
+          "access-control-allow-origin",
+          "https://cloud.finaldraft.com"
+        ],
+        [
+          "vary",
+          "Origin"
+        ],
+        [
+          "access-control-allow-credentials",
+          "true"
+        ],
+        [
+          "access-control-expose-headers",
+          "x-request-id, retry-after"
+        ]
+      ]
+    }
+  ]
+}

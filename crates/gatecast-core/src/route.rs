@@ -191,6 +191,8 @@ pub struct Route {
     /// by `gatecast_proxy::route_options` (they need the proxy's types).
     pub limits: Option<serde_json::Value>,
     pub session: Option<serde_json::Value>,
+    /// `cors` (`docs/CORS.md`): hostname lists only.
+    pub cors: Option<crate::cors::CorsPolicy>,
 }
 
 impl Route {
@@ -208,6 +210,7 @@ impl Route {
             ip: None,
             limits: None,
             session: None,
+            cors: None,
         }
     }
 }

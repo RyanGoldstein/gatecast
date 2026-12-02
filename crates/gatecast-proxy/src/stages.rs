@@ -438,6 +438,71 @@ impl BodySource for StreamSlot {
     }
 }
 
+// ── CORS ─────────────────────────────────────────────────────────────────────
+
+/// A route's `cors` (`docs/CORS.md`), before authentication: a CORS preflight
+/// is answered here (204; with the CORS headers for an allowed origin, without
+/// them for any other) and never forwarded; an allowed origin's response — a
+/// refusal included — gets the response headers. ⇄ TypeScript `corsStage`.
+pub struct CorsModule {
+    policy: gatecast_core::cors::CorsPolicy,
+    handler: Option<Arc<dyn RouteHandler>>,
+    allowed: Mutex<Option<String>>,
+}
+
+impl CorsModule {
+    pub fn new(policy: gatecast_core::cors::CorsPolicy, handler: Option<Arc<dyn RouteHandler>>) -> Arc<Self> {
+        Arc::new(CorsModule { policy, handler, allowed: Mutex::new(None) })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for CorsModule {
+    fn name(&self) -> &str {
+        "cors"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    fn has_response_phase(&self) -> bool {
+        true
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        let header = |name: &str| ctx.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let Some(origin) = header("origin") else { return Flow::Next };
+        let allowed = gatecast_core::cors::origin_allowed(&origin, &self.policy.origins)
+            || self.handler.as_ref().is_some_and(|h| h.cors_allows(&origin));
+        if gatecast_core::cors::is_preflight(ctx.method.as_str(), Some(&origin), header("access-control-request-method").as_deref()) {
+            let mut headers = HeaderMap::new();
+            if allowed {
+                for (name, value) in gatecast_core::cors::preflight_headers(&self.policy, &origin, header("access-control-request-headers").as_deref()) {
+                    if let Ok(value) = http::HeaderValue::from_str(&value) {
+                        headers.insert(name, value);
+                    }
+                }
+            }
+            return Flow::Respond { status: StatusCode::NO_CONTENT, headers, body: Bytes::new() };
+        }
+        if allowed {
+            *self.allowed.lock().expect("cors") = Some(origin);
+        }
+        Flow::Next
+    }
+    async fn on_response(&self, ctx: &mut Context) -> Flow {
+        let Some(origin) = self.allowed.lock().expect("cors").take() else { return Flow::Next };
+        let Some(response) = ctx.response.as_mut() else { return Flow::Next };
+        for (name, value) in gatecast_core::cors::response_headers(&self.policy, &origin) {
+            let Ok(value) = http::HeaderValue::from_str(&value) else { continue };
+            if name == "vary" {
+                response.headers.append(http::header::VARY, value);
+            } else {
+                response.headers.insert(name, value);
+            }
+        }
+        Flow::Next
+    }
+}
+
 // ── rate limits ──────────────────────────────────────────────────────────────
 
 /// `limits.rate` with `count: "requests"` (`docs/LIMITS.md` §2), after

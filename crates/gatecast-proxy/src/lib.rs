@@ -1083,6 +1083,7 @@ async fn forward(
     let mut selector: Option<gatecast_core::auth::AuthSelector> = None;
     let mut handler: Option<Arc<dyn crate::handler::RouteHandler>> = None;
     let mut route_name = "route".to_string();
+    let mut route_cors: Option<gatecast_core::cors::CorsPolicy> = None;
     if let Some(policy) = config.policy.as_ref() {
         let path = parts
             .uri
@@ -1343,6 +1344,7 @@ async fn forward(
                 }
                 if let Some(found) = policy.route(route) {
                     route_name = found.name.clone();
+                    route_cors = found.cors.clone();
                     if let Some(named) = found.backend.as_deref() {
                         if let Some(configured) = config.backends.get(named) {
                             backend = configured.clone();
@@ -1377,6 +1379,10 @@ async fn forward(
     let stream: Arc<std::sync::Mutex<Option<ProxyBody>>> = Arc::new(std::sync::Mutex::new(None));
     let respond = crate::stages::RespondModule::new(Arc::clone(&stream));
     let mut modules: Vec<Arc<dyn crate::module::Module>> = vec![respond.clone()];
+    // CORS before authentication: a preflight never carries credentials.
+    if let Some(policy) = route_cors {
+        modules.push(crate::stages::CorsModule::new(policy, handler.clone()));
+    }
     if let Some(selector) = selector {
         modules.push(crate::stages::AuthModule::new(
             selector,
@@ -1611,6 +1617,7 @@ async fn admit(
         }),
     };
     let base_url = message_base(&parts.headers, config);
+    let sse_origin = parts.headers.get(http::header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     if websocket {
         crate::websocket::accept(
             parts,
@@ -1621,7 +1628,19 @@ async fn admit(
             config.graphql.get(&found.name).filter(|p| !p.subscriptions.is_empty()).cloned(),
         )
     } else {
-        open_sse(Arc::clone(control), admission, &base_url)
+        let mut response = open_sse(Arc::clone(control), admission, &base_url);
+        // A cross-origin EventSource (with credentials) reads the stream only
+        // with the route's CORS headers on it. ⇄ TypeScript.
+        if let (Some(policy), Some(origin)) = (found.cors.as_ref(), sse_origin) {
+            if gatecast_core::cors::origin_allowed(&origin, &policy.origins) || config.handlers.get(route).is_some_and(|h| h.cors_allows(&origin)) {
+                for (name, value) in gatecast_core::cors::response_headers(policy, &origin) {
+                    if let Ok(value) = http::HeaderValue::from_str(&value) {
+                        response.headers_mut().append(name, value);
+                    }
+                }
+            }
+        }
+        response
     }
 }
 

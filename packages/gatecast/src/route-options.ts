@@ -6,6 +6,7 @@
  * the native route plan) and `RouteHandler::limits`/`session`.
  */
 import { resolveIpList, type IpList } from './ip-list.js';
+import { resolveCors, type CorsOption, type CorsPolicy } from './cors-core.js';
 import { ConnectionCaps, resolveRateLimit, type ConnectionCapsOption, type RateLimit, type RateLimitOption } from './rate-limit-core.js';
 import { resolveRouteSession, type ResolvedSession, type SessionAcceptOptions, type SessionMintOptions } from './session.js';
 
@@ -33,6 +34,7 @@ export interface CompiledRouteOptions {
   rateOptions: RateLimitOption[];
   caps?: ConnectionCaps;
   session?: ResolvedSession;
+  cors?: CorsPolicy;
 }
 
 const compiled = new WeakMap<object, CompiledRouteOptions>();
@@ -42,6 +44,7 @@ export interface RouteOptionFields {
   denyCidrs?: readonly string[];
   limits?: RouteLimitsOption;
   session?: RouteSessionOption;
+  cors?: CorsOption;
 }
 
 /** Check and compile a handler's options at start-up, naming the route if one is wrong. */
@@ -70,6 +73,7 @@ export function compileRouteOptions(routeName: string, handler: RouteOptionField
       rateOptions,
       caps,
       session: handler.session === undefined ? undefined : resolveRouteSession(handler.session),
+      cors: handler.cors === undefined ? undefined : resolveCors(handler.cors),
     };
     compiled.set(handler, result);
     return result;

@@ -52,6 +52,7 @@ import { shouldRetry } from './retry.js';
 import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
 import { refusalOf } from './origins.js';
 import { ipPermits } from './ip-list.js';
+import { corsAllows, corsPreflightHeaders, corsResponseHeaders, isCorsPreflight, type CorsPolicy } from './cors-core.js';
 import type { NativeForwarder } from './native.js';
 import { forwardNatively } from './native-forwarder.js';
 import {
@@ -139,6 +140,42 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
 }
 
 
+
+
+/**
+ * A route's `cors` (`docs/CORS.md`), before authentication: a CORS preflight
+ * is answered here (204; with the CORS headers for an allowed origin, without
+ * them for any other) and never forwarded; an allowed origin's response —
+ * a refusal included — gets the response headers. ⇄ Rust `CorsModule`.
+ */
+export function corsStage(req: IncomingMessage, policy: CorsPolicy): Module {
+  const origin = headerValue(req.headers.origin);
+  let allowed = false;
+  return {
+    name: 'cors',
+    engine: 'js',
+    hasResponsePhase: true,
+    async onRequest() {
+      if (origin === undefined) return next;
+      allowed = await corsAllows(policy, origin, req);
+      if (!isCorsPreflight(req.method ?? 'GET', origin, headerValue(req.headers['access-control-request-method']))) return next;
+      const headers = allowed ? Object.fromEntries(corsPreflightHeaders(policy, origin, headerValue(req.headers['access-control-request-headers']))) : {};
+      allowed = false; // the answer carries its own headers
+      return respond(204, Buffer.alloc(0), headers);
+    },
+    onResponse(ctx) {
+      if (!allowed || !origin || !ctx.response) return next;
+      for (const [name, value] of corsResponseHeaders(policy, origin)) {
+        if (name === 'vary') {
+          const existing = ctx.response.headers.vary ?? ctx.response.headers.Vary;
+          ctx.response.headers.vary = existing ? `${String(existing)}, Origin` : 'Origin';
+          delete ctx.response.headers.Vary;
+        } else ctx.response.headers[name] = value;
+      }
+      return next;
+    },
+  };
+}
 
 /**
  * A route's IP lists (`docs/LIMITS.md` §6), before authentication: 403 for an

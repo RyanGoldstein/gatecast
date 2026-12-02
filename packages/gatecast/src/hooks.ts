@@ -450,6 +450,16 @@ export interface RouteHandler {
   session?: import('./route-options.js').RouteSessionOption;
 
   /**
+   * Cross-origin browser calls (`docs/CORS.md`): who may call, and how.
+   * gatecast answers this route's CORS preflights itself, before
+   * authentication, and adds the response headers for an allowed origin.
+   * Without it, requests (preflights included) are handled as any other —
+   * on a route requiring auth, a preflight (which never carries credentials)
+   * is refused.
+   */
+  cors?: import('./cors-core.js').CorsOption;
+
+  /**
    * Record messages so a client that reconnects receives what it missed (and
    * let this route's connections resume) — `true`, limits, or narrowed by topic
    * pattern. See `docs/REPLAY.md`.

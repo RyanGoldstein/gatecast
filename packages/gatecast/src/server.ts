@@ -10,6 +10,7 @@ import { FleetStore } from './rate-store.js';
 import { globMatch } from './glob.js';
 import { admitConnection, connectionLimits, limitedAction } from './limits.js';
 import { ipPermits, resolveIpList } from './ip-list.js';
+import { corsAllows, corsResponseHeaders } from './cors-core.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
@@ -1819,6 +1820,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
               return;
             }
             res.once('close', admission.release);
+            // A cross-origin EventSource (with credentials) reads the stream only
+            // with the route's CORS headers on it.
+            const sseOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+            if (route.cors && sseOrigin && await corsAllows(route.cors, sseOrigin, req)) {
+              for (const [name, value] of corsResponseHeaders(route.cors, sseOrigin)) res.setHeader(name, value);
+            }
 
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
             establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, route, config));

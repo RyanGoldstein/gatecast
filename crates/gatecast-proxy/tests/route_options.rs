@@ -66,6 +66,29 @@ impl RouteHandler for Office {
     }
 }
 
+struct Cross;
+#[async_trait::async_trait]
+impl RouteHandler for Cross {
+    fn name(&self) -> &str {
+        "cross"
+    }
+    fn should_handle(&self) -> ShouldHandle {
+        ShouldHandle::path("/cross")
+    }
+    fn backend(&self) -> Option<&str> {
+        Some("web")
+    }
+    fn auth_selector(&self) -> Option<AuthSelector> {
+        Some(AuthSelector::required("internal"))
+    }
+    fn cors(&self) -> Option<gatecast_core::cors::CorsPolicy> {
+        Some(gatecast_core::cors::CorsPolicy::from_json(&serde_json::json!({ "origins": ["site.test"], "credentials": true })).unwrap())
+    }
+    fn cors_allows(&self, origin: &str) -> bool {
+        origin == "https://custom.test"
+    }
+}
+
 struct Site(Arc<LocalEd25519Signer>);
 #[async_trait::async_trait]
 impl RouteHandler for Site {
@@ -158,6 +181,7 @@ async fn start() -> SocketAddr {
         handlers: vec![
             Arc::new(Limited),
             Arc::new(Office),
+            Arc::new(Cross),
             Arc::new(Site(Arc::new(LocalEd25519Signer::from_pem(&pem).unwrap()))),
             Arc::new(Apm(jwks)),
         ],
@@ -232,4 +256,23 @@ async fn a_routes_limits_ip_lists_and_session() {
     let (_, headers, _) = send(proxy, "PUT", "site.test", "/_/session", &[], "").await;
     assert_eq!(headers["allow"], "POST");
     assert_eq!(send(proxy, "POST", "x.test", "/_/session", &[], "").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_routes_cors_answers_preflights_before_auth_with_a_custom_check() {
+    let proxy = start().await;
+    let preflight = |origin: &'static str| [("origin", origin), ("access-control-request-method", "POST")];
+    let (status, headers, _) = send(proxy, "OPTIONS", "x.test", "/cross/x", &preflight("https://site.test"), "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "answered before the route's required auth");
+    assert_eq!(headers["access-control-allow-origin"], "https://site.test");
+    assert_eq!(headers["access-control-allow-credentials"], "true");
+    let (_, headers, _) = send(proxy, "OPTIONS", "x.test", "/cross/x", &preflight("https://custom.test"), "").await;
+    assert_eq!(headers["access-control-allow-origin"], "https://custom.test", "the custom check");
+    let (status, headers, _) = send(proxy, "OPTIONS", "x.test", "/cross/x", &preflight("https://evil.test"), "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(headers.get("access-control-allow-origin").is_none());
+    // A real request from an allowed origin carries the CORS headers, whatever
+    // the route's auth answers (127.0.0.1 is internal here, so it passes).
+    let (_, headers, _) = send(proxy, "GET", "x.test", "/cross/x", &[("origin", "https://site.test")], "").await;
+    assert_eq!(headers["access-control-allow-origin"], "https://site.test");
 }

@@ -212,6 +212,19 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// Cross-origin browser calls (`docs/CORS.md`) — TypeScript's `cors`
+    /// route option: gatecast answers this route's preflights before
+    /// authentication and adds the response headers for an allowed origin.
+    fn cors(&self) -> Option<gatecast_core::cors::CorsPolicy> {
+        None
+    }
+
+    /// A custom origin check, asked when an origin is not on `cors().origins`
+    /// — TypeScript's function `origins`. Default: no.
+    fn cors_allows(&self, _origin: &str) -> bool {
+        false
+    }
+
     /// ⚠ May this route hold a realtime connection? **Default false**, matching
     /// `RouteHandler.messaging` in TypeScript and for the same reason: a route
     /// carrying `auth: false` must never also mean "unauthenticated anyone may
@@ -435,6 +448,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             // list that does not parse here was refused there.
             route.ip = gatecast_core::ip_list::IpList::new(&handler.allow_cidrs(), &handler.deny_cidrs(), handler.name()).ok().flatten();
             route.limits = handler.limits();
+            route.cors = handler.cors();
             route
         })
         .collect()
