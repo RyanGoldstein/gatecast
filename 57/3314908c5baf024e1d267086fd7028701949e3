@@ -1,0 +1,66 @@
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_37ebe4ef09528e 13,1823-1828
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_272fde9abecc5b 441-505
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_0564f6da95f0b4 453-461
+  s_c839e404d51af9::t_75c4f74385e8bd 452
+crates/gatecast-proxy/tests/route_options.rs
+  s_c839e404d51af9::t_ca13d2dce1a90e 69-91,184,260-273,276-278
+  s_c839e404d51af9::t_f5f9193df9229a 274-275
+docs/CORS.md
+  s_c839e404d51af9::t_f5f9193df9229a 1-45
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_272fde9abecc5b 1382-1385
+  s_c839e404d51af9::t_17a29be5726022 1086,1347
+  s_c839e404d51af9::t_9564247bfe5d5b 1620,1631-1643
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_0564f6da95f0b4 55,144-178
+  s_c839e404d51af9::t_18912d52757192 179
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_0564f6da95f0b4 293,295
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_272fde9abecc5b 167-171
+packages/gatecast/test/fixtures/cors.json
+  s_c839e404d51af9::t_a64f6d5de62db0 1-313
+packages/gatecast/src/cors-core.ts
+  s_c839e404d51af9::t_0bc55c2deb0545 1-132
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_272fde9abecc5b 194-195,213
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_37ebe4ef09528e 137-138,180-181
+crates/gatecast-core/src/cors.rs
+  s_c839e404d51af9::t_0f0b395d6f150d 1-124
+packages/gatecast/test/cors-core.test.ts
+  s_c839e404d51af9::t_a64f6d5de62db0 1-47
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_0f0b395d6f150d 21
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_0564f6da95f0b4 13,54-55,191-192
+packages/gatecast/src/route-options.ts
+  s_c839e404d51af9::t_0564f6da95f0b4 9,37,47,76
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_272fde9abecc5b 215-227,451
+packages/gatecast/test/cors.test.ts
+  s_c839e404d51af9::t_951690221b0112 1-127
+crates/gatecast-core/tests/cors.rs
+  s_c839e404d51af9::t_a64f6d5de62db0 1-40
+CHANGELOG.md
+  s_c839e404d51af9::t_f5f9193df9229a 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "573314908c5baf024e1d267086fd7028701949e3",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
