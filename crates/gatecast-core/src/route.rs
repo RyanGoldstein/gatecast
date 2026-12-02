@@ -187,6 +187,10 @@ pub struct Route {
     pub replay: Option<crate::json::Value>,
     /// `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), before auth.
     pub ip: Option<crate::ip_list::IpList>,
+    /// The route's own `limits` and `session` options, as configured — compiled
+    /// by `gatecast_proxy::route_options` (they need the proxy's types).
+    pub limits: Option<serde_json::Value>,
+    pub session: Option<serde_json::Value>,
 }
 
 impl Route {
@@ -202,6 +206,8 @@ impl Route {
             js_only: false,
             replay: None,
             ip: None,
+            limits: None,
+            session: None,
         }
     }
 }

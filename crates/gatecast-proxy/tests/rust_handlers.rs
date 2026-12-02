@@ -197,6 +197,11 @@ async fn start_with(backend: SocketAddr, calls: Arc<AtomicUsize>, response_heade
         tls: None,
         mtls: Default::default(),
         signed: None,
+        client_address: Default::default(),
+        ip_list: None,
+        limiter: None,
+        connection_caps: None,
+        session: None,
         replay_redis: None,
         webhooks: None,
     };
@@ -348,6 +353,11 @@ async fn an_invalid_response_header_is_refused_at_start() {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        client_address: Default::default(),
+        ip_list: None,
+        limiter: None,
+        connection_caps: None,
+        session: None,
         replay_redis: None,
         webhooks: None,
     };

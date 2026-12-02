@@ -865,8 +865,10 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         max_frame: config.websocket.max_frame_bytes,
         max_message: config.websocket.max_message_bytes,
     };
-    // The limiter is built once the pub-sub Redis is known (below).
+    // The limiter is built once the pub-sub Redis is known (below), with the
+    // routes' own limits beside the server's.
     let mut rate_limits = None;
+    let route_rate: Vec<gatecast_core::rate_limit::RateLimit>;
     if let Some(limits) = &config.limits {
         match gatecast_core::rate_limit::limits_from_json(limits) {
             Ok((limiter, caps, store)) => {
@@ -1050,27 +1052,46 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             std::process::exit(2);
         }
     }
-    if let Some(session) = &config.session {
-        // ⚠ Never on a trusted surface: provenance there is identity, and a
-        // session endpoint would mint for whoever reached it.
-        if config.provenance.surface_trusted {
-            gatecast_core::dp_error!("gatecast-server: invalid configuration — session: the surface is trusted; the session endpoint is refused there (docs/SESSION.md)");
-            std::process::exit(2);
-        }
-        if proxy.policy.is_none() {
-            gatecast_core::dp_error!("gatecast-server: invalid configuration — session needs routes (the endpoint is served by the routing pipeline)");
-            std::process::exit(2);
-        }
-        match session_config(session, &config.control.prefix) {
-            Ok(resolved) => {
-                proxy.session_cookie = resolved.accept.as_ref().map(|a| a.cookie_name.clone());
-                proxy.session = Some(Arc::new(resolved));
-            }
+    // The session handoff: the server-wide one (by host) and the routes' own
+    // (by route), compiled with their limits (`route_options`).
+    {
+        let session_path = format!("{}/session", config.control.prefix);
+        let server_session = match config.session.as_ref().map(|s| gatecast_proxy::session::from_json(s, &session_path, false)).transpose() {
+            Ok(s) => s,
             Err(why) => {
-                gatecast_core::dp_error!("gatecast-server: invalid configuration — session: {why}");
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        };
+        let routes = proxy.policy.as_ref().map(|p| p.router.routes().to_vec()).unwrap_or_default();
+        let compiled = gatecast_proxy::route_options::compile(&routes, &session_path, |_| None).and_then(|options| {
+            let cookie = gatecast_proxy::route_options::session_cookie(server_session.as_ref(), &options)?;
+            Ok((options, cookie))
+        });
+        let (options, cookie) = match compiled {
+            Ok(c) => c,
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        };
+        if server_session.is_some() || !options.sessions.is_empty() {
+            // ⚠ Never on a trusted surface: provenance there is identity, and a
+            // session endpoint would mint for whoever reached it.
+            if config.provenance.surface_trusted {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — session: the surface is trusted; the session endpoint is refused there (docs/SESSION.md)");
+                std::process::exit(2);
+            }
+            if proxy.policy.is_none() {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — session needs routes (the endpoint is served by the routing pipeline)");
                 std::process::exit(2);
             }
         }
+        proxy.session_cookie = cookie;
+        proxy.session = server_session.map(Arc::new);
+        proxy.route_sessions = options.sessions;
+        proxy.route_caps = options.caps;
+        route_rate = options.rate;
     }
     if let Some(tls) = config.tls.as_ref().filter(|t| !t.tcp) {
         // QUIC only: a TLS block that secures nothing, or asks for client
@@ -1187,7 +1208,19 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     proxy.callback_base_url = config.callback_base_url.clone();
     proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
     let pubsub = config.pubsub.unwrap_or_default().into_config();
-    if let Some((limiter, store)) = rate_limits {
+    if rate_limits.is_some() || !route_rate.is_empty() {
+        let (limiter, store) = rate_limits.unwrap_or((None, gatecast_core::rate_limit::Store::Local));
+        let merged = match limiter {
+            Some(l) => gatecast_core::rate_limit::Limiter::new([l.limits().to_vec(), route_rate].concat()),
+            None => gatecast_core::rate_limit::Limiter::new(route_rate),
+        };
+        let limiter = match merged {
+            Ok(l) => Some(l),
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
+        };
         let redis = pubsub.redis.url.as_deref().map(|url| (url, pubsub.redis.key_prefix.as_deref()));
         match gatecast_proxy::rate_store::build(limiter, store, redis) {
             Ok(limiter) => proxy.limiter = limiter,
@@ -1268,78 +1301,6 @@ fn client_address_config(trusted: &[String], header: Option<&str>) -> Result<gat
         gatecast_core::dp_info!("gatecast-server:   client address: {} behind {}", header.name(), trusted.join(", "));
     }
     Ok(config)
-}
-
-/// The `session` block, checked — TypeScript's `resolveSession`.
-fn session_config(file: &config::SessionFileConfig, prefix: &str) -> Result<gatecast_proxy::session::SessionConfig, String> {
-    fn strings(value: &serde_json::Value, what: &str) -> Result<Vec<String>, String> {
-        let list: Vec<String> = match value {
-            serde_json::Value::String(one) => vec![one.clone()],
-            serde_json::Value::Array(many) => many
-                .iter()
-                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{what} must be strings")))
-                .collect::<Result<_, _>>()?,
-            _ => return Err(format!("{what} must be a string or a list")),
-        };
-        if list.is_empty() || list.iter().any(String::is_empty) {
-            return Err(format!("{what} is empty"));
-        }
-        Ok(list)
-    }
-    let mint = match &file.mint {
-        None => None,
-        Some(m) => {
-            if m.hosts.is_empty() {
-                return Err("mint.hosts is empty".into());
-            }
-            let pem = std::fs::read_to_string(&m.private_key_file)
-                .map_err(|e| format!("mint.privateKeyFile {:?}: {e}", m.private_key_file))?;
-            let signer = gatecast_proxy::session::LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("mint.privateKeyFile: {e}"))?;
-            Some(gatecast_proxy::session::Mint {
-                hosts: m.hosts.clone(),
-                auth: gatecast_core::auth::AuthSelector { methods: strings(&m.auth, "mint.auth")?, required: true },
-                audience: strings(&m.audience, "mint.audience")?,
-                ttl_seconds: m.ttl_seconds.unwrap_or(gatecast_core::session::DEFAULT_TTL_SECONDS),
-                key_id: m.key_id.clone(),
-                signer: std::sync::Arc::new(signer),
-            })
-        }
-    };
-    let accept = match &file.accept {
-        None => None,
-        Some(a) => {
-            if a.hosts.is_empty() {
-                return Err("accept.hosts is empty".into());
-            }
-            if a.audience.is_empty() {
-                return Err("accept.audience is required".into());
-            }
-            if a.keys.is_empty() {
-                return Err("accept.keys is empty".into());
-            }
-            let keys = a
-                .keys
-                .iter()
-                .map(|k| match k {
-                    serde_json::Value::String(spki) => gatecast_proxy::session::spki_to_jwk(spki).map_err(|e| format!("accept.keys: {e}")),
-                    other => Ok(other.clone()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Some(gatecast_proxy::session::Accept {
-                hosts: a.hosts.clone(),
-                audience: a.audience.clone(),
-                jwks_json: serde_json::json!({ "keys": keys }).to_string(),
-                origins: a.origins.clone(),
-                cookie_name: a.cookie_name.clone().unwrap_or_else(|| gatecast_core::session::DEFAULT_COOKIE.into()),
-                max_lifetime_secs: a.max_lifetime_sec.unwrap_or(gatecast_core::session::DEFAULT_TTL_SECONDS),
-                leeway_secs: a.leeway_sec.unwrap_or(60),
-            })
-        }
-    };
-    if mint.is_none() && accept.is_none() {
-        return Err("needs mint, accept or both".into());
-    }
-    Ok(gatecast_proxy::session::SessionConfig { path: format!("{prefix}/session"), mint, accept })
 }
 
 /// A surface's control-endpoint selector: the listed methods, required.

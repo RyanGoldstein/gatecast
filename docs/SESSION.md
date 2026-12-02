@@ -56,6 +56,19 @@ A missing `userClaim` claim refuses the token; it never becomes anonymous.
 Several keys (rotation): each one that could apply is tried, a key without a
 `kid` included, and the signature always decides.
 
+## On a route
+
+A route may carry the session instead of host lists: `session: { mint?, accept? }`
+with no `hosts`. A `<prefix>/session` request is routed like any other, so the
+route's own matching (by host, typically) decides where it applies; the method
+then decides: POST mints, PUT/DELETE/OPTIONS accept, anything else is 405 with
+what the route serves. A route without `session` does not serve the endpoint.
+The route's IP lists cover it. The server-wide `session` (by host) still
+answers where no route's does. Every accepting session uses one cookie name
+(start-up refuses two). Rust: `RouteHandler::session()` returns a
+`SessionConfig` (a mint signs with any `SessionSigner`, a KMS call say);
+`gatecast-server` reads a route's `session` JSON (`mint.privateKeyFile`).
+
 ## Configuring it
 
 TypeScript, `startServer({ session })`:

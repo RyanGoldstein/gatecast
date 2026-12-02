@@ -57,6 +57,30 @@ pub fn route(method: &str, host: &str, mint_hosts: &[String], accept_hosts: &[St
     Route::NotServed
 }
 
+/// A route's session (the route already matched the request): POST mints
+/// when it mints; PUT, DELETE and OPTIONS are the accept side's when it
+/// accepts; anything else is 405 with the methods it serves. ⇄ TypeScript
+/// `sessionRouteByMethod`.
+pub fn route_by_method(method: &str, mints: bool, accepts: bool) -> Route {
+    if mints && method == "POST" {
+        return Route::Mint;
+    }
+    if accepts {
+        match method {
+            "PUT" => return Route::Accept,
+            "DELETE" => return Route::Clear,
+            "OPTIONS" => return Route::Preflight,
+            _ => {}
+        }
+    }
+    match (mints, accepts) {
+        (true, true) => Route::MethodNotAllowed("POST, PUT, DELETE, OPTIONS"),
+        (true, false) => Route::MethodNotAllowed("POST"),
+        (false, true) => Route::MethodNotAllowed("PUT, DELETE, OPTIONS"),
+        (false, false) => Route::NotServed,
+    }
+}
+
 /// Whether a cross-origin caller may use the accept side: no `Origin` (not a
 /// browser cross-site call), or one on the list exactly.
 pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {

@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import type { ProxyConfig } from './config.js';
 import type { ResolvedRoute } from './proxy.js';
 import { getPrincipal } from './auth/principal.js';
-import type { Caller, Counted, Limiter } from './rate-limit-core.js';
+import type { Caller, ConnectionCaps, Counted, Limiter } from './rate-limit-core.js';
 import type { ConnectionEntry } from './connections.js';
 import { recordRefusal } from './telemetry.js';
 
@@ -38,22 +38,20 @@ export async function admitConnection(req: IncomingMessage, route: ResolvedRoute
     recordRefusal('rate_limited');
     return { ok: false, status: 429, retryAfter: limited.retryAfterSecs };
   }
-  const caps = config.connectionCaps;
-  if (!caps) return { ok: true, release: () => undefined };
-  const slot = caps.open(caller);
-  if (!slot.ok) {
-    recordRefusal('connection_cap');
-    return { ok: false, status: slot.refusal === 'total' ? 503 : 429 };
+  // The server's caps, then the route's own: a slot in each, given back together.
+  const held: { caps: ConnectionCaps; key?: string }[] = [];
+  const giveBack = () => { for (const { caps, key } of held.splice(0)) caps.release(key); };
+  for (const caps of [config.connectionCaps, route.connectionCaps]) {
+    if (!caps) continue;
+    const slot = caps.open(caller);
+    if (!slot.ok) {
+      giveBack();
+      recordRefusal('connection_cap');
+      return { ok: false, status: slot.refusal === 'total' ? 503 : 429 };
+    }
+    held.push({ caps, key: slot.key });
   }
-  let released = false;
-  return {
-    ok: true,
-    release: () => {
-      if (released) return;
-      released = true;
-      caps.release(slot.key);
-    },
-  };
+  return { ok: true, release: giveBack };
 }
 
 /** What limits what a connection sends, fixed when it opens. */
@@ -65,12 +63,13 @@ export interface ConnectionLimits {
   subscriptionsPerConnection?: number;
 }
 
-export function connectionLimits(req: IncomingMessage, config: ProxyConfig): ConnectionLimits {
+export function connectionLimits(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): ConnectionLimits {
   return {
     clientAddress: config.clientAddressOf?.(req) ?? req.socket?.remoteAddress,
     requestPath: req.url ?? '/',
     limiter: config.limiter,
-    subscriptionsPerConnection: config.connectionCaps?.subscriptionsPerConnection,
+    // The route's own cap, where it sets one, instead of the server's.
+    subscriptionsPerConnection: route.connectionCaps?.subscriptionsPerConnection ?? config.connectionCaps?.subscriptionsPerConnection,
   };
 }
 

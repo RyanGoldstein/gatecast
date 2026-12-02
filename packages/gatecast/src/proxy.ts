@@ -49,6 +49,10 @@ export interface ResolvedRoute extends ProxyHooks {
   graphqlGuard?: import('./graphql/guard.js').GraphqlGuardPolicy;
   /** `allowCidrs` / `denyCidrs`, checked and expanded. */
   ipList?: import('./ip-list.js').IpList;
+  /** `limits.connections` / `subscriptionsPerConnection`, with this route's open counts. */
+  connectionCaps?: import('./rate-limit-core.js').ConnectionCaps;
+  /** The route's `session` option, checked (a different shape, so a different name). */
+  handoff?: import('./session.js').ResolvedSession;
   /** `replay` as configured: its connections may resume (see replay.ts). */
   replay?: import('./replay.js').ReplayOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */

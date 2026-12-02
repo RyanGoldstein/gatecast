@@ -435,6 +435,21 @@ export interface RouteHandler {
   denyCidrs?: readonly string[];
 
   /**
+   * This route's own limits (`docs/LIMITS.md` §2, §3): rate limits scoped to
+   * it, caps on connections opened on it, subscriptions per connection.
+   * Checked at start-up. The server's `limits` apply as well.
+   */
+  limits?: import('./route-options.js').RouteLimitsOption;
+
+  /**
+   * Session handoff on this route's hosts (`docs/SESSION.md`): `mint` (POST
+   * `<prefix>/session`), `accept` (PUT/DELETE/OPTIONS), or both. A
+   * `<prefix>/session` request is routed like any other, so the route's own
+   * matching (by host, typically) decides where it applies.
+   */
+  session?: import('./route-options.js').RouteSessionOption;
+
+  /**
    * Record messages so a client that reconnects receives what it missed (and
    * let this route's connections resume) — `true`, limits, or narrowed by topic
    * pattern. See `docs/REPLAY.md`.

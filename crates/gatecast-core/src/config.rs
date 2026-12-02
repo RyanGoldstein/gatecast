@@ -162,6 +162,8 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         let as_serde: serde_json::Value = serde_json::from_str(&Value::Object(object.clone()).to_string()).unwrap_or_default();
         route.ip = crate::ip_list::IpList::from_json(as_serde.as_object().unwrap_or(&serde_json::Map::new()), &format!("ROUTES[{i}] ({name})"))
             .map_err(ConfigError)?;
+        route.limits = as_serde.get("limits").cloned();
+        route.session = as_serde.get("session").cloned();
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

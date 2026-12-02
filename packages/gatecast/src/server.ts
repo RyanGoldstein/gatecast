@@ -5,6 +5,7 @@ import { handleSession, resolveSession } from './session.js';
 import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
+import { compileRouteOptions, type CompiledRouteOptions } from './route-options.js';
 import { FleetStore } from './rate-store.js';
 import { globMatch } from './glob.js';
 import { admitConnection, connectionLimits, limitedAction } from './limits.js';
@@ -1196,6 +1197,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   let routePubSub: string[] = [];
   /** Loaded handlers with their filenames, for the startup policy summary. */
   let routeEntries: LoadedHandler[] = [];
+  const routeCompiled: CompiledRouteOptions[] = [];
   let routePlans: readonly RoutePlan[] = [];
 
   if (options.hooks) {
@@ -1210,6 +1212,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     // validated, started and gated. Left out, the gate below was skipped and the
     // route was served with NO authentication (SSE admitted, upgrades proxied).
     if (typeof options.hooks === 'object' && options.hooks.auth !== undefined) routeAuthNames = [options.hooks.auth];
+    if (typeof options.hooks === 'object') {
+      const compiled = compileRouteOptions(options.hooks.name ?? 'hooks', options.hooks as import('./route-options.js').RouteOptionFields);
+      routeCompiled.push(compiled);
+      if (compiled.session?.mint) routeAuthNames = [...routeAuthNames, compiled.session.mint.auth];
+      hooksInput = { ...hooksInput, ipList: compiled.ipList, connectionCaps: compiled.caps, handoff: compiled.session };
+    }
   } else {
     // Standalone usage — load route handlers from directory
     const fallbackRoute = resolveFallback(options.fallback);
@@ -1224,6 +1232,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       compileRouteGraphql(entry.handler.name ?? entry.file, entry.handler);
     }
     routeAuthNames = routeEntries.map((entry) => entry.handler.auth);
+    // A route's own options (IP lists, limits, session) compile now, naming
+    // the route if one is wrong — and its session's mint method is started.
+    for (const entry of routeEntries) {
+      const compiled = compileRouteOptions(entry.handler.name ?? entry.file, entry.handler);
+      routeCompiled.push(compiled);
+      if (compiled.session?.mint) routeAuthNames.push(compiled.session.mint.auth);
+    }
     routePubSub = routeEntries
       .map((entry) => entry.handler.pubsub)
       .filter((name): name is string => typeof name === 'string');
@@ -1565,7 +1580,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const limitsStore = options.limits?.store ?? 'local';
   if (limitsStore !== 'local' && limitsStore !== 'redis') throw new Error(`limits.store ${JSON.stringify(limitsStore)} is not "local" or "redis"`);
   const limitsRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
-  const rateLimits = (options.limits?.rate ?? []).map(resolveRateLimit);
+  const rateLimits = [...(options.limits?.rate ?? []).map(resolveRateLimit), ...routeCompiled.flatMap((c) => c.rate)];
   if (rateLimits.length > 0 && limitsStore === 'redis' && !limitsRedis?.url) {
     throw new Error('limits.store "redis" needs the pub-sub transport\'s Redis (pubsubConfig.redis.url)');
   }
@@ -1597,12 +1612,16 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // a trusted surface takes provenance as identity, and a session endpoint
   // there would mint for whoever reached it.
   const session = options.session ? resolveSession(options.session) : undefined;
-  if (session && mainSurfaces.some((surface) => surface.trusted)) {
+  const routeSessions = routeCompiled.some((c) => c.session !== undefined);
+  if ((session || routeSessions) && mainSurfaces.some((surface) => surface.trusted)) {
     throw new Error('session: the main port is a trusted surface; the session endpoint is refused there (docs/SESSION.md)');
   }
   const sessionPath = `${mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX}/session`;
-  // The backend never sees the credential.
-  if (session?.accept) config.sessionCookie = session.accept.cookieName;
+  // The backend never sees the credential. ⚠ One cookie name for every
+  // session (server-wide and routes'): it is the one stripped when forwarding.
+  const cookieNames = new Set([session, ...routeCompiled.map((c) => c.session)].flatMap((s) => (s?.accept ? [s.accept.cookieName] : [])));
+  if (cookieNames.size > 1) throw new Error(`session: every accepting session must use one cookie name (found ${[...cookieNames].join(', ')})`);
+  config.sessionCookie = [...cookieNames][0];
 
   // Webhooks: recorded and fanned out as a server publish is, and carried to
   // other instances by the transport.
@@ -1684,12 +1703,27 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
           // 0b. Session handoff (docs/SESSION.md): after the path filter, before
           //     the control endpoints and every route.
-          if (session && pathOf(url) === sessionPath) {
-            await handleSession(req, res, session, async (selector) => {
+          if ((session || routeSessions) && pathOf(url) === sessionPath) {
+            const mintAuth = async (selector: AuthSelector) => {
               const outcome = await auth.authenticate(req, selector, connectionMetadata(req, 'main', 'http'));
               if (outcome.ok) return outcome.principal ? { id: outcome.principal.id } : undefined;
-              return outcome.unavailable ? 'unavailable' : undefined;
-            });
+              return outcome.unavailable ? 'unavailable' as const : undefined;
+            };
+            // A route's session first (the request is routed like any other),
+            // then the server-wide one by host.
+            const matched = routeSessions ? await resolveHooks(hooksInput, req) : undefined;
+            const routed = matched?.handoff;
+            // The route's IP lists cover its session endpoint too. ⇄ Rust.
+            if (routed && matched?.ipList && !ipPermits(matched.ipList, clientOf(req))) {
+              recordRefusal('ip_denied');
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Forbidden' }));
+            } else if (routed) await handleSession(req, res, routed, mintAuth, true);
+            else if (session) await handleSession(req, res, session, mintAuth);
+            else {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Not found' }));
+            }
             statusCode = res.statusCode;
             end();
             return;
@@ -1787,7 +1821,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             res.once('close', admission.release);
 
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
-            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, config));
+            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, route, config));
             statusCode = 200;
             end();
             return;
@@ -2039,14 +2073,16 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       authConfig: nativeAuth.config,
       principalHeader: config.principalHeader,
       stripPrefix: config.stripPrefix,
-      ...(session ? { sessionPath, sessionCookie: session.accept?.cookieName } : {}),
+      ...(session || routeSessions ? { sessionPath, sessionCookie: config.sessionCookie } : {}),
       clientTrustedProxies: trustedProxyRules,
       clientHeader,
       headerTimeoutMs: headersMs,
       backendTimeoutMs: backendHeadersMs,
       maxHeaderBytes,
       wsMaxMessageBytes: options.websocket?.maxMessageBytes,
-      limits: options.limits === undefined ? undefined : JSON.stringify(options.limits),
+      // The server's limits with every route's own (scoped) — Rust compiles its own.
+      limits: options.limits === undefined && rateLimits.length === 0 ? undefined
+        : JSON.stringify({ ...options.limits, rate: [...(options.limits?.rate ?? []), ...routeCompiled.flatMap((c) => c.rateOptions)] }),
       limitsRedisUrl: limitsRedis?.url,
       limitsRedisKeyPrefix: limitsRedis?.keyPrefix,
       ipLists: serverIpList ? JSON.stringify({ allowCidrs: options.allowCidrs ?? [], denyCidrs: options.denyCidrs ?? [] }) : undefined,

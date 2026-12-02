@@ -168,6 +168,11 @@ async fn start() -> Fixture {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        client_address: Default::default(),
+        ip_list: None,
+        limiter: None,
+        connection_caps: None,
+        session: None,
         replay_redis: None,
         webhooks: None,
     };
@@ -278,6 +283,11 @@ async fn start_with_rewrapping() -> SocketAddr {
         tls: None,
         mtls: Default::default(),
         signed: None,
+        client_address: Default::default(),
+        ip_list: None,
+        limiter: None,
+        connection_caps: None,
+        session: None,
         replay_redis: None,
         webhooks: None,
     };

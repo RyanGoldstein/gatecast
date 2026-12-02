@@ -105,7 +105,7 @@ export function handleUpgrade(
       }
     };
 
-    const entry = createConnection(route, reqCtx, push, 'ws', connectionLimits(req, config));
+    const entry = createConnection(route, reqCtx, push, 'ws', connectionLimits(req, route, config));
     const callbackUrl = buildCallbackUrl(req.headers, entry.connectionId, controlUrls?.callback);
     const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
     entry.callbackUrl = callbackUrl;

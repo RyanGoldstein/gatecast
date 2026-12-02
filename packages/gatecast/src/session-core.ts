@@ -46,6 +46,24 @@ export function sessionRoute(method: string, host: string, mintHosts: readonly s
   return { kind: 'not-served' };
 }
 
+/**
+ * A route's session (the route already matched the request): POST mints when
+ * it mints; PUT, DELETE and OPTIONS are the accept side's when it accepts.
+ * Anything else is 405 with the methods it serves. ⇄ Rust `route_by_method`.
+ */
+export function sessionRouteByMethod(method: string, mints: boolean, accepts: boolean): SessionRoute {
+  if (mints && method === 'POST') return { kind: 'mint' };
+  if (accepts) {
+    switch (method) {
+      case 'PUT': return { kind: 'accept' };
+      case 'DELETE': return { kind: 'clear' };
+      case 'OPTIONS': return { kind: 'preflight' };
+    }
+  }
+  const allow = [...(mints ? ['POST'] : []), ...(accepts ? ['PUT', 'DELETE', 'OPTIONS'] : [])].join(', ');
+  return allow === '' ? { kind: 'not-served' } : { kind: 'method-not-allowed', allow };
+}
+
 /** No `Origin` (not a cross-site browser call), or one on the list exactly. */
 export function sessionOriginAllowed(origin: string | undefined, allowed: readonly string[]): boolean {
   return origin === undefined || allowed.includes(origin);

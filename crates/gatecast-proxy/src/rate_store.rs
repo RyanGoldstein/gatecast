@@ -44,6 +44,16 @@ impl RateLimiter {
         })
     }
 
+    /// The same store, with `more` limits (a route's own) beside these.
+    pub fn with_limits(self, more: Vec<gatecast_core::rate_limit::RateLimit>) -> Result<Self, String> {
+        if more.is_empty() {
+            return Ok(self);
+        }
+        let mut all = self.limiter.limits().to_vec();
+        all.extend(more);
+        Ok(RateLimiter { limiter: Limiter::new(all)?, fleet: self.fleet })
+    }
+
     pub fn counts(&self, counted: gatecast_core::rate_limit::Counted) -> bool {
         self.limiter.counts(counted)
     }

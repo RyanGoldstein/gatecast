@@ -9,7 +9,7 @@ import { createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:cryp
 import {
   DEFAULT_SESSION_COOKIE, DEFAULT_SESSION_TTL_SECONDS, MAX_SESSION_BODY_BYTES,
   sessionAssemble, sessionClearCookie, sessionCorsHeaders, sessionMintBody, sessionOriginAllowed,
-  sessionRoute, sessionSetCookie, sessionSigningInput, sessionTokenFromBody,
+  sessionRoute, sessionRouteByMethod, sessionSetCookie, sessionSigningInput, sessionTokenFromBody,
 } from './session-core.js';
 import { verifySignedAny } from './auth/plugins/signed.js';
 import type { AuthSelector } from './auth/registry.js';
@@ -76,11 +76,11 @@ export function localEd25519Signer(privateKeyPem: string): SessionSigner {
   return (input) => cryptoSign(null, input, key);
 }
 
-export function resolveSession(options: SessionOptions): ResolvedSession {
+export function resolveSession(options: SessionOptions, routed = false): ResolvedSession {
   const out: ResolvedSession = {};
   if (options.mint) {
     const m = options.mint;
-    if (!m.hosts?.length) throw new Error('session.mint.hosts is empty');
+    if (!routed && !m.hosts?.length) throw new Error('session.mint.hosts is empty');
     if (typeof m.sign !== 'function') throw new Error('session.mint.sign must be a function');
     const audience = typeof m.audience === 'string' ? [m.audience] : [...m.audience];
     if (audience.length === 0 || audience.some((a) => typeof a !== 'string' || a === '')) throw new Error('session.mint.audience is empty');
@@ -89,7 +89,7 @@ export function resolveSession(options: SessionOptions): ResolvedSession {
   }
   if (options.accept) {
     const a = options.accept;
-    if (!a.hosts?.length) throw new Error('session.accept.hosts is empty');
+    if (!routed && !a.hosts?.length) throw new Error('session.accept.hosts is empty');
     if (!a.audience) throw new Error('session.accept.audience is required');
     if (!a.keys?.length) throw new Error('session.accept.keys is empty');
     out.accept = {
@@ -101,6 +101,17 @@ export function resolveSession(options: SessionOptions): ResolvedSession {
   }
   if (!out.mint && !out.accept) throw new Error('session needs mint, accept or both');
   return out;
+}
+
+/**
+ * A route's `session` (`route-options.ts`): no host lists — the route's own
+ * matching decides which requests reach it, and the method decides the rest.
+ */
+export function resolveRouteSession(options: { mint?: Omit<SessionMintOptions, 'hosts'>; accept?: Omit<SessionAcceptOptions, 'hosts'> }): ResolvedSession {
+  return resolveSession({
+    ...(options.mint ? { mint: { ...options.mint, hosts: [] } } : {}),
+    ...(options.accept ? { accept: { ...options.accept, hosts: [] } } : {}),
+  }, true);
 }
 
 function send(res: ServerResponse, status: number, headers: Record<string, string | string[]>, body?: string): void {
@@ -134,9 +145,13 @@ export async function handleSession(
   res: ServerResponse,
   session: ResolvedSession,
   authenticate: (selector: AuthSelector) => Promise<{ id: string } | undefined | 'unavailable'>,
+  routed = false,
 ): Promise<void> {
   const host = String(req.headers.host ?? '');
-  const route = sessionRoute(req.method ?? 'GET', host, session.mint?.hosts ?? [], session.accept?.hosts ?? []);
+  // A route's session: the route already matched; the method decides.
+  const route = routed
+    ? sessionRouteByMethod(req.method ?? 'GET', session.mint !== undefined, session.accept !== undefined)
+    : sessionRoute(req.method ?? 'GET', host, session.mint?.hosts ?? [], session.accept?.hosts ?? []);
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
   switch (route.kind) {
     case 'not-served':

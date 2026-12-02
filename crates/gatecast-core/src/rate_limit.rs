@@ -281,6 +281,11 @@ impl Limiter {
         self.limits.is_empty()
     }
 
+    /// The configured limits.
+    pub fn limits(&self) -> &[RateLimit] {
+        &self.limits
+    }
+
     /// Whether any limit counts `counted` at all (to skip the work when none do).
     pub fn counts(&self, counted: Counted) -> bool {
         self.limits.iter().any(|l| l.counted == counted)

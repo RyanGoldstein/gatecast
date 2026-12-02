@@ -150,6 +150,10 @@ pub struct Admission {
     /// The connection-cap slot it holds (`docs/LIMITS.md` §3), given back
     /// when the connection's state is dropped.
     pub slot: Option<Arc<ConnectionSlot>>,
+    /// The route's own connection-cap slot, beside the server's.
+    pub route_slot: Option<Arc<ConnectionSlot>>,
+    /// Subscriptions this connection may hold (its route's cap, else the server's).
+    pub subscription_cap: Option<u32>,
     /// The client's address behind trusted proxies, for rate limits on what
     /// the connection sends.
     pub client_address: Option<String>,
@@ -206,6 +210,8 @@ struct Meta {
     headers: Option<Vec<(String, String)>>,
     /// Held for the connection's life (`Admission::slot`).
     _slot: Option<Arc<ConnectionSlot>>,
+    _route_slot: Option<Arc<ConnectionSlot>>,
+    subscription_cap: Option<u32>,
     client_address: Option<String>,
     /// Bumped whenever expiry is re-armed or the connection closes, so a
     /// sleeping expiry task can tell it has been superseded.
@@ -561,6 +567,8 @@ impl ControlPlane {
                 backend: admission.backend,
                 headers: admission.headers,
                 _slot: admission.slot,
+                _route_slot: admission.route_slot,
+                subscription_cap: admission.subscription_cap,
                 client_address: admission.client_address,
                 expiry_generation: 0,
                 expires_at_ms: None,
@@ -855,11 +863,12 @@ impl ControlPlane {
         }
         // `limits.subscriptionsPerConnection` (docs/LIMITS.md §3): a topic
         // already held does not count again.
-        if let Some(cap) = self.limits.get().and_then(|l| l.caps.subscriptions_per_connection) {
-            let full = {
-                let inner = self.inner.lock().expect("control plane lock");
-                inner.registry.subscriptions_of(id).len() as u32 >= cap && !inner.registry.is_subscribed_to(id, topic)
-            };
+        let full = {
+            let inner = self.inner.lock().expect("control plane lock");
+            let cap = inner.meta.get(id).and_then(|m| m.subscription_cap);
+            cap.is_some_and(|cap| inner.registry.subscriptions_of(id).len() as u32 >= cap && !inner.registry.is_subscribed_to(id, topic))
+        };
+        {
             if full {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::SubscriptionCap);
                 return reply_envelope(topic, "error", reference, Some(Value::String("TooManySubscriptions".into())));

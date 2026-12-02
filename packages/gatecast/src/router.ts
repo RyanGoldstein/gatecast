@@ -12,7 +12,7 @@ import { ResolvedRoute } from './proxy.js';
 import { logPrefix } from './log.js';
 import { routeTranscode } from './route-transcode.js';
 import { routeGraphql } from './graphql/stage.js';
-import { resolveIpList } from './ip-list.js';
+import { compileRouteOptions, routeOptions } from './route-options.js';
 
 
 /**
@@ -147,7 +147,8 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     graphqlGuard: routeGraphql(handler),
     // ⚠ Carried here or dropped: a route resolved without it is open to every
     // address it was meant to refuse (this is where onTopicAuth was lost).
-    ipList: resolveIpList(handler.allowCidrs, handler.denyCidrs, `route ${JSON.stringify(handler.name ?? '?')}`),
+    // Compiled once per handler (counters persist); here only if start-up did not.
+    ...compiledOptions(handler),
     replay: handler.replay,
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable
@@ -286,4 +287,10 @@ export async function loadHandlerEntries(dir: string, prefix?: string): Promise<
  */
 export async function loadHandlers(dir: string, prefix?: string): Promise<RouteHandler[]> {
   return (await loadHandlerEntries(dir, prefix)).map((entry) => entry.handler);
+}
+
+/** A handler's IP lists, caps and session, as the resolved route carries them. */
+function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession } {
+  const options = routeOptions(handler) ?? compileRouteOptions(handler.name ?? '?', handler);
+  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session };
 }

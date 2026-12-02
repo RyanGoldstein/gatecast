@@ -42,6 +42,7 @@ pub mod module;
 pub mod mtls;
 pub mod pubsub;
 pub mod rate_store;
+pub mod route_options;
 pub mod session;
 pub mod stages;
 pub mod telemetry;
@@ -299,6 +300,10 @@ pub struct ProxyConfig {
     /// Server-wide `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), against
     /// the client address. Routes carry their own (`Route::ip`).
     pub ip_list: Option<gatecast_core::ip_list::IpList>,
+    /// Routes' own connection caps, by route name (`route_options`).
+    pub route_caps: std::collections::HashMap<String, Arc<gatecast_core::rate_limit::ConnectionCaps>>,
+    /// Routes' own session handoff, by route name (`route_options`).
+    pub route_sessions: std::collections::HashMap<String, Arc<crate::session::SessionConfig>>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -438,6 +443,8 @@ impl ProxyConfig {
             limiter: None,
             connection_caps: Default::default(),
             ip_list: None,
+            route_caps: std::collections::HashMap::new(),
+            route_sessions: std::collections::HashMap::new(),
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -1110,8 +1117,29 @@ async fn forward(
                     return Ok(refused);
                 }
             }
-            if let Some(session) = config.session.as_ref().filter(|s| parts.uri.path() == s.path) {
-                return Ok(crate::session::serve(session, &config, &parts, body, peer).await);
+            // The session endpoint: the matched route's own session first (the
+            // request is routed like any other), then the server-wide one by host.
+            let session_path = config.session.as_ref().map(|s| s.path.clone()).or_else(|| {
+                (!config.route_sessions.is_empty()).then(|| format!("{}/session", policy.surfaces.first().map_or(gatecast_core::surfaces::DEFAULT_PREFIX, |s| s.prefix.as_str())))
+            });
+            if session_path.as_deref() == Some(parts.uri.path()) && config.delegate_exchange.is_none() {
+                let matched = match &decision {
+                    gatecast_core::pipeline::Decision::Proceed { route, .. } => policy.route(*route),
+                    _ => None,
+                };
+                if let Some(session) = matched.and_then(|r| config.route_sessions.get(&r.name)).cloned() {
+                    // The route's IP lists cover its session endpoint too.
+                    if let Some(list) = matched.and_then(|r| r.ip.as_ref()) {
+                        if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                            return Ok(refused);
+                        }
+                    }
+                    return Ok(crate::session::serve(&session, &config, &parts, body, peer, true).await);
+                }
+                if let Some(session) = config.session.as_ref() {
+                    return Ok(crate::session::serve(session, &config, &parts, body, peer, false).await);
+                }
+                return Ok(error_response(StatusCode::NOT_FOUND, "Not found"));
             }
             if let Some(delegate) = config.delegate_exchange.as_ref() {
                 if config.session_handover_path.as_deref() == Some(parts.uri.path()) {
@@ -1505,7 +1533,10 @@ async fn admit(
     // Rate limits and caps on opening a connection (docs/LIMITS.md), after
     // authentication: a `user` key needs the caller. ⇄ TypeScript `admitConnection`.
     let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
-    let (buckets, caps_key) = {
+    // The server's caps and the route's own: a slot in each, as ConnectionSlots
+    // (given back when the connection's state drops), or none at all.
+    let route_caps = config.route_caps.get(&found.name).cloned();
+    let (buckets, server_open, route_open) = {
         let headers = &parts.headers;
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let caller = gatecast_core::rate_limit::Caller {
@@ -1516,33 +1547,37 @@ async fn admit(
         };
         let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
         let buckets = config.limiter.as_ref().map(|l| l.limiter.buckets(gatecast_core::rate_limit::Counted::Connections, path, &caller));
-        (buckets, config.connection_caps.open(&caller))
+        (buckets, config.connection_caps.open(&caller), route_caps.as_ref().map(|c| c.open(&caller)))
     };
-    let slot = {
-        if let (Some(limiter), Some(buckets)) = (config.limiter.as_ref(), buckets) {
-            if let Some(limited) = limiter.check(buckets).await {
-                if let Ok(key) = caps_key {
-                    config.connection_caps.release(key.as_deref());
-                }
-                crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
-                let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
-                response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
-                return response;
-            }
-        }
-        match caps_key {
-            Ok(key) => crate::control::ConnectionSlot::new(Arc::clone(&config.connection_caps), key),
-            Err(refusal) => {
-                crate::telemetry::record_refusal(crate::telemetry::Refusal::ConnectionCap);
-                return match refusal {
-                    gatecast_core::rate_limit::CapRefusal::Total => error_response(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable"),
-                    gatecast_core::rate_limit::CapRefusal::PerKey => error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
-                };
-            }
-        }
+    // Held as slots at once: an early return below gives them back on drop.
+    let server_slot = server_open.as_ref().ok().map(|key| crate::control::ConnectionSlot::new(Arc::clone(&config.connection_caps), key.clone()));
+    let route_slot = match (&route_caps, &route_open) {
+        (Some(caps), Some(Ok(key))) => Some(crate::control::ConnectionSlot::new(Arc::clone(caps), key.clone())),
+        _ => None,
     };
+    if let (Some(limiter), Some(buckets)) = (config.limiter.as_ref(), buckets) {
+        if let Some(limited) = limiter.check(buckets).await {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+            let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
+            response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
+            return response;
+        }
+    }
+    if let Some(refusal) = server_open.err().or(route_open.and_then(|r| r.err())) {
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::ConnectionCap);
+        return match refusal {
+            gatecast_core::rate_limit::CapRefusal::Total => error_response(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable"),
+            gatecast_core::rate_limit::CapRefusal::PerKey => error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
+        };
+    }
+    let subscription_cap = route_caps
+        .as_ref()
+        .and_then(|c| c.subscriptions_per_connection)
+        .or(config.connection_caps.subscriptions_per_connection);
     let admission = crate::control::Admission {
-        slot: Some(Arc::new(slot)),
+        slot: server_slot.map(Arc::new),
+        route_slot: route_slot.map(Arc::new),
+        subscription_cap,
         client_address: address,
         route: found.name.clone(),
         handler: config.handlers.get(route).cloned(),

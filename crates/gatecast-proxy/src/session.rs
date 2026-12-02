@@ -105,16 +105,22 @@ pub(crate) async fn serve(
     parts: &http::request::Parts,
     body: UpstreamBody,
     peer: Option<std::net::SocketAddr>,
+    routed: bool,
 ) -> Response<ProxyBody> {
     let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
     let host = header("host").map(str::to_string).or_else(|| parts.uri.host().map(str::to_string)).unwrap_or_default();
     let empty: Vec<String> = Vec::new();
-    let route = core::route(
-        parts.method.as_str(),
-        &host,
-        session.mint.as_ref().map_or(&empty, |m| &m.hosts),
-        session.accept.as_ref().map_or(&empty, |a| &a.hosts),
-    );
+    // A route's session: the route already matched; the method decides.
+    let route = if routed {
+        core::route_by_method(parts.method.as_str(), session.mint.is_some(), session.accept.is_some())
+    } else {
+        core::route(
+            parts.method.as_str(),
+            &host,
+            session.mint.as_ref().map_or(&empty, |m| &m.hosts),
+            session.accept.as_ref().map_or(&empty, |a| &a.hosts),
+        )
+    };
     let origin = header("origin");
     match route {
         Route::NotServed => json_error(StatusCode::NOT_FOUND, Vec::new(), "Not found"),
@@ -214,4 +220,103 @@ pub(crate) async fn serve(
             }
         }
     }
+}
+
+/// A `session` option as JSON — `gatecast-server`'s config and a route's
+/// `session` — checked: `{ mint?: { hosts, auth, audience, ttlSeconds?,
+/// keyId?, privateKeyFile }, accept?: { hosts, audience, keys, origins?,
+/// cookieName?, maxLifetimeSec?, leewaySec? } }`. `routed`: a route's, which
+/// names no hosts (the route's matching decides). ⇄ TypeScript
+/// `resolveSession` / `resolveRouteSession`; a KMS signer is a library
+/// caller's `SessionSigner` instead of `privateKeyFile`.
+pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<SessionConfig, String> {
+    fn object<'a>(value: &'a serde_json::Value, what: &str, fields: &[&str]) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
+        let object = value.as_object().ok_or_else(|| format!("{what} must be an object"))?;
+        if let Some(unknown) = object.keys().find(|k| !fields.contains(&k.as_str())) {
+            return Err(format!("{what}: unknown field {unknown:?}"));
+        }
+        Ok(object)
+    }
+    fn strings(value: Option<&serde_json::Value>, what: &str) -> Result<Vec<String>, String> {
+        let list: Vec<String> = match value {
+            Some(serde_json::Value::String(one)) => vec![one.clone()],
+            Some(serde_json::Value::Array(many)) => many
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{what} must be strings")))
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
+            _ => return Err(format!("{what} must be a string or a list")),
+        };
+        if list.iter().any(String::is_empty) {
+            return Err(format!("{what} has an empty entry"));
+        }
+        Ok(list)
+    }
+    let hosts = |o: &serde_json::Map<String, serde_json::Value>, what: &str| -> Result<Vec<String>, String> {
+        let hosts = strings(o.get("hosts"), &format!("{what}.hosts"))?;
+        if routed && !hosts.is_empty() {
+            return Err(format!("{what}.hosts: a route's session takes no hosts (the route's matching decides)"));
+        }
+        if !routed && hosts.is_empty() {
+            return Err(format!("{what}.hosts is empty"));
+        }
+        Ok(hosts)
+    };
+    let top = object(value, "session", &["mint", "accept"])?;
+    let mint = match top.get("mint") {
+        None => None,
+        Some(m) => {
+            let m = object(m, "session.mint", &["hosts", "auth", "audience", "ttlSeconds", "keyId", "privateKeyFile"])?;
+            let file = m.get("privateKeyFile").and_then(|v| v.as_str()).ok_or("session.mint.privateKeyFile is required")?;
+            let pem = std::fs::read_to_string(file).map_err(|e| format!("session.mint.privateKeyFile {file:?}: {e}"))?;
+            let signer = LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("session.mint.privateKeyFile: {e}"))?;
+            let auth = strings(m.get("auth"), "session.mint.auth")?;
+            if auth.is_empty() {
+                return Err("session.mint.auth is required: a token is minted for an authenticated caller".into());
+            }
+            let audience = strings(m.get("audience"), "session.mint.audience")?;
+            if audience.is_empty() {
+                return Err("session.mint.audience is empty".into());
+            }
+            Some(Mint {
+                hosts: hosts(m, "session.mint")?,
+                auth: AuthSelector { methods: auth, required: true },
+                audience,
+                ttl_seconds: m.get("ttlSeconds").and_then(|v| v.as_u64()).unwrap_or(core::DEFAULT_TTL_SECONDS),
+                key_id: m.get("keyId").and_then(|v| v.as_str()).map(str::to_string),
+                signer: Arc::new(signer),
+            })
+        }
+    };
+    let accept = match top.get("accept") {
+        None => None,
+        Some(a) => {
+            let a = object(a, "session.accept", &["hosts", "audience", "keys", "origins", "cookieName", "maxLifetimeSec", "leewaySec"])?;
+            let audience = a.get("audience").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or("session.accept.audience is required")?;
+            let keys = a
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .filter(|k| !k.is_empty())
+                .ok_or("session.accept.keys is empty")?
+                .iter()
+                .map(|k| match k {
+                    serde_json::Value::String(spki) => spki_to_jwk(spki).map_err(|e| format!("session.accept.keys: {e}")),
+                    other => Ok(other.clone()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Accept {
+                hosts: hosts(a, "session.accept")?,
+                audience: audience.to_string(),
+                jwks_json: serde_json::json!({ "keys": keys }).to_string(),
+                origins: strings(a.get("origins"), "session.accept.origins")?,
+                cookie_name: a.get("cookieName").and_then(|v| v.as_str()).unwrap_or(core::DEFAULT_COOKIE).to_string(),
+                max_lifetime_secs: a.get("maxLifetimeSec").and_then(|v| v.as_u64()).unwrap_or(core::DEFAULT_TTL_SECONDS),
+                leeway_secs: a.get("leewaySec").and_then(|v| v.as_u64()).unwrap_or(60),
+            })
+        }
+    };
+    if mint.is_none() && accept.is_none() {
+        return Err("session needs mint, accept or both".into());
+    }
+    Ok(SessionConfig { path: path.to_string(), mint, accept })
 }

@@ -188,6 +188,30 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// IP lists (`docs/LIMITS.md` §6) — TypeScript's `allowCidrs` /
+    /// `denyCidrs` route options. Checked by `start_server`.
+    fn allow_cidrs(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn deny_cidrs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// This route's own limits — TypeScript's `limits` route option, as JSON
+    /// in that shape (`{ rate?, connections?, subscriptionsPerConnection? }`).
+    /// Checked by `start_server` (`route_options`).
+    fn limits(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Session handoff on this route — TypeScript's `session` route option:
+    /// `mint`, `accept` or both, with no hosts (the route's matching decides).
+    /// A `SessionConfig` (its `path` is ignored), so a mint can sign with any
+    /// `SessionSigner` (a KMS call, say).
+    fn session(&self) -> Option<crate::session::SessionConfig> {
+        None
+    }
+
     /// ⚠ May this route hold a realtime connection? **Default false**, matching
     /// `RouteHandler.messaging` in TypeScript and for the same reason: a route
     /// carrying `auth: false` must never also mean "unauthenticated anyone may
@@ -328,6 +352,19 @@ pub struct ServerOptions {
     pub mtls: crate::auth::MtlsSettings,
     /// The `signed` auth method — TypeScript's `SignedConfig`. `None` refuses it.
     pub signed: Option<crate::auth::SignedSettings>,
+    /// Who the client is behind trusted proxies (`docs/LIMITS.md` §1) —
+    /// TypeScript's `clientAddress`. Default: the socket peer.
+    pub client_address: gatecast_core::client_address::ClientAddressConfig,
+    /// Server-wide IP lists (§6) — TypeScript's `allowCidrs` / `denyCidrs`.
+    pub ip_list: Option<gatecast_core::ip_list::IpList>,
+    /// Server-wide rate limits (§2), with their store (`rate_store::build`).
+    /// The routes' own (`RouteHandler::limits`) are added to it.
+    pub limiter: Option<crate::rate_store::RateLimiter>,
+    /// Server-wide connection caps (§3).
+    pub connection_caps: Option<gatecast_core::rate_limit::ConnectionCaps>,
+    /// The server-wide session handoff, by host (`docs/SESSION.md`). Routes
+    /// may have their own (`RouteHandler::session`).
+    pub session: Option<crate::session::SessionConfig>,
     /// The app's Redis, for replay's shared store (docs/REPLAY.md) —
     /// TypeScript's `pubsubConfig.redis`. `None`: replay keeps memory only.
     pub replay_redis: Option<crate::pubsub::RedisConfig>,
@@ -394,6 +431,10 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             route.auth = handler.auth_selector();
             route.messaging = handler.messaging();
             route.replay = handler.replay();
+            // Checked by `start_server` (`route_options::check_handlers`); a
+            // list that does not parse here was refused there.
+            route.ip = gatecast_core::ip_list::IpList::new(&handler.allow_cidrs(), &handler.deny_cidrs(), handler.name()).ok().flatten();
+            route.limits = handler.limits();
             route
         })
         .collect()
@@ -511,6 +552,41 @@ pub async fn start_server(
     }
     config.webhooks = options.webhooks.map(Arc::new);
     config.signed = options.signed.clone();
+    // The limits, IP lists and session handoff: the server's, and each
+    // route's own (`route_options`), checked before anything listens.
+    for handler in &config.handlers {
+        gatecast_core::ip_list::IpList::new(&handler.allow_cidrs(), &handler.deny_cidrs(), handler.name())
+            .map_err(|why| invalid(format!("route {:?}: {why}", handler.name())))?;
+    }
+    let session_prefix = proxy_surface.map_or(gatecast_core::surfaces::DEFAULT_PREFIX, |s| s.prefix.as_str()).to_string();
+    let session_path = format!("{session_prefix}/session");
+    let by_name: std::collections::HashMap<String, Arc<dyn RouteHandler>> = config.handlers.iter().map(|h| (h.name().to_string(), Arc::clone(h))).collect();
+    let routes = config.policy.as_ref().map(|p| p.router.routes().to_vec()).unwrap_or_default();
+    let route_options = crate::route_options::compile(&routes, &session_path, |name| by_name.get(name).and_then(|h| h.session()))
+        .map_err(invalid)?;
+    let mut server_session = options.session;
+    if let Some(session) = server_session.as_mut() {
+        session.path = session_path.clone();
+    }
+    if (server_session.is_some() || !route_options.sessions.is_empty()) && proxy_surface.is_some_and(|s| s.trusted) {
+        return Err(invalid("session: the surface is trusted; the session endpoint is refused there (docs/SESSION.md)".into()));
+    }
+    config.session_cookie = crate::route_options::session_cookie(server_session.as_ref(), &route_options).map_err(invalid)?;
+    config.session = server_session.map(Arc::new);
+    config.route_sessions = route_options.sessions;
+    config.route_caps = route_options.caps;
+    config.client_address = options.client_address.clone();
+    config.ip_list = options.ip_list.clone();
+    config.limiter = match options.limiter {
+        Some(limiter) => Some(Arc::new(limiter.with_limits(route_options.rate).map_err(invalid)?)),
+        None if !route_options.rate.is_empty() => Some(Arc::new(crate::rate_store::RateLimiter::local(
+            gatecast_core::rate_limit::Limiter::new(route_options.rate).map_err(invalid)?,
+        ))),
+        None => None,
+    };
+    if let Some(caps) = options.connection_caps {
+        config.connection_caps = Arc::new(caps);
+    }
     config.transcodes = transcodes;
     config.graphql = graphql;
     if let Some(tls) = &options.tls {

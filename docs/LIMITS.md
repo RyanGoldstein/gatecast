@@ -215,6 +215,29 @@ are checked before its authentication and before a connection is admitted;
 the server-wide ones for every request after the path filter, control
 endpoints and the session included. `*` and malformed rules refuse to start.
 
+## 6a. On the route
+
+A route carries its own limits and IP lists (`RouteHandler` in both
+runtimes; a route's JSON in `gatecast-server`):
+
+```ts
+export default {
+  name: 'messages', shouldHandle: { host: /^messages\./ }, messaging: true,
+  allowCidrs: [...], denyCidrs: [...],
+  limits: {
+    rate: [{ name: 'connect', count: 'connections', key: 'user-or-ip', rate: '30/min', burst: 30 }],
+    connections: { perKey: 20, key: 'user-or-ip' },
+    subscriptionsPerConnection: 100,
+  },
+};
+```
+
+A route's rate limits apply to that route (no `routes` field) and are named
+`<route>/<limit>`; its caps count connections opened on it, beside the
+server's; its `subscriptionsPerConnection` replaces the server's for its
+connections. Rust: `RouteHandler::allow_cidrs`, `deny_cidrs`, `limits` (JSON
+in this shape), compiled by `start_server` (`route_options`).
+
 ## 7. Refusal metrics
 
 One counter, `proxy.refusals`, with attribute `reason`. (`route` is added
