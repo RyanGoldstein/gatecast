@@ -41,6 +41,7 @@ pub mod jwks;
 pub mod module;
 pub mod mtls;
 pub mod pubsub;
+pub mod session;
 pub mod stages;
 pub mod telemetry;
 pub mod tls;
@@ -268,6 +269,15 @@ pub struct ProxyConfig {
     pub mtls: crate::auth::MtlsSettings,
     /// The `signed` auth method — TypeScript's `SignedConfig`. `None` refuses it.
     pub signed: Option<crate::auth::SignedSettings>,
+    /// The session handoff endpoint (`docs/SESSION.md`) — TypeScript's
+    /// `session` option. `None`: not served.
+    pub session: Option<Arc<crate::session::SessionConfig>>,
+    /// A cookie removed from every forwarded `Cookie` header: the session
+    /// cookie, which the backend never sees.
+    pub session_cookie: Option<String>,
+    /// A session endpoint served by the receiving pipeline (`delegate_exchange`):
+    /// its path is handed over whatever route would match it.
+    pub session_handover_path: Option<String>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -397,6 +407,9 @@ impl ProxyConfig {
             client_certs: crate::tls::ClientCertCheck::None,
             mtls: crate::auth::MtlsSettings::default(),
             signed: None,
+            session: None,
+            session_cookie: None,
+            session_handover_path: None,
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -987,6 +1000,18 @@ async fn forward(
             headers: &headers,
         });
         crate::telemetry::record_stage("router", routed);
+        // Session handoff (docs/SESSION.md): after the path filter, before the
+        // control endpoints and every route — TypeScript's step 0b.
+        if !matches!(decision, gatecast_core::pipeline::Decision::Refused { .. }) {
+            if let Some(session) = config.session.as_ref().filter(|s| parts.uri.path() == s.path) {
+                return Ok(crate::session::serve(session, &config, &parts, body, peer).await);
+            }
+            if let Some(delegate) = config.delegate_exchange.as_ref() {
+                if config.session_handover_path.as_deref() == Some(parts.uri.path()) {
+                    return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+                }
+            }
+        }
         // TypeScript's order: the path filter, then this port's control
         // endpoints (both inside `decide`), THEN a control path that belongs
         // to a surface on another port is refused rather than forwarded, and
@@ -1657,6 +1682,25 @@ async fn forward_upstream_inner(
     // derive the right one from the rewritten URI; leaving it in place sends the
     // backend a Host it may route on and get wrong.
     parts.headers.remove(http::header::HOST);
+
+    // The session cookie is a credential for THIS proxy; the backend never
+    // sees it (HTTP/2 may split `Cookie` across several fields).
+    if let Some(name) = config.session_cookie.as_deref() {
+        let joined: Vec<String> = parts
+            .headers
+            .get_all(http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect();
+        if !joined.is_empty() {
+            parts.headers.remove(http::header::COOKIE);
+            if let Some(kept) = gatecast_core::session::strip_cookie(&joined.join("; "), name) {
+                if let Ok(value) = HeaderValue::from_str(&kept) {
+                    parts.headers.insert(http::header::COOKIE, value);
+                }
+            }
+        }
+    }
 
     // ⚠ STRIPPED UNCONDITIONALLY, then set only for a verified caller. The
     // backend trusts this header, so a client able to send its own would be

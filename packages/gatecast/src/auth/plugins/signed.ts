@@ -1,3 +1,4 @@
+import { cookieValue } from '../../session-core.js';
 import type { IncomingMessage } from 'node:http';
 import type { AuthPlugin, AuthPluginContext, AuthResult } from '../types.js';
 
@@ -28,12 +29,21 @@ export interface SignedConfig {
   maxLifetimeSec?: number;
   /** Clock tolerance in seconds. Default 60. */
   leewaySec?: number;
+  /**
+   * The principal is this claim's value (`uid` for a session handoff,
+   * docs/SESSION.md) instead of `anonymous:<audience>`. A token without it is
+   * refused, never made anonymous.
+   */
+  userClaim?: string;
+  /** Also read the token from this cookie (a session handoff's), beside `Authorization: Signed …`. */
+  cookieName?: string;
 }
 
 export interface SignedPolicy {
   audience: string;
   maxLifetimeSec: number;
   leewaySec: number;
+  userClaim?: string;
 }
 
 export const SIGNED_DEFAULT_LIFETIME_SEC = 300;
@@ -82,19 +92,61 @@ export async function verifySigned(
   if (nowSec + policy.leewaySec < iat) return { ok: false, reason: 'issued in the future' };
   if (typeof nbf === 'number' && nowSec + policy.leewaySec < nbf) return { ok: false, reason: 'not yet valid' };
   if (!audienceContains(aud, policy.audience)) return { ok: false, reason: 'unexpected audience' };
+  let id = `anonymous:${policy.audience}`;
+  if (policy.userClaim) {
+    const user = payload[policy.userClaim];
+    if (typeof user !== 'string' || user === '') return { ok: false, reason: 'no usable principal claim' };
+    id = user;
+  }
   return {
     ok: true,
     principal: {
-      id: `anonymous:${policy.audience}`,
+      id,
       claims: typeof sub === 'string' ? { via: 'signed', sub } : { via: 'signed' },
     },
   };
 }
 
-function tokenFrom(req: IncomingMessage): string | undefined {
+/** Reasons that mean the signature never verified with that key. */
+const KEY_MISS = new Set(['signature verification failed', 'no applicable key found in the JSON Web Key Set']);
+
+/**
+ * `verifySigned` against each key on its own, so a set of raw keys (no `kid`,
+ * as a rotation list of public keys arrives) verifies a token whatever `kid`
+ * it names. A key with a DIFFERENT `kid` is skipped; one without is tried.
+ * The signature is still required. The first key that verifies the signature
+ * decides; otherwise the last refusal. ⇄ Rust `verify_signed_any`.
+ */
+export async function verifySignedAny(
+  token: string,
+  keys: readonly Record<string, unknown>[],
+  policy: SignedPolicy,
+  nowSec: number,
+): Promise<{ ok: true; principal: NonNullable<AuthResult> } | { ok: false; reason: string }> {
+  let kid: unknown;
+  try {
+    kid = (JSON.parse(Buffer.from(token.split('.')[0] ?? '', 'base64url').toString()) as { kid?: unknown }).kid;
+  } catch {
+    kid = undefined;
+  }
+  let last: { ok: false; reason: string } = { ok: false, reason: 'no key verified the token' };
+  for (const key of keys) {
+    if (typeof kid === 'string' && key.kid !== undefined && key.kid !== kid) continue;
+    const attempt = typeof kid === 'string' && key.kid === undefined ? { ...key, kid } : key;
+    const verdict = await verifySigned(token, { keys: [attempt] }, policy, nowSec);
+    if (verdict.ok || !KEY_MISS.has(verdict.reason)) return verdict;
+    last = verdict;
+  }
+  return last;
+}
+
+function tokenFrom(req: IncomingMessage, cookieName: string | undefined): string | undefined {
   const header = req.headers['authorization'];
-  if (typeof header !== 'string' || header.length <= SCHEME.length) return undefined;
-  return header.slice(0, SCHEME.length).toLowerCase() === SCHEME ? header.slice(SCHEME.length).trim() : undefined;
+  if (typeof header === 'string' && header.length > SCHEME.length && header.slice(0, SCHEME.length).toLowerCase() === SCHEME) {
+    return header.slice(SCHEME.length).trim();
+  }
+  const cookie = req.headers.cookie;
+  return cookieName && typeof cookie === 'string' ? cookieValue(cookie, cookieName) : undefined;
 }
 
 const plugin: AuthPlugin<SignedConfig> = {
@@ -112,12 +164,13 @@ const plugin: AuthPlugin<SignedConfig> = {
       ctx.log.error('signed: keys and audience are both required — rejecting');
       return null;
     }
-    const token = tokenFrom(req);
+    const token = tokenFrom(req, ctx.config.cookieName || undefined);
     if (!token) return null;
-    const result = await verifySigned(token, { keys }, {
+    const result = await verifySignedAny(token, keys, {
       audience,
       maxLifetimeSec: ctx.config.maxLifetimeSec ?? SIGNED_DEFAULT_LIFETIME_SEC,
       leewaySec: ctx.config.leewaySec ?? 60,
+      userClaim: ctx.config.userClaim || undefined,
     }, Math.floor(Date.now() / 1000));
     if (!result.ok) {
       ctx.log.error('signed token refused:', result.reason);

@@ -255,6 +255,10 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   authConfig?: Record<string, unknown>;
   principalHeader?: { name?: string; claimsName?: string };
   stripPrefix?: string;
+  /** The session handoff path (handed over: the signer is a JavaScript callback). */
+  sessionPath?: string;
+  /** The session cookie, stripped from what Rust forwards. */
+  sessionCookie?: string;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -296,6 +300,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       principalHeader: settings.principalHeader?.name,
       claimsHeader: settings.principalHeader?.claimsName,
       stripPrefix: settings.stripPrefix || undefined,
+      sessionPath: settings.sessionPath,
+      sessionCookie: settings.sessionCookie,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

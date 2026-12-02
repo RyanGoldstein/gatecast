@@ -8,6 +8,7 @@ import { applyForwardedClientCert } from './upstream-tls.js';
 import { debug } from './debug.js';
 import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
+import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
 import { authorizeStage, forwardStage, hookStage, pathFilterStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
@@ -148,6 +149,13 @@ export function createProxyHandler(
       // by `authorize` and asserted by `forward`.
       applyForwardedHeaders(forwardHeaders, forwardedFacts(req), config.forwarded);
       applyForwardedClientCert(forwardHeaders, verifiedClientCert(req), config.upstreamTls?.forward);
+      // The session handoff's cookie is a credential for THIS gateway: the
+      // backend never sees it (docs/SESSION.md).
+      if (config.sessionCookie && typeof forwardHeaders.cookie === 'string') {
+        const kept = stripCookie(forwardHeaders.cookie, config.sessionCookie);
+        if (kept === undefined) delete forwardHeaders.cookie;
+        else forwardHeaders.cookie = kept;
+      }
 
       // Determine initial backend from route handler. Resolved, but NOT yet
       // fatal if it fails — `forward` decides that, after the hook has had its

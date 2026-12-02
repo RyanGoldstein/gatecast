@@ -1,0 +1,183 @@
+/**
+ * Session handoff: the `<prefix>/session` endpoint (`docs/SESSION.md`). The
+ * decisions are `session-core.ts` (shared with Rust); this reads requests,
+ * calls the signer and the verifier, and answers.
+ * ⇄ Rust `gatecast_proxy::session`.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createPrivateKey, createPublicKey, sign as cryptoSign } from 'node:crypto';
+import {
+  DEFAULT_SESSION_COOKIE, DEFAULT_SESSION_TTL_SECONDS, MAX_SESSION_BODY_BYTES,
+  sessionAssemble, sessionClearCookie, sessionCorsHeaders, sessionMintBody, sessionOriginAllowed,
+  sessionRoute, sessionSetCookie, sessionSigningInput, sessionTokenFromBody,
+} from './session-core.js';
+import { verifySignedAny } from './auth/plugins/signed.js';
+import type { AuthSelector } from './auth/registry.js';
+
+/** Signs a token's signing input; returns the 64-byte Ed25519 signature. */
+export type SessionSigner = (signingInput: Buffer) => Promise<Uint8Array> | Uint8Array;
+
+export interface SessionMintOptions {
+  /** Hosts where `POST` mints (exact, or `*.suffix`). */
+  hosts: readonly string[];
+  /** Who may mint: an auth selector (e.g. `'oidc'`, reading the site's cookie). */
+  auth: AuthSelector;
+  /** The token's `aud`: the hosts' audience(s) it is good for. */
+  audience: string | readonly string[];
+  /** Default 900. */
+  ttlSeconds?: number;
+  /** The `kid` header, naming the signing key (for rotation). */
+  keyId?: string;
+  /** The signer: a KMS or HSM call, or `localEd25519Signer(pem)`. */
+  sign: SessionSigner;
+}
+
+export interface SessionAcceptOptions {
+  /** Hosts where `PUT` accepts, `DELETE` clears and `OPTIONS` is the preflight. */
+  hosts: readonly string[];
+  /** The `aud` a token must carry to be accepted here. */
+  audience: string;
+  /** Public keys: Ed25519 JWKs, or base64 DER SPKI. Several for rotation. */
+  keys: readonly (string | Record<string, unknown>)[];
+  /** Origins allowed to `PUT`/`DELETE` cross-site, exactly. Empty: same-origin only. */
+  origins?: readonly string[];
+  /** Default `__Host-gatecast-session`. */
+  cookieName?: string;
+  /** Longest token lifetime accepted (`exp − iat`). Default 900. */
+  maxLifetimeSec?: number;
+  /** Clock tolerance. Default 60. */
+  leewaySec?: number;
+}
+
+export interface SessionOptions {
+  mint?: SessionMintOptions;
+  accept?: SessionAcceptOptions;
+}
+
+/** The options, checked, with keys as JWKs. */
+export interface ResolvedSession {
+  mint?: SessionMintOptions & { audience: readonly string[]; ttlSeconds: number };
+  accept?: Omit<SessionAcceptOptions, 'keys'> & { jwks: { keys: Record<string, unknown>[] }; cookieName: string; origins: readonly string[] };
+}
+
+/** A key as a JWK: a JWK as given, or base64 DER SPKI converted. */
+export function sessionPublicKey(key: string | Record<string, unknown>): Record<string, unknown> {
+  if (typeof key !== 'string') return key;
+  const jwk = createPublicKey({ key: Buffer.from(key, 'base64'), format: 'der', type: 'spki' }).export({ format: 'jwk' }) as Record<string, unknown>;
+  if (jwk.kty !== 'OKP' || jwk.crv !== 'Ed25519') throw new Error('session.accept.keys: a key is not Ed25519');
+  return jwk;
+}
+
+/** A signer over a local Ed25519 private key (PEM, PKCS#8). */
+export function localEd25519Signer(privateKeyPem: string): SessionSigner {
+  const key = createPrivateKey(privateKeyPem);
+  if (key.asymmetricKeyType !== 'ed25519') throw new Error('localEd25519Signer: the key is not Ed25519');
+  return (input) => cryptoSign(null, input, key);
+}
+
+export function resolveSession(options: SessionOptions): ResolvedSession {
+  const out: ResolvedSession = {};
+  if (options.mint) {
+    const m = options.mint;
+    if (!m.hosts?.length) throw new Error('session.mint.hosts is empty');
+    if (typeof m.sign !== 'function') throw new Error('session.mint.sign must be a function');
+    const audience = typeof m.audience === 'string' ? [m.audience] : [...m.audience];
+    if (audience.length === 0 || audience.some((a) => typeof a !== 'string' || a === '')) throw new Error('session.mint.audience is empty');
+    if (m.auth === false || m.auth === undefined) throw new Error('session.mint.auth is required: a token is minted for an authenticated caller');
+    out.mint = { ...m, audience, ttlSeconds: m.ttlSeconds ?? DEFAULT_SESSION_TTL_SECONDS };
+  }
+  if (options.accept) {
+    const a = options.accept;
+    if (!a.hosts?.length) throw new Error('session.accept.hosts is empty');
+    if (!a.audience) throw new Error('session.accept.audience is required');
+    if (!a.keys?.length) throw new Error('session.accept.keys is empty');
+    out.accept = {
+      ...a,
+      jwks: { keys: a.keys.map(sessionPublicKey) },
+      cookieName: a.cookieName ?? DEFAULT_SESSION_COOKIE,
+      origins: a.origins ?? [],
+    };
+  }
+  if (!out.mint && !out.accept) throw new Error('session needs mint, accept or both');
+  return out;
+}
+
+function send(res: ServerResponse, status: number, headers: Record<string, string | string[]>, body?: string): void {
+  res.writeHead(status, { 'cache-control': 'no-store', ...headers });
+  res.end(body);
+}
+
+const json = (error: string) => JSON.stringify({ error });
+
+function readBody(req: IncomingMessage, limit: number): Promise<Buffer | 'too-large'> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) { req.removeAllListeners('data'); req.resume(); resolve('too-large'); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Answer one request to the session path. `authenticate` runs the mint's auth
+ * selector and gives the caller's principal id (undefined: refused; throws:
+ * could not be checked).
+ */
+export async function handleSession(
+  req: IncomingMessage,
+  res: ServerResponse,
+  session: ResolvedSession,
+  authenticate: (selector: AuthSelector) => Promise<{ id: string } | undefined | 'unavailable'>,
+): Promise<void> {
+  const host = String(req.headers.host ?? '');
+  const route = sessionRoute(req.method ?? 'GET', host, session.mint?.hosts ?? [], session.accept?.hosts ?? []);
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  switch (route.kind) {
+    case 'not-served':
+      return send(res, 404, { 'content-type': 'application/json' }, json('Not found'));
+    case 'method-not-allowed':
+      return send(res, 405, { 'content-type': 'application/json', allow: route.allow }, json('Method not allowed'));
+    case 'mint': {
+      const mint = session.mint!;
+      const caller = await authenticate(mint.auth);
+      if (caller === 'unavailable') return send(res, 503, { 'content-type': 'application/json' }, json('Service unavailable'));
+      if (!caller) return send(res, 401, { 'content-type': 'application/json' }, json('Unauthorized'));
+      const iat = Math.floor(Date.now() / 1000);
+      const exp = iat + mint.ttlSeconds;
+      const input = sessionSigningInput(mint.keyId, mint.audience, caller.id, iat, exp);
+      const signature = Buffer.from(await mint.sign(Buffer.from(input)));
+      return send(res, 200, { 'content-type': 'application/json' }, sessionMintBody(sessionAssemble(input, signature), exp));
+    }
+    default: {
+      const accept = session.accept!;
+      if (!sessionOriginAllowed(origin, accept.origins)) return send(res, 403, { 'content-type': 'application/json' }, json('Forbidden'));
+      const cors = Object.fromEntries(sessionCorsHeaders(origin, route.kind === 'preflight'));
+      if (route.kind === 'preflight') return send(res, 204, cors);
+      if (route.kind === 'clear') return send(res, 204, { ...cors, 'set-cookie': sessionClearCookie(accept.cookieName) });
+      const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+      if (type !== 'application/json') return send(res, 415, { ...cors, 'content-type': 'application/json' }, json('Unsupported media type'));
+      const body = await readBody(req, MAX_SESSION_BODY_BYTES);
+      if (body === 'too-large') return send(res, 413, { ...cors, 'content-type': 'application/json' }, json('Payload too large'));
+      const token = sessionTokenFromBody(body);
+      if (!token) return send(res, 401, { ...cors, 'content-type': 'application/json' }, json('Unauthorized'));
+      const now = Math.floor(Date.now() / 1000);
+      const verdict = await verifySignedAny(token, accept.jwks.keys, {
+        audience: accept.audience,
+        maxLifetimeSec: accept.maxLifetimeSec ?? DEFAULT_SESSION_TTL_SECONDS,
+        leewaySec: accept.leewaySec ?? 60,
+        userClaim: 'uid',
+      }, now);
+      if (!verdict.ok) {
+        const status = verdict.reason === 'unexpected audience' ? 403 : 401;
+        return send(res, status, { ...cors, 'content-type': 'application/json' }, json(status === 403 ? 'Forbidden' : 'Unauthorized'));
+      }
+      const exp = (JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) as { exp: number }).exp;
+      return send(res, 204, { ...cors, 'set-cookie': sessionSetCookie(accept.cookieName, token, Math.max(0, exp - now)) });
+    }
+  }
+}

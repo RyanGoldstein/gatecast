@@ -1,0 +1,238 @@
+//! The session handoff end to end in Rust (`docs/SESSION.md`): mint on the
+//! site host with the local Ed25519 signer, accept on the target host, the
+//! cookie identifying the caller on a catch-all `signed` route — and the
+//! backend never seeing it. The refusals as TypeScript's `session.test.ts`.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use base64::Engine;
+use bytes::Bytes;
+use gatecast_core::auth::AuthSelector;
+use gatecast_core::paths::{AuthPathPolicy, PathFilter};
+use gatecast_core::pipeline::PolicySet;
+use gatecast_core::route::{Route, Router, ShouldHandle};
+use gatecast_core::surfaces::ResolvedSurface;
+use gatecast_proxy::session::{spki_to_jwk, Accept, LocalEd25519Signer, Mint, SessionConfig};
+use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
+use http::{HeaderMap, Request, StatusCode};
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::Incoming;
+use hyper_util::client::legacy::{connect::HttpConnector, Client};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto;
+use ring::signature::KeyPair;
+use tokio::net::TcpListener;
+
+const COOKIE: &str = "__Host-gatecast-session";
+
+/// (principal, cookie) per request the backend saw.
+type Seen = Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>;
+
+async fn start_backend() -> (SocketAddr, Seen) {
+    let seen: Seen = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorder = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let recorder = Arc::clone(&recorder);
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let recorder = Arc::clone(&recorder);
+                    async move {
+                        let get = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+                        recorder.lock().unwrap().push((get(gatecast_proxy::auth::PRINCIPAL_HEADER), get("cookie")));
+                        Ok::<_, Infallible>(http::Response::new(Empty::<Bytes>::new()))
+                    }
+                });
+                let _ = auto::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(stream), service).await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+struct Keys {
+    pem: String,
+    spki: String,
+    pair: ring::signature::Ed25519KeyPair,
+}
+
+fn keys() -> Keys {
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", b64.encode(pkcs8.as_ref()));
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+    der.extend_from_slice(pair.public_key().as_ref());
+    Keys { pem, spki: b64.encode(der), pair }
+}
+
+async fn start_proxy(backend: SocketAddr, keys: &Keys, internal: &str) -> SocketAddr {
+    let mut route = Route::new("apm", ShouldHandle::path("/"));
+    route.backend = Some("web".into());
+    route.auth = Some(AuthSelector::required("signed"));
+    let mut config = ProxyConfig::new(Backend::http(backend.to_string()));
+    config.policy = Some(Arc::new(PolicySet {
+        filter: PathFilter::default(),
+        auth_paths: AuthPathPolicy::default(),
+        router: Router::new(vec![route]),
+        surfaces: vec![ResolvedSurface::main("/_", Vec::new())],
+        default_method: None,
+    }));
+    config.backends = HashMap::from([("web".to_string(), Backend::http(backend.to_string()))]);
+    config.internal_cidrs = gatecast_core::net::expand_rules(&[internal.to_string()]);
+    let jwks_json = serde_json::json!({ "keys": [spki_to_jwk(&keys.spki).unwrap()] }).to_string();
+    config.signed = Some(gatecast_proxy::auth::SignedSettings {
+        jwks_json: jwks_json.clone(),
+        policy: gatecast_core::oidc::SignedPolicy {
+            audience: "apm".into(),
+            max_lifetime_secs: 900,
+            leeway_secs: 60,
+            user_claim: Some("uid".into()),
+        },
+        cookie_name: Some(COOKIE.into()),
+    });
+    config.session_cookie = Some(COOKIE.into());
+    config.session = Some(Arc::new(SessionConfig {
+        path: "/_/session".into(),
+        mint: Some(Mint {
+            hosts: vec!["site.test".into()],
+            auth: AuthSelector::required("internal"),
+            audience: vec!["apm".into()],
+            ttl_seconds: 900,
+            key_id: Some("k1".into()),
+            signer: Arc::new(LocalEd25519Signer::from_pem(&keys.pem).unwrap()),
+        }),
+        accept: Some(Accept {
+            hosts: vec!["apm.test".into()],
+            audience: "apm".into(),
+            jwks_json,
+            origins: vec!["https://site.test".into()],
+            cookie_name: COOKIE.into(),
+            max_lifetime_secs: 900,
+            leeway_secs: 60,
+        }),
+    }));
+    let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config).await.unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    addr
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+async fn send(proxy: SocketAddr, method: &str, host: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let client: Client<HttpConnector, Full<Bytes>> = Client::builder(TokioExecutor::new()).build(HttpConnector::new());
+    let mut builder = Request::builder().method(method).uri(format!("http://{proxy}{path}")).header("host", host);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = client.request(builder.body(Full::new(Bytes::from(body.to_string()))).unwrap()).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    Reply { status: parts.status, headers: parts.headers, body }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+fn token(pair: &ring::signature::Ed25519KeyPair, aud: &str, exp: u64) -> String {
+    let input = gatecast_core::session::signing_input(Some("k1"), &[aud.to_string()], "alice", exp - 900, exp);
+    gatecast_core::session::assemble(&input, pair.sign(input.as_bytes()).as_ref())
+}
+
+fn put_body(token: &str) -> String {
+    serde_json::json!({ "token": token }).to_string()
+}
+
+const JSON_FROM_SITE: &[(&str, &str)] = &[("content-type", "application/json"), ("origin", "https://site.test")];
+
+#[tokio::test]
+async fn mint_accept_and_the_cookie_on_a_route() {
+    let keys = keys();
+    let (backend, seen) = start_backend().await;
+    let proxy = start_proxy(backend, &keys, "127.0.0.1/32").await;
+
+    // Mint for the internal caller.
+    let minted = send(proxy, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert_eq!(minted.status, StatusCode::OK);
+    assert_eq!(minted.headers["cache-control"], "no-store");
+    let body: serde_json::Value = serde_json::from_str(&minted.body).unwrap();
+    let token = body["token"].as_str().unwrap().to_string();
+    let payload: serde_json::Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!((payload["aud"].as_str(), payload["uid"].as_str()), (Some("apm"), Some("alice")));
+    assert_eq!(body["expiresAt"].as_u64().unwrap(), payload["exp"].as_u64().unwrap() * 1000);
+
+    // Accept: the cookie and CORS for the site.
+    let accepted = send(proxy, "PUT", "apm.test", "/_/session", JSON_FROM_SITE, &put_body(&token)).await;
+    assert_eq!(accepted.status, StatusCode::NO_CONTENT);
+    let cookie = accepted.headers["set-cookie"].to_str().unwrap();
+    assert!(cookie.starts_with(&format!("{COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=")), "{cookie}");
+    assert_eq!(accepted.headers["access-control-allow-origin"], "https://site.test");
+    assert_eq!(accepted.headers["access-control-allow-credentials"], "true");
+
+    // ⚠ The cookie identifies alice on the route; the backend never sees it.
+    let header = format!("a=1; {COOKIE}={token}; b=2");
+    let ok = send(proxy, "GET", "apm.test", "/intake", &[("cookie", &header)], "").await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().last().cloned(), Some((Some("alice".into()), Some("a=1; b=2".into()))));
+    assert_eq!(send(proxy, "GET", "apm.test", "/intake", &[("cookie", "a=1")], "").await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn methods_preflight_clear_and_refusals() {
+    let keys = keys();
+    let other = keys_other();
+    let (backend, _) = start_backend().await;
+    let proxy = start_proxy(backend, &keys, "127.0.0.1/32").await;
+
+    // ⚠ Not for a caller it cannot authenticate (not from an internal range).
+    let elsewhere = start_proxy(backend, &keys, "10.0.0.0/8").await;
+    let refused = send(elsewhere, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    let a = send(proxy, "PUT", "site.test", "/_/session", &[], "").await;
+    assert_eq!((a.status, a.headers["allow"].to_str().unwrap()), (StatusCode::METHOD_NOT_ALLOWED, "POST"));
+    let b = send(proxy, "POST", "apm.test", "/_/session", &[], "").await;
+    assert_eq!((b.status, b.headers["allow"].to_str().unwrap()), (StatusCode::METHOD_NOT_ALLOWED, "PUT, DELETE, OPTIONS"));
+    assert_eq!(send(proxy, "POST", "other.test", "/_/session", &[], "").await.status, StatusCode::NOT_FOUND);
+
+    let p = send(proxy, "OPTIONS", "apm.test", "/_/session", &[("origin", "https://site.test"), ("access-control-request-method", "PUT")], "").await;
+    assert_eq!((p.status, p.headers["access-control-allow-methods"].to_str().unwrap()), (StatusCode::NO_CONTENT, "PUT, DELETE"));
+    let d = send(proxy, "DELETE", "apm.test", "/_/session", &[("origin", "https://site.test")], "").await;
+    assert_eq!(d.status, StatusCode::NO_CONTENT);
+    assert_eq!(d.headers["set-cookie"], format!("{COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0").as_str());
+
+    let good = token(&keys.pair, "apm", now() + 600);
+    let evil = [("content-type", "application/json"), ("origin", "https://evil.example")];
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", &evil, &put_body(&good)).await.status, StatusCode::FORBIDDEN);
+    let wrong_aud = token(&keys.pair, "metrics", now() + 600);
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", JSON_FROM_SITE, &put_body(&wrong_aud)).await.status, StatusCode::FORBIDDEN);
+    let expired = token(&keys.pair, "apm", now() - 120);
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", JSON_FROM_SITE, &put_body(&expired)).await.status, StatusCode::UNAUTHORIZED);
+    let forged = token(&other, "apm", now() + 600);
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", JSON_FROM_SITE, &put_body(&forged)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", JSON_FROM_SITE, &put_body("not.a.token")).await.status, StatusCode::UNAUTHORIZED);
+    let text = [("content-type", "text/plain"), ("origin", "https://site.test")];
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", &text, &good).await.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let big = put_body(&"x".repeat(5000));
+    assert_eq!(send(proxy, "PUT", "apm.test", "/_/session", &[("content-type", "application/json")], &big).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn keys_other() -> ring::signature::Ed25519KeyPair {
+    keys().pair
+}

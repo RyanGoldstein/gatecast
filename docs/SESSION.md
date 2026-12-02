@@ -52,3 +52,28 @@ never sees the credential.
 The `signed` auth method gains `cookieName` (read the token from that cookie as
 well as `Authorization: Signed …`) and `userClaim` (the principal is that
 claim's value, e.g. `uid`, instead of `anonymous:<audience>`).
+A missing `userClaim` claim refuses the token; it never becomes anonymous.
+Several keys (rotation): each one that could apply is tried, a key without a
+`kid` included, and the signature always decides.
+
+## Configuring it
+
+TypeScript, `startServer({ session })`:
+
+```ts
+session: {
+  mint: { hosts: ['www.example.com'], auth: 'oidc', audience: ['apm', 'metrics'],
+          keyId: 'k1', sign: localEd25519Signer(pem) /* or a KMS call */ },
+  accept: { hosts: ['apm.example.com'], audience: 'apm',
+            keys: [spkiBase64OrJwk], origins: ['https://www.example.com'] },
+}
+```
+
+`gatecast-server`, the config file's `session` block: the same fields, with
+`mint.privateKeyFile` (a PKCS#8 PEM) in place of `sign`; a KMS signer is a
+library caller's `SessionSigner`. Rust library callers set
+`ProxyConfig.session` (`gatecast_proxy::session::SessionConfig`) and
+`ProxyConfig.session_cookie`.
+
+The native listener serves `signed` routes, the cookie and its stripping in
+Rust, and hands the session path itself to JavaScript, whose signer it is.

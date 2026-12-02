@@ -271,6 +271,9 @@ export class ExchangeResponse extends Writable {
   override _write(chunk: Buffer | string, encoding: BufferEncoding, done: (err?: Error | null) => void): void {
     this.sendHead();
     const bytes = typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk;
+    // An empty chunk carries nothing, and a response with no body (204, 304,
+    // HEAD) may already be closed on the Rust side: writing it would fail.
+    if (bytes.length === 0) { done(); return; }
     this.exchange.write(bytes).then(() => done(), (err: unknown) => done(err instanceof Error ? err : new Error(String(err))));
   }
 

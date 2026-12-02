@@ -100,6 +100,11 @@ pub struct NativeListenerOptions {
     pub claims_header: Option<String>,
     /// TypeScript's `stripPrefix`: removed from the path hooks and backends see.
     pub strip_prefix: Option<String>,
+    /// The session handoff path (`docs/SESSION.md`): handed over, since the
+    /// signer is a JavaScript callback.
+    pub session_path: Option<String>,
+    /// The session cookie, stripped from every forwarded `Cookie` header.
+    pub session_cookie: Option<String>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -239,6 +244,8 @@ impl NativeListener {
             config.principal_header = name.to_ascii_lowercase();
         }
         config.strip_prefix = options.strip_prefix.clone().unwrap_or_default();
+        config.session_handover_path = options.session_path.clone().filter(|p| !p.is_empty());
+        config.session_cookie = options.session_cookie.clone().filter(|c| !c.is_empty());
         if let Some(pem) = options.upstream_ca_pem.as_deref() {
             config.upstream_roots = Some(crate::forwarder::roots_from_pem(pem, "upstreamCaPem")?);
         }

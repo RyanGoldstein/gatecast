@@ -260,6 +260,11 @@ export type { ElasticsearchConfig } from './pubsub/plugins/elasticsearch.js';
 export type { OidcConfig } from './auth/plugins/oidc.js';
 export type { InternalAuthConfig } from './auth/plugins/internal.js';
 export type { MtlsConfig } from './auth/plugins/mtls.js';
+export type { SignedConfig } from './auth/plugins/signed.js';
+
+// Session handoff (docs/SESSION.md)
+export { localEd25519Signer, sessionPublicKey } from './session.js';
+export type { SessionOptions, SessionMintOptions, SessionAcceptOptions, SessionSigner } from './session.js';
 
 // Authentication plugins
 export { createAuthRuntime } from './auth/registry.js';

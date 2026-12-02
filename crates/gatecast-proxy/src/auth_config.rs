@@ -60,6 +60,8 @@ struct SignedFile {
     audience: Option<String>,
     max_lifetime_sec: Option<u64>,
     leeway_sec: Option<u64>,
+    user_claim: Option<String>,
+    cookie_name: Option<String>,
 }
 
 /// TypeScript's `MtlsConfig`.
@@ -164,7 +166,9 @@ impl AuthPluginConfig {
                     audience,
                     max_lifetime_secs: file.max_lifetime_sec.unwrap_or(gatecast_core::oidc::SIGNED_DEFAULT_LIFETIME_SECS),
                     leeway_secs: file.leeway_sec.unwrap_or(60),
+                    user_claim: file.user_claim.filter(|c| !c.is_empty()),
                 },
+                cookie_name: file.cookie_name.filter(|c| !c.is_empty()),
             })
         });
         out.methods.insert(SIGNED_METHOD, signed.as_ref().map(|_| ()).map_err(Clone::clone));
