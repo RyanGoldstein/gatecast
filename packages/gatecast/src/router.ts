@@ -12,6 +12,7 @@ import { ResolvedRoute } from './proxy.js';
 import { logPrefix } from './log.js';
 import { routeTranscode } from './route-transcode.js';
 import { routeGraphql } from './graphql/stage.js';
+import { resolveIpList } from './ip-list.js';
 
 
 /**
@@ -144,6 +145,9 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     transcode: routeTranscode(handler),
     graphql: handler.graphql,
     graphqlGuard: routeGraphql(handler),
+    // ⚠ Carried here or dropped: a route resolved without it is open to every
+    // address it was meant to refuse (this is where onTopicAuth was lost).
+    ipList: resolveIpList(handler.allowCidrs, handler.denyCidrs, `route ${JSON.stringify(handler.name ?? '?')}`),
     replay: handler.replay,
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable

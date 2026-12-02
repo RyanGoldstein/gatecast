@@ -118,6 +118,8 @@ pub struct NativeListenerOptions {
     pub ws_max_message_bytes: Option<u32>,
     /// `limits` (`docs/LIMITS.md` §2, §3), as JSON.
     pub limits: Option<String>,
+    /// Server-wide `{ allowCidrs, denyCidrs }` (§6), as JSON.
+    pub ip_lists: Option<String>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -272,6 +274,11 @@ impl NativeListener {
             let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&value).map_err(napi::Error::from_reason)?;
             config.limiter = limiter.map(std::sync::Arc::new);
             config.connection_caps = std::sync::Arc::new(caps);
+        }
+        if let Some(lists) = options.ip_lists.as_deref() {
+            let value: serde_json::Value = serde_json::from_str(lists).map_err(|e| napi::Error::from_reason(format!("ipLists: {e}")))?;
+            config.ip_list = gatecast_core::ip_list::IpList::from_json(value.as_object().ok_or_else(|| napi::Error::from_reason("ipLists must be an object"))?, "server")
+                .map_err(napi::Error::from_reason)?;
         }
         if let Some(max) = options.ws_max_message_bytes {
             config.ws_limits.max_message = max as usize;

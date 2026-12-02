@@ -157,6 +157,11 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         route.messaging = matches!(object.get("messaging"), Some(Value::Bool(true)));
         route.js_only = matches!(object.get("jsOnly"), Some(Value::Bool(true)));
         route.replay = object.get("replay").cloned();
+        // ⚠ A route's IP list, here too: a route served natively that dropped
+        // it would be open to every address its TypeScript twin refuses.
+        let as_serde: serde_json::Value = serde_json::from_str(&Value::Object(object.clone()).to_string()).unwrap_or_default();
+        route.ip = crate::ip_list::IpList::from_json(as_serde.as_object().unwrap_or(&serde_json::Map::new()), &format!("ROUTES[{i}] ({name})"))
+            .map_err(ConfigError)?;
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

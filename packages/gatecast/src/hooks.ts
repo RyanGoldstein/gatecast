@@ -426,6 +426,15 @@ export interface RouteHandler {
   graphql?: import('./graphql/guard.js').GraphqlGuardOption;
 
   /**
+   * IP lists (`docs/LIMITS.md` §6), against the client address (see
+   * `clientAddress`), before authentication: an address on `denyCidrs` is
+   * refused (403); with `allowCidrs`, only addresses on it are served. IPv4
+   * addresses or CIDRs, IPv6 addresses, or `private`.
+   */
+  allowCidrs?: readonly string[];
+  denyCidrs?: readonly string[];
+
+  /**
    * Record messages so a client that reconnects receives what it missed (and
    * let this route's connections resume) — `true`, limits, or narrowed by topic
    * pattern. See `docs/REPLAY.md`.

@@ -52,6 +52,7 @@ import { shouldRetry } from './retry.js';
 import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
 import { refusalOf } from './origins.js';
 import { nowUs } from './rate-limit-core.js';
+import { ipPermits } from './ip-list.js';
 import type { NativeForwarder } from './native.js';
 import { forwardNatively } from './native-forwarder.js';
 import {
@@ -138,6 +139,23 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
   };
 }
 
+
+
+/**
+ * A route's IP lists (`docs/LIMITS.md` §6), before authentication: 403 for an
+ * address they refuse. ⇄ Rust's check in the routed request.
+ */
+export function ipListStage(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Module {
+  return {
+    name: 'ipList',
+    engine: 'js',
+    onRequest() {
+      if (ipPermits(route.ipList!, config.clientAddressOf?.(req) ?? req.socket?.remoteAddress)) return next;
+      recordRefusal('ip_denied');
+      return respond(403, Buffer.from(JSON.stringify({ error: 'Forbidden' })), { 'content-type': 'application/json' });
+    },
+  };
+}
 
 /**
  * `limits.rate` with `count: 'requests'` (`docs/LIMITS.md` §2), after

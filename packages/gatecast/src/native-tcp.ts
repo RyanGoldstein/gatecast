@@ -172,6 +172,9 @@ export function planNativeRoutes(
       ...(reason ? { jsOnly: true } : {
         backend: (entry.handler.backend as string | undefined) ?? 'default',
         ...(entry.handler.auth !== undefined ? { auth: selectorJson(entry.handler.auth) } : {}),
+        // ⚠ Served in Rust only WITH its IP lists: Rust checks the same ones.
+        ...(entry.handler.allowCidrs !== undefined ? { allowCidrs: [...entry.handler.allowCidrs] } : {}),
+        ...(entry.handler.denyCidrs !== undefined ? { denyCidrs: [...entry.handler.denyCidrs] } : {}),
       }),
     });
     if (!reason) {
@@ -268,6 +271,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   wsMaxMessageBytes?: number;
   /** `limits`, as JSON. */
   limits?: string;
+  /** Server-wide `allowCidrs` / `denyCidrs`, as JSON. */
+  ipLists?: string;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -318,6 +323,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       maxHeaderBytes: settings.maxHeaderBytes,
       wsMaxMessageBytes: settings.wsMaxMessageBytes,
       limits: settings.limits,
+      ipLists: settings.ipLists,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

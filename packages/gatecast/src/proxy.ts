@@ -10,7 +10,7 @@ import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
 import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
-import { authorizeStage, forwardStage, hookStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
+import { authorizeStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
 import { graphqlStage } from './graphql/stage.js';
@@ -47,6 +47,8 @@ export interface ResolvedRoute extends ProxyHooks {
   graphql?: import('./graphql/guard.js').GraphqlGuardOption;
   /** The same, checked and compiled — what the stage runs. */
   graphqlGuard?: import('./graphql/guard.js').GraphqlGuardPolicy;
+  /** `allowCidrs` / `denyCidrs`, checked and expanded. */
+  ipList?: import('./ip-list.js').IpList;
   /** `replay` as configured: its connections may resume (see replay.ts). */
   replay?: import('./replay.js').ReplayOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
@@ -178,6 +180,8 @@ export function createProxyHandler(
       // not a no-op, when there are none.
       const stages = [
         respondStage,
+        // IP lists before anything else on the route, authentication included.
+        ...(route.ipList ? [ipListStage(req, route, config)] : []),
         authorizeStage(req, route, authorize),
         ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
         // Rate limits after authentication (a `user` key needs the caller),

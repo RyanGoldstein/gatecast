@@ -877,6 +877,19 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             }
         }
     }
+    match gatecast_core::ip_list::IpList::new(&config.allow_cidrs, &config.deny_cidrs, "server") {
+        Ok(list) => {
+            if list.is_some() && proxy.policy.is_none() {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — allowCidrs/denyCidrs need routes (they are checked by the routing pipeline)");
+                std::process::exit(2);
+            }
+            proxy.ip_list = list;
+        }
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    }
     proxy.header_timeout = config.timeouts.headers();
     proxy.backend_timeout = config.timeouts.backend_headers();
     proxy.max_header_bytes = config.max_header_bytes.unwrap_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES);

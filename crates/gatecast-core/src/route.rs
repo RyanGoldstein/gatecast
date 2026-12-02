@@ -185,6 +185,8 @@ pub struct Route {
     pub js_only: bool,
     /// The route's `replay` setting as written (JSON) — see [`crate::replay`].
     pub replay: Option<crate::json::Value>,
+    /// `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), before auth.
+    pub ip: Option<crate::ip_list::IpList>,
 }
 
 impl Route {
@@ -199,6 +201,7 @@ impl Route {
             backend: None,
             js_only: false,
             replay: None,
+            ip: None,
         }
     }
 }

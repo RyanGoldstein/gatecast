@@ -66,6 +66,12 @@ pub struct ServerConfig {
     /// TypeScript's `limits`, checked by `gatecast_core::rate_limit::limits_from_json`.
     #[serde(default)]
     pub limits: Option<serde_json::Value>,
+    /// Server-wide IP lists (`docs/LIMITS.md` §6) — TypeScript's `allowCidrs`.
+    #[serde(default, rename = "allowCidrs")]
+    pub allow_cidrs: Vec<String>,
+    /// TypeScript's `denyCidrs`.
+    #[serde(default, rename = "denyCidrs")]
+    pub deny_cidrs: Vec<String>,
     #[serde(default)]
     pub tls: Option<TlsConfig>,
     #[serde(default)]

@@ -196,6 +196,14 @@ is `403`, before auth.
 
 `webhooks.allowCidrs` keeps its meaning (socket peer); a note says so.
 
+**Built (part 4):** route `allowCidrs` / `denyCidrs` and server-wide
+`allowCidrs` / `denyCidrs` in both runtimes (`gatecast-server`: top-level
+`allowCidrs`, `denyCidrs` and route fields; napi: the native route plan
+carries a route's lists, and `ipLists` the server-wide ones). A route's lists
+are checked before its authentication and before a connection is admitted;
+the server-wide ones for every request after the path filter, control
+endpoints and the session included. `*` and malformed rules refuse to start.
+
 ## 7. Refusal metrics
 
 One counter, `proxy.refusals`, with attribute `reason`. (`route` is added

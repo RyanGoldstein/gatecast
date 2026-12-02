@@ -7,6 +7,7 @@ import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
 import { globMatch } from './glob.js';
 import { admitConnection, connectionLimits, limitedAction } from './limits.js';
+import { ipPermits, resolveIpList } from './ip-list.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
@@ -408,6 +409,14 @@ export interface ServerOptions {
   timeouts?: { headersMs?: number; backendHeadersMs?: number };
   /** Largest request head (request line and headers). Default 16 KiB; larger is 431. HTTP/1.1. */
   maxHeaderBytes?: number;
+  /**
+   * Server-wide IP lists (`docs/LIMITS.md` §6), against the client address
+   * (`clientAddress`), for every request after the path filter: an address on
+   * `denyCidrs` is refused (403); with `allowCidrs`, only addresses on it are
+   * served. Routes may set their own as well.
+   */
+  allowCidrs?: readonly string[];
+  denyCidrs?: readonly string[];
   /**
    * WebSocket limits. `maxMessageBytes`: the largest message a client may
    * send; past it the connection closes with 1009. Default 8 MiB, Rust's.
@@ -1548,6 +1557,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const rateLimits = (options.limits?.rate ?? []).map(resolveRateLimit);
   config.limiter = rateLimits.length > 0 ? new Limiter(rateLimits, (pattern, path) => globMatch(pattern, path)) : undefined;
   config.connectionCaps = new ConnectionCaps(options.limits?.connections, options.limits?.subscriptionsPerConnection);
+  // Server-wide IP lists (docs/LIMITS.md §6): every request, after the path filter.
+  const serverIpList = resolveIpList(options.allowCidrs, options.denyCidrs, 'server');
 
   // The client behind trusted proxies: checked at startup, so a `*` or a typo
   // refuses to start rather than trusting more than was meant.
@@ -1644,6 +1655,16 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             return;
           }
 
+          // 0a. Server-wide IP lists (docs/LIMITS.md §6): before anything else.
+          if (serverIpList && !ipPermits(serverIpList, clientOf(req))) {
+            recordRefusal('ip_denied');
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Forbidden' }));
+            statusCode = 403;
+            end();
+            return;
+          }
+
           // 0b. Session handoff (docs/SESSION.md): after the path filter, before
           //     the control endpoints and every route.
           if (session && pathOf(url) === sessionPath) {
@@ -1703,6 +1724,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             // connection id and signed callback token. Checked BEFORE
             // authentication, and 404 so a route that does not offer messaging is
             // indistinguishable from one that does not exist.
+            if (route.ipList && !ipPermits(route.ipList, clientOf(req))) {
+              recordRefusal('ip_denied');
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'Forbidden' }));
+              statusCode = 403;
+              end();
+              return;
+            }
             if (route.messaging !== true) {
               debug('[server] messaging not enabled for this route %s', url);
               res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -1792,6 +1821,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         rejectUpgrade(socket, pathFilter.status);
         return;
       }
+      if (serverIpList && !ipPermits(serverIpList, clientOf(req))) {
+        recordRefusal('ip_denied');
+        rejectUpgrade(socket, 403);
+        return;
+      }
 
       if (!proxySurface || proxySurface.port !== config.port) {
         rejectUpgrade(socket, 404);
@@ -1807,6 +1841,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       //
       // `=== true` rather than a truthiness test: an undefined `websocket` on a
       // route assembled from config must land on deny, never on "probably fine".
+      if (route.ipList && !ipPermits(route.ipList, clientOf(req))) {
+        recordRefusal('ip_denied');
+        rejectUpgrade(socket, 403);
+        return;
+      }
       if (route.messaging !== true) {
         debug('[server] messaging not enabled for this route %s', req.url);
         rejectUpgrade(socket, 404);
@@ -1991,6 +2030,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       maxHeaderBytes,
       wsMaxMessageBytes: options.websocket?.maxMessageBytes,
       limits: options.limits === undefined ? undefined : JSON.stringify(options.limits),
+      ipLists: serverIpList ? JSON.stringify({ allowCidrs: options.allowCidrs ?? [], denyCidrs: options.denyCidrs ?? [] }) : undefined,
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,

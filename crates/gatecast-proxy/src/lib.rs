@@ -295,6 +295,9 @@ pub struct ProxyConfig {
     pub limiter: Option<Arc<gatecast_core::rate_limit::Limiter>>,
     /// `limits.connections` and `limits.subscriptionsPerConnection` (§3).
     pub connection_caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
+    /// Server-wide `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), against
+    /// the client address. Routes carry their own (`Route::ip`).
+    pub ip_list: Option<gatecast_core::ip_list::IpList>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -433,6 +436,7 @@ impl ProxyConfig {
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
             limiter: None,
             connection_caps: Default::default(),
+            ip_list: None,
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -757,6 +761,16 @@ fn connection_builder(config: &ProxyConfig) -> auto::Builder<TokioExecutor> {
         // hyper refuses a buffer under 8 KiB.
         .max_buf_size(config.max_header_bytes.max(8 * 1024));
     builder
+}
+
+/// 403 for an address an IP list refuses (`docs/LIMITS.md` §6).
+fn ip_refusal(list: &gatecast_core::ip_list::IpList, config: &ProxyConfig, peer: Option<SocketAddr>, headers: &http::HeaderMap) -> Option<Response<ProxyBody>> {
+    let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), headers);
+    if list.permits(address.as_deref()) {
+        return None;
+    }
+    crate::telemetry::record_refusal(crate::telemetry::Refusal::IpDenied);
+    Some(error_response(StatusCode::FORBIDDEN, "Forbidden"))
 }
 
 /// The listener's request body, as the forwarder takes it.
@@ -1088,6 +1102,13 @@ async fn forward(
         // Session handoff (docs/SESSION.md): after the path filter, before the
         // control endpoints and every route — TypeScript's step 0b.
         if !matches!(decision, gatecast_core::pipeline::Decision::Refused { .. }) {
+            // The server-wide IP lists: after the path filter, before anything
+            // else — control endpoints and the session included.
+            if let Some(list) = config.ip_list.as_ref() {
+                if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                    return Ok(refused);
+                }
+            }
             if let Some(session) = config.session.as_ref().filter(|s| parts.uri.path() == s.path) {
                 return Ok(crate::session::serve(session, &config, &parts, body, peer).await);
             }
@@ -1262,6 +1283,13 @@ async fn forward(
                 route,
                 selector: chosen,
             } => {
+                // The route's IP lists, before anything else on it — before
+                // auth, and before a connection is admitted (docs/LIMITS.md §6).
+                if let Some(list) = policy.route(route).and_then(|r| r.ip.as_ref()) {
+                    if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                        return Ok(refused);
+                    }
+                }
                 // ── A realtime connection on this route? ───────────────
                 // SSE (`Accept: text/event-stream`) or a WebSocket upgrade on a
                 // route path is a connection request, as in TypeScript — never
