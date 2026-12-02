@@ -1,0 +1,74 @@
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_ac7635d64571d0 521,532
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_5a68f8451c33a9 56-64,185-221
+  s_c839e404d51af9::t_242bd807e42724 673-687
+  s_c839e404d51af9::t_127ff32a69eeed 222,672
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_5a68f8451c33a9 868-874
+packages/gatecast/src/tls.ts
+  s_c839e404d51af9::t_cbaa54bc613a0e 229-250,252-256
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_8ae008e261e8a8 38-63,91
+  s_c839e404d51af9::t_867ef8a967f425 96
+  s_c839e404d51af9::t_818f9c414ca10c 92-95
+docs/LIMITS.md
+  s_c839e404d51af9::t_242bd807e42724 132-139,160-170
+  s_c839e404d51af9::t_40a3ec23a9c5c4 171
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_ac7635d64571d0 1955-1957,1979-1982,1995-1999
+  s_c839e404d51af9::t_cd9b5d534f523f 284-293,427-429,700-742,1958-1959
+  s_c839e404d51af9::t_027cde9d82cc6f 743-755,3130,3151
+  s_c839e404d51af9::t_dce6c9062491f0 2848,2876
+packages/gatecast/src/config.ts
+  s_c839e404d51af9::t_8ae008e261e8a8 65-66
+  s_c839e404d51af9::t_cbaa54bc613a0e 63-64
+crates/gatecast-napi/src/forwarder.rs
+  s_c839e404d51af9::t_cbaa54bc613a0e 57-59,123
+CHANGELOG.md
+  s_c839e404d51af9::t_242bd807e42724 7-8
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_cbaa54bc613a0e 389,391,467,471
+packages/gatecast/src/telemetry.ts
+  s_c839e404d51af9::t_cbaa54bc613a0e 608
+packages/gatecast/src/upstream.ts
+  s_c839e404d51af9::t_bf3ddc12cd9a58 16
+  s_c839e404d51af9::t_cbaa54bc613a0e 73-74,298
+  s_c839e404d51af9::t_818f9c414ca10c 287-288
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_e9431b677e72a7 265-267,314-316
+  s_c839e404d51af9::t_103c887fdeb51c 268,317
+crates/gatecast-napi/src/listener.rs
+  s_c839e404d51af9::t_cbaa54bc613a0e 112-116,265-267,441-448
+  s_c839e404d51af9::t_103c887fdeb51c 117-118,268-270
+packages/gatecast/src/native.ts
+  s_c839e404d51af9::t_a2a5a1b24b5a90 160-161
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_8ae008e261e8a8 408-412,1524
+  s_c839e404d51af9::t_e9431b677e72a7 398-407,937-943,1484,1518-1523,1736,1940-1942,2001
+  s_c839e404d51af9::t_b2fb974627a3cc 2151-2152,2279-2280,2623-2624
+  s_c839e404d51af9::t_103c887fdeb51c 1943
+  s_c839e404d51af9::t_bff9aebbf4ef7a 18
+  s_c839e404d51af9::t_faf2b6b4c37ab7 5,2119-2137,2440-2441
+  s_c839e404d51af9::t_2e25867bd88249 1525
+packages/gatecast/test/limits-timeouts.test.ts
+  s_c839e404d51af9::t_d04aa6111c52dd 148-159
+  s_c839e404d51af9::t_0536005538c489 1-122,142-147,160-164
+  s_c839e404d51af9::t_52a095846815ea 123-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4755aaa20959eb10be699360a07f4500570b595a",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
