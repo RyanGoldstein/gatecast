@@ -1475,8 +1475,8 @@ async fn admit(
 
     // Rate limits and caps on opening a connection (docs/LIMITS.md), after
     // authentication: a `user` key needs the caller. ⇄ TypeScript `admitConnection`.
+    let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
     let slot = {
-        let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
         let headers = &parts.headers;
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let caller = gatecast_core::rate_limit::Caller {
@@ -1505,6 +1505,7 @@ async fn admit(
     };
     let admission = crate::control::Admission {
         slot: Some(Arc::new(slot)),
+        client_address: address,
         route: found.name.clone(),
         handler: config.handlers.get(route).cloned(),
         principal,
@@ -2600,6 +2601,14 @@ async fn serve_message(
         crate::telemetry::instruments().http_authorized.add(1, &[]);
     }
 
+    // `limits.rate` on messages, as a socket's frames are: 429, the reply as
+    // the body.
+    if let Some((reply, retry_after_secs)) = control.limited_for(id, gatecast_core::rate_limit::Counted::Messages, "", None) {
+        let mut response = json(StatusCode::TOO_MANY_REQUESTS, reply);
+        response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(retry_after_secs));
+        return response;
+    }
+
     // `on_request`, as for any request on the route.
     let mut forward_headers = headers.clone();
     if let Some(handler) = route.as_ref().and_then(|r| r.handler.clone()) {
@@ -3008,6 +3017,10 @@ impl HttpServer {
         // A refreshed credential (`{action:"auth"}`) is verified exactly as
         // admission verified the first: same OIDC settings, same key cache.
         if let Some(control) = &config.control {
+            control.set_limits(crate::control::PlaneLimits {
+                limiter: config.limiter.clone(),
+                caps: Arc::clone(&config.connection_caps),
+            });
             control.set_authenticator(crate::control::Authenticator {
                 settings: config.oidc.clone(),
                 jwks: Arc::clone(&config.jwks),

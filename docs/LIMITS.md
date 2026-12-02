@@ -86,6 +86,25 @@ is checked against every limit that matches it; the first refusal wins.
   reply with `code: 'rate_limited'`. A connection that keeps sending past
   its limit for `closeAfter` refusals (default 20) is closed with code 4429.
 
+**Built (part 3), per process (`store: local`):** every count and key, in
+both runtimes and `gatecast-server` (`limits`). Requests: 429 with
+`Retry-After`. Connections: 429 with `Retry-After` before the upgrade. A
+refused message, publish or subscribe gets
+`{"topic":…,"action":"error","_ref":…,"data":"RateLimited","retryAfterMs":…}`
+(the same shape as a topic-auth refusal); on SSE's message endpoint that body
+comes with 429 and `Retry-After`.
+
+Not built, or different from the design above:
+- `closeAfter` (closing a connection that keeps sending past its limit):
+  Rust has no way to close one socket with a chosen code from the control
+  plane yet.
+- `header:<name>` keys apply to requests and connections only; a frame has
+  no headers.
+- GraphQL subscriptions (`graphql-transport-ws`) are not counted as
+  `subscribes`.
+- With the native listener, Rust and JavaScript keep separate buckets: a
+  limit spanning routes served by both counts each side separately.
+
 **Store:**
 - `local`: per process. It is exact and costs nothing.
 - `redis`: fleet-wide, one `EVAL` per decision against the pub-sub transport's
@@ -109,7 +128,7 @@ limits: {
 - **At the cap:** opening a connection answers `503` for `total` and `429`
   for `perKey`.
 - **Past the subscription cap:** a subscribe is refused with
-  `code: 'too_many_subscriptions'`.
+  `data: "TooManySubscriptions"` (a topic already held does not count).
 - **Scope:** per process. A fleet-wide count would need a heartbeat to
   release crashed pods' counts, which is out of scope.
 

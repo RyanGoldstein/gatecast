@@ -6,7 +6,8 @@ import type { IncomingMessage } from 'node:http';
 import type { ProxyConfig } from './config.js';
 import type { ResolvedRoute } from './proxy.js';
 import { getPrincipal } from './auth/principal.js';
-import { nowUs, type Caller } from './rate-limit-core.js';
+import { nowUs, type Caller, type Counted, type Limiter } from './rate-limit-core.js';
+import type { ConnectionEntry } from './connections.js';
 import { recordRefusal } from './telemetry.js';
 
 /** The caller as the limits see them. */
@@ -53,4 +54,46 @@ export function admitConnection(req: IncomingMessage, route: ResolvedRoute, conf
       caps.release(slot.key);
     },
   };
+}
+
+/** What limits what a connection sends, fixed when it opens. */
+export interface ConnectionLimits {
+  clientAddress?: string;
+  /** The path it opened on, which a limit's `paths` match. */
+  requestPath?: string;
+  limiter?: Limiter;
+  subscriptionsPerConnection?: number;
+}
+
+export function connectionLimits(req: IncomingMessage, config: ProxyConfig): ConnectionLimits {
+  return {
+    clientAddress: config.clientAddressOf?.(req) ?? req.socket?.remoteAddress,
+    requestPath: req.url ?? '/',
+    limiter: config.limiter,
+    subscriptionsPerConnection: config.connectionCaps?.subscriptionsPerConnection,
+  };
+}
+
+/**
+ * A rate limit on what connection `entry` sends (`messages`, `publishes`,
+ * `subscribes`): the refusal reply, or undefined. ⇄ Rust `ControlPlane::limited`.
+ * Header keys do not apply: a frame has no headers.
+ */
+export function limitedAction(
+  entry: ConnectionEntry | undefined,
+  counted: Counted,
+  topic: string,
+  _ref: string | undefined,
+): { topic: string; action: 'error'; _ref?: string; data: 'RateLimited'; retryAfterMs: number } | undefined {
+  const limits = entry?.limits;
+  if (!entry || !limits?.limiter?.counts(counted)) return undefined;
+  const limited = limits.limiter.check(counted, limits.requestPath ?? '/', {
+    address: limits.clientAddress,
+    user: entry.principal?.id,
+    route: entry.route.name ?? 'route',
+    header: () => undefined,
+  }, nowUs());
+  if (!limited) return undefined;
+  recordRefusal('rate_limited');
+  return { topic, action: 'error', ...(_ref === undefined ? {} : { _ref }), data: 'RateLimited', retryAfterMs: limited.retryAfterSecs * 1000 };
 }

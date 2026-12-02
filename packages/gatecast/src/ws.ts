@@ -23,6 +23,7 @@ import { ProxyConfig } from './config.js';
 import type { BackendEntry } from './config.js';
 import { logPrefix } from './log.js';
 import { debug } from './debug.js';
+import { connectionLimits, limitedAction } from './limits.js';
 import { getInstruments, getTracer, extractTraceContext, recordBytes } from './telemetry.js';
 import { context as otelContext } from '@opentelemetry/api';
 
@@ -104,7 +105,7 @@ export function handleUpgrade(
       }
     };
 
-    const entry = createConnection(route, reqCtx, push, 'ws');
+    const entry = createConnection(route, reqCtx, push, 'ws', connectionLimits(req, config));
     const callbackUrl = buildCallbackUrl(req.headers, entry.connectionId, controlUrls?.callback);
     const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
     entry.callbackUrl = callbackUrl;
@@ -143,6 +144,14 @@ export function handleUpgrade(
       // rate rather than more of them.
       recordBytes('in', 'ws', messageBuffer.length);
       debug('[ws] message received connectionId=%s bytes=%d', entry.connectionId, messageBuffer.length);
+
+      // `limits.rate` on messages: every client frame counts, before anything
+      // acts on it. ⇄ Rust `handle_frame`.
+      const messageLimited = limitedAction(entry, 'messages', '', undefined);
+      if (messageLimited) {
+        push(JSON.stringify(messageLimited));
+        return;
+      }
 
       // Declared outside the try so the catch can correlate a failure, and the
       // finally can release a slot it may never have reserved.

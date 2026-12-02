@@ -25,7 +25,8 @@ import { PubSubMessage, isPubSubMessage } from './pubsub-message.js';
 import { dispatchToTopicHandlers } from './topic-handlers.js';
 import { logPrefix } from './log.js';
 import { debug } from './debug.js';
-import { getInstruments, getTracer, SpanStatusCode } from './telemetry.js';
+import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './telemetry.js';
+import { limitedAction } from './limits.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -230,6 +231,15 @@ async function handleSubscribe(
   if (!entry) {
     return { topic, action: 'error', _ref, data: 'Connection not found' };
   }
+  // `limits.subscriptionsPerConnection` (docs/LIMITS.md §3): a topic already
+  // held does not count again. ⇄ Rust `subscribe_action_since`.
+  const cap = entry.limits?.subscriptionsPerConnection;
+  if (cap !== undefined && entry.subscriptions.length >= cap && !entry.subscriptions.some((s) => s.pattern === topic)) {
+    recordRefusal('subscription_cap');
+    return { topic, action: 'error', _ref, data: 'TooManySubscriptions' };
+  }
+  const subscribeLimited = limitedAction(entry, 'subscribes', topic, _ref);
+  if (subscribeLimited) return subscribeLimited;
 
   const info = buildConnectionInfo(entry);
 
@@ -365,6 +375,8 @@ async function handlePublish(
     debug('[pubsub] publish rejected — unknown connection id=%s topic=%s', id, topic);
     return { topic, action: 'error', _ref, data: 'Connection not found' };
   }
+  const publishLimited = limitedAction(entry, 'publishes', topic, _ref);
+  if (publishLimited) return publishLimited;
 
   const noop = () => {};
   const info: ConnectionInfo = entry

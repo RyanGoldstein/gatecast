@@ -133,12 +133,7 @@ export interface RateLimitOption {
   routes?: readonly string[];
   /** Path globs it applies to; omitted: every path. */
   paths?: readonly string[];
-  /** Refusals on one connection before it is closed (4429). Default 20. */
-  closeAfter?: number;
 }
-
-/** `closeAfter`'s default. ⇄ Rust `DEFAULT_CLOSE_AFTER`. */
-export const DEFAULT_CLOSE_AFTER = 20;
 
 export interface RateLimit {
   name: string;
@@ -148,10 +143,9 @@ export interface RateLimit {
   burst: number;
   routes: readonly string[];
   paths: readonly string[];
-  closeAfter: number;
 }
 
-const LIMIT_FIELDS = new Set(['name', 'count', 'key', 'rate', 'burst', 'routes', 'paths', 'closeAfter']);
+const LIMIT_FIELDS = new Set(['name', 'count', 'key', 'rate', 'burst', 'routes', 'paths']);
 
 /** Checked, as Rust's `RateLimit::from_json`. */
 export function resolveRateLimit(option: RateLimitOption): RateLimit {
@@ -167,7 +161,7 @@ export function resolveRateLimit(option: RateLimitOption): RateLimit {
   } catch (err) {
     throw new Error(`rate limit ${JSON.stringify(name)}: ${(err as Error).message}`);
   }
-  const whole = (field: 'burst' | 'closeAfter', fallback: number): number => {
+  const whole = (field: 'burst', fallback: number): number => {
     const v = option[field];
     if (v === undefined) return fallback;
     if (!Number.isInteger(v) || v < 1 || v > 0xffff_ffff) throw new Error(`rate limit ${JSON.stringify(name)}: ${field} must be a whole number of at least 1`);
@@ -179,11 +173,11 @@ export function resolveRateLimit(option: RateLimitOption): RateLimit {
     if (!Array.isArray(v) || !v.every((s) => typeof s === 'string')) throw new Error(`rate limit ${JSON.stringify(name)}: ${field} must be a list of strings`);
     return [...v];
   };
-  return { name, counted: option.count, key, intervalUs, burst: whole('burst', 1), routes: list('routes'), paths: list('paths'), closeAfter: whole('closeAfter', DEFAULT_CLOSE_AFTER) };
+  return { name, counted: option.count, key, intervalUs, burst: whole('burst', 1), routes: list('routes'), paths: list('paths') };
 }
 
 /** A refusal: which limit, and when to try again. */
-export interface Limited { name: string; retryAfterSecs: number; closeAfter: number }
+export interface Limited { name: string; retryAfterSecs: number }
 
 /** Every limit, with per-process buckets (`store: 'local'`). */
 export class Limiter {
@@ -216,7 +210,7 @@ export class Limiter {
       const key = keyFor(limit.key, caller);
       if (key === undefined) continue;
       const decision = this.store.check(`${limit.name}|${key}`, nowUs, limit.intervalUs, limit.burst);
-      if (!decision.allow) return { name: limit.name, retryAfterSecs: retryAfterSecs(decision.retryAfterUs), closeAfter: limit.closeAfter };
+      if (!decision.allow) return { name: limit.name, retryAfterSecs: retryAfterSecs(decision.retryAfterUs) };
     }
     return undefined;
   }

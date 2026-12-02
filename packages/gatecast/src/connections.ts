@@ -39,6 +39,8 @@ export interface ConnectionEntry {
    * there (its publish decision at join time) — see peer-mesh.ts.
    */
   peerTopics?: Map<string, { writer: boolean }>;
+  /** What limits what this connection sends (`docs/LIMITS.md` §2, §3). */
+  limits?: import('./limits.js').ConnectionLimits;
 }
 
 const connections = new Map<string, ConnectionEntry>();
@@ -80,6 +82,7 @@ export function createConnection(
   requestContext: Context,
   push: (data: string) => void,
   type: 'sse' | 'ws',
+  limits?: import('./limits.js').ConnectionLimits,
 ): ConnectionEntry {
   const connectionId = randomUUID();
   const entry: ConnectionEntry = {
@@ -91,6 +94,7 @@ export function createConnection(
     callbackUrl: '',
     subscriptions: [],
     principal: requestContext.principal,
+    limits,
   };
   connections.set(connectionId, entry);
   armPrincipalExpiry(entry);

@@ -26,6 +26,7 @@ export function establishSSE(
   route: ResolvedRoute,
   reqCtx: Context,
   controlUrls?: { callback?: ControlUrlOptions; message?: ControlUrlOptions },
+  limits?: import('./limits.js').ConnectionLimits,
 ): void {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -41,7 +42,7 @@ export function establishSSE(
     }
   };
 
-  const entry = createConnection(route, reqCtx, push, 'sse');
+  const entry = createConnection(route, reqCtx, push, 'sse', limits);
   const callbackUrl = buildCallbackUrl(req.headers, entry.connectionId, controlUrls?.callback);
   const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
   entry.callbackUrl = callbackUrl;

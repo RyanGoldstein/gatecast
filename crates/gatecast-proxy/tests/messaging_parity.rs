@@ -230,6 +230,61 @@ async fn connection_caps_and_the_connections_rate_limit_and_a_closed_connection_
     drop(second);
 }
 
+/// A frame, and the reply to it. ⚠ The replies are TypeScript's, byte for
+/// byte (`test/limits-actions.test.ts`).
+async fn exchange<S>(socket: &mut S, frame: &str) -> String
+where
+    S: futures_util::Sink<Message> + futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::fmt::Debug,
+{
+    socket.send(Message::Text(frame.into())).await.unwrap();
+    socket.next().await.unwrap().unwrap().into_text().unwrap().to_string()
+}
+
+async fn limited_proxy(limits: serde_json::Value) -> SocketAddr {
+    start_configured(false, &[], move |config| {
+        let (limiter, caps) = gatecast_core::rate_limit::limits_from_json(&limits).unwrap();
+        config.limiter = limiter.map(Arc::new);
+        config.connection_caps = Arc::new(caps);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn subscriptions_per_connection_and_the_subscribe_publish_and_message_limits() {
+    let proxy = limited_proxy(serde_json::json!({ "subscriptionsPerConnection": 2 })).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let _hello = socket.next().await.unwrap().unwrap();
+    assert!(!exchange(&mut socket, r#"{"topic":"open.t1","action":"subscribe","_ref":"r1"}"#).await.contains("error"));
+    assert!(!exchange(&mut socket, r#"{"topic":"open.t2","action":"subscribe","_ref":"r2"}"#).await.contains("error"));
+    assert_eq!(
+        exchange(&mut socket, r#"{"topic":"open.t3","action":"subscribe","_ref":"r3"}"#).await,
+        r#"{"topic":"open.t3","action":"error","_ref":"r3","data":"TooManySubscriptions"}"#
+    );
+    assert!(!exchange(&mut socket, r#"{"topic":"open.t1","action":"subscribe","_ref":"r4"}"#).await.contains("TooManySubscriptions"));
+
+    let proxy = limited_proxy(serde_json::json!({ "rate": [
+        { "name": "sub", "count": "subscribes", "key": "global", "rate": "1/min" },
+        { "name": "pub", "count": "publishes", "key": "global", "rate": "1/min" }
+    ] }))
+    .await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let _hello = socket.next().await.unwrap().unwrap();
+    assert!(!exchange(&mut socket, r#"{"topic":"open.a","action":"subscribe","_ref":"s1"}"#).await.contains("error"));
+    let refused = exchange(&mut socket, r#"{"topic":"open.b","action":"subscribe","_ref":"s2"}"#).await;
+    assert!(refused.starts_with(r#"{"topic":"open.b","action":"error","_ref":"s2","data":"RateLimited","retryAfterMs":"#) && refused.ends_with("000}"), "{refused}");
+    assert!(!exchange(&mut socket, r#"{"topic":"open.a","data":1,"_ref":"p1"}"#).await.contains("RateLimited"));
+    let refused = exchange(&mut socket, r#"{"topic":"open.a","data":2,"_ref":"p2"}"#).await;
+    assert!(refused.starts_with(r#"{"topic":"open.a","action":"error","_ref":"p2","data":"RateLimited","retryAfterMs":"#), "{refused}");
+
+    let proxy = limited_proxy(serde_json::json!({ "rate": [{ "name": "msg", "count": "messages", "key": "global", "rate": "1/min" }] })).await;
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let _hello = socket.next().await.unwrap().unwrap();
+    assert!(!exchange(&mut socket, r#"{"topic":"open.a","action":"subscribe","_ref":"m1"}"#).await.contains("RateLimited"));
+    let refused = exchange(&mut socket, r#"{"topic":"open.b","action":"subscribe"}"#).await;
+    assert!(refused.starts_with(r#"{"topic":"","action":"error","data":"RateLimited","retryAfterMs":"#), "{refused}");
+}
+
 #[tokio::test]
 async fn the_total_cap_is_503_and_frees_on_close() {
     let proxy = start_configured(false, &[], |config| {

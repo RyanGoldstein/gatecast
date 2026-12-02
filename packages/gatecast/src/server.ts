@@ -6,7 +6,7 @@ import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
 import { globMatch } from './glob.js';
-import { admitConnection } from './limits.js';
+import { admitConnection, connectionLimits, limitedAction } from './limits.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
@@ -1741,7 +1741,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             res.once('close', admission.release);
 
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
-            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl));
+            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, config));
             statusCode = 200;
             end();
             return;
@@ -2346,6 +2346,15 @@ async function handleMessage(
     return;
   }
   getInstruments().httpAuthorized.add(1);
+
+  // `limits.rate` on messages, as a socket's frames are: 429, the reply as the
+  // body. ⇄ Rust `serve_message`.
+  const messageLimited = limitedAction(getConnection(id), 'messages', '', undefined);
+  if (messageLimited) {
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(messageLimited.retryAfterMs / 1000) });
+    res.end(JSON.stringify(messageLimited));
+    return;
+  }
 
   const caller: PubSubCaller = {
     origin: connectionMetadata(req, surface.name, 'message', surface.trusted),

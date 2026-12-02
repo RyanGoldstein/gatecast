@@ -175,8 +175,8 @@ impl LocalStore {
     }
 }
 
-/// One configured limit: `{ name, count, key, rate, burst?, routes?, paths?,
-/// closeAfter? }` — TypeScript's `RateLimitOption`.
+/// One configured limit: `{ name, count, key, rate, burst?, routes?, paths? }`
+/// — TypeScript's `RateLimitOption`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RateLimit {
     pub name: String,
@@ -189,18 +189,13 @@ pub struct RateLimit {
     pub routes: Vec<String>,
     /// Path globs it applies to; empty: every path.
     pub paths: Vec<String>,
-    /// Refusals on one connection before it is closed (4429). Default 20.
-    pub close_after: u32,
 }
-
-/// `closeAfter`'s default.
-pub const DEFAULT_CLOSE_AFTER: u32 = 20;
 
 impl RateLimit {
     pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("a rate limit must be an object")?;
         for key in object.keys() {
-            if !["name", "count", "key", "rate", "burst", "routes", "paths", "closeAfter"].contains(&key.as_str()) {
+            if !["name", "count", "key", "rate", "burst", "routes", "paths"].contains(&key.as_str()) {
                 return Err(format!("rate limit: unknown field {key:?}"));
             }
         }
@@ -231,7 +226,6 @@ impl RateLimit {
         };
         Ok(RateLimit {
             burst: whole("burst", 1)?,
-            close_after: whole("closeAfter", DEFAULT_CLOSE_AFTER)?,
             routes: list("routes")?,
             paths: list("paths")?,
             name,
@@ -254,7 +248,6 @@ impl RateLimit {
 pub struct Limited {
     pub name: String,
     pub retry_after_secs: u64,
-    pub close_after: u32,
 }
 
 /// Every limit, with per-process buckets (`store: local`).
@@ -292,7 +285,7 @@ impl Limiter {
             let bucket = format!("{}|{key}", limit.name);
             let decision = self.store.lock().expect("rate-limit store").check(&bucket, now_us, limit.interval_us, limit.burst);
             if let Decision::Refuse { retry_after_us } = decision {
-                return Some(Limited { name: limit.name.clone(), retry_after_secs: retry_after_secs(retry_after_us), close_after: limit.close_after });
+                return Some(Limited { name: limit.name.clone(), retry_after_secs: retry_after_secs(retry_after_us) });
             }
         }
         None

@@ -79,6 +79,7 @@ pub struct ControlPlane {
     /// uses, so the two cannot verify against different issuers. Unset:
     /// refreshes are `Unsupported`.
     authenticator: std::sync::OnceLock<Authenticator>,
+    limits: std::sync::OnceLock<PlaneLimits>,
     /// Replay (docs/REPLAY.md), when a route turns it on.
     replay: std::sync::OnceLock<Arc<crate::replay::Replay>>,
     /// The browser client and worker bundles, served at `{prefix}/client` and
@@ -149,6 +150,16 @@ pub struct Admission {
     /// The connection-cap slot it holds (`docs/LIMITS.md` §3), given back
     /// when the connection's state is dropped.
     pub slot: Option<Arc<ConnectionSlot>>,
+    /// The client's address behind trusted proxies, for rate limits on what
+    /// the connection sends.
+    pub client_address: Option<String>,
+}
+
+/// The limits a control plane applies to what connections send
+/// (`docs/LIMITS.md` §2, §3); given by `HttpServer::bind`.
+pub struct PlaneLimits {
+    pub limiter: Option<Arc<gatecast_core::rate_limit::Limiter>>,
+    pub caps: Arc<gatecast_core::rate_limit::ConnectionCaps>,
 }
 
 /// A slot taken from `ConnectionCaps::open`; dropping it gives it back.
@@ -195,6 +206,7 @@ struct Meta {
     headers: Option<Vec<(String, String)>>,
     /// Held for the connection's life (`Admission::slot`).
     _slot: Option<Arc<ConnectionSlot>>,
+    client_address: Option<String>,
     /// Bumped whenever expiry is re-armed or the connection closes, so a
     /// sleeping expiry task can tell it has been superseded.
     expiry_generation: u64,
@@ -253,6 +265,7 @@ impl ControlPlane {
             publish_path: std::sync::RwLock::new(format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX)),
             peer_mesh: None,
             authenticator: std::sync::OnceLock::new(),
+            limits: std::sync::OnceLock::new(),
             replay: std::sync::OnceLock::new(),
             browser_bundles: None,
             client_types: None,
@@ -443,6 +456,44 @@ impl ControlPlane {
 
     /// Let connections refresh their credential (`{action:"auth", token}`).
     /// The first setting wins; `HttpServer::bind` calls this.
+    pub fn set_limits(&self, limits: PlaneLimits) {
+        let _ = self.limits.set(limits);
+    }
+
+    /// A rate limit on what connection `id` sends (`messages`, `publishes`,
+    /// `subscribes`): `Some(reply)` when it is refused. ⇄ TypeScript
+    /// `limitedAction`. Header keys do not apply: a frame has no headers.
+    pub fn limited(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<String> {
+        self.limited_for(id, counted, topic, reference).map(|(reply, _)| reply)
+    }
+
+    /// `limited`, with the `Retry-After` seconds for an HTTP answer.
+    pub fn limited_for(&self, id: &str, counted: gatecast_core::rate_limit::Counted, topic: &str, reference: Option<&str>) -> Option<(String, u64)> {
+        let limiter = self.limits.get()?.limiter.as_ref()?;
+        if !limiter.counts(counted) {
+            return None;
+        }
+        let (route, user, address, path) = {
+            let inner = self.inner.lock().expect("control plane lock");
+            let meta = inner.meta.get(id)?;
+            let route = inner.registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
+            (route, meta.principal.as_ref().map(|p| p.id.clone()), meta.client_address.clone(), meta.path.clone())
+        };
+        let no_header = |_: &str| None;
+        let caller = gatecast_core::rate_limit::Caller { address: address.as_deref(), user: user.as_deref(), route: &route, header: &no_header };
+        let limited = limiter.check(counted, &path, &caller, gatecast_core::rate_limit::now_us())?;
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+        let mut fields = gatecast_core::json::Map::new();
+        fields.insert("topic".to_string(), Value::String(topic.to_string()));
+        fields.insert("action".to_string(), Value::String("error".into()));
+        if let Some(reference) = reference {
+            fields.insert("_ref".to_string(), Value::String(reference.to_string()));
+        }
+        fields.insert("data".to_string(), Value::String("RateLimited".into()));
+        fields.insert("retryAfterMs".to_string(), Value::Number((limited.retry_after_secs * 1000).to_string()));
+        Some((Value::Object(fields).to_string(), limited.retry_after_secs))
+    }
+
     pub fn set_authenticator(&self, authenticator: Authenticator) {
         let _ = self.authenticator.set(authenticator);
     }
@@ -507,6 +558,7 @@ impl ControlPlane {
                 backend: admission.backend,
                 headers: admission.headers,
                 _slot: admission.slot,
+                client_address: admission.client_address,
                 expiry_generation: 0,
                 expires_at_ms: None,
             },
@@ -798,6 +850,21 @@ impl ControlPlane {
         if !self.exists(id) {
             return not_found(topic, reference);
         }
+        // `limits.subscriptionsPerConnection` (docs/LIMITS.md §3): a topic
+        // already held does not count again.
+        if let Some(cap) = self.limits.get().and_then(|l| l.caps.subscriptions_per_connection) {
+            let full = {
+                let inner = self.inner.lock().expect("control plane lock");
+                inner.registry.subscriptions_of(id).len() as u32 >= cap && !inner.registry.is_subscribed_to(id, topic)
+            };
+            if full {
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::SubscriptionCap);
+                return reply_envelope(topic, "error", reference, Some(Value::String("TooManySubscriptions".into())));
+            }
+        }
+        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Subscribes, topic, reference) {
+            return refused;
+        }
         let decision = self.decide(id, "subscribe", topic, None).await;
         authorized(&mut span, decision.allowed());
         if !decision.allowed() {
@@ -876,6 +943,9 @@ impl ControlPlane {
         let mut span = action_span("proxy.pubsub.publish", id, topic);
         if !self.exists(id) {
             return not_found(topic, reference);
+        }
+        if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Publishes, topic, reference) {
+            return refused;
         }
         let raw = Value::Object(message.clone()).to_string();
         let decision = self.decide(id, "publish", topic, Some(&raw)).await;

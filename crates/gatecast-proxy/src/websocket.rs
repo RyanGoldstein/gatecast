@@ -453,6 +453,10 @@ fn spawn_frame(control: &Arc<ControlPlane>, id: &str, frame: Vec<u8>) {
 pub(crate) async fn handle_frame(control: &Arc<ControlPlane>, id: &str, raw: &[u8]) -> Option<String> {
     crate::telemetry::instruments().messages_received.add(1, &[opentelemetry::KeyValue::new("transport", "ws")]);
     crate::telemetry::record_bytes("in", "ws", Some(raw.len() as u64));
+    // `limits.rate` on messages: every client frame counts, before anything acts on it.
+    if let Some(refused) = control.limited(id, gatecast_core::rate_limit::Counted::Messages, "", None) {
+        return Some(refused);
+    }
     // TypeScript's order: `onMessage`, then pub-sub, then RPC or a bare forward.
     let (outbound, _) = on_message(control, id, Bytes::copy_from_slice(raw), vec![("content-type".into(), "application/json".into())]).await;
     if let Some(reply) = try_pubsub(control, id, &outbound.body).await {
