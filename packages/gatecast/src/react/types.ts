@@ -124,8 +124,23 @@ export interface IChannel {
 
 // ── Constructor interfaces ──────────────────────────────────────────────
 
+/**
+ * What the served script (`<prefix>/client.js`) knows about the gateway that
+ * served it: everything a page needs to connect, given only the script's URL.
+ */
+export interface ServedInfo {
+  /** The gateway as the page reaches it: the script's URL up to `prefix`, e.g. `https://messages.example.com` or `https://example.com/messages`. */
+  baseUrl: string;
+  /** The gateway's control prefix, e.g. `/_`. */
+  prefix: string;
+  /** The default connection path. */
+  path: string;
+}
+
 export interface IMessageClientConstructor {
   new (options?: MessageClientOptions): IMessageClient;
+  /** Set by the served script only (not `gatecast/client`). */
+  readonly served?: ServedInfo;
   SharedConnection: ISharedConnectionConstructor;
   Channel: IChannelConstructor;
   Message: IMessageConstructor;

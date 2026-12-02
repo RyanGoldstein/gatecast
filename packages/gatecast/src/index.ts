@@ -296,7 +296,7 @@ export { addTopicHandler, removeTopicHandler, dispatchToTopicHandlers, clearTopi
 export type { TopicHandler } from './topic-handlers.js';
 
 // Browser client libraries
-export { buildBrowserBundles, getClientJS, getWorkerJS } from './browser-bundle.js';
+export { buildBrowserBundles, getClientJS, getClientTypes, getWorkerJS } from './browser-bundle.js';
 export type { BrowserBundleOptions, BrowserBundles } from './browser-bundle.js';
 
 // Environment reading — empty means unset

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { SERVED_DEFINE, buildBrowserBundles, servedFile } from '../dist/browser-bundle.js';
+import { CLIENT_TYPES_FILE, SERVED_DEFINE, buildBrowserBundles, clientTypes, servedFile } from '../dist/browser-bundle.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -36,4 +36,8 @@ for (const bundle of ['client', 'worker']) {
     assert.equal(readFileSync(resolve(root, 'dist/served', servedFile(bundle, minify)), 'utf8'), fresh, `dist/served/${servedFile(bundle, minify)} is stale or built differently`);
   }
 }
+// The served types: built, current, and what the built package serves.
+const types = clientTypes(readFileSync(resolve(root, 'src/react/types.ts'), 'utf8'));
+assert.equal(readFileSync(resolve(root, 'dist/served', CLIENT_TYPES_FILE), 'utf8'), types, `dist/served/${CLIENT_TYPES_FILE} is stale`);
+assert.equal(buildBrowserBundles().clientTypes.toString(), types, 'the built package serves other types');
 console.log('served bundles: ok (prebuilt, current, served without esbuild)');

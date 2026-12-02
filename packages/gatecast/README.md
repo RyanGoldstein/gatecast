@@ -2032,12 +2032,14 @@ off(); // unsubscribe
 
 ## Browser Client Library
 
-The proxy serves a browser client library at `/_/client` (or `/_/client.js`). The server's `connectionPath` option is baked into the bundle at compile time, so the path needs no configuration — but `baseUrl` does: `connect()` without one only logs a warning.
+The proxy serves a browser client library at `/_/client` (or `/_/client.js`), built for the prefix of the surface serving it and the server's `connectionPath`. It needs no `baseUrl` either: the gateway is the script's own URL up to `<prefix>/client` — its origin plus any path in front, for a gateway reached through an ingress path. The script says what it found in `MessageClient.served` (`{ baseUrl, prefix, path }`), so one URL, the script's, is all a page has to be given.
+
+Its types are served beside it at `/_/client.d.ts` (the client's types and the `window.MessageClient` global), and `client.js` names them in an `X-TypeScript-Types` header. Save them into a project that loads the script with a `<script>` tag; an app on `gatecast/react` or `gatecast/client` has them already.
 
 ```html
 <script src="/_/client.js"></script>
 <script>
-  var client = MessageClient.init({ baseUrl: location.origin, transport: 'sse' });
+  var client = MessageClient.init({ transport: 'sse' });
   client.onConnect(function (info) { console.log('Connected:', info.connectionId); });
   client.onMessage(function (data) { console.log('Message:', data); });
   client.connect();
@@ -2275,7 +2277,8 @@ function App() {
 
 | Prop | Type | Default | Description |
 |---|---|---|---|
-| `baseUrl` | `string \| undefined` | — | Base URL of the proxy server. Use `""` for same-origin or `"https://proxy.example.com"` for cross-origin. When `undefined`, the provider installs a stub on `window.MessageClient` and defers script loading (see below). |
+| `scriptUrl` | `string` | — | The gateway's served script, e.g. `https://messages.example.com/_/client.js`. Loaded as is; the gateway's base URL, prefix and connection path come from the script (`MessageClient.served`), so this one URL is the whole configuration. `baseUrl` and `controlPath` are ignored with it. |
+| `baseUrl` | `string \| undefined` | — | Base URL of the proxy server (not needed with `scriptUrl`). Use `""` for same-origin or `"https://proxy.example.com"` for cross-origin. When `undefined`, the provider installs a stub on `window.MessageClient` and defers script loading (see below). |
 | `controlPath` | `string` | `'_'` | Control endpoint path prefix (without leading slash). Used to construct the client script URL: `{baseUrl}/{controlPath}/client.js`. |
 | `enabled` | `boolean` | `true` | When `true`, connection hooks create live connections. Set to `false` to load the client script without connecting. |
 | `children` | `ReactNode` | — | Child components. |

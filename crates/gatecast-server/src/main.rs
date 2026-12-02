@@ -146,11 +146,20 @@ fn load_tls() -> Option<TlsMaterial> {
 /// parsed and were then served by nothing. A peer mesh needs a control plane,
 /// so the gap would have repeated for `peerMesh` — configured, validated, and
 /// silently ignored.
+/// The browser files a control plane serves: the prebuilt bundles and types,
+/// and the connection path the bundles are given.
+struct Served {
+    client: Option<String>,
+    worker: Option<String>,
+    types: Option<String>,
+    connection_path: String,
+}
+
 fn control_plane(
     endpoints: &[String],
     prefix: &str,
     mesh: Option<gatecast_proxy::control::PeerMeshConfig>,
-    bundles: (Option<String>, Option<String>),
+    served: Served,
 ) -> std::sync::Arc<gatecast_proxy::control::ControlPlane> {
     // The signing secret is PER PROCESS and never leaves it. A callback URL is
     // therefore only valid on the pod that issued it — which is also true of
@@ -174,11 +183,14 @@ fn control_plane(
     }
     // The browser bundles, read once at start-up. Both or neither: a client
     // without its worker fails in the browser in a way that looks unrelated.
-    match bundles {
-        (Some(client), Some(worker)) => match (std::fs::read(&client), std::fs::read(&worker)) {
+    // They are gatecast's prebuilt `dist/served` files: wrapped here with this
+    // listener's prefix and connection path, as TypeScript serves them.
+    match (served.client, served.worker) {
+        (Some(client), Some(worker)) => match (std::fs::read_to_string(&client), std::fs::read_to_string(&worker)) {
             (Ok(client_js), Ok(worker_js)) => {
                 gatecast_core::dp_info!("gatecast-server:   browser bundles: {client}, {worker}");
-                plane = plane.with_browser_bundles(client_js, worker_js);
+                let wrap = |js: &str| gatecast_core::surfaces::wrap_served(js, prefix, &served.connection_path);
+                plane = plane.with_browser_bundles(wrap(&client_js), wrap(&worker_js));
             }
             (Err(err), _) | (_, Err(err)) => {
                 gatecast_core::dp_error!("gatecast-server: invalid configuration — browser bundle unreadable: {err}");
@@ -191,6 +203,18 @@ fn control_plane(
                 "gatecast-server: invalid configuration — clientBundle and workerBundle go together"
             );
             std::process::exit(2);
+        }
+    }
+    if let Some(types) = served.types {
+        match std::fs::read(&types) {
+            Ok(bytes) => {
+                gatecast_core::dp_info!("gatecast-server:   client types: {types}");
+                plane = plane.with_client_types(bytes);
+            }
+            Err(err) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — client types unreadable: {err}");
+                std::process::exit(2);
+            }
         }
     }
     std::sync::Arc::new(plane)
@@ -444,7 +468,12 @@ async fn main() {
                 &policy.surfaces[0].endpoints,
                 &policy.surfaces[0].prefix,
                 mesh,
-                (env("CLIENT_BUNDLE"), env("WORKER_BUNDLE")),
+                Served {
+                    client: env("CLIENT_BUNDLE"),
+                    worker: env("WORKER_BUNDLE"),
+                    types: env("CLIENT_TYPES"),
+                    connection_path: env("CONNECTION_PATH").unwrap_or_else(|| "/".into()),
+                },
             ));
 
             // ⚠ Provenance. Nothing is internal until a deployment says so, and
@@ -791,10 +820,12 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             &config.control.endpoints,
             &config.control.prefix,
             mesh,
-            (
-                config.control.client_bundle.clone(),
-                config.control.worker_bundle.clone(),
-            ),
+            Served {
+                client: config.control.client_bundle.clone(),
+                worker: config.control.worker_bundle.clone(),
+                types: config.control.client_types.clone(),
+                connection_path: config.control.connection_path.clone(),
+            },
         ));
     } else if config.peer_mesh.is_some() {
         gatecast_core::dp_error!(

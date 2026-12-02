@@ -84,6 +84,7 @@ pub struct ControlPlane {
     /// The browser client and worker bundles, served at `{prefix}/client` and
     /// `{prefix}/worker` as TypeScript does. `None`: those endpoints 404.
     browser_bundles: Option<(Bytes, Bytes)>,
+    client_types: Option<Bytes>,
     /// Single-flight: concurrent asks for one decision key share one hook call.
     in_flight: Mutex<HashMap<String, Arc<OnceCell<TopicAuthDecision>>>>,
     /// Server-side topic handlers — TypeScript's `server.on('topic', [pattern], handler)`.
@@ -231,6 +232,7 @@ impl ControlPlane {
             authenticator: std::sync::OnceLock::new(),
             replay: std::sync::OnceLock::new(),
             browser_bundles: None,
+            client_types: None,
             in_flight: Mutex::new(HashMap::new()),
             topic_handlers: Mutex::new(Vec::new()),
             next_handler_id: std::sync::atomic::AtomicU64::new(1),
@@ -426,6 +428,19 @@ impl ControlPlane {
     pub fn with_browser_bundles(mut self, client_js: impl Into<Bytes>, worker_js: impl Into<Bytes>) -> Self {
         self.browser_bundles = Some((client_js.into(), worker_js.into()));
         self
+    }
+
+    /// Serve the browser client's types at `{prefix}/client.d.ts` (gatecast's
+    /// built `dist/served/client.d.ts`), named by `X-TypeScript-Types` on the
+    /// client.
+    pub fn with_client_types(mut self, types: impl Into<Bytes>) -> Self {
+        self.client_types = Some(types.into());
+        self
+    }
+
+    /// The client's types, when configured.
+    pub fn client_types(&self) -> Option<Bytes> {
+        self.client_types.clone()
     }
 
     /// The bundle for `client` or `worker`, when configured.

@@ -14,6 +14,8 @@ export interface BrowserBundleOptions {
 export interface BrowserBundles {
   clientJs: Buffer;
   workerJs: Buffer;
+  /** `<prefix>/client.d.ts`: the served script's types (`clientTypes`). */
+  clientTypes: Buffer;
 }
 
 /**
@@ -29,6 +31,30 @@ export const SERVED_DEFINE = {
   __CONTROL_PREFIX__: '__gatecastServed.controlPrefix',
   __DEFAULT_PATH__: '__gatecastServed.connectionPath',
 } as const;
+
+/** The served types' file name, beside the bundles in `dist/served`. */
+export const CLIENT_TYPES_FILE = 'client.d.ts';
+
+/**
+ * `<prefix>/client.d.ts`: the client's types (`src/react/types.ts`, which is
+ * declarations only) and the global the served script installs. The same for
+ * every prefix, so it is built once with the package (`scripts/build-client.mjs`
+ * calls this) and served as is by both runtimes.
+ */
+export function clientTypes(typesSource: string): string {
+  return `// gatecast browser client: the types of the script served at <prefix>/client.js.
+// Generated from gatecast's src/react/types.ts.
+
+${typesSource.trimEnd()}
+
+declare global {
+  interface Window {
+    MessageClient: IMessageClientConstructor;
+  }
+  var MessageClient: IMessageClientConstructor;
+}
+`;
+}
 
 /** Where the prebuilt bundles are: `dist/served`, beside this module once built. */
 export const SERVED_DIR = 'served';
@@ -95,7 +121,10 @@ export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBund
     prefix,
     path,
   ));
-  const bundles: BrowserBundles = { clientJs: one('client'), workerJs: one('worker') };
+  const types = fromSource
+    ? clientTypes(readFileSync(resolve(here, 'react', 'types.ts'), 'utf8'))
+    : readFileSync(resolve(servedDir(), CLIENT_TYPES_FILE), 'utf8');
+  const bundles: BrowserBundles = { clientJs: one('client'), workerJs: one('worker'), clientTypes: Buffer.from(types) };
   cache.set(key, bundles);
   return bundles;
 }
@@ -103,6 +132,11 @@ export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBund
 /** Convenience accessor for the client bundle. */
 export function getClientJS(options?: BrowserBundleOptions): Buffer {
   return buildBrowserBundles(options).clientJs;
+}
+
+/** The served script's types (`<prefix>/client.d.ts`). */
+export function getClientTypes(): Buffer {
+  return buildBrowserBundles().clientTypes;
 }
 
 /** Convenience accessor for the worker bundle. */

@@ -2018,13 +2018,28 @@ async fn serve_control(
         // browser client from. Connections now open on a messaging ROUTE, as in
         // TypeScript (see `admit`); here the bundles are served when the
         // control plane was given them, and nothing is otherwise.
-        "client" | "worker" => Ok(match control.browser_bundle(endpoint) {
-            Some(js) => Response::builder()
+        // The client's types: `{prefix}/client.d.ts`, under the `client` endpoint.
+        "client" if path.ends_with("/client.d.ts") => Ok(match control.client_types() {
+            Some(types) => Response::builder()
                 .status(StatusCode::OK)
-                .header("content-type", "application/javascript")
+                .header("content-type", "application/typescript; charset=utf-8")
                 .header("cache-control", "public, max-age=3600")
-                .body(Full::new(js).map_err(|never| match never {}).boxed())
-                .expect("bundle response builds"),
+                .body(Full::new(types).map_err(|never| match never {}).boxed())
+                .expect("types response builds"),
+            None => error_response(StatusCode::NOT_FOUND, "Not found"),
+        }),
+        "client" | "worker" => Ok(match control.browser_bundle(endpoint) {
+            Some(js) => {
+                let mut response = Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/javascript")
+                    .header("cache-control", "public, max-age=3600");
+                // Where the script's types are, for tools that follow it.
+                if endpoint == "client" && control.client_types().is_some() {
+                    response = response.header("x-typescript-types", "./client.d.ts");
+                }
+                response.body(Full::new(js).map_err(|never| match never {}).boxed()).expect("bundle response builds")
+            }
             None => error_response(StatusCode::NOT_FOUND, "Not found"),
         }),
 

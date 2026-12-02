@@ -3,7 +3,7 @@
 // - `gatecast/client` (dist/client): one ESM file for an app's bundler, plus
 //   its declarations — the import-it-yourself form;
 // - the bundles a gateway serves (dist/served: client and worker, plain and
-//   minified), reading their two server-decided values from a parameter a
+//   minified, and the client's types), reading their two server-decided values from a parameter a
 //   server wraps around them (`browser-bundle.ts`), so esbuild is never needed
 //   at runtime.
 import { buildSync } from 'esbuild';
@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 buildSync({
@@ -40,6 +41,11 @@ for (const bundle of ['client', 'worker']) {
     });
   }
 }
+
+// The served types (`<prefix>/client.d.ts`). `npm run build` has compiled
+// src/ by now, so the one definition is used.
+const { clientTypes, CLIENT_TYPES_FILE } = await import('../dist/browser-bundle.js');
+writeFileSync(resolve(root, 'dist/served', CLIENT_TYPES_FILE), clientTypes(readFileSync(resolve(root, 'src/react/types.ts'), 'utf8')));
 
 const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 execFileSync(process.execPath, [tsc, '-p', resolve(root, 'src/browser/tsconfig.build.json')], { stdio: 'inherit' });

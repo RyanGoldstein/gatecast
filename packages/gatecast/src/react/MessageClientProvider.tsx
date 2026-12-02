@@ -7,8 +7,16 @@ import type { MessageClientContextValue } from './context';
 import type { IMessageClientConstructor, MessageClientOptions } from './types';
 
 export interface MessageClientProviderProps {
-  /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
-  baseUrl: string | undefined;
+  /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). Not needed with `scriptUrl`. */
+  baseUrl?: string | undefined;
+  /**
+   * The gateway's served script, e.g. `https://messages.example.com/_/client.js`.
+   * Loaded as is, and everything else — the gateway's base URL, its control
+   * prefix, its connection path — comes from the script (`MessageClient.served`),
+   * so this one URL is the whole configuration. `baseUrl` and `controlPath` are
+   * ignored with it.
+   */
+  scriptUrl?: string;
   /** Control endpoint path prefix (without leading slash). Default: '_'. */
   controlPath?: string;
   /** When true (default), connection hooks create live connections. Set to false to load the client script without connecting. */
@@ -53,6 +61,7 @@ function isRealClient(mc: unknown): mc is IMessageClientConstructor {
 
 export function MessageClientProvider({
   baseUrl,
+  scriptUrl,
   controlPath,
   enabled = true,
   token,
@@ -64,7 +73,7 @@ export function MessageClientProvider({
   client,
   children,
 }: MessageClientProviderProps) {
-  const normalizedBaseUrl = baseUrl?.replace(/\/$/, '');
+  const normalizedBaseUrl = scriptUrl ? undefined : baseUrl?.replace(/\/$/, '');
   const [deferredBaseUrl, setDeferredBaseUrl] = useState<string>();
   const activeBaseUrl = normalizedBaseUrl || deferredBaseUrl;
   const prefix = controlPath ?? '_';
@@ -98,7 +107,7 @@ export function MessageClientProvider({
   // When no baseUrl is configured, install a stub on window.MessageClient
   // with a baseUrl setter that triggers deferred script loading.
   useEffect(() => {
-    if (client) return;
+    if (client || scriptUrl) return;
     if (activeBaseUrl) return;
     if (isRealClient(window.MessageClient)) return;
 
@@ -116,11 +125,39 @@ export function MessageClientProvider({
         delete (window as any).MessageClient;
       }
     };
-  }, [activeBaseUrl]);
+  }, [activeBaseUrl, scriptUrl]);
+
+  // `scriptUrl`: load the script itself; it knows its gateway.
+  useEffect(() => {
+    if (client || !scriptUrl) return;
+    const ready = () => {
+      const served = window.MessageClient.served;
+      // The script fills the base URL in itself (`served.baseUrl`).
+      window.MessageClient.init({ ...credentials.current });
+      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: served?.baseUrl });
+    };
+    if (isRealClient(window.MessageClient) && (loadedFromRef.current === undefined || loadedFromRef.current === scriptUrl)) {
+      loadedFromRef.current = scriptUrl;
+      ready();
+      return;
+    }
+    loadedFromRef.current = scriptUrl;
+    const script = document.createElement('script');
+    script.src = scriptUrl;
+    script.async = true;
+    script.onload = () => {
+      if (isRealClient(window.MessageClient)) ready();
+      else setValue({ MessageClient: null, isReady: false, error: new Error('MessageClient not found on window after script load'), enabled: false, baseUrl: undefined });
+    };
+    script.onerror = () => {
+      setValue({ MessageClient: null, isReady: false, error: new Error(`Failed to load MessageClient script: ${scriptUrl}`), enabled: false, baseUrl: undefined });
+    };
+    document.head.appendChild(script);
+  }, [scriptUrl, enabled, client]);
 
   // Load client.js when we have a baseUrl
   useEffect(() => {
-    if (client) return;
+    if (client || scriptUrl) return;
     if (!activeBaseUrl) return;
 
     // Real client already available and loaded from this baseUrl (or pre-loaded via script tag) — just re-init
@@ -153,7 +190,7 @@ export function MessageClientProvider({
     };
 
     document.head.appendChild(script);
-  }, [activeBaseUrl, enabled, prefix, client]);
+  }, [activeBaseUrl, enabled, prefix, client, scriptUrl]);
 
   // Update enabled flag if it changes after initial load
   useEffect(() => {

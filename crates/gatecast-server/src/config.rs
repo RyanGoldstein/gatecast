@@ -315,11 +315,23 @@ pub struct ControlConfig {
     /// Path to the shared-worker bundle, served at `{prefix}/worker`.
     #[serde(default, rename = "workerBundle")]
     pub worker_bundle: Option<String>,
+    /// Path to the client's types (`dist/served/client.d.ts`), served at
+    /// `{prefix}/client.d.ts`. Absent: that path 404s.
+    #[serde(default, rename = "clientTypes")]
+    pub client_types: Option<String>,
+    /// The default connection path the served client opens — TypeScript's
+    /// `connectionPath`. Default `/`.
+    #[serde(default = "default_connection_path", rename = "connectionPath")]
+    pub connection_path: String,
     /// How this listener's surface authenticates its control endpoints —
     /// TypeScript's surface `auth`, e.g. `["internal"]`. Required; empty
     /// leaves them to each endpoint's own checks.
     #[serde(default)]
     pub auth: Vec<String>,
+}
+
+fn default_connection_path() -> String {
+    "/".into()
 }
 
 impl Default for ControlConfig {
@@ -330,6 +342,8 @@ impl Default for ControlConfig {
             default_auth: None,
             client_bundle: None,
             worker_bundle: None,
+            client_types: None,
+            connection_path: default_connection_path(),
             auth: Vec::new(),
         }
     }
@@ -592,6 +606,18 @@ mod tests {
             serde_json::from_str::<ServerConfig>(r#"{"backend":"x","stun":{"prot":3478}}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn control_client_types_and_connection_path() {
+        let config: ServerConfig = serde_json::from_str(
+            r#"{"backend":"x","control":{"clientTypes":"/d/client.d.ts","connectionPath":"/events"}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.control.client_types.as_deref(), Some("/d/client.d.ts"));
+        assert_eq!(config.control.connection_path, "/events");
+        let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
+        assert_eq!(defaults.control.connection_path, "/");
     }
 
     #[test]

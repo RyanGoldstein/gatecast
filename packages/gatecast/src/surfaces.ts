@@ -351,6 +351,7 @@ export function controlEndpointAt(url: string, surface: ResolvedSurface): Contro
   for (const endpoint of ['client', 'worker'] as const) {
     if (url === `${prefix}/${endpoint}` || url === `${prefix}/${endpoint}.js`) return hosted(endpoint);
   }
+  if (url === `${prefix}/client.d.ts`) return hosted('client');
   if (url === `${prefix}/config`) return hosted('config');
   return undefined;
 }

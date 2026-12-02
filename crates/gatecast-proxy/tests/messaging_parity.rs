@@ -73,7 +73,7 @@ async fn start_with(bundles: bool, origins: &[&str]) -> SocketAddr {
 
     let mut plane = ControlPlane::new(gatecast_core::messaging::random_secret(), "/_proxy");
     if bundles {
-        plane = plane.with_browser_bundles("/* client */", "/* worker */");
+        plane = plane.with_browser_bundles("/* client */", "/* worker */").with_client_types("// types");
     }
     let mut config = ProxyConfig::new(Backend::http("127.0.0.1:1"));
     config.policy = Some(Arc::new(policy));
@@ -186,6 +186,31 @@ async fn the_client_ENDPOINT_serves_the_bundle_and_never_opens_a_connection() {
         body.collect().await.unwrap().to_bytes(),
         Bytes::from("/* client */")
     );
+}
+
+#[tokio::test]
+async fn client_d_ts_is_served_beside_the_client_and_named_by_it() {
+    let head = |url: String| async move {
+        let response = client().request(Request::builder().uri(url).body(Full::new(Bytes::new())).unwrap()).await.unwrap();
+        let (parts, body) = response.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes())
+    };
+    let configured = start(true).await;
+    let (status, headers, _) = head(format!("http://{configured}/_proxy/client.js")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-typescript-types"], "./client.d.ts");
+    let (status, headers, body) = head(format!("http://{configured}/_proxy/client.d.ts")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/typescript; charset=utf-8");
+    assert_eq!(body, Bytes::from("// types"));
+    // The worker names no types.
+    let (_, headers, _) = head(format!("http://{configured}/_proxy/worker.js")).await;
+    assert!(headers.get("x-typescript-types").is_none());
+
+    let unconfigured = start(false).await;
+    let (status, headers, _) = head(format!("http://{unconfigured}/_proxy/client.d.ts")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get("x-typescript-types").is_none());
 }
 
 #[tokio::test]

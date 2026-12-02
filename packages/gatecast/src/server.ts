@@ -70,7 +70,7 @@ import { handleClientMessage } from './message-handler.js';
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
-import { buildBrowserBundles } from './browser-bundle.js';
+import { buildBrowserBundles, type BrowserBundles } from './browser-bundle.js';
 import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
@@ -953,9 +953,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const declaredSurfaces: Record<string, SurfaceConfig> | undefined = options.surfaces;
   const callbackBaseUrl = options.callbackBaseUrl;
 
-  // Build browser bundles with the frontend prefix (cached after first call)
-  const frontendPfx = DEFAULT_PREFIX.slice(1); // replaced below once surfaces resolve
-  const { clientJs, workerJs } = buildBrowserBundles({ minify: options.minifyBrowser, controlPrefix: frontendPfx, connectionPath: options.connectionPath });
+  // The browser bundles, for the prefix of the surface serving them (cached
+  // per prefix by `buildBrowserBundles`): the script reads its prefix from them.
+  const bundlesFor = (prefix: string): BrowserBundles =>
+    buildBrowserBundles({ minify: options.minifyBrowser, controlPrefix: prefix.replace(/^\//, ''), connectionPath: options.connectionPath });
 
   const configOverrides: ConfigOverrides = {};
   if (options.port !== undefined) configOverrides.port = options.port;
@@ -1469,8 +1470,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     authorize,
     auth,
     decodePublish,
-    clientJs,
-    workerJs,
+    bundlesFor,
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -2318,8 +2318,8 @@ interface ControlContext {
   authorize: RequestAuthorizer;
   auth: AuthRuntime;
   decodePublish: PublishDecoder;
-  clientJs: Buffer;
-  workerJs: Buffer;
+  /** The browser bundles for a surface's prefix. */
+  bundlesFor: (prefix: string) => BrowserBundles;
   /** What the proxy has learned about backends — see `alt-svc.ts`. */
   upstreamAltSvc?: UpstreamAltSvc;
   /** The native forwarder, with its own discovery state — see `native-forwarder.ts`. */
@@ -2561,15 +2561,24 @@ async function tryControlSurface(
   // ── browser bundles ───────────────────────────────────────────────
   if (surface.endpoints.has('client') && (url === prefix + '/client' || url === prefix + '/client.js')) {
     if (!(await surfaceAllows('http'))) return true;
-    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600' });
-    res.end(ctx.clientJs);
+    // `X-TypeScript-Types`: where the script's types are, for tools that
+    // follow it (Deno); resolved against the script's own URL.
+    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600', 'X-TypeScript-Types': './client.d.ts' });
+    res.end(ctx.bundlesFor(prefix).clientJs);
+    return true;
+  }
+
+  if (surface.endpoints.has('client') && url === prefix + '/client.d.ts') {
+    if (!(await surfaceAllows('http'))) return true;
+    res.writeHead(200, { 'Content-Type': 'application/typescript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+    res.end(ctx.bundlesFor(prefix).clientTypes);
     return true;
   }
 
   if (surface.endpoints.has('worker') && (url === prefix + '/worker' || url === prefix + '/worker.js')) {
     if (!(await surfaceAllows('http'))) return true;
     res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600' });
-    res.end(ctx.workerJs);
+    res.end(ctx.bundlesFor(prefix).workerJs);
     return true;
   }
 

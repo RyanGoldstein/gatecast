@@ -5,27 +5,25 @@
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
 import { MessageClient, type MessageClientOptions } from './client';
+import { servedBase } from './served';
 
-/**
- * The gateway that served this script — so a page needs no `baseUrl` for the
- * gateway it loaded the client from (its own origin, when same-origin). Only a
- * baseUrl never given is defaulted: an explicit `''` still means "not known
- * yet", for a page that sets it later.
- */
-const servedFrom = ((): string | undefined => {
-  try {
-    const script = typeof document !== 'undefined' ? document.currentScript as HTMLScriptElement | null : null;
-    if (script?.src) return new URL(script.src, location.href).origin;
-    return typeof location !== 'undefined' && /^https?:$/.test(location.protocol) ? location.origin : undefined;
-  } catch {
-    return undefined;
-  }
-})();
+declare const __CONTROL_PREFIX__: string;
+declare const __DEFAULT_PATH__: string;
+const servedPrefix = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_';
+const servedPath = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
+
+const servedFrom = servedBase(
+  typeof document !== 'undefined' ? (document.currentScript as HTMLScriptElement | null)?.src || undefined : undefined,
+  typeof location !== 'undefined' ? location.href : undefined,
+  servedPrefix,
+);
 
 const withServedBase = (options?: MessageClientOptions): MessageClientOptions | undefined =>
   servedFrom && options?.baseUrl === undefined ? { ...options, baseUrl: servedFrom } : options;
 
 class ServedMessageClient extends MessageClient {
+  /** The gateway that served this script (`ServedInfo`): what a page needs given only the script's URL. */
+  static readonly served = servedFrom === undefined ? undefined : { baseUrl: servedFrom, prefix: servedPrefix, path: servedPath };
   constructor(options?: MessageClientOptions) {
     super(withServedBase(options));
   }

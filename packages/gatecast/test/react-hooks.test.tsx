@@ -7,8 +7,9 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { MessageClientProvider, usePublish, useRequest, useTopic } from '../src/react/index';
+import { MessageClientContext } from '../src/react/context';
 import type { IMessage, IMessageClientConstructor, MessageClientOptions } from '../src/react/types';
 
 afterEach(() => {
@@ -64,6 +65,31 @@ describe('MessageClientProvider with a bundled client', () => {
     await act(async () => { render(<MessageClientProvider baseUrl="" client={fake.Client} path="/_"><span /></MessageClientProvider>); });
     expect(fake.initOptions()).toMatchObject({ path: '/_' });
     expect(document.querySelector('script')).toBeNull();
+  });
+
+  it('`scriptUrl`: that script is loaded, and the gateway comes from it (`served`)', async () => {
+    const fake = fakeClient();
+    const served = { baseUrl: 'https://example.com/messages', prefix: '/_', path: '/' };
+    let seen: { baseUrl?: string; isReady: boolean } = { isReady: false };
+    function Probe() {
+      const { baseUrl, isReady } = useContext(MessageClientContext);
+      seen = { baseUrl, isReady };
+      return null;
+    }
+    await act(async () => {
+      render(<MessageClientProvider scriptUrl="https://example.com/messages/_/client.js" baseUrl="https://ignored.example" controlPath="ignored"><Probe /></MessageClientProvider>);
+    });
+    const script = document.querySelector('script')!;
+    expect(script.getAttribute('src')).toBe('https://example.com/messages/_/client.js');
+    await act(async () => {
+      Object.assign(fake.Client as object, { served });
+      (window as unknown as { MessageClient: unknown }).MessageClient = fake.Client;
+      script.onload?.(new Event('load'));
+    });
+    // The script fills its own base URL in: nothing is passed for it.
+    expect(fake.initOptions()?.baseUrl).toBeUndefined();
+    expect(seen).toEqual({ baseUrl: 'https://example.com/messages', isReady: true });
+    delete (window as unknown as { MessageClient?: unknown }).MessageClient;
   });
 
   it('without `client`, the gateway\'s script is loaded as before', async () => {

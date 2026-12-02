@@ -355,10 +355,23 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
             return hosted(e);
         }
     }
+    if path == format!("{prefix}/client.d.ts") {
+        return hosted("client");
+    }
     if path == format!("{prefix}/config") {
         return hosted("config");
     }
     None
+}
+
+/// A prebuilt browser bundle (`dist/served/*.js`), given the two values a
+/// server decides: one function around it, called with them — TypeScript's
+/// `wrapServed`, byte for byte.
+pub fn wrap_served(bundle: &str, control_prefix: &str, connection_path: &str) -> String {
+    let mut values = crate::json::Map::new();
+    values.insert("controlPrefix".into(), crate::json::Value::String(control_prefix.into()));
+    values.insert("connectionPath".into(), crate::json::Value::String(connection_path.into()));
+    format!("(function (__gatecastServed) {{\n{bundle}\n}})({});\n", crate::json::Value::Object(values).to_string())
 }
 
 /// A control path belonging to a surface bound to ANOTHER port — refused
@@ -450,6 +463,23 @@ pub fn warnings(surfaces: &[ResolvedSurface]) -> Vec<String> {
 #[allow(non_snake_case)] // test names use caps for emphasis
 mod tests {
     use super::*;
+
+    /// ⚠ The same literal pins TypeScript's `wrapServed` (test/client-served.test.ts).
+    #[test]
+    fn wrap_served_is_TypeScripts_byte_for_byte() {
+        assert_eq!(
+            wrap_served("X", "/_gc", "/_"),
+            "(function (__gatecastServed) {\nX\n})({\"controlPrefix\":\"/_gc\",\"connectionPath\":\"/_\"});\n"
+        );
+    }
+
+    #[test]
+    fn client_d_ts_is_the_client_endpoint() {
+        let main = ResolvedSurface::main("/_", vec!["client".into()]);
+        assert_eq!(control_endpoint_at("/_/client.d.ts", &main), Some("client"));
+        let none = ResolvedSurface::main("/_", Vec::new());
+        assert_eq!(control_endpoint_at("/_/client.d.ts", &none), None);
+    }
 
     fn surface(name: &str, trusted: bool, proxy: bool) -> SurfaceConfig {
         SurfaceConfig {
