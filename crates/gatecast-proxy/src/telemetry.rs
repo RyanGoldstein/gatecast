@@ -518,6 +518,7 @@ pub enum Refusal {
     OriginDenied,
     BodyTooLarge,
     IpDenied,
+    BackendTimeout,
 }
 
 impl Refusal {
@@ -528,6 +529,7 @@ impl Refusal {
             Refusal::OriginDenied => "origin_denied",
             Refusal::BodyTooLarge => "body_too_large",
             Refusal::IpDenied => "ip_denied",
+            Refusal::BackendTimeout => "backend_timeout",
         }
     }
 }

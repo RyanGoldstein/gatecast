@@ -865,6 +865,13 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         max_frame: config.websocket.max_frame_bytes,
         max_message: config.websocket.max_message_bytes,
     };
+    proxy.header_timeout = config.timeouts.headers();
+    proxy.backend_timeout = config.timeouts.backend_headers();
+    proxy.max_header_bytes = config.max_header_bytes.unwrap_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES);
+    proxy.rpc_limits = gatecast_core::rpc::RpcLimits {
+        max_in_flight: config.rpc.max_in_flight.unwrap_or(gatecast_core::rpc::RPC_DEFAULTS.max_in_flight),
+        timeout_ms: config.rpc.timeout_ms.unwrap_or(gatecast_core::rpc::RPC_DEFAULTS.timeout_ms),
+    };
 
     if let Some(oidc) = &config.oidc {
         if !gatecast_proxy::jwks::is_trustworthy_uri(&oidc.jwks_uri) {

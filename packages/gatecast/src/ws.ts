@@ -35,13 +35,32 @@ import { context as otelContext } from '@opentelemetry/api';
  * receives none back **closes the connection immediately**. Echoing the
  * credential entry is what makes that transport usable at all.
  */
-const wss = new WebSocketServer({
-  noServer: true,
-  // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
-  // when offered (a credential entry beside it has already been read).
-  handleProtocols: (protocols, req) =>
-    graphqlUpgrades.has(req) && protocols.has(GRAPHQL_WS_SUBPROTOCOL) ? GRAPHQL_WS_SUBPROTOCOL : selectSubprotocol(protocols),
-});
+const servers = new Map<number, WebSocketServer>();
+
+/**
+ * The server for one message-size cap (`websocket.maxMessageBytes`): `ws`
+ * takes it at construction. Past it the connection closes with 1009, as
+ * Rust's does. ⚠ `ws` caps messages only; Rust also caps a single frame
+ * (1 MiB), which `ws` cannot.
+ */
+function serverFor(maxMessageBytes: number): WebSocketServer {
+  let server = servers.get(maxMessageBytes);
+  if (!server) {
+    server = new WebSocketServer({
+      noServer: true,
+      maxPayload: maxMessageBytes,
+      // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
+      // when offered (a credential entry beside it has already been read).
+      handleProtocols: (protocols, req) =>
+        graphqlUpgrades.has(req) && protocols.has(GRAPHQL_WS_SUBPROTOCOL) ? GRAPHQL_WS_SUBPROTOCOL : selectSubprotocol(protocols),
+    });
+    servers.set(maxMessageBytes, server);
+  }
+  return server;
+}
+
+/** `websocket.maxMessageBytes`' default. ⇄ Rust `WsLimits::default().max_message`. */
+export const DEFAULT_WS_MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 
 /** Upgrades to a route that serves GraphQL subscriptions. */
 const graphqlUpgrades = new WeakSet<IncomingMessage>();
@@ -69,7 +88,12 @@ export function handleUpgrade(
   // provenance of the original HTTP request, not of anything sent later.
   const origin = connectionMetadata(req, 'main', 'ws');
   if (route.graphqlGuard && route.graphqlGuard.subscriptions.length > 0) graphqlUpgrades.add(req);
-  wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+  serverFor(config.wsMaxMessageBytes ?? DEFAULT_WS_MAX_MESSAGE_BYTES).handleUpgrade(req, socket, head, (ws: WebSocket) => {
+    // ⚠ A client breaking the protocol (a reserved opcode, an unmasked frame,
+    // a message over the cap) makes `ws` emit `error`, then close the
+    // connection itself (1002, 1009…). Unlistened, that `error` was an
+    // uncaught exception: one six-byte frame stopped the process.
+    ws.on('error', (err: Error & { code?: string }) => debug('[ws] protocol error, closing: %s', err.code ?? err.message));
     if (ws.protocol === GRAPHQL_WS_SUBPROTOCOL && route.graphqlGuard) {
       serveGraphqlWs(ws, route, route.graphqlGuard, reqCtx, pubsubHooks, { origin });
       return;

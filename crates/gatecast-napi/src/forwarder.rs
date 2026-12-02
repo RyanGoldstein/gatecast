@@ -54,6 +54,9 @@ pub struct NativeForwarderOptions {
     pub http3_ca_pem: Option<String>,
     /// Backends never to upgrade, whatever they advertise.
     pub http3_opt_out: Option<Vec<String>>,
+    /// `timeouts.backendHeadersMs`: longest wait for a backend's response
+    /// headers; 0 waits forever. Default 60 000.
+    pub backend_timeout_ms: Option<f64>,
 }
 
 /// One header, as a pair — repeated headers are repeated pairs.
@@ -117,6 +120,7 @@ impl NativeForwarder {
 
         let mut config = gatecast_proxy::ProxyConfig::new(first);
         config.backends = backends;
+        config.backend_timeout = crate::listener::duration_ms(options.backend_timeout_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT);
         config.upstream_roots = match options.upstream_ca_pem.as_deref() {
             Some(pem) => Some(roots_from_pem(pem, "upstreamCaPem")?),
             None => None,

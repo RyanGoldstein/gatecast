@@ -109,6 +109,13 @@ pub struct NativeListenerOptions {
     pub client_trusted_proxies: Option<String>,
     /// `clientAddress.header`: `x-forwarded-for` (default) or `forwarded`.
     pub client_header: Option<String>,
+    /// `timeouts.headersMs` / `timeouts.backendHeadersMs`; 0 waits forever.
+    pub header_timeout_ms: Option<f64>,
+    pub backend_timeout_ms: Option<f64>,
+    /// `maxHeaderBytes`. Default 16 KiB.
+    pub max_header_bytes: Option<u32>,
+    /// `websocket.maxMessageBytes`. Default 8 MiB.
+    pub ws_max_message_bytes: Option<u32>,
     /// `upstreamTls.clientCert`: the proxy's own certificate for https
     /// backends, its key, and the CAs trusted for backends (all PEM).
     pub upstream_client_cert_pem: Option<String>,
@@ -255,6 +262,12 @@ impl NativeListener {
             Some(h) => gatecast_core::client_address::ClientHeader::parse(h)
                 .ok_or_else(|| napi::Error::from_reason(format!("clientHeader: {h:?} is not x-forwarded-for or forwarded")))?,
         };
+        config.header_timeout = duration_ms(options.header_timeout_ms, gatecast_proxy::DEFAULT_HEADER_TIMEOUT);
+        config.backend_timeout = duration_ms(options.backend_timeout_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT);
+        config.max_header_bytes = options.max_header_bytes.map_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES, |b| b as usize);
+        if let Some(max) = options.ws_max_message_bytes {
+            config.ws_limits.max_message = max as usize;
+        }
         config.client_address = gatecast_core::client_address::ClientAddressConfig::new(
             &gatecast_core::net::parse_rules(options.client_trusted_proxies.as_deref()),
             header,
@@ -425,3 +438,11 @@ pub fn native_auth_methods(auth_config: String) -> Vec<String> {
     gatecast_proxy::auth_config::AuthPluginConfig::from_json(&auth_config).servable()
 }
 
+/// A millisecond option: unset is `default`, 0 (or less) is no limit.
+pub(crate) fn duration_ms(ms: Option<f64>, default: std::time::Duration) -> Option<std::time::Duration> {
+    match ms {
+        None => Some(default),
+        Some(ms) if ms <= 0.0 || !ms.is_finite() => None,
+        Some(ms) => Some(std::time::Duration::from_millis(ms as u64)),
+    }
+}

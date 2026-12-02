@@ -226,9 +226,34 @@ export function tlsForHttp2(tls: TlsOptions | undefined, http2: boolean): TlsOpt
   return { ...tls, alpnProtocols: alpn };
 }
 
+/** HTTP/1.1 limits on a request head (`docs/LIMITS.md` §4). */
+export interface ListenerLimits {
+  /** Longest wait for a request's headers (slowloris). 0: Node's default (60 s). */
+  headersMs?: number;
+  /** Largest request head. Default Node's, 16 KiB; larger is 431. */
+  maxHeaderBytes?: number;
+}
+
+function nodeLimits(limits: ListenerLimits): { headersTimeout?: number; requestTimeout?: number; connectionsCheckingInterval?: number; maxHeaderSize?: number } {
+  const out: ReturnType<typeof nodeLimits> = {};
+  if (limits.headersMs !== undefined && limits.headersMs > 0) {
+    out.headersTimeout = limits.headersMs;
+    // Node refuses a header timeout above the whole-request timeout (300 s).
+    if (limits.headersMs > 300_000) out.requestTimeout = limits.headersMs;
+    // Node checks the timeouts on this sweep (30 s by default), which would
+    // make a 10 s limit act at up to 40 s.
+    out.connectionsCheckingInterval = Math.min(1_000, limits.headersMs);
+  }
+  if (limits.maxHeaderBytes !== undefined) out.maxHeaderSize = limits.maxHeaderBytes;
+  return out;
+}
+
 /** The listener: HTTP/1.1, plus HTTP/2 unless `http2` is false (see `http2.ts`). */
-export function createListener(handler: RequestListener, tls?: TlsOptions, http2 = true): Server {
-  const server = tls ? (createHttpsServer(secureContext(tls), handler) as unknown as Server) : createHttpServer(handler);
+export function createListener(handler: RequestListener, tls?: TlsOptions, http2 = true, limits: ListenerLimits = {}): Server {
+  const node = nodeLimits(limits);
+  const server = tls
+    ? (createHttpsServer({ ...secureContext(tls), ...node }, handler) as unknown as Server)
+    : createHttpServer(node, handler);
   if (http2) attachHttp2(server, handler);
   return server;
 }

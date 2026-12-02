@@ -281,6 +281,16 @@ pub struct ProxyConfig {
     /// Who the client is behind trusted proxies (`docs/LIMITS.md` §1) — for
     /// limits, IP lists and logs, ⚠ never for auth. Default: the socket peer.
     pub client_address: gatecast_core::client_address::ClientAddressConfig,
+    /// Longest wait for a backend's response headers, from when the request
+    /// starts — TypeScript's `timeouts.backendHeadersMs`. Past it: 504, not
+    /// retried. `None`: wait forever. Default 60 s.
+    pub backend_timeout: Option<std::time::Duration>,
+    /// Longest wait for a client's request headers (slowloris) — TypeScript's
+    /// `timeouts.headersMs`. HTTP/1.1. `None`: wait forever. Default 10 s.
+    pub header_timeout: Option<std::time::Duration>,
+    /// Largest request head (request line and headers) — TypeScript's
+    /// `maxHeaderBytes`. HTTP/1.1; larger is 431. Default 16 KiB, Node's.
+    pub max_header_bytes: usize,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
@@ -414,6 +424,9 @@ impl ProxyConfig {
             session_cookie: None,
             session_handover_path: None,
             client_address: Default::default(),
+            backend_timeout: Some(DEFAULT_BACKEND_TIMEOUT),
+            header_timeout: Some(DEFAULT_HEADER_TIMEOUT),
+            max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
             overrides: Arc::default(),
@@ -682,6 +695,62 @@ pub fn failure_response(err: &hyper_util::client::legacy::Error) -> Response<Pro
         builder = builder.header("retry-after", RETRY_AFTER_SECONDS.to_string());
     }
     builder.body(body).expect("failure response builds")
+}
+
+/// `ProxyConfig.backend_timeout`'s default (`docs/LIMITS.md` §4).
+pub const DEFAULT_BACKEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// `ProxyConfig.header_timeout`'s default.
+pub const DEFAULT_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// `ProxyConfig.max_header_bytes`'s default: Node's `maxHeaderSize`.
+pub const DEFAULT_MAX_HEADER_BYTES: usize = 16 * 1024;
+
+/// The backend did not send its response headers in time.
+struct BackendTimedOut(std::time::Duration);
+
+/// A backend call, bounded by `backend_timeout`.
+async fn within_backend_timeout<T>(
+    limit: Option<std::time::Duration>,
+    call: impl std::future::Future<Output = T>,
+) -> Result<T, BackendTimedOut> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, call).await.map_err(|_| BackendTimedOut(limit)),
+        None => Ok(call.await),
+    }
+}
+
+/// 504 for a backend that did not answer in time — TypeScript's
+/// `failureResponse(BackendTimeoutError)`, byte for byte. Not retryable: the
+/// request may have been acted on.
+fn timeout_response(BackendTimedOut(limit): BackendTimedOut) -> Response<ProxyBody> {
+    gatecast_core::dp_error!("gatecast-proxy: upstream failure class=timeout -> 504");
+    crate::telemetry::instruments().errors.add(
+        1,
+        &[
+            opentelemetry::KeyValue::new("source", "proxy"),
+            opentelemetry::KeyValue::new("code", "ETIMEDOUT"),
+            opentelemetry::KeyValue::new("class", "timeout"),
+        ],
+    );
+    crate::telemetry::record_refusal(crate::telemetry::Refusal::BackendTimeout);
+    let body = format!(r#"{{"error":"backend did not respond within {}ms","class":"timeout"}}"#, limit.as_millis());
+    Response::builder()
+        .status(StatusCode::GATEWAY_TIMEOUT)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed())
+        .expect("timeout response builds")
+}
+
+/// How every inbound connection is served: HTTP/1.1 limits a slow or
+/// oversized request head (`docs/LIMITS.md` §4).
+fn connection_builder(config: &ProxyConfig) -> auto::Builder<TokioExecutor> {
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(config.header_timeout)
+        // hyper refuses a buffer under 8 KiB.
+        .max_buf_size(config.max_header_bytes.max(8 * 1024));
+    builder
 }
 
 /// The listener's request body, as the forwarder takes it.
@@ -1883,7 +1952,11 @@ async fn forward_upstream_inner(
                         config.upstream_roots.clone(),
                         config.upstream_client_cert.clone(),
                     ));
-                return match buffered_client.request(upstream).await {
+                let answer = match within_backend_timeout(config.backend_timeout, buffered_client.request(upstream)).await {
+                    Ok(answer) => answer,
+                    Err(timed_out) => return timeout_response(timed_out),
+                };
+                return match answer {
                     Ok(response) => {
                         let (mut rparts, rbody) = response.into_parts();
                         // The same advertisement the main path adds. Duplicated
@@ -1903,9 +1976,10 @@ async fn forward_upstream_inner(
 
     let response = match body {
         UpstreamRequestBody::Streamed(stream) => {
-            match client.request(Request::from_parts(parts, stream)).await {
-                Ok(response) => response,
-                Err(err) => return failure_response(&err),
+            match within_backend_timeout(config.backend_timeout, client.request(Request::from_parts(parts, stream))).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(err)) => return failure_response(&err),
+                Err(timed_out) => return timeout_response(timed_out),
             }
         }
         UpstreamRequestBody::Buffered(bytes) => {
@@ -1918,9 +1992,11 @@ async fn forward_upstream_inner(
                         .map_err(|never| match never {})
                         .boxed(),
                 );
-                match client.request(request).await {
-                    Ok(response) => break response,
-                    Err(err) => {
+                match within_backend_timeout(config.backend_timeout, client.request(request)).await {
+                    // ⚠ Not retried: the backend may have acted on it.
+                    Err(timed_out) => return timeout_response(timed_out),
+                    Ok(Ok(response)) => break response,
+                    Ok(Err(err)) => {
                         let failure = classify_upstream_error(&err);
                         let decision = gatecast_core::retry::should_retry(
                             parts.method.as_str(),
@@ -2769,6 +2845,7 @@ pub(crate) fn serve_io<I>(
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     tokio::spawn(async move {
+        let builder = connection_builder(&config);
         let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
             // Only HTTP/3 arrives here; telemetry records it as such.
             req.extensions_mut().insert(crate::telemetry::ViaHttp3);
@@ -2796,7 +2873,7 @@ pub(crate) fn serve_io<I>(
                 ),
             )
         });
-        if let Err(err) = auto::Builder::new(TokioExecutor::new())
+        if let Err(err) = builder
             .serve_connection_with_upgrades(TokioIo::new(io), service)
             .await
         {
@@ -3050,7 +3127,7 @@ impl HttpServer {
                                     crate::tls::verified_peer(&client_certs, stream.get_ref().1)
                                         .map(Arc::new);
                                 let facts = crate::exchange::tls_facts(stream.get_ref().1, cert.is_some());
-                                auto::Builder::new(TokioExecutor::new())
+                                connection_builder(&config)
                                     .serve_connection_with_upgrades(
                                         TokioIo::new(stream),
                                         service_for(cert, Some(facts)),
@@ -3071,7 +3148,7 @@ impl HttpServer {
                     // and the socket is then closed, which looks like a
                     // network fault.
                     None => {
-                        auto::Builder::new(TokioExecutor::new())
+                        connection_builder(&config)
                             .serve_connection_with_upgrades(TokioIo::new(stream), service_for(None, None))
                             .await
                     }

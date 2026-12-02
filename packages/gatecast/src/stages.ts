@@ -386,9 +386,9 @@ export function forwardStage(
                 // the mismatch. The buffer's own length is the truth.
                 outgoingHeaders['content-length'] = String(buffered.length);
                 delete outgoingHeaders['transfer-encoding'];
-                resp = await forwardBuffered(backendUrl, method, path, outgoingHeaders, buffered, upstreamTls, backendName);
+                resp = await forwardBuffered(backendUrl, method, path, outgoingHeaders, buffered, upstreamTls, backendName, config.backendTimeoutMs);
               } else {
-                resp = await forwardRequest(backendUrl, method, path, outgoingHeaders, null, undefined, upstreamTls, req);
+                resp = await forwardRequest(backendUrl, method, path, outgoingHeaders, null, config.backendTimeoutMs, upstreamTls, req);
               }
               fwdSpan.setAttribute('http.status_code', resp.statusCode ?? 0);
               fwdSpan.end();
@@ -464,10 +464,11 @@ async function forwardBuffered(
   body: Buffer,
   upstreamTls: ReturnType<typeof upstreamSecureContext>,
   backendName: string,
+  timeoutMs: number | undefined,
 ): Promise<IncomingMessage> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await forwardRequest(backendUrl, method, path, headers, body, undefined, upstreamTls);
+      return await forwardRequest(backendUrl, method, path, headers, body, timeoutMs, upstreamTls);
     } catch (err) {
       const decision = shouldRetry(method, classifyUpstreamError(err), attempt);
       if (!decision.retry) {

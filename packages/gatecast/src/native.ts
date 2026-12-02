@@ -157,6 +157,8 @@ export interface NativeForwarderOptions {
   claimsHeader?: string;
   http3CaPem?: string;
   http3OptOut?: string[];
+  /** Longest wait for a backend's response headers, in ms; 0 waits forever. Default 60 000. */
+  backendTimeoutMs?: number;
 }
 
 export interface NativeHeaderPair {

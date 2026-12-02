@@ -53,6 +53,15 @@ pub struct ServerConfig {
     pub oidc: Option<OidcConfig>,
     #[serde(default)]
     pub websocket: WebSocketConfig,
+    /// Timeouts (`docs/LIMITS.md` §4) — TypeScript's `timeouts`.
+    #[serde(default)]
+    pub timeouts: TimeoutsConfig,
+    /// Largest request head — TypeScript's `maxHeaderBytes`. Default 16 KiB.
+    #[serde(default, rename = "maxHeaderBytes")]
+    pub max_header_bytes: Option<usize>,
+    /// Request/response over a connection — TypeScript's `rpc`.
+    #[serde(default)]
+    pub rpc: RpcFileConfig,
     #[serde(default)]
     pub tls: Option<TlsConfig>,
     #[serde(default)]
@@ -171,6 +180,44 @@ pub struct SignedFileConfig {
     /// Also read the token from this cookie.
     #[serde(default)]
     pub cookie_name: Option<String>,
+}
+
+/// `timeouts` — milliseconds; 0 turns one off.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TimeoutsConfig {
+    /// Longest wait for a request's headers. Default 10 000.
+    #[serde(default)]
+    pub headers_ms: Option<u64>,
+    /// Longest wait for a backend's response headers. Default 60 000.
+    #[serde(default)]
+    pub backend_headers_ms: Option<u64>,
+}
+
+impl TimeoutsConfig {
+    fn duration(ms: Option<u64>, default: std::time::Duration) -> Option<std::time::Duration> {
+        match ms {
+            None => Some(default),
+            Some(0) => None,
+            Some(ms) => Some(std::time::Duration::from_millis(ms)),
+        }
+    }
+    pub fn headers(&self) -> Option<std::time::Duration> {
+        Self::duration(self.headers_ms, gatecast_proxy::DEFAULT_HEADER_TIMEOUT)
+    }
+    pub fn backend_headers(&self) -> Option<std::time::Duration> {
+        Self::duration(self.backend_headers_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT)
+    }
+}
+
+/// `rpc` — `{ maxInFlight, timeoutMs }`, TypeScript's server-wide `rpc`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RpcFileConfig {
+    #[serde(default)]
+    pub max_in_flight: Option<u32>,
+    #[serde(default)]
+    pub timeout_ms: Option<u32>,
 }
 
 /// `clientAddress` — `{ trustedProxies: [...], header: "x-forwarded-for" }`.
@@ -620,6 +667,22 @@ mod tests {
             serde_json::from_str::<ServerConfig>(r#"{"backend":"x","stun":{"prot":3478}}"#)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn timeouts_header_limit_and_rpc() {
+        let config: ServerConfig = serde_json::from_str(
+            r#"{"backend":"x","timeouts":{"headersMs":5000,"backendHeadersMs":0},"maxHeaderBytes":32768,"rpc":{"maxInFlight":4,"timeoutMs":1000}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.timeouts.headers(), Some(std::time::Duration::from_millis(5000)));
+        assert_eq!(config.timeouts.backend_headers(), None, "0 turns it off");
+        assert_eq!(config.max_header_bytes, Some(32768));
+        assert_eq!((config.rpc.max_in_flight, config.rpc.timeout_ms), (Some(4), Some(1000)));
+        let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
+        assert_eq!(defaults.timeouts.headers(), Some(gatecast_proxy::DEFAULT_HEADER_TIMEOUT));
+        assert_eq!(defaults.timeouts.backend_headers(), Some(gatecast_proxy::DEFAULT_BACKEND_TIMEOUT));
+        assert!(serde_json::from_str::<ServerConfig>(r#"{"backend":"x","timeouts":{"header":1}}"#).is_err());
     }
 
     #[test]

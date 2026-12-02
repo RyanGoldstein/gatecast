@@ -13,7 +13,7 @@ import type { SecureContextOptions, TLSSocket } from 'node:tls';
 import { HttpHeaders } from './http.js';
 import { BackendEntry, ProxyConfig, resolveBackendUrl } from './config.js';
 import { debug } from './debug.js';
-import { getInstruments } from './telemetry.js';
+import { getInstruments, recordRefusal } from './telemetry.js';
 import type { VerifiedClientCert } from './upstream-tls.js';
 
 /**
@@ -70,6 +70,8 @@ export interface ClassifiedUpstreamError {
 }
 
 export function classifyUpstreamError(err: unknown): ClassifiedUpstreamError {
+  // Our own deadline (`timeouts.backendHeadersMs`): the backend never answered.
+  if (err instanceof BackendTimeoutError) return { errorClass: 'timeout', statusCode: 504, retryable: false, code: 'ETIMEDOUT' };
   const code = (err as { code?: string } | undefined)?.code;
   switch (code) {
     // No listener behind the address. On a ClusterIP: no ready endpoints.
@@ -282,7 +284,8 @@ export function failureResponse(err: unknown): { status: number; headers: HttpHe
   const classified = classifyUpstreamError(err);
   // An error carrying an explicit statusCode came from a hook deciding the
   // response, not from the socket — honour it and don't reclassify.
-  const explicit = (err as { statusCode?: number } | undefined)?.statusCode;
+  // Our own backend deadline carries 504 too, but is a timeout, not a hook's choice.
+  const explicit = err instanceof BackendTimeoutError ? undefined : (err as { statusCode?: number } | undefined)?.statusCode;
   const status = explicit ?? classified.statusCode;
   const errorClass = explicit ? 'hook' : classified.errorClass;
   getInstruments().errors.add(1, {
@@ -292,6 +295,7 @@ export function failureResponse(err: unknown): { status: number; headers: HttpHe
     code: classified.code ?? 'none',
     class: errorClass,
   });
+  if (err instanceof BackendTimeoutError) recordRefusal('backend_timeout');
   const message = err instanceof Error ? err.message : 'Internal proxy error';
   debug('[proxy] upstream failure class=%s code=%s -> %d', classified.errorClass, classified.code, status);
   const headers: HttpHeaders = { 'Content-Type': 'application/json' };

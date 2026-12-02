@@ -262,6 +262,10 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   /** `clientAddress`: checked rules (unexpanded) and the header. */
   clientTrustedProxies?: readonly string[];
   clientHeader?: string;
+  headerTimeoutMs?: number;
+  backendTimeoutMs?: number;
+  maxHeaderBytes?: number;
+  wsMaxMessageBytes?: number;
   upstreamTls?: UpstreamTlsOptions;
   disabledPathStatus?: number;
   controlPrefix: string;
@@ -307,6 +311,10 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       sessionCookie: settings.sessionCookie,
       clientTrustedProxies: settings.clientTrustedProxies?.length ? settings.clientTrustedProxies.join(',') : undefined,
       clientHeader: settings.clientHeader,
+      headerTimeoutMs: settings.headerTimeoutMs,
+      backendTimeoutMs: settings.backendTimeoutMs,
+      maxHeaderBytes: settings.maxHeaderBytes,
+      wsMaxMessageBytes: settings.wsMaxMessageBytes,
       ...upstreamTlsOptions(settings.upstreamTls),
       disabledPathStatus: settings.disabledPathStatus,
       controlPrefix: settings.controlPrefix,

@@ -129,6 +129,14 @@ limits: {
 - **hyper:** they map onto `header_read_timeout` (which needs a timer; none is
   set today, so hyper waits forever) and the connection builder's limits.
 
+**Built (part 2):** `timeouts.headersMs`, `timeouts.backendHeadersMs` and
+`maxHeaderBytes` in both runtimes (`gatecast-server`: `timeouts`,
+`maxHeaderBytes`). `bodyIdle` is not built: Node has no per-pause body timeout
+that leaves SSE alone, and hyper has none. `keepAlive` stays Node's 5 s.
+`backendHeadersMs` runs from when the request starts, so a slow upload counts
+against it. Off (0) means no limit in Rust; in Node the header timeout falls
+back to Node's own 60 s.
+
 ⚠ **Two of these change behaviour by default:**
 - `headers` 10 s;
 - `backendHeaders` 60 s (a slow backend answers `504` instead of holding the
@@ -148,6 +156,18 @@ Three gaps where only one runtime has the limit:
 
 Optional per-route `maxBodyBytes` for proxied requests (default off: bodies
 stream).
+
+**Built (part 2):**
+- TypeScript `websocket.maxMessageBytes` (default 8 MiB). ⚠ The `ws`
+  library caps messages only, so Rust's 1 MiB frame cap has no TypeScript
+  counterpart: a single frame between 1 and 8 MiB is refused by Rust and
+  accepted by TypeScript.
+- `gatecast-server` `rpc` (server-wide; no per-route setting in Rust).
+- TypeScript's 1 MiB control-body cap (callback, message, publish, config).
+- 🔒 Found on the way: TypeScript never listened for a WebSocket's `error`
+  event, so one malformed frame from any client was an uncaught exception
+  that stopped the process. Fixed; `@finaldraft/dynamic-proxy` 3.x has the
+  same code.
 
 ## 6. IP lists
 

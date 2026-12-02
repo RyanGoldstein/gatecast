@@ -60,6 +60,10 @@ export interface ProxyConfig {
   upstreamTls?: import('./upstream-tls.js').UpstreamTlsOptions;
   /** Removed from the `Cookie` header of every forwarded request: the session handoff's cookie (docs/SESSION.md). */
   sessionCookie?: string;
+  /** Longest wait for a backend's response headers (`timeouts.backendHeadersMs`); 0 or unset: forever. */
+  backendTimeoutMs?: number;
+  /** Largest WebSocket message accepted (`websocket.maxMessageBytes`). */
+  wsMaxMessageBytes?: number;
   /**
    * Which forwarding headers to emit — `both` by default.
    *

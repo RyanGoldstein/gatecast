@@ -2,6 +2,7 @@ import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
 import { handleSession, resolveSession } from './session.js';
+import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
@@ -14,7 +15,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, ConfigOverrides } from './config.js';
 import type { BackendEntry } from './config.js';
-import { createProxyHandler, HooksInput, ResolvedRoute, collectBody, parseBackendUrls } from './proxy.js';
+import { createProxyHandler, HooksInput, ResolvedRoute, parseBackendUrls } from './proxy.js';
 import { defaultHooks, ProxyHooks, type RouteHandler, Context, ProxyResponseContext, ConnectionInfo } from './hooks.js';
 import { lazyBody, assertFlow } from './module.js';
 import type { ClientMessageContext } from './hooks.js';
@@ -394,6 +395,21 @@ export interface ServerOptions {
    * for auth, which reads the socket's peer only. Default: the socket peer.
    */
   clientAddress?: import('./client-address.js').ClientAddressOptions;
+  /**
+   * Timeouts (`docs/LIMITS.md` §4), in milliseconds; 0 turns one off.
+   * - `headersMs`: longest wait for a request's headers (slowloris). Default
+   *   10 000. HTTP/1.1. Off: Node's own default (60 s) still applies.
+   * - `backendHeadersMs`: longest wait for a backend's response headers, from
+   *   when the request starts. Past it: 504, not retried. Default 60 000.
+   */
+  timeouts?: { headersMs?: number; backendHeadersMs?: number };
+  /** Largest request head (request line and headers). Default 16 KiB; larger is 431. HTTP/1.1. */
+  maxHeaderBytes?: number;
+  /**
+   * WebSocket limits. `maxMessageBytes`: the largest message a client may
+   * send; past it the connection closes with 1009. Default 8 MiB, Rust's.
+   */
+  websocket?: { maxMessageBytes?: number };
 
   /** Each webhook received under `webhooks.path`, body byte for byte. Fire-and-forget; an error is logged. */
   onWebhook?: (webhook: Webhook) => void | Promise<void>;
@@ -917,6 +933,13 @@ export function classifyRoute(
  * nothing changes.
  */
 export const ATTACH_TARGET = Symbol('gatecast.attachTarget');
+
+/** `timeouts.headersMs`'s default (docs/LIMITS.md §4). ⇄ Rust `DEFAULT_HEADER_TIMEOUT`. */
+export const DEFAULT_HEADERS_TIMEOUT_MS = 10_000;
+/** `timeouts.backendHeadersMs`'s default. ⇄ Rust `DEFAULT_BACKEND_TIMEOUT`. */
+export const DEFAULT_BACKEND_HEADERS_TIMEOUT_MS = 60_000;
+/** `maxHeaderBytes`' default: Node's. ⇄ Rust `DEFAULT_MAX_HEADER_BYTES`. */
+export const DEFAULT_MAX_HEADER_BYTES = 16 * 1024;
 
 export async function startServer(options: ServerOptions = {}): Promise<StartServerResult> {
   const attachTarget = (options as { [ATTACH_TARGET]?: Server })[ATTACH_TARGET];
@@ -1458,6 +1481,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         claimsHeader: config.principalHeader?.claimsName,
         http3CaPem: options.http3Upstream === undefined ? undefined : readPem(options.http3Upstream.ca),
         http3OptOut: [...(options.http3UpstreamOptOut ?? [])],
+        backendTimeoutMs: options.timeouts?.backendHeadersMs ?? DEFAULT_BACKEND_HEADERS_TIMEOUT_MS,
       });
     }
   }
@@ -1490,6 +1514,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   };
 
   const mainSurfaces = surfacesOn(surfaces, config.port);
+
+  // Timeouts and the request-head limit (docs/LIMITS.md §4).
+  const headersMs = options.timeouts?.headersMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
+  const backendHeadersMs = options.timeouts?.backendHeadersMs ?? DEFAULT_BACKEND_HEADERS_TIMEOUT_MS;
+  const maxHeaderBytes = options.maxHeaderBytes ?? DEFAULT_MAX_HEADER_BYTES;
+  config.backendTimeoutMs = backendHeadersMs > 0 ? backendHeadersMs : undefined;
+  const listenerLimits = { headersMs, maxHeaderBytes };
+  config.wsMaxMessageBytes = options.websocket?.maxMessageBytes;
 
   // The client behind trusted proxies: checked at startup, so a `*` or a typo
   // refuses to start rather than trusting more than was meant.
@@ -1701,7 +1733,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       },
     );
-  }, nativeTcpBindings || attachTarget ? undefined : tls, http2 && !attachTarget);
+  }, nativeTcpBindings || attachTarget ? undefined : tls, http2 && !attachTarget, listenerLimits);
 
   // 6. WebSocket upgrade handling
   // HTTP/3 connections are served here (see the QUIC listener above).
@@ -1905,6 +1937,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       ...(session ? { sessionPath, sessionCookie: session.accept?.cookieName } : {}),
       clientTrustedProxies: trustedProxyRules,
       clientHeader,
+      headerTimeoutMs: headersMs,
+      backendTimeoutMs: backendHeadersMs,
+      maxHeaderBytes,
+      wsMaxMessageBytes: options.websocket?.maxMessageBytes,
       upstreamTls: config.upstreamTls,
       disabledPathStatus: options.disabledPathStatus,
       controlPrefix: mainSurfaces[0]?.prefix ?? DEFAULT_PREFIX,
@@ -1962,7 +1998,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           res.end(JSON.stringify({ error: 'Internal server error' }));
         }
       }
-    }, surfaceTls, http2);
+    }, surfaceTls, http2, listenerLimits);
     if (surfaceTls) {
       watchTlsMaterial(extra, surfaceTls, {
         log: (message) => console.log(`${logPrefix()}: :${port} ${message}`),
@@ -2080,6 +2116,25 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   };
 }
 
+
+/** Largest control-endpoint body held in memory. ⇄ Rust `MAX_CONTROL_BODY_BYTES`. */
+export const MAX_CONTROL_BODY_BYTES = 1024 * 1024;
+
+/**
+ * A control endpoint's body (callback, message, publish, config), refused with
+ * 413 past `MAX_CONTROL_BODY_BYTES`: these are buffered whole, unlike proxied
+ * traffic, so an unbounded one is an allocation any caller can force.
+ * Undefined: refused, and answered.
+ */
+async function controlBody(req: IncomingMessage, res: ServerResponse): Promise<Buffer | undefined> {
+  const body = await readBounded(req, MAX_CONTROL_BODY_BYTES);
+  if (body !== 'too-large') return body;
+  recordRefusal('body_too_large');
+  res.writeHead(413, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: 'body exceeds the control-endpoint limit' }));
+  return undefined;
+}
+
 /**
  * Handle a backend callback POST to /_/callback/{connectionId}/{signature}.
  * Pipeline: onRequest → verify signature → onMessage → getConnection → onResponse → push.
@@ -2093,7 +2148,8 @@ async function handleCallback(
   stripPrefix: string,
 ): Promise<void> {
   // Collect body eagerly (needed for onRequest/onMessage)
-  const rawBody = await collectBody(req);
+  const rawBody = await controlBody(req, res);
+  if (rawBody === undefined) return;
 
   // Resolve route hooks
   const route = await resolveHooks(hooksInput, req);
@@ -2220,7 +2276,8 @@ async function handleMessage(
   surface: ResolvedSurface,
 ): Promise<void> {
   // Collect body first
-  const rawBody = await collectBody(req);
+  const rawBody = await controlBody(req, res);
+  if (rawBody === undefined) return;
 
   // Resolve route hooks
   const route = await resolveHooks(hooksInput, req);
@@ -2380,7 +2437,8 @@ async function handlePublishMessage(
   topic: string,
   decodeMessage?: PublishDecoder,
 ): Promise<void> {
-  const body = await collectBody(req);
+  const body = await controlBody(req, res);
+  if (body === undefined) return;
 
   let effectiveTopic = topic;
   let parsed: Record<string, unknown> | undefined;
@@ -2562,7 +2620,8 @@ async function tryControlSurface(
 
     if (req.method !== 'POST') return methodNotAllowed();
 
-    const body = await collectBody(req);
+    const body = await controlBody(req, res);
+    if (body === undefined) return true;
     let parsed: unknown;
     try {
       parsed = JSON.parse(body.toString('utf8') || '{}');
