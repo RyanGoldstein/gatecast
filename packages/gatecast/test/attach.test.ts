@@ -45,6 +45,16 @@ function get(path: string): Promise<{ status: number; type: string; body: string
   });
 }
 
+/** `client.js`'s redirect target. */
+function locationOf(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    httpRequest({ host: '127.0.0.1', port, path, agent: false }, (res) => {
+      res.resume();
+      resolve(String(res.headers.location ?? ''));
+    }).on('error', reject).end();
+  });
+}
+
 describe('attachGateway', () => {
   it('the app keeps every path the gateway does not own', async () => {
     expect(await get('/dashboard?x=1')).toMatchObject({ status: 200, body: 'app /dashboard?x=1' });
@@ -56,7 +66,8 @@ describe('attachGateway', () => {
   });
 
   it('the gateway serves its own paths: the client script, built for the connection path', async () => {
-    const r = await get('/_/client.js');
+    expect((await get('/_/client.js')).status).toBe(302);
+    const r = await get('/_/' + (await locationOf('/_/client.js')));
     expect(r.status).toBe(200);
     expect(r.type).toContain('javascript');
     expect(r.body).toContain('/_');

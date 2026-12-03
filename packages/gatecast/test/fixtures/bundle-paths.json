@@ -1,0 +1,29 @@
+{
+  "description": "Browser bundle paths (bundlePath / gatecast_core::surfaces::bundle_path): the whole url, prefix '/_'. expect null: not a bundle path.",
+  "cases": [
+    { "path": "/_/client", "expect": { "endpoint": "client", "types": false } },
+    { "path": "/_/client.js", "expect": { "endpoint": "client", "types": false } },
+    { "path": "/_/client.0123456789abcdef.js", "expect": { "endpoint": "client", "types": false, "hash": "0123456789abcdef" } },
+    { "path": "/_/client.d.ts", "expect": { "endpoint": "client", "types": true } },
+    { "path": "/_/client.0123456789abcdef.d.ts", "expect": { "endpoint": "client", "types": true, "hash": "0123456789abcdef" } },
+    { "path": "/_/worker", "expect": { "endpoint": "worker", "types": false } },
+    { "path": "/_/worker.js", "expect": { "endpoint": "worker", "types": false } },
+    { "path": "/_/worker.fedcba9876543210.js", "expect": { "endpoint": "worker", "types": false, "hash": "fedcba9876543210" } },
+    { "path": "/_/worker.d.ts", "expect": null },
+    { "path": "/_/worker.0123456789abcdef.d.ts", "expect": null },
+    { "path": "/_/client.0123456789abcdef", "expect": null },
+    { "path": "/_/client.0123456789abcde.js", "expect": null },
+    { "path": "/_/client.0123456789abcdef0.js", "expect": null },
+    { "path": "/_/client.0123456789ABCDEF.js", "expect": null },
+    { "path": "/_/client.0123456789abcdeg.js", "expect": null },
+    { "path": "/_/client..js", "expect": null },
+    { "path": "/_/client.js?v=1", "expect": null },
+    { "path": "/_/client.ts", "expect": null },
+    { "path": "/_/clientjs", "expect": null },
+    { "path": "/_/clients.js", "expect": null },
+    { "path": "/_/client.a.b.js", "expect": null },
+    { "path": "/_x/client.js", "expect": null },
+    { "path": "/_/sub/client.js", "expect": null },
+    { "path": "/client.js", "expect": null }
+  ]
+}

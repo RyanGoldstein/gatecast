@@ -185,7 +185,10 @@ async fn the_client_ENDPOINT_serves_the_bundle_and_never_opens_a_connection() {
         StatusCode::NOT_FOUND
     );
     let configured = start(true).await;
-    let (status, body) = get(format!("http://{configured}/_proxy/client"), false).await;
+    // `client` redirects to the versioned script (the_bundles_are_served_by_version…).
+    assert_eq!(get(format!("http://{configured}/_proxy/client"), false).await.0, StatusCode::FOUND);
+    let hash = gatecast_core::surfaces::bundle_hash(b"/* client */");
+    let (status, body) = get(format!("http://{configured}/_proxy/client.{hash}.js"), false).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body.collect().await.unwrap().to_bytes(),
@@ -302,28 +305,49 @@ async fn the_total_cap_is_503_and_frees_on_close() {
 }
 
 #[tokio::test]
-async fn client_d_ts_is_served_beside_the_client_and_named_by_it() {
-    let head = |url: String| async move {
+async fn the_bundles_are_served_by_version_as_typescript_serves_them() {
+    use gatecast_core::surfaces::bundle_hash;
+    let get = |url: String| async move {
         let response = client().request(Request::builder().uri(url).body(Full::new(Bytes::new())).unwrap()).await.unwrap();
         let (parts, body) = response.into_parts();
         (parts.status, parts.headers, body.collect().await.unwrap().to_bytes())
     };
+    let (client_hash, worker_hash, types_hash) = (bundle_hash(b"/* client */"), bundle_hash(b"/* worker */"), bundle_hash(b"// types"));
     let configured = start(true).await;
-    let (status, headers, _) = head(format!("http://{configured}/_proxy/client.js")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["x-typescript-types"], "./client.d.ts");
-    let (status, headers, body) = head(format!("http://{configured}/_proxy/client.d.ts")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["content-type"], "application/typescript; charset=utf-8");
-    assert_eq!(body, Bytes::from("// types"));
-    // The worker names no types.
-    let (_, headers, _) = head(format!("http://{configured}/_proxy/worker.js")).await;
+
+    // ⚠ client.js redirects to the versioned URL, cached five minutes.
+    for plain in ["client.js", "client"] {
+        let (status, headers, _) = get(format!("http://{configured}/_proxy/{plain}")).await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(headers["location"], format!("client.{client_hash}.js").as_str());
+        assert_eq!(headers["cache-control"], "public, max-age=300");
+    }
+    // The versioned URL: a year, immutable, naming its types by version.
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/client.{client_hash}.js")).await;
+    assert_eq!((status, body), (StatusCode::OK, Bytes::from("/* client */")));
+    assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
+    assert_eq!(headers["etag"], format!("\"{client_hash}\"").as_str());
+    assert_eq!(headers["x-typescript-types"], format!("./client.{types_hash}.d.ts").as_str());
+    // ⚠ A hash this build does not have: this build's bytes, never cached.
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/client.0000000000000000.js")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap(), body), (StatusCode::OK, "no-cache", Bytes::from("/* client */")));
+
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/worker.{worker_hash}.js")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap(), body), (StatusCode::OK, "public, max-age=31536000, immutable", Bytes::from("/* worker */")));
     assert!(headers.get("x-typescript-types").is_none());
+    let (status, headers, _) = get(format!("http://{configured}/_proxy/worker.js")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap()), (StatusCode::OK, "public, max-age=300"));
+
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/client.{types_hash}.d.ts")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap(), body), (StatusCode::OK, "public, max-age=31536000, immutable", Bytes::from("// types")));
+    assert_eq!(headers["content-type"], "application/typescript; charset=utf-8");
+    let (status, headers, _) = get(format!("http://{configured}/_proxy/client.d.ts")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap()), (StatusCode::OK, "public, max-age=300"));
 
     let unconfigured = start(false).await;
-    let (status, headers, _) = head(format!("http://{unconfigured}/_proxy/client.d.ts")).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(headers.get("x-typescript-types").is_none());
+    for path in ["client.js", "client.d.ts", format!("client.{client_hash}.js").as_str()] {
+        assert_eq!(get(format!("http://{unconfigured}/_proxy/{path}")).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]

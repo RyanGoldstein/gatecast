@@ -189,8 +189,11 @@ fn control_plane(
         (Some(client), Some(worker)) => match (std::fs::read_to_string(&client), std::fs::read_to_string(&worker)) {
             (Ok(client_js), Ok(worker_js)) => {
                 gatecast_core::dp_info!("gatecast-server:   browser bundles: {client}, {worker}");
-                let wrap = |js: &str| gatecast_core::surfaces::wrap_served(js, prefix, &served.connection_path);
-                plane = plane.with_browser_bundles(wrap(&client_js), wrap(&worker_js));
+                // The worker first: the client names it by its hash (`workerHash`).
+                let worker = gatecast_core::surfaces::wrap_served(&worker_js, prefix, &served.connection_path);
+                let worker_hash = gatecast_core::surfaces::bundle_hash(worker.as_bytes());
+                let client = gatecast_core::surfaces::wrap_served_client(&client_js, prefix, &served.connection_path, Some(&worker_hash));
+                plane = plane.with_browser_bundles(client, worker);
             }
             (Err(err), _) | (_, Err(err)) => {
                 gatecast_core::dp_error!("gatecast-server: invalid configuration — browser bundle unreadable: {err}");

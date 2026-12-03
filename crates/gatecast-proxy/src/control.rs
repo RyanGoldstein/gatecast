@@ -86,6 +86,8 @@ pub struct ControlPlane {
     /// `{prefix}/worker` as TypeScript does. `None`: those endpoints 404.
     browser_bundles: Option<(Bytes, Bytes)>,
     client_types: Option<Bytes>,
+    /// Each bundle's `bundle_hash` (client, worker, types): its versioned URL's.
+    bundle_hashes: (Option<String>, Option<String>, Option<String>),
     /// Single-flight: concurrent asks for one decision key share one hook call.
     in_flight: Mutex<HashMap<String, Arc<OnceCell<TopicAuthDecision>>>>,
     /// Server-side topic handlers — TypeScript's `server.on('topic', [pattern], handler)`.
@@ -275,6 +277,7 @@ impl ControlPlane {
             replay: std::sync::OnceLock::new(),
             browser_bundles: None,
             client_types: None,
+            bundle_hashes: (None, None, None),
             in_flight: Mutex::new(HashMap::new()),
             topic_handlers: Mutex::new(Vec::new()),
             next_handler_id: std::sync::atomic::AtomicU64::new(1),
@@ -508,16 +511,37 @@ impl ControlPlane {
     }
 
     /// Serve the browser client and worker (gatecast's built bundles).
+    ///
+    /// Served by version too (`client.<hash>.js`, `worker.<hash>.js`): the
+    /// hashes are of these bytes. Wrap the client with
+    /// `surfaces::wrap_served_client` and the worker's hash, so it loads its
+    /// worker by the versioned URL.
     pub fn with_browser_bundles(mut self, client_js: impl Into<Bytes>, worker_js: impl Into<Bytes>) -> Self {
-        self.browser_bundles = Some((client_js.into(), worker_js.into()));
+        let (client, worker) = (client_js.into(), worker_js.into());
+        self.bundle_hashes.0 = Some(gatecast_core::surfaces::bundle_hash(&client));
+        self.bundle_hashes.1 = Some(gatecast_core::surfaces::bundle_hash(&worker));
+        self.browser_bundles = Some((client, worker));
         self
+    }
+
+    /// The current hash of `client`, `worker` or the client's types (`types`),
+    /// when that file is configured.
+    pub fn bundle_hash(&self, file: &str) -> Option<&str> {
+        match file {
+            "client" => self.bundle_hashes.0.as_deref(),
+            "worker" => self.bundle_hashes.1.as_deref(),
+            "types" => self.bundle_hashes.2.as_deref(),
+            _ => None,
+        }
     }
 
     /// Serve the browser client's types at `{prefix}/client.d.ts` (gatecast's
     /// built `dist/served/client.d.ts`), named by `X-TypeScript-Types` on the
     /// client.
     pub fn with_client_types(mut self, types: impl Into<Bytes>) -> Self {
-        self.client_types = Some(types.into());
+        let types = types.into();
+        self.bundle_hashes.2 = Some(gatecast_core::surfaces::bundle_hash(&types));
+        self.client_types = Some(types);
         self
     }
 

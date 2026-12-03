@@ -350,13 +350,8 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
         Some(crate::messaging::ControlPath::Message { .. }) => return hosted("message"),
         None => {}
     }
-    for e in ["client", "worker"] {
-        if path == format!("{prefix}/{e}") || path == format!("{prefix}/{e}.js") {
-            return hosted(e);
-        }
-    }
-    if path == format!("{prefix}/client.d.ts") {
-        return hosted("client");
+    if let Some(bundle) = bundle_path(path, prefix) {
+        return hosted(bundle.endpoint);
     }
     if path == format!("{prefix}/config") {
         return hosted("config");
@@ -368,10 +363,65 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
 /// server decides: one function around it, called with them — TypeScript's
 /// `wrapServed`, byte for byte.
 pub fn wrap_served(bundle: &str, control_prefix: &str, connection_path: &str) -> String {
+    wrap_served_client(bundle, control_prefix, connection_path, None)
+}
+
+/// [`wrap_served`] for the client, naming its worker by hash (`workerHash`),
+/// so the worker is loaded by its versioned URL — TypeScript's `wrapServed`
+/// with its fourth argument.
+pub fn wrap_served_client(bundle: &str, control_prefix: &str, connection_path: &str, worker_hash: Option<&str>) -> String {
     let mut values = crate::json::Map::new();
     values.insert("controlPrefix".into(), crate::json::Value::String(control_prefix.into()));
     values.insert("connectionPath".into(), crate::json::Value::String(connection_path.into()));
+    if let Some(hash) = worker_hash {
+        values.insert("workerHash".into(), crate::json::Value::String(hash.into()));
+    }
     format!("(function (__gatecastServed) {{\n{bundle}\n}})({});\n", crate::json::Value::Object(values).to_string())
+}
+
+/// A bundle's version in its URL: the first 16 hex digits of the SHA-256 of
+/// the bytes served. TypeScript's `bundleHash`.
+pub fn bundle_hash(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// One of the browser bundles' paths, parsed ([`bundle_path`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundlePath {
+    /// `client` or `worker`.
+    pub endpoint: &'static str,
+    /// `client.d.ts`, the client's types, rather than a script.
+    pub types: bool,
+    /// The content hash in a versioned path (`client.<hash>.js`).
+    pub hash: Option<String>,
+}
+
+/// Which browser bundle a path names, the WHOLE url (no query): `<prefix>/client`,
+/// `client.js`, `client.<hash>.js`, `client.d.ts`, `client.<hash>.d.ts`, `worker`,
+/// `worker.js`, `worker.<hash>.js`. A hash is 16 lowercase hex digits; anything
+/// else is not a bundle path. TypeScript's `bundlePath`, held to the shared corpus
+/// `test/fixtures/bundle-paths.json`.
+pub fn bundle_path(path: &str, prefix: &str) -> Option<BundlePath> {
+    let file = path.strip_prefix(prefix)?.strip_prefix('/')?;
+    for endpoint in ["client", "worker"] {
+        if file == endpoint {
+            return Some(BundlePath { endpoint, types: false, hash: None });
+        }
+        let Some(rest) = file.strip_prefix(endpoint).and_then(|r| r.strip_prefix('.')) else { continue };
+        let (rest, types) = if endpoint == "client" && rest.ends_with("d.ts") {
+            (&rest[..rest.len() - "d.ts".len()], true)
+        } else {
+            (rest.strip_suffix("js")?, false)
+        };
+        if rest.is_empty() {
+            return Some(BundlePath { endpoint, types, hash: None });
+        }
+        let hash = rest.strip_suffix('.')?;
+        let valid = hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        return valid.then(|| BundlePath { endpoint, types, hash: Some(hash.to_string()) });
+    }
+    None
 }
 
 /// A control path belonging to a surface bound to ANOTHER port — refused

@@ -2233,6 +2233,45 @@ async fn forward_upstream_inner(
     Response::from_parts(parts, body.boxed())
 }
 
+/// A versioned bundle URL's cache: a year, never revalidated (TypeScript's `BUNDLE_IMMUTABLE_CACHE`).
+const BUNDLE_IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
+/// `client.js`'s redirect, and the unversioned worker and types: five minutes.
+const BUNDLE_SHORT_CACHE: &str = "public, max-age=300";
+
+/// One browser bundle by its path ([`gatecast_core::surfaces::bundle_path`]).
+fn serve_bundle(control: &crate::control::ControlPlane, bundle: &gatecast_core::surfaces::BundlePath) -> Response<ProxyBody> {
+    let file = if bundle.types { "types" } else { bundle.endpoint };
+    let body = if bundle.types { control.client_types() } else { control.browser_bundle(bundle.endpoint) };
+    let (Some(body), Some(current)) = (body, control.bundle_hash(file)) else {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    if bundle.endpoint == "client" && !bundle.types && bundle.hash.is_none() {
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", format!("client.{current}.js"))
+            .header("cache-control", BUNDLE_SHORT_CACHE)
+            .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
+            .expect("redirect builds");
+    }
+    let cache = match bundle.hash.as_deref() {
+        None => BUNDLE_SHORT_CACHE,
+        Some(hash) if hash == current => BUNDLE_IMMUTABLE_CACHE,
+        Some(_) => "no-cache",
+    };
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", if bundle.types { "application/typescript; charset=utf-8" } else { "application/javascript" })
+        .header("cache-control", cache)
+        .header("etag", format!("\"{current}\""));
+    // Where the script's types are, for tools that follow it.
+    if bundle.endpoint == "client" && !bundle.types {
+        if let Some(types) = control.bundle_hash("types") {
+            response = response.header("x-typescript-types", format!("./client.{types}.d.ts"));
+        }
+    }
+    response.body(Full::new(body).map_err(|never| match never {}).boxed()).expect("bundle response builds")
+}
+
 /// Serve one control endpoint.
 ///
 /// Kept out of `forward` because it is a different shape of work: `forward`
@@ -2274,28 +2313,13 @@ async fn serve_control(
         // browser client from. Connections now open on a messaging ROUTE, as in
         // TypeScript (see `admit`); here the bundles are served when the
         // control plane was given them, and nothing is otherwise.
-        // The client's types: `{prefix}/client.d.ts`, under the `client` endpoint.
-        "client" if path.ends_with("/client.d.ts") => Ok(match control.client_types() {
-            Some(types) => Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "application/typescript; charset=utf-8")
-                .header("cache-control", "public, max-age=3600")
-                .body(Full::new(types).map_err(|never| match never {}).boxed())
-                .expect("types response builds"),
-            None => error_response(StatusCode::NOT_FOUND, "Not found"),
-        }),
-        "client" | "worker" => Ok(match control.browser_bundle(endpoint) {
-            Some(js) => {
-                let mut response = Response::builder()
-                    .status(StatusCode::OK)
-                    .header("content-type", "application/javascript")
-                    .header("cache-control", "public, max-age=3600");
-                // Where the script's types are, for tools that follow it.
-                if endpoint == "client" && control.client_types().is_some() {
-                    response = response.header("x-typescript-types", "./client.d.ts");
-                }
-                response.body(Full::new(js).map_err(|never| match never {}).boxed()).expect("bundle response builds")
-            }
+        // Versioned (`client.<hash>.js`): cached a year, immutable. A hash
+        // this process does not have (a page from another build, mid-rollout)
+        // gets this build's bytes, never cached. `client.js` redirects to the
+        // versioned URL, cached five minutes; `worker.js` and `client.d.ts` are
+        // served as they are, five minutes. ⇄ TypeScript's control dispatcher.
+        "client" | "worker" => Ok(match gatecast_core::surfaces::bundle_path(path, control_prefix) {
+            Some(bundle) => serve_bundle(&control, &bundle),
             None => error_response(StatusCode::NOT_FOUND, "Not found"),
         }),
 

@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 export interface BrowserBundleOptions {
   minify?: boolean;
@@ -16,6 +17,22 @@ export interface BrowserBundles {
   workerJs: Buffer;
   /** `<prefix>/client.d.ts`: the served script's types (`clientTypes`). */
   clientTypes: Buffer;
+  /** Each file's `bundleHash`, its versioned URL's (`client.<hash>.js`). */
+  hashes: { client: string; worker: string; types: string };
+}
+
+/** A versioned bundle URL's cache: a year, never revalidated. */
+export const BUNDLE_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+/** `client.js`'s redirect, and the unversioned worker and types: five minutes. */
+export const BUNDLE_REDIRECT_CACHE = 'public, max-age=300';
+export const BUNDLE_SHORT_CACHE = BUNDLE_REDIRECT_CACHE;
+
+/**
+ * A bundle's version in its URL: the first 16 hex digits of the SHA-256 of
+ * the bytes served. Rust twin: `gatecast_core::surfaces::bundle_hash`.
+ */
+export function bundleHash(bytes: Buffer | string): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 }
 
 /**
@@ -30,6 +47,7 @@ export interface BrowserBundles {
 export const SERVED_DEFINE = {
   __CONTROL_PREFIX__: '__gatecastServed.controlPrefix',
   __DEFAULT_PATH__: '__gatecastServed.connectionPath',
+  __WORKER_HASH__: '__gatecastServed.workerHash',
 } as const;
 
 /** The served types' file name, beside the bundles in `dist/served`. */
@@ -67,9 +85,14 @@ export function servedFile(bundle: 'client' | 'worker', minify: boolean): string
   return `${bundle}${minify ? '.min' : ''}.js`;
 }
 
-/** A built bundle, given its values: one function around it, called with them. */
-export function wrapServed(bundle: string, controlPrefix: string, connectionPath: string): string {
-  return `(function (__gatecastServed) {\n${bundle}\n})(${JSON.stringify({ controlPrefix, connectionPath })});\n`;
+/**
+ * A built bundle, given its values: one function around it, called with them.
+ * `workerHash` (the client only): its worker's versioned URL, so the worker is
+ * cached as long as the client.
+ */
+export function wrapServed(bundle: string, controlPrefix: string, connectionPath: string, workerHash?: string): string {
+  const values = workerHash === undefined ? { controlPrefix, connectionPath } : { controlPrefix, connectionPath, workerHash };
+  return `(function (__gatecastServed) {\n${bundle}\n})(${JSON.stringify(values)});\n`;
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -117,17 +140,26 @@ export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBund
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const one = (bundle: 'client' | 'worker'): Buffer => Buffer.from(wrapServed(
+  const one = (bundle: 'client' | 'worker', workerHash?: string): Buffer => Buffer.from(wrapServed(
     fromSource
       ? buildFromSource(bundle, minify)
       : readFileSync(resolve(servedDir(), servedFile(bundle, minify)), 'utf8'),
     prefix,
     path,
+    workerHash,
   ));
-  const types = fromSource
+  const types = Buffer.from(fromSource
     ? clientTypes(readFileSync(resolve(here, 'react', 'types.ts'), 'utf8'))
-    : readFileSync(resolve(servedDir(), CLIENT_TYPES_FILE), 'utf8');
-  const bundles: BrowserBundles = { clientJs: one('client'), workerJs: one('worker'), clientTypes: Buffer.from(types) };
+    : readFileSync(resolve(servedDir(), CLIENT_TYPES_FILE), 'utf8'));
+  // The worker first: the client names it by its hash, so the client's own
+  // hash changes when the worker's does.
+  const workerJs = one('worker');
+  const workerHash = bundleHash(workerJs);
+  const clientJs = one('client', workerHash);
+  const bundles: BrowserBundles = {
+    clientJs, workerJs, clientTypes: types,
+    hashes: { client: bundleHash(clientJs), worker: workerHash, types: bundleHash(types) },
+  };
   cache.set(key, bundles);
   return bundles;
 }

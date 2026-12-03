@@ -81,7 +81,7 @@ import { handleClientMessage } from './message-handler.js';
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
-import { buildBrowserBundles, type BrowserBundles } from './browser-bundle.js';
+import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUNDLE_SHORT_CACHE, type BrowserBundles } from './browser-bundle.js';
 import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
@@ -109,6 +109,7 @@ import {
   surfaceFor,
   surfacesOn,
   isControlPathElsewhere,
+  bundlePath,
   warnAboutSurfaces,
   DEFAULT_PREFIX,
   type ControlEndpoint,
@@ -952,8 +953,8 @@ export function classifyRoute(
 ): string {
   for (const surface of surfaces) {
     const { prefix } = surface;
-    if (surface.endpoints.has('client') && (url === prefix + '/client' || url === prefix + '/client.js')) return 'client';
-    if (surface.endpoints.has('worker') && (url === prefix + '/worker' || url === prefix + '/worker.js')) return 'worker';
+    const bundle = bundlePath(url, prefix);
+    if (bundle && !bundle.types && surface.endpoints.has(bundle.endpoint)) return bundle.endpoint;
     if (surface.endpoints.has('message') && url.startsWith(prefix + '/message/')) return 'message';
     if (surface.endpoints.has('publish') && url.startsWith(prefix + '/publish/')) return 'publish';
     if (surface.endpoints.has('callback') && url.startsWith(prefix + '/callback/')) return 'callback';
@@ -2822,26 +2823,36 @@ async function tryControlSurface(
   }
 
   // ── browser bundles ───────────────────────────────────────────────
-  if (surface.endpoints.has('client') && (url === prefix + '/client' || url === prefix + '/client.js')) {
+  //
+  // Versioned (`client.<hash>.js`): cached a year, immutable — the hash is of
+  // the bytes, so a new build is a new URL. A hash this process does not have
+  // (a page from another build, mid-rollout) gets this build's bytes, never
+  // cached. `client.js` redirects to the versioned URL, itself cached five
+  // minutes, so a page's fixed script URL picks up a new build within five
+  // minutes and costs nothing in between. `worker.js` and `client.d.ts` are
+  // served as they are, cached five minutes: a SharedWorker's script is not
+  // redirected, and the client loads its worker by the versioned URL anyway.
+  const bundle = bundlePath(url, prefix);
+  if (bundle && surface.endpoints.has(bundle.endpoint)) {
     if (!(await surfaceAllows('http'))) return true;
+    const bundles = ctx.bundlesFor(prefix);
+    const current = bundle.types ? bundles.hashes.types : bundles.hashes[bundle.endpoint];
+    if (bundle.endpoint === 'client' && !bundle.types && bundle.hash === undefined) {
+      res.writeHead(302, { Location: `client.${current}.js`, 'Cache-Control': BUNDLE_REDIRECT_CACHE });
+      res.end();
+      return true;
+    }
+    const body = bundle.types ? bundles.clientTypes : bundle.endpoint === 'client' ? bundles.clientJs : bundles.workerJs;
+    const headers: Record<string, string> = {
+      'Content-Type': bundle.types ? 'application/typescript; charset=utf-8' : 'application/javascript',
+      'Cache-Control': bundle.hash === undefined ? BUNDLE_SHORT_CACHE : bundle.hash === current ? BUNDLE_IMMUTABLE_CACHE : 'no-cache',
+      ETag: `"${current}"`,
+    };
     // `X-TypeScript-Types`: where the script's types are, for tools that
     // follow it (Deno); resolved against the script's own URL.
-    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600', 'X-TypeScript-Types': './client.d.ts' });
-    res.end(ctx.bundlesFor(prefix).clientJs);
-    return true;
-  }
-
-  if (surface.endpoints.has('client') && url === prefix + '/client.d.ts') {
-    if (!(await surfaceAllows('http'))) return true;
-    res.writeHead(200, { 'Content-Type': 'application/typescript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
-    res.end(ctx.bundlesFor(prefix).clientTypes);
-    return true;
-  }
-
-  if (surface.endpoints.has('worker') && (url === prefix + '/worker' || url === prefix + '/worker.js')) {
-    if (!(await surfaceAllows('http'))) return true;
-    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public, max-age=3600' });
-    res.end(ctx.bundlesFor(prefix).workerJs);
+    if (bundle.endpoint === 'client' && !bundle.types) headers['X-TypeScript-Types'] = `./client.${bundles.hashes.types}.d.ts`;
+    res.writeHead(200, headers);
+    res.end(body);
     return true;
   }
 

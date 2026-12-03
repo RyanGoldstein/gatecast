@@ -96,6 +96,7 @@ describe('window.gatecast, in the real bundle', () => {
 describe('client.d.ts and the wrapper', () => {
   it('⚠ wrapServed: the same literal pins Rust\'s `wrap_served`', () => {
     expect(wrapServed('X', '/_gc', '/_')).toBe('(function (__gatecastServed) {\nX\n})({"controlPrefix":"/_gc","connectionPath":"/_"});\n');
+    expect(wrapServed('X', '/_gc', '/_', '0123456789abcdef')).toBe('(function (__gatecastServed) {\nX\n})({"controlPrefix":"/_gc","connectionPath":"/_","workerHash":"0123456789abcdef"});\n');
   });
 
   it('is the client endpoint', () => {
@@ -155,7 +156,7 @@ describe('served by startServer', () => {
   it('client.js names its types; client.d.ts is them', async () => {
     const js = await fetch(`${base}/_gc/client.js`);
     expect(js.status).toBe(200);
-    expect(js.headers.get('x-typescript-types')).toBe('./client.d.ts');
+    expect(js.headers.get('x-typescript-types')).toMatch(/^\.\/client\.[0-9a-f]{16}\.d\.ts$/);
     const types = await fetch(`${base}/_gc/client.d.ts`);
     expect(types.status).toBe(200);
     expect(types.headers.get('content-type')).toBe('application/typescript; charset=utf-8');

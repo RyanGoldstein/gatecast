@@ -128,7 +128,7 @@ describe('paths outside the deny list are untouched', () => {
     // Only /_/message was denied — its siblings must keep working. Probed
     // with the client bundle rather than publish, which needs a pub-sub
     // transport to exist at all and would make this a test of two things.
-    expect((await get(port, '/_/client.js')).statusCode).toBe(200);
+    expect((await get(port, '/_/client.js')).statusCode).toBe(302);
   });
 
   it('still opens a WebSocket on an allowed path', async () => {
@@ -173,6 +173,6 @@ describe('an allow list is a complete inventory', () => {
   });
 
   it('serves a listed control endpoint', async () => {
-    expect((await get(allowPort, '/_/client.js')).statusCode).toBe(200);
+    expect((await get(allowPort, '/_/client.js')).statusCode).toBe(302);
   });
 });

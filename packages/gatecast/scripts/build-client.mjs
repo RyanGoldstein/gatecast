@@ -25,7 +25,7 @@ buildSync({
 });
 // Kept in step with `SERVED_DEFINE` and `servedFile` in src/browser-bundle.ts
 // (scripts/check-served.mjs holds the built files to it).
-const SERVED_DEFINE = { __CONTROL_PREFIX__: '__gatecastServed.controlPrefix', __DEFAULT_PATH__: '__gatecastServed.connectionPath' };
+const SERVED_DEFINE = { __CONTROL_PREFIX__: '__gatecastServed.controlPrefix', __DEFAULT_PATH__: '__gatecastServed.connectionPath', __WORKER_HASH__: '__gatecastServed.workerHash' };
 for (const bundle of ['client', 'worker']) {
   for (const minify of [false, true]) {
     buildSync({

@@ -190,8 +190,9 @@ describe('surfaces — custom shared prefix', () => {
 
   it('serves client.js at /_custom/client.js', async () => {
     const res = await get(proxyPort, '/_custom/client.js');
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toBe('application/javascript');
+    // A redirect to the versioned script (test/versioned-client.test.ts).
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toMatch(/^client\.[0-9a-f]{16}\.js$/);
   });
 
   it('serves worker.js at /_custom/worker.js', async () => {
@@ -287,8 +288,9 @@ describe('surfaces — different prefixes per surface', () => {
 
   it('serves client.js at frontend prefix /_ctrl/client.js', async () => {
     const res = await get(proxyPort, '/_ctrl/client.js');
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toBe('application/javascript');
+    // A redirect to the versioned script (test/versioned-client.test.ts).
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toMatch(/^client\.[0-9a-f]{16}\.js$/);
   });
 
   it('handles callbacks at backend prefix /_api/callback/{id}/{sig}', async () => {
@@ -419,8 +421,9 @@ describe('surfaces — one surface on its own port', () => {
 
   it('main server still serves client.js (frontend on main)', async () => {
     const res = await get(proxyPort, '/_/client.js');
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toBe('application/javascript');
+    // A redirect to the versioned script (test/versioned-client.test.ts).
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toMatch(/^client\.[0-9a-f]{16}\.js$/);
   });
 
   it('main server refuses callbacks rather than proxying them (backend on separate port)', async () => {
@@ -510,8 +513,9 @@ describe('surfaces — two surfaces sharing one port', () => {
 
   it('shared control server serves client.js', async () => {
     const res = await get(controlPort, '/_/client.js');
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toBe('application/javascript');
+    // A redirect to the versioned script (test/versioned-client.test.ts).
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toMatch(/^client\.[0-9a-f]{16}\.js$/);
   });
 
   it('shared control server handles callbacks', async () => {

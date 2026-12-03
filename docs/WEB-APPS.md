@@ -49,6 +49,8 @@ A page that loads the served script gets everything under one name, `window.gate
 
 `<prefix>/client.d.ts` types all of it. A bundled app imports the same from `gatecast/client`: `MessageClient`, `createSession`, `diagnose`.
 
+**Caching.** Each served file has a versioned URL, `<prefix>/client.<hash>.js` (and `worker.<hash>.js`, `client.<hash>.d.ts`), where the hash is the first 16 hex digits of the SHA-256 of the bytes. A versioned URL is cached for a year (`public, max-age=31536000, immutable`). `<prefix>/client.js` answers 302 to the current versioned URL, cached five minutes, so a page keeps one fixed script URL and picks up a new build within five minutes. The client loads its worker by the worker's versioned URL. A hash the serving process does not have (a page from another build, mid-rollout) gets that process's current bytes with `no-cache`, so nothing wrong is cached. `worker.js` and `client.d.ts` answer directly, cached five minutes, and every bundle carries its hash as its `ETag`.
+
 ## React
 
 ```tsx

@@ -36,7 +36,7 @@ describe('served bundles take their values from the wrapper', () => {
       const { clientJs, workerJs } = buildBrowserBundles({ minify, controlPrefix: '_gc', connectionPath: '/_' });
       for (const js of [clientJs.toString(), workerJs.toString()]) {
         expect(() => new Script(js)).not.toThrow();
-        expect(js).toContain(JSON.stringify({ controlPrefix: '/_gc', connectionPath: '/_' }));
+        expect(js).toContain(JSON.stringify({ controlPrefix: '/_gc', connectionPath: '/_' }).slice(0, -1));
         expect(js).not.toMatch(/__CONTROL_PREFIX__|__DEFAULT_PATH__/);
       }
     });

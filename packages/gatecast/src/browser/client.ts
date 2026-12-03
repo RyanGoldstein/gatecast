@@ -9,6 +9,10 @@ declare const __CONTROL_PREFIX__: string;
 const CONTROL_PREFIX = typeof __CONTROL_PREFIX__ !== 'undefined' ? __CONTROL_PREFIX__ : '/_';
 declare const __DEFAULT_PATH__: string;
 const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ : '/';
+// The served script's worker, by its versioned URL (cached as long as the
+// client); unset for `gatecast/client`, which loads `worker.js`.
+declare const __WORKER_HASH__: string | undefined;
+const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : undefined;
 
 
 import { PeerMesh, type MeshOptions } from './peer-mesh';
@@ -1223,7 +1227,7 @@ class SharedConnection {
     log.info('SharedConnection connecting via worker');
 
     if (!this._worker) {
-      this._worker = new SharedWorker((this._baseUrl || '') + this._prefix + '/worker.js');
+      this._worker = new SharedWorker((this._baseUrl || '') + this._prefix + (WORKER_HASH ? `/worker.${WORKER_HASH}.js` : '/worker.js'));
       this._port = this._worker.port;
 
       this._port.onmessage = (event: MessageEvent) => {

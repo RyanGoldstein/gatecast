@@ -348,10 +348,8 @@ export function controlEndpointAt(url: string, surface: ResolvedSurface): Contro
   if (parsePublishPath(url, prefix) !== null) return hosted('publish');
   const parsed = parseProxyPath(url, prefix);
   if (parsed) return hosted(parsed.type);
-  for (const endpoint of ['client', 'worker'] as const) {
-    if (url === `${prefix}/${endpoint}` || url === `${prefix}/${endpoint}.js`) return hosted(endpoint);
-  }
-  if (url === `${prefix}/client.d.ts`) return hosted('client');
+  const bundle = bundlePath(url, prefix);
+  if (bundle) return hosted(bundle.endpoint);
   if (url === `${prefix}/config`) return hosted('config');
   return undefined;
 }
@@ -452,3 +450,47 @@ export function warnAboutSurfaces(surfaces: readonly ResolvedSurface[]): string[
   return warnings;
 }
 
+
+
+/** One of the browser bundles' paths, parsed (`bundlePath`). */
+export interface BundlePath {
+  endpoint: 'client' | 'worker';
+  /** `client.d.ts`, the client's types, rather than a script. */
+  types: boolean;
+  /** The content hash in a versioned path (`client.<hash>.js`), when it has one. */
+  hash?: string;
+}
+
+/** A versioned bundle's hash: 16 lowercase hex digits (`bundleHash`). */
+const BUNDLE_HASH = /^[0-9a-f]{16}$/;
+
+/**
+ * Which browser bundle a path names, the WHOLE url (no query), or undefined:
+ * `<prefix>/client`, `client.js`, `client.<hash>.js`, `client.d.ts`,
+ * `client.<hash>.d.ts`, `worker`, `worker.js`, `worker.<hash>.js`. A hash is
+ * 16 lowercase hex digits; anything else is not a bundle path. Rust twin:
+ * `gatecast_core::surfaces::bundle_path`, held to `test/fixtures/bundle-paths.json`.
+ */
+export function bundlePath(url: string, prefix: string): BundlePath | undefined {
+  if (!url.startsWith(prefix + '/')) return undefined;
+  const file = url.slice(prefix.length + 1);
+  for (const endpoint of ['client', 'worker'] as const) {
+    if (file === endpoint) return { endpoint, types: false };
+    if (!file.startsWith(endpoint + '.')) continue;
+    let rest = file.slice(endpoint.length + 1);
+    let types = false;
+    if (endpoint === 'client' && rest.endsWith('d.ts')) {
+      types = true;
+      rest = rest.slice(0, -'d.ts'.length);
+    } else if (rest.endsWith('js')) {
+      rest = rest.slice(0, -'js'.length);
+    } else {
+      return undefined;
+    }
+    if (rest === '') return { endpoint, types };
+    if (!rest.endsWith('.')) return undefined;
+    const hash = rest.slice(0, -1);
+    return BUNDLE_HASH.test(hash) ? { endpoint, types, hash } : undefined;
+  }
+  return undefined;
+}
