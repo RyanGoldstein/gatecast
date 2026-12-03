@@ -7,3 +7,13 @@ export const asConstructor: IMessageClientConstructor = MessageClient;
 // Each instance the shared connection can hand out satisfies the React interface.
 export const perTab = (c: MessageClient): IMessageClient => c;
 export const shared = (c: SharedConnection): IMessageClient => c;
+
+// The session and diagnose the module exports are what the React types (and
+// the served client.d.ts) declare: `MessageClientProvider`'s `session` prop
+// takes the one `createSession` makes, and `IGatecast` describes them.
+import { createSession, diagnose } from '../../src/browser/index';
+import type { IGatecast, ISession } from '../../src/react/types';
+export const session = (): ISession => createSession();
+export const sessionInClient = (s: ISession) => new MessageClient({ session: s });
+export const diagnoseAs: IGatecast['diagnose'] = diagnose;
+export const createAs: IGatecast['createSession'] = createSession;

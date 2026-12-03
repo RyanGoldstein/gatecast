@@ -284,3 +284,26 @@ async fn a_routes_cors_answers_preflights_before_auth_with_a_custom_check() {
     let (_, headers, _) = send(proxy, "GET", "x.test", "/cross/x", &[("origin", "https://site.test")], "").await;
     assert_eq!(headers["access-control-allow-origin"], "https://site.test");
 }
+
+/// ⚠ A refused upgrade ends its connection, as TypeScript's `rejectUpgrade`
+/// destroys the socket. Kept alive, a client that never closes it held the
+/// listener's drain for its whole timeout (`limits-ip.test.ts`, native).
+#[tokio::test]
+async fn a_refused_upgrade_closes_its_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = start().await;
+    let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    stream
+        .write_all(b"GET /office/x HTTP/1.1\r\nHost: x.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    // EOF within the deadline is the assertion: the server closed it.
+    tokio::time::timeout(std::time::Duration::from_secs(2), stream.read_to_end(&mut answer))
+        .await
+        .expect("the connection was left open")
+        .unwrap();
+    let text = String::from_utf8_lossy(&answer).to_lowercase();
+    assert!(text.starts_with("http/1.1 403"), "{text}");
+    assert!(text.contains("connection: close"), "{text}");
+}

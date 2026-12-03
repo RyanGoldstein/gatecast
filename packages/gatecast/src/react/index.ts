@@ -5,6 +5,8 @@ export type { UseMessageClientOptions, UseMessageClientResult } from './hooks/us
 export { useMessageClientInstance } from './hooks/useMessageClientInstance';
 export type { UseMessageClientInstanceOptions, UseMessageClientInstanceResult } from './hooks/useMessageClientInstance';
 export { useChannel } from './hooks/useChannel';
+export { useSession } from './hooks/useSession';
+export type { UseSessionResult } from './hooks/useSession';
 export { useTopic, usePublish, useRequest } from './hooks/useTopic';
 export type { UseTopicResult } from './hooks/useTopic';
 export type { UseChannelResult } from './hooks/useChannel';
@@ -19,4 +21,14 @@ export type {
   IMessageClient,
   ISharedConnection,
   IChannel,
+  ISession,
+  ISessionError,
+  SessionOptions,
+  SessionState,
+  SessionStatus,
+  SessionHostState,
+  DiagnoseOptions,
+  DiagnoseReport,
+  DiagnoseCheck,
+  IGatecast,
 } from './types';

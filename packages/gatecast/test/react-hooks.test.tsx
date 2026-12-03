@@ -8,9 +8,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { useContext, useState, type ReactNode } from 'react';
-import { MessageClientProvider, usePublish, useRequest, useTopic } from '../src/react/index';
+import { MessageClientProvider, usePublish, useRequest, useSession, useTopic } from '../src/react/index';
 import { MessageClientContext } from '../src/react/context';
-import type { IMessage, IMessageClientConstructor, MessageClientOptions } from '../src/react/types';
+import type { IMessage, IMessageClientConstructor, ISession, MessageClientOptions, SessionOptions, SessionState } from '../src/react/types';
 
 afterEach(() => {
   cleanup();
@@ -156,5 +156,74 @@ describe('usePublish and useRequest', () => {
     const result = await request({ path: '/api/x' });
     expect(result.body).toBe('ok');
     expect(fake.calls).toEqual(['publish room {"hi":1}', 'request /api/x']);
+  });
+});
+
+/** A fake session: a state, change listeners, and calls recorded. */
+function fakeSession() {
+  const calls: string[] = [];
+  const listeners: ((s: SessionState) => void)[] = [];
+  let state: SessionState = { status: 'idle', expiresAt: null, hosts: {}, error: null };
+  const session = {
+    get state() { return state; },
+    ready: async () => state,
+    refresh: async () => state,
+    signOut: async () => { calls.push('signOut'); },
+    fetch: async (input: RequestInfo | URL) => { calls.push(`fetch ${String(input)}`); return new Response('ok'); },
+    on: (_e: string, cb: (s: SessionState) => void) => { listeners.push(cb); return () => listeners.splice(listeners.indexOf(cb), 1); },
+    close() {},
+  } as unknown as ISession;
+  const change = (next: Partial<SessionState>) => { state = { ...state, ...next }; for (const l of listeners) l(state); };
+  return { session, calls, change, listeners: () => listeners.length };
+}
+
+describe('session prop and useSession', () => {
+  it('⚠ an instance goes to the client\'s init, and useSession follows its state', async () => {
+    const fake = fakeClient();
+    const s = fakeSession();
+    let seen: ReturnType<typeof useSession> | undefined;
+    function Probe() { seen = useSession(); return null; }
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<MessageClientProvider baseUrl="" client={fake.Client} session={s.session}><Probe /></MessageClientProvider>); });
+    expect(fake.initOptions()?.session).toBe(s.session);
+    expect(seen?.state?.status).toBe('idle');
+    await act(async () => { s.change({ status: 'active', expiresAt: 123 }); });
+    expect(seen?.state).toMatchObject({ status: 'active', expiresAt: 123 });
+    await act(async () => { await seen!.signOut(); await seen!.fetch('https://apm.example/x'); });
+    expect(s.calls).toEqual(['signOut', 'fetch https://apm.example/x']);
+    view.unmount();
+    expect(s.listeners()).toBe(0);
+  });
+
+  it('options, with the served script: the page session (gatecast.session)', async () => {
+    const fake = fakeClient();
+    const s = fakeSession();
+    const asked: (SessionOptions | undefined)[] = [];
+    let seen: ReturnType<typeof useSession> | undefined;
+    function Probe() { seen = useSession(); return null; }
+    await act(async () => {
+      render(<MessageClientProvider scriptUrl="https://messages.example/_/client.js" session={{ hosts: ['https://apm.example'] }}><Probe /></MessageClientProvider>);
+    });
+    await act(async () => {
+      Object.assign(fake.Client as object, { served: { baseUrl: 'https://messages.example', prefix: '/_', path: '/' } });
+      (window as unknown as Record<string, unknown>).MessageClient = fake.Client;
+      (window as unknown as Record<string, unknown>).gatecast = { session: (o?: SessionOptions) => { asked.push(o); return s.session; } };
+      document.querySelector('script')!.onload?.(new Event('load'));
+    });
+    expect(asked).toEqual([{ hosts: ['https://apm.example'] }]);
+    expect(fake.initOptions()?.session).toBe(s.session);
+    expect(seen?.session).toBe(s.session);
+    delete (window as unknown as Record<string, unknown>).MessageClient;
+    delete (window as unknown as Record<string, unknown>).gatecast;
+  });
+
+  it('no session: null state, and fetch is the plain one with credentials', async () => {
+    const fake = fakeClient();
+    let seen: ReturnType<typeof useSession> | undefined;
+    function Probe() { seen = useSession(); return null; }
+    await act(async () => { render(withClient(fake.Client, <Probe />)); });
+    expect(seen?.session).toBeNull();
+    expect(seen?.state).toBeNull();
+    expect(fake.initOptions()?.session).toBeUndefined();
   });
 });

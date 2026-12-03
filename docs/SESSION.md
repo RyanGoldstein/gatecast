@@ -103,3 +103,44 @@ library caller's `SessionSigner`. Rust library callers set
 
 The native listener serves `signed` routes, the cookie and its stripping in
 Rust, and hands the session path itself to JavaScript, whose signer it is.
+
+## In the browser
+
+The served script does the browser's half (`window.gatecast.session`; the
+same as `createSession` from `gatecast/client`):
+
+```html
+<script src="https://messages.example.com/_/client.js"></script>
+<script>
+  const session = gatecast.session({ hosts: ['https://apm.example.com', 'https://metrics.example.com'] });
+  const client = gatecast.MessageClient.init({ session });   // the serving gateway is a host already
+  // on sign-out:
+  session.signOut();
+</script>
+```
+
+- **Mint:** `POST` to the page's own origin + `<prefix>/session` (`mintUrl` to
+  change it), with the site's cookies; `getAccessToken` adds a bearer token
+  for an app that keeps it in script.
+- **Hand over:** `PUT` to each host with credentials. The page never holds the
+  cookie, only the token for the moment between the two.
+- **Refresh:** a minute before `expiresAt` (or a quarter of the lifetime), and
+  when a tab comes back into view or online after it lapsed. One tab mints at
+  a time (Web Locks); the others adopt its expiry (BroadcastChannel), since the
+  cookies are the browser's, not the tab's. A sign-out reaches every tab.
+- **Failures:** a 401 from the mint means nobody is signed in: the state is
+  `signed-out` and nothing retries on a timer (the next `ready()` tries). Any
+  other failure is `error`, retried from 5 s doubling to 5 min, or after its
+  `Retry-After`. `state.hosts` says how each host answered; status 0 is "no
+  answer", which is how a browser reports a CORS refusal.
+- **`session.fetch`:** credentials included, after `ready()`; one retry on a
+  401 (with a fresh token) or on a `Retry-After` up to 10 s.
+- **`MessageClient` with `session`:** each connect waits for `ready()`. A
+  WebSocket or EventSource refused before it opened says nothing about why,
+  so the client asks for one fresh token per run of refusals. It uses the
+  cookie (`cookie` transport, `withCredentials`) unless a `token` is given,
+  and does not use a SharedWorker (a session cannot cross into one).
+
+`gatecast.diagnose()` runs the whole chain once and prints a table: each host
+reached, the mint, the hand-over to each host (naming one that refuses the
+page's origin), and the connection.

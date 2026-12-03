@@ -1,14 +1,22 @@
 /**
- * `gatecast/client` — the browser client as a module: real-time messaging
+ * `gatecast/client` — the browser tools as a module: real-time messaging
  * (subscribe, publish, request/response, peer mesh) over WebSocket or SSE, one
- * connection shared across tabs. Import it from an app's own bundle; it has no
- * side effects, so a server render may import it too (connect only in the
- * browser). The same code is what a gateway serves at `/_/client`.
+ * connection shared across tabs; the session token (`createSession`); and
+ * `diagnose`. Import them from an app's own bundle; nothing here has side
+ * effects, so a server render may import it too (connect only in the
+ * browser). The same code is what a gateway serves at `/_/client.js`, as
+ * `window.gatecast`.
  *
  * @example
- *   import { MessageClient } from 'gatecast/client';
- *   const client = MessageClient.init({ baseUrl: 'https://gateway.example.com' });
+ *   import { MessageClient, createSession } from 'gatecast/client';
+ *   const session = createSession({ hosts: ['https://gateway.example.com'] });
+ *   const client = MessageClient.init({ baseUrl: 'https://gateway.example.com', session });
  *   client.subscribe('doc.42');
  *   client.onTopicMessage('doc.42', (message) => render(message.data));
  */
 export * from './client';
+export { createSession, SessionError } from './session';
+export type { Session, SessionOptions, SessionState, SessionStatus, SessionHostState, SessionEvent } from './session';
+export { diagnose } from './diagnose';
+export type { DiagnoseOptions, DiagnoseReport, DiagnoseCheck } from './diagnose';
+export { retryAfterMs } from './retry-after';

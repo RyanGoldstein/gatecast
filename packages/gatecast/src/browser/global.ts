@@ -1,11 +1,21 @@
 /**
- * The served script (`/_/client`): the client as `window.MessageClient`,
- * for a page that loads it with a <script> tag. Bundled as an IIFE by
- * `browser-bundle.ts`. Apps that bundle their own code import
+ * The served script (`/_/client.js`): everything a page needs from its
+ * gateway, as `window.gatecast` —
+ *
+ *   gatecast.MessageClient   real-time messaging (and Message, Channel, …)
+ *   gatecast.session()       the page's session token: minted, handed to each
+ *                            host, kept fresh, cleared on sign-out
+ *   gatecast.diagnose()      what works between this page and its gateways
+ *   gatecast.served          the gateway that served this script
+ *
+ * Bundled as an IIFE by `browser-bundle.ts`. `window.MessageClient` stays as
+ * an alias of `gatecast.MessageClient`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
-import { MessageClient, type MessageClientOptions } from './client';
+import { MessageClient, Message, Channel, SharedConnection, type MessageClientOptions } from './client';
 import { servedBase } from './served';
+import { createSession, type Session, type SessionOptions } from './session';
+import { diagnose, type DiagnoseOptions } from './diagnose';
 
 declare const __CONTROL_PREFIX__: string;
 declare const __DEFAULT_PATH__: string;
@@ -17,13 +27,14 @@ const servedFrom = servedBase(
   typeof location !== 'undefined' ? location.href : undefined,
   servedPrefix,
 );
+const served = servedFrom === undefined ? undefined : { baseUrl: servedFrom, prefix: servedPrefix, path: servedPath };
 
 const withServedBase = (options?: MessageClientOptions): MessageClientOptions | undefined =>
   servedFrom && options?.baseUrl === undefined ? { ...options, baseUrl: servedFrom } : options;
 
 class ServedMessageClient extends MessageClient {
   /** The gateway that served this script (`ServedInfo`): what a page needs given only the script's URL. */
-  static readonly served = servedFrom === undefined ? undefined : { baseUrl: servedFrom, prefix: servedPrefix, path: servedPath };
+  static readonly served = served;
   constructor(options?: MessageClientOptions) {
     super(withServedBase(options));
   }
@@ -34,10 +45,53 @@ MessageClient.init = (pathOrOptions?: string | MessageClientOptions, options?: M
     ? init(pathOrOptions, withServedBase(options) ?? (servedFrom ? { baseUrl: servedFrom } : undefined))
     : init(withServedBase(pathOrOptions));
 
+/** The gateway that served this script, first, then the page's own hosts — each once. */
+const withServedHost = (hosts: readonly string[] | undefined): string[] =>
+  [...new Set([...(servedFrom ? [servedFrom] : []), ...(hosts ?? [])].map((h) => h.replace(/\/+$/, '')))];
+
+let pageSession: Session | null = null;
+let pageSessionKey = '';
+
+/**
+ * The page's session. The first call creates it (the gateway that served this
+ * script is always one of its hosts); a later call with the same options
+ * returns it, and with different ones replaces it. No options: the current
+ * one, or a new one over the served gateway alone.
+ */
+function session(options?: SessionOptions): Session {
+  const resolved: SessionOptions = { prefix: servedPrefix, ...options, hosts: withServedHost(options?.hosts) };
+  const key = JSON.stringify([resolved.mintUrl ?? '', resolved.prefix, [...(resolved.hosts ?? [])].sort()]);
+  if (pageSession && (options === undefined || key === pageSessionKey)) return pageSession;
+  pageSession?.close();
+  pageSession = createSession(resolved);
+  pageSessionKey = key;
+  return pageSession;
+}
+
+const gatecast = {
+  MessageClient: ServedMessageClient,
+  Message,
+  Channel,
+  SharedConnection,
+  session,
+  createSession: (options?: SessionOptions): Session =>
+    createSession({ prefix: servedPrefix, ...options, hosts: withServedHost(options?.hosts) }),
+  diagnose: (options?: DiagnoseOptions) =>
+    diagnose({
+      prefix: servedPrefix,
+      session: pageSession ?? undefined,
+      client: MessageClient.instance,
+      ...options,
+      hosts: withServedHost(options?.hosts ?? (pageSession ? Object.keys(pageSession.state.hosts) : undefined)),
+    }),
+  served,
+};
+
 const target = (typeof globalThis !== 'undefined' ? globalThis : self) as unknown as Record<string, unknown>;
+target.gatecast = gatecast;
 target.MessageClient = ServedMessageClient;
 
 declare const module: { exports: unknown } | undefined;
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = ServedMessageClient;
+  module.exports = gatecast;
 }

@@ -27,6 +27,12 @@ export interface MessageClientOptions {
   tokenSubprotocolPrefix?: string;
   /** Send cookies on a cross-origin SSE connection. */
   withCredentials?: boolean;
+  /**
+   * A session whose cookie authenticates the connection: each connect waits for
+   * `session.ready()`, and a connection refused before it opened gets one fresh
+   * token. Defaults then become `cookie` transport and `withCredentials`.
+   */
+  session?: Pick<ISession, 'ready' | 'refresh'>;
 }
 
 export interface ConnectInfo {
@@ -185,4 +191,111 @@ export interface IMessageConstructor {
     data?: unknown;
     _ref?: string;
   }): IMessage;
+}
+
+// ── Session tokens (`gatecast.session()`, `createSession`) ──────────────
+
+export type SessionStatus = 'idle' | 'refreshing' | 'active' | 'signed-out' | 'error';
+
+export interface SessionHostState {
+  ok: boolean;
+  /** The HTTP status, or 0 when there was none (offline, or refused by CORS). */
+  status: number;
+}
+
+export interface SessionState {
+  status: SessionStatus;
+  /** When the current token expires (epoch milliseconds). */
+  expiresAt: number | null;
+  /** Each host that takes the token, and how it answered last. */
+  hosts: Record<string, SessionHostState | null>;
+  error: ISessionError | null;
+}
+
+export interface ISessionError extends Error {
+  readonly status: number;
+  /** `mint`, or the host the hand-over failed on. */
+  readonly step: string;
+  readonly retryAfterMs: number | undefined;
+}
+
+export interface SessionOptions {
+  /** Hosts that take the token, as base URLs. The served script adds its own gateway. */
+  hosts?: readonly string[];
+  /** Where to mint. Default: this page's origin + `<prefix>/session`. */
+  mintUrl?: string;
+  /** Control prefix. Default: `/_` (the served script: its own). */
+  prefix?: string;
+  /** A bearer token for the mint request, for apps that keep it in script. */
+  getAccessToken?: () => string | null | undefined | Promise<string | null | undefined>;
+  /** Refresh this long before expiry. Default: a minute (or a quarter of the lifetime). */
+  refreshMarginMs?: number;
+  /** Mint on creation. Default: true. */
+  autoStart?: boolean;
+  fetch?: typeof fetch;
+}
+
+export interface ISession {
+  readonly state: SessionState;
+  /** Every host holds a token that is not about to expire — minting first if needed. */
+  ready(): Promise<SessionState>;
+  /** Mint and hand over now. */
+  refresh(): Promise<SessionState>;
+  /** Clear the cookie on every host, and tell the other tabs. */
+  signOut(): Promise<void>;
+  /** `fetch` with credentials, after `ready()`; one retry on 401 (fresh token) or a short `Retry-After`. */
+  fetch(input: RequestInfo | URL, init?: RequestInit & { maxRetryAfterMs?: number }): Promise<Response>;
+  on(event: 'change', cb: (state: SessionState) => void): () => void;
+  on(event: 'error', cb: (error: ISessionError) => void): () => void;
+  /** Stop timers and listeners; the cookies stay. */
+  close(): void;
+}
+
+// ── Diagnose (`gatecast.diagnose()`) ────────────────────────────────────
+
+export interface DiagnoseCheck {
+  check: string;
+  target: string;
+  /** `null`: skipped. */
+  ok: boolean | null;
+  detail: string;
+}
+
+export interface DiagnoseReport {
+  ok: boolean;
+  checks: DiagnoseCheck[];
+}
+
+export interface DiagnoseOptions {
+  hosts?: readonly string[];
+  prefix?: string;
+  /** The session to check; `true` for a throwaway one. Default: the page's. */
+  session?: ISession | boolean;
+  /** Where a throwaway session (`session: true`) mints. */
+  mintUrl?: string;
+  /** The client whose connection to report. Default: the page's. */
+  client?: { isConnected: boolean; connectionId: string | null } | null;
+  /** Print the table. Default: true. */
+  log?: boolean;
+  fetch?: typeof fetch;
+}
+
+// ── The served script's global (`window.gatecast`) ──────────────────────
+
+export interface IGatecast {
+  MessageClient: IMessageClientConstructor;
+  Message: IMessageConstructor;
+  Channel: IChannelConstructor;
+  SharedConnection: ISharedConnectionConstructor;
+  /**
+   * The page's session: created on the first call (the serving gateway is
+   * always a host), returned for the same options, replaced for different ones.
+   */
+  session(options?: SessionOptions): ISession;
+  /** A session of its own, not the page's. */
+  createSession(options?: SessionOptions): ISession;
+  /** What works between this page and its gateways; prints a table. */
+  diagnose(options?: DiagnoseOptions): Promise<DiagnoseReport>;
+  /** The gateway that served this script. */
+  readonly served?: ServedInfo;
 }

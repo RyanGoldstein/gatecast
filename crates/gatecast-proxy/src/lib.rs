@@ -923,9 +923,16 @@ pub(crate) async fn serve(
     // `response_headers` on every answer, whichever path produced it — the one
     // place every HTTP response (HTTP/1, /2 and, through serve_io, /3) leaves by.
     let stamp = config.response_headers.clone();
+    let asked_upgrade = req.version() == http::Version::HTTP_11 && req.headers().contains_key(http::header::UPGRADE);
     let mut response = serve_request(req, config, client, peer).await?;
     for (name, value) in stamp {
         response.headers_mut().insert(name, value);
+    }
+    // A refused upgrade ends its connection, as TypeScript's `rejectUpgrade`
+    // destroys the socket. Kept open, a client that never closes it (`ws` after
+    // `unexpected-response` does not) holds a drain for its whole timeout.
+    if asked_upgrade && response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        response.headers_mut().insert(http::header::CONNECTION, http::HeaderValue::from_static("close"));
     }
     Ok(response)
 }

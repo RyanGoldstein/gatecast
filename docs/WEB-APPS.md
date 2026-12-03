@@ -37,6 +37,18 @@ The client as a module: typed, bundled with the app, no side effects on import (
 
 Options that matter here: `baseUrl` (the gateway; the app's own origin when attached), `path` (`/_` when attached), `controlPrefix` (when the gateway's is not `_`), `token` (a function, read at every connect).
 
+A page that loads the served script gets everything under one name, `window.gatecast`:
+
+| | |
+|---|---|
+| `gatecast.MessageClient` | the client above (`window.MessageClient` is an alias); also `Message`, `Channel`, `SharedConnection` |
+| `gatecast.session(options)` | the page's session token: minted on the site, handed to each host, kept fresh, cleared by `signOut()` (`docs/SESSION.md`, "In the browser") |
+| `gatecast.createSession(options)` | a session of its own, not the page's |
+| `gatecast.diagnose()` | a table of what works between the page and its gateways: reach, mint, hand-over, connection |
+| `gatecast.served` | the gateway that served the script: `{ baseUrl, prefix, path }` |
+
+`<prefix>/client.d.ts` types all of it. A bundled app imports the same from `gatecast/client`: `MessageClient`, `createSession`, `diagnose`.
+
 ## React
 
 ```tsx
@@ -51,6 +63,14 @@ const request = useRequest();          // request({ method, path, body }) — an
 ```
 
 `useTopic` subscribes while mounted; components on the same topic share one subscription. Pass `null` as the topic to wait. Without `client`, the provider loads the gateway's script as before.
+
+Session tokens: `session` on the provider — options with `scriptUrl` (the served script's `gatecast.session(options)`), or an instance from `createSession` with a bundled `client` — and `useSession()` for its state, `signOut` and `fetch`:
+
+```tsx
+<MessageClientProvider scriptUrl={messagesScriptUrl} session={{ hosts: [apmUrl, metricsUrl] }}>…</MessageClientProvider>
+
+const { state, signOut, fetch } = useSession();   // state.status: 'active', 'signed-out', …
+```
 
 The provider is a client component (`'use client'`); render it from a server component as any other.
 

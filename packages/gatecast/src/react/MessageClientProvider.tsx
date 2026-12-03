@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { MessageClientContext } from './context';
 import type { MessageClientContextValue } from './context';
-import type { IMessageClientConstructor, MessageClientOptions } from './types';
+import type { IMessageClientConstructor, ISession, MessageClientOptions, SessionOptions } from './types';
 
 export interface MessageClientProviderProps {
   /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). Not needed with `scriptUrl`. */
@@ -51,7 +51,18 @@ export interface MessageClientProviderProps {
    * injected. Without it, the script is loaded as before.
    */
   client?: IMessageClientConstructor;
+  /**
+   * Session tokens for the connection and for `useSession()`. Options: the
+   * served script's page session (`gatecast.session(options)`), with the
+   * gateway that served it always among the hosts. An instance: used as is —
+   * the way with a bundled `client` (`createSession` from `gatecast/client`).
+   */
+  session?: SessionOptions | ISession;
   children: ReactNode;
+}
+
+function isSession(s: unknown): s is ISession {
+  return s != null && typeof (s as ISession).ready === 'function';
 }
 
 /** Check whether window.MessageClient is the real client (has .init) vs our stub */
@@ -71,6 +82,7 @@ export function MessageClientProvider({
   withCredentials,
   path,
   client,
+  session,
   children,
 }: MessageClientProviderProps) {
   const normalizedBaseUrl = scriptUrl ? undefined : baseUrl?.replace(/\/$/, '');
@@ -82,6 +94,23 @@ export function MessageClientProvider({
   // the load effect — the client calls it lazily at connect time either way.
   const credentials = useRef<Partial<MessageClientOptions>>({});
   credentials.current = { token, tokenTransport, tokenQueryParam, tokenSubprotocolPrefix, withCredentials, ...(path ? { path } : {}) };
+  const sessionProp = useRef(session);
+  sessionProp.current = session;
+
+  /** The session to use, once the client is there: an instance as is; options through the served script. */
+  const resolveSession = (): ISession | null => {
+    const s = sessionProp.current;
+    if (!s) return null;
+    if (isSession(s)) return s;
+    if (typeof window !== 'undefined' && window.gatecast) return window.gatecast.session(s);
+    console.warn('[gatecast] session options need the served script; with a bundled client pass a session from createSession');
+    return null;
+  };
+  /** The init options: the credentials, and the session when there is one. */
+  const initOptions = (): { options: Partial<MessageClientOptions>; session: ISession | null } => {
+    const s = resolveSession();
+    return { options: { ...credentials.current, ...(s ? { session: s } : {}) }, session: s };
+  };
 
   const [value, setValue] = useState<MessageClientContextValue>({
     MessageClient: null,
@@ -100,8 +129,9 @@ export function MessageClientProvider({
     // Same origin, spelled out: the client treats an empty baseUrl as "not
     // configured yet" and will not connect.
     const base = normalizedBaseUrl || window.location.origin;
-    client.init({ baseUrl: base, controlPrefix: prefix, ...credentials.current });
-    setValue({ MessageClient: client, isReady: true, error: null, enabled, baseUrl: base });
+    const { options, session: s } = initOptions();
+    client.init({ baseUrl: base, controlPrefix: prefix, ...options });
+    setValue({ MessageClient: client, isReady: true, error: null, enabled, baseUrl: base, session: s });
   }, [client, normalizedBaseUrl, prefix, enabled]);
 
   // When no baseUrl is configured, install a stub on window.MessageClient
@@ -133,8 +163,9 @@ export function MessageClientProvider({
     const ready = () => {
       const served = window.MessageClient.served;
       // The script fills the base URL in itself (`served.baseUrl`).
-      window.MessageClient.init({ ...credentials.current });
-      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: served?.baseUrl });
+      const { options, session: s } = initOptions();
+      window.MessageClient.init({ ...options });
+      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: served?.baseUrl, session: s });
     };
     if (isRealClient(window.MessageClient) && (loadedFromRef.current === undefined || loadedFromRef.current === scriptUrl)) {
       loadedFromRef.current = scriptUrl;
@@ -163,8 +194,9 @@ export function MessageClientProvider({
     // Real client already available and loaded from this baseUrl (or pre-loaded via script tag) — just re-init
     if (isRealClient(window.MessageClient) && (!loadedFromRef.current || loadedFromRef.current === activeBaseUrl)) {
       loadedFromRef.current = activeBaseUrl;
-      window.MessageClient.init({ baseUrl: activeBaseUrl, ...credentials.current });
-      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl });
+      const { options, session: s } = initOptions();
+      window.MessageClient.init({ baseUrl: activeBaseUrl, ...options });
+      setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl, session: s });
       return;
     }
 
@@ -178,8 +210,9 @@ export function MessageClientProvider({
 
     script.onload = () => {
       if (isRealClient(window.MessageClient)) {
-        window.MessageClient.init({ baseUrl: activeBaseUrl, ...credentials.current });
-        setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl });
+        const { options, session: s } = initOptions();
+        window.MessageClient.init({ baseUrl: activeBaseUrl, ...options });
+        setValue({ MessageClient: window.MessageClient, isReady: true, error: null, enabled, baseUrl: activeBaseUrl, session: s });
       } else {
         setValue({ MessageClient: null, isReady: false, error: new Error('MessageClient not found on window after script load'), enabled: false, baseUrl: activeBaseUrl });
       }

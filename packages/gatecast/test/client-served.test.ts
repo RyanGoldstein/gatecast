@@ -60,6 +60,39 @@ describe('MessageClient.served, in the real bundle', () => {
   });
 });
 
+describe('window.gatecast, in the real bundle', () => {
+  function load(src: string) {
+    const js = buildBrowserBundles({ controlPrefix: '_gc', connectionPath: '/events' }).clientJs.toString();
+    const context: Record<string, unknown> = {
+      document: { currentScript: { src } },
+      location: { origin: 'https://www.example.com', href: 'https://www.example.com/app', protocol: 'https:', host: 'www.example.com' },
+      console, setTimeout, clearTimeout, queueMicrotask, crypto: globalThis.crypto, URL,
+    };
+    vm.createContext(context);
+    vm.runInContext(js, context);
+    return context as { gatecast: Record<string, any>; MessageClient: unknown };
+  }
+
+  it('⚠ one namespace: MessageClient (window.MessageClient its alias), session, createSession, diagnose, served', () => {
+    const { gatecast, MessageClient } = load('https://messages.example.com/_gc/client.js');
+    expect(gatecast.MessageClient).toBe(MessageClient);
+    for (const name of ['session', 'createSession', 'diagnose']) expect(typeof gatecast[name]).toBe('function');
+    for (const name of ['Message', 'Channel', 'SharedConnection']) expect(typeof gatecast[name]).toBe('function');
+    expect(JSON.parse(JSON.stringify(gatecast.served))).toEqual({ baseUrl: 'https://messages.example.com', prefix: '/_gc', path: '/events' });
+  });
+
+  it('gatecast.session(): the serving gateway always a host, the prefix its own; the same options, the same session', () => {
+    const { gatecast } = load('https://messages.example.com/_gc/client.js');
+    const a = gatecast.session({ hosts: ['https://apm.example.com/'], autoStart: false });
+    expect(Object.keys(a.state.hosts)).toEqual(['https://messages.example.com', 'https://apm.example.com']);
+    expect(gatecast.session({ hosts: ['https://apm.example.com'], autoStart: false })).toBe(a);
+    expect(gatecast.session()).toBe(a);
+    const b = gatecast.session({ hosts: ['https://metrics.example.com'], autoStart: false });
+    expect(b).not.toBe(a);
+    b.close();
+  });
+});
+
 describe('client.d.ts and the wrapper', () => {
   it('⚠ wrapServed: the same literal pins Rust\'s `wrap_served`', () => {
     expect(wrapServed('X', '/_gc', '/_')).toBe('(function (__gatecastServed) {\nX\n})({"controlPrefix":"/_gc","connectionPath":"/_"});\n');
@@ -83,6 +116,12 @@ describe('client.d.ts and the wrapper', () => {
         `client.on('topic', (m: IMessage) => console.log(m.topic, base, prefix));`,
         `// @ts-expect-error not a member`,
         `MessageClient.nope();`,
+        `const session = window.gatecast.session({ hosts: ['https://apm.example.com'] });`,
+        `session.on('change', (state) => console.log(state.status, state.expiresAt));`,
+        `void gatecast.diagnose({ log: false }).then((r) => r.checks.map((c) => c.ok));`,
+        `const same: typeof MessageClient = gatecast.MessageClient;`,
+        `new gatecast.MessageClient({ session }).connect();`,
+        `console.log(same, gatecast.served?.prefix);`,
       ].join('\n'));
       const program = ts.createProgram([join(dir, 'use.ts')], {
         strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,

@@ -82,6 +82,20 @@ interface MessageClientOptions {
   tokenSubprotocolPrefix?: string;
   /** Send cookies on a cross-origin SSE connection. Needed for `cookie` transport. */
   withCredentials?: boolean;
+  /**
+   * A session (`gatecast.session()`, or `createSession` from `gatecast/client`)
+   * whose cookie authenticates the connection. Each connect waits for
+   * `session.ready()`; a connection refused before it opened gets one fresh
+   * token before the next try. With it, the defaults become `cookie` transport
+   * and `withCredentials`, unless a `token` is given too.
+   */
+  session?: SessionLike;
+}
+
+/** What a client needs of a session (`Session` from `./session`). */
+interface SessionLike {
+  ready(): Promise<unknown>;
+  refresh(): Promise<unknown>;
 }
 
 interface ConnectInfo {
@@ -468,6 +482,9 @@ class MessageClient {
   private _tokenQueryParam: string;
   private _tokenSubprotocolPrefix: string;
   private _withCredentials: boolean;
+  private _session: SessionLike | undefined;
+  /** A fresh token was already asked for since the last good connect. */
+  private _sessionRefreshed = false;
 
   private _conn: WebSocket | EventSource | null = null;
   private _connectionId: string | null = null;
@@ -505,11 +522,21 @@ class MessageClient {
     this._reconnectMultiplier = options.reconnectMultiplier || 2;
     this._headers = options.headers || {};
     this._token = options.token;
-    this._tokenTransport = options.tokenTransport || 'auto';
+    this._session = options.session;
+    const sessionCookie = this._session !== undefined && options.token === undefined;
+    this._tokenTransport = options.tokenTransport || (sessionCookie ? 'cookie' : 'auto');
     this._tokenQueryParam = options.tokenQueryParam || 'access_token';
     this._tokenSubprotocolPrefix = options.tokenSubprotocolPrefix || 'bearer.';
-    this._withCredentials = options.withCredentials === true;
+    this._withCredentials = options.withCredentials ?? sessionCookie;
     this._currentDelay = this._reconnectDelay;
+  }
+
+  /** The session's cookie in place, when there is a session. A failure still connects: the server decides. */
+  private _sessionReady(): Promise<void> {
+    if (!this._session) return Promise.resolve();
+    return this._session.ready().then(() => undefined, (err: unknown) => {
+      log.warn('session not ready; connecting anyway', err);
+    });
   }
 
   // -- Internal: credentials --
@@ -878,7 +905,7 @@ class MessageClient {
   // -- Internal: WebSocket --
 
   private _connectWS(): void {
-    void this._resolveToken().then((token) => this._openWS(token));
+    void this._sessionReady().then(() => this._resolveToken()).then((token) => this._openWS(token));
   }
 
   private _openWS(token: string | null): void {
@@ -920,7 +947,7 @@ class MessageClient {
   // -- Internal: SSE --
 
   private _connectSSE(): void {
-    void this._resolveToken().then((token) => this._openSSE(token));
+    void this._sessionReady().then(() => this._resolveToken()).then((token) => this._openSSE(token));
   }
 
   private _openSSE(token: string | null): void {
@@ -978,6 +1005,7 @@ class MessageClient {
       this._messageUrl = (data.messageUrl as string) || (this._baseUrl || location.origin) + this._prefix + '/message/' + data.connectionId;
       this._connected = true;
       this._currentDelay = this._reconnectDelay;
+      this._sessionRefreshed = false;
       log.info('connected', { connectionId: this._connectionId, callbackUrl: this._callbackUrl, messageUrl: this._messageUrl });
       _emit(this._onConnectCbs, {
         connectionId: data.connectionId,
@@ -1064,6 +1092,15 @@ class MessageClient {
       _emit(this._onDisconnectCbs);
     }
 
+    // Refused before it opened: neither WebSocket nor EventSource says why, and
+    // an expired session cookie is the likeliest cause. One fresh token per run
+    // of failures — the next connect waits for it (`_sessionReady`) — never one
+    // per attempt.
+    if (!wasConnected && this._session && !this._sessionRefreshed && !this._intentionalClose) {
+      this._sessionRefreshed = true;
+      this._session.refresh().catch(() => { /* the session reports its own failures */ });
+    }
+
     if (!this._intentionalClose && this._reconnect) {
       this._scheduleReconnect();
     }
@@ -1119,7 +1156,8 @@ class SharedConnection {
    * is not available.
    */
   static create(options?: MessageClientOptions): SharedConnection | MessageClient {
-    if (typeof SharedWorker === 'undefined') {
+    // A session's functions cannot cross into a worker.
+    if (typeof SharedWorker === 'undefined' || options?.session) {
       return new MessageClient(options);
     }
     // SharedWorker requires same-origin; fall back if baseUrl is cross-origin
@@ -1882,5 +1920,5 @@ Object.defineProperty(MessageClient, 'connectionId', {
 
 export { MessageClient, Message, Channel, SharedConnection, PeerMesh };
 export type {
-  MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions,
+  MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
 };

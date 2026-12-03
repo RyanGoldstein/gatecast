@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext } from 'react';
-import type { IMessageClientConstructor } from './types';
+import type { IMessageClientConstructor, ISession } from './types';
 
 export interface MessageClientContextValue {
   MessageClient: IMessageClientConstructor | null;
@@ -9,6 +9,8 @@ export interface MessageClientContextValue {
   error: Error | null;
   enabled: boolean;
   baseUrl: string | undefined;
+  /** The provider's session (`session` prop), once there is one. */
+  session?: ISession | null;
 }
 
 export const MessageClientContext = createContext<MessageClientContextValue>({

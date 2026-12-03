@@ -49,8 +49,11 @@ ${typesSource.trimEnd()}
 
 declare global {
   interface Window {
+    gatecast: IGatecast;
+    /** Alias of \`gatecast.MessageClient\`. */
     MessageClient: IMessageClientConstructor;
   }
+  var gatecast: IGatecast;
   var MessageClient: IMessageClientConstructor;
 }
 `;
