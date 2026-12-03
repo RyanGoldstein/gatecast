@@ -27,6 +27,25 @@ server.listen(3000);
 
 It is a Node `http.Server` (an `https.Server` with `https: { key, cert }`): requests and upgrades gatecast does not own reach the app through Node's own `request` and `upgrade` events, so Express (`createServer(options, app)`), Next.js (`(req, res) => handle(req, res)`) or a plain handler run unchanged. gatecast's events and methods are on `server.gatecast` — `on`, `publish`, `revoke`, `gateway`, `stop` — not on the server's own events, which Node already uses. A listener that throws is logged and never reaches a connection. The option callbacks (`onClientConnect`, `onClientSubscribe`, …) keep working beside the events.
 
+#### HTTP/2 and HTTP/3, on several ports: `ports`
+
+```ts
+const server = await createServer({
+  https: { key, cert },
+  ports: { 443: ['1.1', '2', '3'], 8080: ['1.1'] },
+}, app);
+server.listen(() => console.log(server.gatecast.addresses()));
+```
+
+`ports` says which HTTP versions each port serves. `1.1` and `2` share a TCP listener: over TLS, ALPN picks; without TLS, HTTP/2 is told apart by its preface (prior knowledge, what gRPC clients send; browsers never use HTTP/2 without TLS). `3` is a UDP (QUIC) listener, on the same number or another. The long form takes more per port: `[{ port: 80, versions: ['1.1'], tls: false }, { port: 443, versions: ['1.1', '2', '3'], host?, advertise? }]` — `tls` defaults to whether `https` is given; `host` binds TCP only (an HTTP/3 entry may not have one); `advertise` is the port `Alt-Svc` names for HTTP/3, when a load balancer publishes another.
+
+- Every version reaches the app and gatecast the same way: one `http.Server` serves them all, and never listens itself. An HTTP/3 request arrives as an in-memory HTTP/1.1 connection carrying the QUIC client's address, so `req.httpVersion` is `1.1`; `protocolVersion(req)` says `3`. WebSockets use HTTP/1.1 over TCP, and RFC 9220 over HTTP/3.
+- Browsers find HTTP/3 through `Alt-Svc`: every response on a TLS port carries `h3=":<port>"; ma=86400` when an HTTP/3 listener runs — the one on the same number, else the first.
+- `listen()` (no port) binds every listener and calls back when all are bound; `listen(3000)` throws. `close()` closes them all: HTTP/2 sessions get GOAWAY, the QUIC listener drains. `server.address()` is the first TCP listener; `server.gatecast.addresses()` lists each, TCP and UDP.
+- Refused at `createServer`, not at `listen`: an unknown version, a port without versions or listed twice, `tls` without `https`, HTTP/3 without `https` (or with `tls: false`, a `host`, or a key or cert that is not one inline PEM), and HTTP/3 where gatecast's native addon is not available for the platform.
+
+Without `ports`, `createServer` is Node's own server as before: HTTP/1.1, on whatever `listen` is given.
+
 ## The browser
 
 ```ts

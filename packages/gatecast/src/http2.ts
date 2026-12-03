@@ -89,7 +89,7 @@ function withoutConnectionHeaders(headers: object): object {
 }
 
 /** Hand a plaintext socket to HTTP/2 or HTTP/1.1 by its first bytes. */
-function sniff(socket: Socket, http1: (socket: Socket) => void, http2: (socket: Socket) => void): void {
+export function sniff(socket: Socket, http1: (socket: Socket) => void, http2: (socket: Socket) => void): void {
   let seen = Buffer.alloc(0);
   const decide = (to: (socket: Socket) => void): void => {
     socket.off('data', onData);
@@ -119,12 +119,58 @@ function sniff(socket: Socket, http1: (socket: Socket) => void, http2: (socket: 
  * HTTP/1.1 side runs.
  */
 export function attachHttp2(server: Server, handler: RequestListener): Http2Server {
+  const companion = createHttp2Companion(handler);
+
+  if (server instanceof TlsServer) {
+    const [http1] = server.listeners('secureConnection') as ((socket: TLSSocket) => void)[];
+    server.removeAllListeners('secureConnection');
+    server.on('secureConnection', (socket: TLSSocket) => {
+      if (socket.alpnProtocol === 'h2') companion.accept(socket);
+      else http1.call(server, socket);
+    });
+  } else {
+    const [http1] = server.listeners('connection') as ((socket: Socket) => void)[];
+    server.removeAllListeners('connection');
+    server.on('connection', (socket: Socket) => sniff(socket, (s) => http1.call(server, s), companion.accept));
+  }
+
+  // Drain: GOAWAY to every session alongside the HTTP/1.1 close, and destroy
+  // what is left when the drain gives up.
+  const close = server.close.bind(server);
+  server.close = ((callback?: (err?: Error) => void) => {
+    companion.goAway();
+    return close(callback);
+  }) as typeof server.close;
+  const closeAll = server.closeAllConnections.bind(server);
+  server.closeAllConnections = () => {
+    companion.destroyAll();
+    closeAll();
+  };
+  return companion.server;
+}
+
+/** An HTTP/2 server that takes connections handed to it (`accept`), and its sessions. */
+export interface Http2Companion {
+  readonly server: Http2Server;
+  /** Serve this socket (plaintext with prior knowledge, or TLS that negotiated `h2`) as HTTP/2. */
+  accept(socket: Socket): void;
+  /** GOAWAY to every session: in-flight streams finish, clients reconnect elsewhere. */
+  goAway(): void;
+  /** Destroy every session. */
+  destroyAll(): void;
+}
+
+/**
+ * The HTTP/2 side of a listener: requests normalised to the HTTP/1.1 shapes
+ * (see above) and handed to `handler`. `attachHttp2` puts one beside a Node
+ * server; `createServer`'s `ports` put one behind every port that serves `2`.
+ */
+export function createHttp2Companion(handler: RequestListener): Http2Companion {
   const http2 = createHttp2Server({ settings: { enableConnectProtocol: false } }, (req, res) => {
     normalizeRequest(req);
     guardResponse(res);
     void (handler as unknown as (req: Http2ServerRequest, res: Http2ServerResponse) => unknown)(req, res);
   });
-
   const sessions = new Set<Http2Session>();
   http2.on('session', (session: Http2Session) => {
     sessions.add(session);
@@ -132,37 +178,12 @@ export function attachHttp2(server: Server, handler: RequestListener): Http2Serv
   });
   // A session that errors closes itself; never let it reach the process.
   http2.on('sessionError', () => {});
-
-  const toHttp2 = (socket: Socket): void => {
-    http2.emit('connection', socket);
+  return {
+    server: http2,
+    accept: (socket) => { http2.emit('connection', socket); },
+    goAway: () => { for (const session of sessions) session.close(); },
+    destroyAll: () => { for (const session of sessions) session.destroy(); },
   };
-
-  if (server instanceof TlsServer) {
-    const [http1] = server.listeners('secureConnection') as ((socket: TLSSocket) => void)[];
-    server.removeAllListeners('secureConnection');
-    server.on('secureConnection', (socket: TLSSocket) => {
-      if (socket.alpnProtocol === 'h2') toHttp2(socket);
-      else http1.call(server, socket);
-    });
-  } else {
-    const [http1] = server.listeners('connection') as ((socket: Socket) => void)[];
-    server.removeAllListeners('connection');
-    server.on('connection', (socket: Socket) => sniff(socket, (s) => http1.call(server, s), toHttp2));
-  }
-
-  // Drain: GOAWAY to every session alongside the HTTP/1.1 close, and destroy
-  // what is left when the drain gives up.
-  const close = server.close.bind(server);
-  server.close = ((callback?: (err?: Error) => void) => {
-    for (const session of sessions) session.close();
-    return close(callback);
-  }) as typeof server.close;
-  const closeAll = server.closeAllConnections.bind(server);
-  server.closeAllConnections = () => {
-    for (const session of sessions) session.destroy();
-    closeAll();
-  };
-  return http2;
 }
 
 /** A request that arrived over HTTP/2 (`req.httpVersion` is `2.0`). */
