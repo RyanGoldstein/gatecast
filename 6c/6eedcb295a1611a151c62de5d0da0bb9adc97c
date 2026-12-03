@@ -1,0 +1,21 @@
+CLAUDE.md
+  s_5511c3bf7dd298::t_075cfb43b1f732 117
+scripts/publish-npm.mjs
+  s_5511c3bf7dd298::t_5153201317220b 18-20,30,50-51,57-76,205,210,222,230
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6c6eedcb295a1611a151c62de5d0da0bb9adc97c",
+  "prompts": {},
+  "sessions": {
+    "s_5511c3bf7dd298": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9a043c92-bff3-4a66-9e6d-7d8bd19a4b4d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
