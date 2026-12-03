@@ -15,6 +15,9 @@
 // window. A 429 (too many requests) waits out that window (--backoff=<seconds>,
 // default 300) and retries, up to three times. Other arguments go to npm (--otp,
 // --tag). NPM_PROVENANCE=1 adds --provenance to a direct publish (CI only).
+// When npm answers that the one-time code expired (EOTP), the script asks for a
+// fresh code in the terminal and retries the same package, so one run finishes;
+// without a terminal (CI) it stops, and running it again finishes the job.
 //
 // Refuses when the packages' versions differ (scripts/version first), when an
 // addon's loader (index.js, index.d.ts) was not generated, and, when staging or
@@ -24,6 +27,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 
 const root = new URL('..', import.meta.url).pathname;
 const args = process.argv.slice(2);
@@ -43,11 +47,32 @@ const seconds = (flag, fallback) => {
 const PACE = seconds('--pace', 20);
 const BACKOFF = seconds('--backoff', 300);
 const OWN = ['--approve', '--stage', '--plan', '--allow-missing'];
-const passThrough = args.filter((a) => !OWN.includes(a) && !a.startsWith('--pace=') && !a.startsWith('--backoff='));
+const passThrough = args.filter((a) => !OWN.includes(a) && !a.startsWith('--pace=') && !a.startsWith('--backoff=') && !a.startsWith('--otp'));
+let otp = (args.find((a) => a.startsWith('--otp=')) ?? '').slice('--otp='.length);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const WAITS = [BACKOFF, BACKOFF, BACKOFF];
 const read = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
 const expiredOtp = (out) => /EOTP|one-time pass/i.test(out);
+
+/** A fresh one-time code typed at the terminal; null without a terminal or when left blank. */
+async function askOtp() {
+  if (!process.stdin.isTTY) return null;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = (await rl.question('the one-time code expired: enter a fresh code (blank to stop): ')).trim();
+  rl.close();
+  return /^\d{6,8}$/.test(answer) ? answer : null;
+}
+
+/** npm with the current --otp; on an expired code, ask for a fresh one and retry the same command. */
+async function npmWithOtp(argv, opts) {
+  for (;;) {
+    const r = await npm([...argv, ...(otp ? [`--otp=${otp}`] : [])], opts);
+    if (r.ok || !expiredOtp(r.out)) return r;
+    const fresh = await askOtp();
+    if (!fresh) return r;
+    otp = fresh;
+  }
+}
 
 // The packages in publish order, each { dir, name, version }.
 const order = [];
@@ -177,12 +202,12 @@ for (const p of order) {
       continue;
     }
     for (const id of ids) {
-      const r = await npm(['stage', 'approve', id, ...passThrough], { show: true });
+      const r = await npmWithOtp(['stage', 'approve', id, ...passThrough], { show: true });
       console.log(r.ok ? `✓ ${p.name}: approved ${id}` : `✖ ${p.name}: approving ${id} failed:\n${r.out.trim().split('\n').slice(-3).join('\n')}`);
       if (!r.ok) {
         failed++;
         if (expiredOtp(r.out)) {
-          console.error('the one-time code expired: run the same command again with a fresh --otp');
+          console.error('stopped: run the same command again with a fresh --otp (done packages are skipped)');
           stop = true;
           break;
         }
@@ -194,7 +219,7 @@ for (const p of order) {
   const argv = mode === 'stage'
     ? ['stage', 'publish', ...passThrough]
     : ['publish', '--access', 'public', ...(provenance ? ['--provenance'] : []), ...(live ? [] : ['--dry-run']), ...passThrough];
-  const r = await npm(argv, { cwd: p.dir, show: true });
+  const r = await npmWithOtp(argv, { cwd: p.dir, show: true });
   if (r.ok) console.log(`✓ ${p.name}: ${mode === 'stage' ? 'staged' : live ? 'published' : 'dry run ok'}`);
   else if (mode === 'stage' && /already (exists|staged)|staged version/i.test(r.out)) console.log(`- ${p.name}: already staged at ${version}, skipped`);
   else {
@@ -202,7 +227,7 @@ for (const p of order) {
     failed++;
     // An expired one-time code fails every package after it: stop, and run again with a fresh one.
     if (expiredOtp(r.out)) {
-      console.error('the one-time code expired: run the same command again with a fresh --otp');
+      console.error('stopped: run the same command again with a fresh --otp (done packages are skipped)');
       break;
     }
   }
