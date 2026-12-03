@@ -1,61 +1,214 @@
 #!/usr/bin/env node
-// Publish the npm packages in dependency order: each platform package that has a
-// built binary, then @gatecast/native (the loader), then gatecast. A version the
-// registry already holds is skipped, so a re-run after a partial failure is safe.
+// Publish the npm packages in dependency order, one at a time: for every native
+// addon (the main one, then one per broker client) its platform packages, then
+// its loader; gatecast last. A version the registry already holds is skipped, so
+// a run that stopped partway (an expired one-time code, a 429) is finished by
+// running it again.
 //
-// ⚠ DRY RUN unless PUBLISH=1. Platform packages without a binary are skipped: a
-// loader whose platform package is missing installs with no addon and silently
-// runs everything in JavaScript.
-import { execFileSync } from 'node:child_process';
+//   node scripts/publish-npm.mjs --plan                  what would happen (reads the registry only)
+//   node scripts/publish-npm.mjs --stage                 stage every package (npm stage publish: no 2FA)
+//   node scripts/publish-npm.mjs --approve --otp=123456  approve the staged packages of this version
+//   node scripts/publish-npm.mjs                         publish directly: a DRY RUN unless PUBLISH=1 (CI)
+//
+// Every registry request is paced (--pace=<seconds>, default 20), whatever it
+// answered: short bursts set off npm's rate limit, which looks like a 5-minute
+// window. A 429 (too many requests) waits out that window (--backoff=<seconds>,
+// default 300) and retries, up to three times. Other arguments go to npm (--otp,
+// --tag). NPM_PROVENANCE=1 adds --provenance to a direct publish (CI only).
+//
+// Refuses when the packages' versions differ (scripts/version first), when an
+// addon's loader (index.js, index.d.ts) was not generated, and, when staging or
+// publishing for real, when a platform package has no built binary: a loader
+// whose platform package is missing installs with no addon and silently runs
+// everything in JavaScript. --allow-missing skips such platform packages instead.
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = new URL('..', import.meta.url).pathname;
-const live = process.env.PUBLISH === '1';
+const args = process.argv.slice(2);
+const mode = args.includes('--approve') ? 'approve' : args.includes('--stage') ? 'stage' : args.includes('--plan') ? 'plan' : 'publish';
+const live = mode === 'stage' || mode === 'approve' || (mode === 'publish' && process.env.PUBLISH === '1');
+const allowMissing = args.includes('--allow-missing');
 const provenance = process.env.NPM_PROVENANCE === '1';
-
-function published(spec) {
-  try {
-    execFileSync('npm', ['view', spec, 'version'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    return true;
-  } catch {
-    return false;
+const seconds = (flag, fallback) => {
+  const given = args.find((a) => a.startsWith(`${flag}=`));
+  const n = given ? Number(given.slice(flag.length + 1)) : fallback;
+  if (!Number.isFinite(n) || n < 0) {
+    console.error(`${flag} takes a number of seconds`);
+    process.exit(1);
   }
-}
+  return n * 1000;
+};
+const PACE = seconds('--pace', 20);
+const BACKOFF = seconds('--backoff', 300);
+const OWN = ['--approve', '--stage', '--plan', '--allow-missing'];
+const passThrough = args.filter((a) => !OWN.includes(a) && !a.startsWith('--pace=') && !a.startsWith('--backoff='));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const WAITS = [BACKOFF, BACKOFF, BACKOFF];
+const read = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+const expiredOtp = (out) => /EOTP|one-time pass/i.test(out);
 
-function publish(dir) {
-  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  const spec = `${pkg.name}@${pkg.version}`;
-  if (published(spec)) return console.log(`= ${spec} already on npm`);
-  const args = ['publish', '--access', 'public'];
-  if (provenance) args.push('--provenance');
-  if (!live) args.push('--dry-run');
-  console.log(`${live ? '+' : '~'} ${spec}${live ? '' : ' (dry run)'}`);
-  execFileSync('npm', args, { cwd: dir, stdio: 'inherit' });
-}
-
-// Every native addon — the main one, then one per broker client
-// (packages/native-<transport>) — each as its platform binaries, then its loader.
+// The packages in publish order, each { dir, name, version }.
+const order = [];
+const missing = [];
 const addons = readdirSync(join(root, 'packages'))
   .filter((d) => d === 'native' || d.startsWith('native-'))
   .sort((a, b) => (a === 'native' ? -1 : b === 'native' ? 1 : a.localeCompare(b)));
 for (const addon of addons) {
   const native = join(root, 'packages', addon);
-  for (const platform of readdirSync(join(native, 'npm'))) {
+  for (const platform of readdirSync(join(native, 'npm')).sort()) {
     const dir = join(native, 'npm', platform);
-    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const pkg = read(dir);
     if (!existsSync(join(dir, pkg.main))) {
-      console.log(`- ${pkg.name}: no ${pkg.main} built — skipped`);
+      missing.push(`${pkg.name} (no ${pkg.main})`);
       continue;
     }
-    publish(dir);
+    order.push({ dir, name: pkg.name, version: pkg.version });
   }
   for (const file of ['index.js', 'index.d.ts']) {
     if (!existsSync(join(native, file))) {
-      console.error(`✗ packages/${addon}/${file} is missing — the napi build generates the loader`);
+      console.error(`✖ packages/${addon}/${file} is missing: the napi build generates the loader (npm run release:build)`);
       process.exit(1);
     }
   }
-  publish(native);
+  const pkg = read(native);
+  order.push({ dir: native, name: pkg.name, version: pkg.version });
 }
-publish(join(root, 'packages/gatecast'));
+{
+  const dir = join(root, 'packages/gatecast');
+  const pkg = read(dir);
+  if (!existsSync(join(dir, 'dist'))) {
+    console.error('✖ packages/gatecast/dist is missing: build it first (npm run release:build)');
+    process.exit(1);
+  }
+  order.push({ dir, name: pkg.name, version: pkg.version });
+}
+
+const versions = [...new Set(order.map((p) => p.version))];
+if (versions.length !== 1) {
+  console.error(`the packages have different versions (${versions.join(', ')}): run scripts/version <x.y.z> first`);
+  process.exit(1);
+}
+const version = versions[0];
+if (missing.length) {
+  console.log(`platform packages with no built binary:\n  ${missing.join('\n  ')}`);
+  if ((mode === 'stage' || (mode === 'publish' && live)) && !allowMissing) {
+    console.error('✖ refusing to publish without every binary (npm run release:build), or pass --allow-missing to skip them');
+    process.exit(1);
+  }
+}
+
+/** One npm run: its output shown live when `show` (so npm's own 2FA prompt reaches the person) and kept for reading. */
+function run(argv, { cwd, show }) {
+  return new Promise((resolve) => {
+    const child = spawn('npm', argv, { cwd: cwd ?? root, stdio: ['inherit', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (d) => ((out += d), show && process.stdout.write(d)));
+    child.stderr.on('data', (d) => ((out += d), show && process.stderr.write(d)));
+    child.on('close', (status) => resolve({ ok: status === 0, out, status }));
+  });
+}
+
+/** Run npm, pausing after every request and retrying while the registry answers 429; the last result. */
+async function npm(argv, opts = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await run(argv, opts);
+    if (PACE > 0) await sleep(PACE);
+    if (r.ok || !/\bE?429\b|Too Many Requests/i.test(r.out) || attempt >= WAITS.length) return r;
+    console.log(`  the registry answered 429 (too many requests); waiting ${WAITS[attempt] / 1000} s`);
+    await sleep(WAITS[attempt]);
+  }
+}
+
+/** Whether name@version is on the registry: true, false (404), or throws when the registry cannot say. */
+async function onRegistry(name) {
+  const r = await npm(['view', `${name}@${version}`, 'version', '--prefer-online']);
+  if (r.ok) return r.out.trim().split('\n').some((l) => l.trim() === version);
+  if (/\bE404\b|404 Not Found|is not in this registry|No match found/i.test(r.out)) return false;
+  throw new Error(`could not ask the registry about ${name}@${version}:\n${r.out.trim().split('\n').slice(-3).join('\n')}`);
+}
+
+/** The ids of name's staged packages at this version, from npm stage list --json; null when the list cannot be read. */
+async function stagedIds(name) {
+  const r = await npm(['stage', 'list', name, '--json']);
+  if (!r.ok) return null;
+  try {
+    const parsed = JSON.parse(r.out.slice(r.out.search(/[[{]/)));
+    const items = Array.isArray(parsed) ? parsed : (parsed.staged ?? parsed.objects ?? parsed.packages ?? Object.values(parsed));
+    return items.filter((i) => i && (i.version === version || i.package?.version === version)).map((i) => i.id ?? i.stageId ?? i.stage_id).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+const label = { plan: 'plan for', stage: 'staging', approve: 'approving staged', publish: live ? 'publishing' : 'DRY RUN of publishing' }[mode];
+console.log(`${label} ${order.length} packages at ${version} (one registry request every ${PACE / 1000} s)`);
+
+let failed = 0;
+let stop = false;
+for (const p of order) {
+  if (stop) break;
+  let done;
+  try {
+    done = await onRegistry(p.name);
+  } catch (err) {
+    console.error(`✖ ${p.name}: ${err.message}`);
+    failed++;
+    break;
+  }
+  if (done) {
+    console.log(`- ${p.name}: already published, skipped`);
+    continue;
+  }
+  if (mode === 'plan') {
+    console.log(`• ${p.name}: to publish`);
+    continue;
+  }
+  if (mode === 'approve') {
+    const ids = await stagedIds(p.name);
+    if (ids === null) {
+      console.error(`✖ ${p.name}: could not read its staged packages; run: npm stage list ${p.name}, then npm stage approve <stage-id> --otp=<code>`);
+      failed++;
+      continue;
+    }
+    if (ids.length === 0) {
+      console.log(`- ${p.name}: nothing staged at ${version}`);
+      continue;
+    }
+    for (const id of ids) {
+      const r = await npm(['stage', 'approve', id, ...passThrough], { show: true });
+      console.log(r.ok ? `✓ ${p.name}: approved ${id}` : `✖ ${p.name}: approving ${id} failed:\n${r.out.trim().split('\n').slice(-3).join('\n')}`);
+      if (!r.ok) {
+        failed++;
+        if (expiredOtp(r.out)) {
+          console.error('the one-time code expired: run the same command again with a fresh --otp');
+          stop = true;
+          break;
+        }
+      }
+    }
+    continue;
+  }
+  // Platform packages are not workspaces, so every package runs in its own folder.
+  const argv = mode === 'stage'
+    ? ['stage', 'publish', ...passThrough]
+    : ['publish', '--access', 'public', ...(provenance ? ['--provenance'] : []), ...(live ? [] : ['--dry-run']), ...passThrough];
+  const r = await npm(argv, { cwd: p.dir, show: true });
+  if (r.ok) console.log(`✓ ${p.name}: ${mode === 'stage' ? 'staged' : live ? 'published' : 'dry run ok'}`);
+  else if (mode === 'stage' && /already (exists|staged)|staged version/i.test(r.out)) console.log(`- ${p.name}: already staged at ${version}, skipped`);
+  else {
+    console.error(`✖ ${p.name}: ${mode} failed:\n${r.out.trim().split('\n').slice(-5).join('\n')}`);
+    failed++;
+    // An expired one-time code fails every package after it: stop, and run again with a fresh one.
+    if (expiredOtp(r.out)) {
+      console.error('the one-time code expired: run the same command again with a fresh --otp');
+      break;
+    }
+  }
+}
+if (failed) {
+  console.error(`${failed} package(s) not done; run the same command again to finish (done packages are skipped)`);
+  process.exit(1);
+}
+console.log(mode === 'stage' ? 'staged; now run: npm run release:approve -- --otp=<code>' : 'done');

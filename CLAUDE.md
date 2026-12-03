@@ -114,6 +114,8 @@ SNS is not run locally: both runtimes require `https` subscriptions and confirma
 
 ⚠ Publishing is a **dry run** until the repository variable `PUBLISH` is `true`. Secrets: `NPM_TOKEN`, `CARGO_REGISTRY_TOKEN`. Locally, `node scripts/publish-npm.mjs` and `scripts/publish-crates` dry-run the same steps.
 
+**Without a runner, on a Mac** (Rust with the six targets, zig, cargo-zigbuild; `npm ci`): `npm run release:build` builds every addon for every platform, the loaders and the TypeScript package (over an hour); `npm run release:plan` shows what is not on npm yet; `npm run release:stage` stages every package (no 2FA); `npm run release:approve -- --otp=<code>` publishes them. `scripts/publish-npm.mjs` publishes one package at a time, pauses 20 s after every registry request (`--pace=`), waits out a 429 (`--backoff=`, 300 s) and skips what is already published, so a run cut short (an expired one-time code) is finished by running it again. It refuses to stage or publish while a platform binary is missing (`--allow-missing` skips them).
+
 ## Layout
 
 | Path | What |

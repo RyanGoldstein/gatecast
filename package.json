@@ -21,7 +21,11 @@
     "clippy": "cargo clippy --workspace --all-targets && cargo clippy -p gatecast-proxy -p gatecast-server --no-default-features --all-targets",
     "version:set": "scripts/version",
     "publish:npm": "node scripts/publish-npm.mjs",
-    "publish:crates": "scripts/publish-crates"
+    "publish:crates": "scripts/publish-crates",
+    "release:build": "scripts/build-release",
+    "release:plan": "node scripts/publish-npm.mjs --plan --pace=2",
+    "release:stage": "node scripts/publish-npm.mjs --stage",
+    "release:approve": "node scripts/publish-npm.mjs --approve"
   },
   "engines": {
     "node": ">=22"
