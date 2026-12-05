@@ -1,0 +1,23 @@
+scripts/release-lib.mjs
+  s_c839e404d51af9::t_e7544a4c1fb519 84-87,100-104,132-170
+  s_c839e404d51af9::t_e109f8e99db2e1 171
+scripts/version
+  s_c839e404d51af9::t_e7544a4c1fb519 16-17,23,46-47
+  s_c839e404d51af9::t_f689c233900df4 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3ba9361bdcd2d4ff8592bbd23237347fa110f77f",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
