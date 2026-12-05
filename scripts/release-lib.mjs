@@ -81,7 +81,10 @@ function sourceFiles(dir) {
 
 /** A package.json as it bears on a build: no version, internal ranges blanked, no fingerprint. */
 function manifestShape(file) {
-  const pkg = readJson(file);
+  return manifestShapeOf(readJson(file));
+}
+
+function manifestShapeOf(pkg) {
   delete pkg.version;
   delete pkg.gatecastSource;
   for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
@@ -94,7 +97,11 @@ function manifestShape(file) {
 
 /** A Cargo.toml without the versions on gatecast's own crates (a release may set them). */
 function cargoShape(file) {
-  return readFileSync(file, 'utf8')
+  return cargoShapeOf(readFileSync(file, 'utf8'));
+}
+
+function cargoShapeOf(text) {
+  return text
     .replace(/(gatecast-[a-z0-9-]+ = \{[^}\n]*?), version = "[^"]*"/g, '$1')
     .replace(/^(\[package\][^[]*?\nversion = )"[^"]*"/m, '$1""');
 }
@@ -120,6 +127,46 @@ export function fingerprint(family) {
   }
   hash.update(`external\0${external.join('\n')}\0`);
   return hash.digest('hex');
+}
+
+/**
+ * Whether a family's sources are unchanged since the git tag `tag` — for a
+ * version published before fingerprints were recorded (0.1.0): its tag stands
+ * in for the fingerprint. Every file the fingerprint covers, its platform
+ * packages' manifests, and Cargo.lock (the external crate versions), compared
+ * with `git diff`. False when the tag does not exist.
+ */
+export function unchangedSinceTag(family, tag) {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { cwd: root, stdio: 'ignore' });
+  } catch {
+    return false;
+  }
+  const paths = [
+    ...familySources(family).map((f) => relative(root, f)),
+    ...family.platforms.map((d) => relative(root, join(d, 'package.json'))),
+    'Cargo.lock',
+  ];
+  // Version-only edits in a manifest are not changes: compare their shapes.
+  const manifests = paths.filter((p) => p.endsWith('package.json') || p.endsWith('Cargo.toml'));
+  const others = paths.filter((p) => !manifests.includes(p));
+  try {
+    execFileSync('git', ['diff', '--quiet', tag, '--', ...others], { cwd: root, stdio: 'ignore' });
+  } catch {
+    return false;
+  }
+  for (const path of manifests) {
+    let then;
+    try {
+      then = execFileSync('git', ['show', `${tag}:${path}`], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+    } catch {
+      return false;
+    }
+    const now = readFileSync(join(root, path), 'utf8');
+    const shape = (text) => (path.endsWith('package.json') ? manifestShapeOf(JSON.parse(text)) : cargoShapeOf(text));
+    if (shape(then) !== shape(now)) return false;
+  }
+  return true;
 }
 
 /**

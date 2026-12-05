@@ -13,13 +13,14 @@
 //     unchanged addon still satisfies it (the ABI check refuses a mismatched
 //     binary at run time). Nothing depends on the transport addons.
 // Each loader's package.json records its fingerprint (`gatecastSource`), which
-// is published with it and read back next time. The Rust crates keep their
+// is published with it and read back next time. A version published before
+// fingerprints existed (0.1.0) is compared with its release tag v<version>. The Rust crates keep their
 // versions (they are not published yet). --dry-run prints and writes nothing.
 // Then refreshes package-lock.json. Commit, then tag v<x.y.z>.
 import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { families, fingerprint, publishedManifest, readJson, rel, root, bump } from './release-lib.mjs';
+import { families, fingerprint, publishedManifest, readJson, rel, root, bump, unchangedSinceTag } from './release-lib.mjs';
 
 const args = process.argv.slice(2);
 const product = args.find((a) => !a.startsWith('--'));
@@ -42,9 +43,11 @@ for (const family of families()) {
   let why;
   if (published === null) why = 'not on npm yet: publishes at its version';
   else if (published.gatecastSource === source) why = 'unchanged: not published';
+  // Published before fingerprints (0.1.0): its release tag stands in.
+  else if (published.gatecastSource === undefined && unchangedSinceTag(family, `v${loader.version}`)) why = `unchanged since v${loader.version}: not published`;
   else {
     next = bump(loader.version, kind);
-    why = published.gatecastSource ? `changed: ${kind}` : `${kind} (the published one has no fingerprint)`;
+    why = published.gatecastSource ? `changed: ${kind}` : `changed since v${loader.version} (or no such tag): ${kind}`;
   }
   versions[loader.name] = next;
   rows.push([loader.name, loader.version, next, why]);
