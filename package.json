@@ -22,6 +22,7 @@
     "version:set": "scripts/version",
     "publish:npm": "node scripts/publish-npm.mjs",
     "publish:crates": "scripts/publish-crates",
+    "release:version": "scripts/version",
     "release:build": "scripts/build-release",
     "release:plan": "node scripts/publish-npm.mjs --plan --pace=2",
     "release:stage": "node scripts/publish-npm.mjs --stage",

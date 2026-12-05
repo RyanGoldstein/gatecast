@@ -10,9 +10,17 @@
 //   node scripts/publish-npm.mjs --approve --otp=123456  approve the staged packages of this version
 //   node scripts/publish-npm.mjs                         publish directly: a DRY RUN unless PUBLISH=1 (CI)
 //
-// Every registry request is paced (--pace=<seconds>, default 20), whatever it
-// answered: short bursts set off npm's rate limit, which looks like a 5-minute
-// window. A 429 (too many requests) waits out that window (--backoff=<seconds>,
+// What is done is remembered, so a rerun asks npm nothing about it: a state
+// file per version in the temp folder (printed at the start; --fresh starts
+// over) records each package staged, approved or published. "Already
+// published?" is asked of the PUBLIC registry, anonymously
+// (registry.npmjs.org/<name>/<version>), never through an authenticated npm
+// command: those count toward the account's rate limit, and every 409 from
+// re-staging a staged package did. A 409 "already staged" is recorded too.
+//
+// Every authenticated npm request is paced (--pace=<seconds>, default 20),
+// whatever it answered: short bursts set off npm's rate limit, which looks like
+// a 5-minute window. A 429 (too many requests) waits out that window (--backoff=<seconds>,
 // default 300) and retries, up to three times. Other arguments go to npm (--otp,
 // --tag). NPM_PROVENANCE=1 adds --provenance to a direct publish (CI only).
 // When npm answers that the one-time code expired (EOTP), the script asks for a
@@ -25,7 +33,8 @@
 // whose platform package is missing installs with no addon and silently runs
 // everything in JavaScript. --allow-missing skips such platform packages instead.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
@@ -46,7 +55,7 @@ const seconds = (flag, fallback) => {
 };
 const PACE = seconds('--pace', 20);
 const BACKOFF = seconds('--backoff', 300);
-const OWN = ['--approve', '--stage', '--plan', '--allow-missing'];
+const OWN = ['--approve', '--stage', '--plan', '--allow-missing', '--fresh'];
 const passThrough = args.filter((a) => !OWN.includes(a) && !a.startsWith('--pace=') && !a.startsWith('--backoff=') && !a.startsWith('--otp'));
 let otp = (args.find((a) => a.startsWith('--otp=')) ?? '').slice('--otp='.length);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -146,13 +155,41 @@ async function npm(argv, opts = {}) {
   }
 }
 
-/** Whether name@version is on the registry: true, false (404), or throws when the registry cannot say. */
+/**
+ * Whether name@version is on the PUBLIC registry: true, false (404), or throws
+ * when it cannot say. Anonymous HTTP, not `npm view`: no account, no 2FA, not
+ * the account's rate limit. A scoped name's `/` is escaped, as npm does.
+ */
 async function onRegistry(name) {
-  const r = await npm(['view', `${name}@${version}`, 'version', '--prefer-online']);
-  if (r.ok) return r.out.trim().split('\n').some((l) => l.trim() === version);
-  if (/\bE404\b|404 Not Found|is not in this registry|No match found/i.test(r.out)) return false;
-  throw new Error(`could not ask the registry about ${name}@${version}:\n${r.out.trim().split('\n').slice(-3).join('\n')}`);
+  const url = `https://registry.npmjs.org/${name.replace('/', '%2F')}/${version}`;
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, { headers: { accept: 'application/json' }, cache: 'no-store' });
+    } catch (err) {
+      throw new Error(`could not reach ${url}: ${err.message}`);
+    }
+    if (res.status === 200) return true;
+    if (res.status === 404) return false;
+    if (res.status === 429 && attempt < 3) {
+      console.log(`  the public registry answered 429; waiting 30 s`);
+      await sleep(30_000);
+      continue;
+    }
+    throw new Error(`${url} answered ${res.status}`);
+  }
 }
+
+// What is done, per package, at this version: `staged`, `approved` or
+// `published` — so a rerun skips it without asking npm.
+const statePath = join(tmpdir(), `gatecast-release-${version}.json`);
+if (args.includes('--fresh')) rmSync(statePath, { force: true });
+let state = {};
+try { state = JSON.parse(readFileSync(statePath, 'utf8')); } catch { state = {}; }
+const remember = (name, what) => {
+  state[name] = what;
+  writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+};
 
 /** The ids of name's staged packages at this version, from npm stage list --json; null when the list cannot be read. */
 async function stagedIds(name) {
@@ -168,12 +205,22 @@ async function stagedIds(name) {
 }
 
 const label = { plan: 'plan for', stage: 'staging', approve: 'approving staged', publish: live ? 'publishing' : 'DRY RUN of publishing' }[mode];
-console.log(`${label} ${order.length} packages at ${version} (one registry request every ${PACE / 1000} s)`);
+console.log(`${label} ${order.length} packages at ${version} (one npm request every ${PACE / 1000} s)`);
+console.log(`state: ${statePath}${Object.keys(state).length ? ` (${Object.keys(state).length} remembered; --fresh to forget)` : ''}`);
 
 let failed = 0;
 let stop = false;
 for (const p of order) {
   if (stop) break;
+  const known = state[p.name];
+  if (known === 'published' || known === 'approved') {
+    console.log(`- ${p.name}: ${known} (remembered), skipped`);
+    continue;
+  }
+  if (known === 'staged' && mode === 'stage') {
+    console.log(`- ${p.name}: staged (remembered), skipped`);
+    continue;
+  }
   let done;
   try {
     done = await onRegistry(p.name);
@@ -183,6 +230,7 @@ for (const p of order) {
     break;
   }
   if (done) {
+    if (mode !== 'plan') remember(p.name, 'published');
     console.log(`- ${p.name}: already published, skipped`);
     continue;
   }
@@ -204,6 +252,7 @@ for (const p of order) {
     for (const id of ids) {
       const r = await npmWithOtp(['stage', 'approve', id, ...passThrough], { show: true });
       console.log(r.ok ? `✓ ${p.name}: approved ${id}` : `✖ ${p.name}: approving ${id} failed:\n${r.out.trim().split('\n').slice(-3).join('\n')}`);
+      if (r.ok) remember(p.name, 'approved');
       if (!r.ok) {
         failed++;
         if (expiredOtp(r.out)) {
@@ -220,8 +269,14 @@ for (const p of order) {
     ? ['stage', 'publish', ...passThrough]
     : ['publish', '--access', 'public', ...(provenance ? ['--provenance'] : []), ...(live ? [] : ['--dry-run']), ...passThrough];
   const r = await npmWithOtp(argv, { cwd: p.dir, show: true });
-  if (r.ok) console.log(`✓ ${p.name}: ${mode === 'stage' ? 'staged' : live ? 'published' : 'dry run ok'}`);
-  else if (mode === 'stage' && /already (exists|staged)|staged version/i.test(r.out)) console.log(`- ${p.name}: already staged at ${version}, skipped`);
+  if (r.ok) {
+    console.log(`✓ ${p.name}: ${mode === 'stage' ? 'staged' : live ? 'published' : 'dry run ok'}`);
+    if (mode === 'stage') remember(p.name, 'staged');
+    else if (live) remember(p.name, 'published');
+  } else if (mode === 'stage' && /already (exists|staged)|staged version|\bE?409\b|Conflict/i.test(r.out)) {
+    remember(p.name, 'staged');
+    console.log(`- ${p.name}: already staged at ${version}, skipped (remembered)`);
+  }
   else {
     console.error(`✖ ${p.name}: ${mode} failed:\n${r.out.trim().split('\n').slice(-5).join('\n')}`);
     failed++;
