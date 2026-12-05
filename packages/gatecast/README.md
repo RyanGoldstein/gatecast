@@ -1585,6 +1585,34 @@ poll interval, `GetRecords` is rate-limited to 5/s per shard *shared across all
 your replicas*, and each call is billed. Reasonable when a stream already exists;
 not a choice for latency-sensitive fan-out.
 
+`mqtt` speaks plain MQTT, so any broker works: Mosquitto, EMQX, HiveMQ, AWS IoT
+Core. What differs between brokers is how a client authenticates. `username` /
+`password` cover most (HiveMQ Cloud: `mqtts://<cluster>:8883`). For a broker
+that wants a client certificate — **AWS IoT Core**, or any broker requiring
+mutual TLS — set `tls: { cert, key }` (each inline PEM or a file path), with
+`ca` when the broker's certificate is not signed by a public CA (`ca` replaces
+the default roots). The client id is `<clientIdPrefix>-<instanceId>`
+(`clientIdPrefix` defaults to `gatecast`); two replicas never share one. For AWS
+IoT Core:
+
+```ts
+pubsubConfig: { mqtt: {
+  url: 'mqtts://<endpoint>-ats.iot.<region>.amazonaws.com:8883',
+  tls: { cert: '/certs/thing.pem.crt', key: '/certs/thing.pem.key' },
+  clientIdPrefix: 'gatecast-prod',
+  qos: 1,
+} }
+```
+
+- The thing's policy must allow `iot:Connect` on `client/<clientIdPrefix>-*`,
+  `iot:Subscribe` on `topicfilter/<prefix>/#`, and `iot:Publish` and
+  `iot:Receive` on `topic/<prefix>/*` (`<prefix>` defaults to `proxy/pubsub`).
+- QoS 0 or 1 only: AWS IoT Core closes a connection that asks for 2.
+- A message is at most 128 KB.
+
+`gatecast-server` reads `MQTT_TLS_CA`, `MQTT_TLS_CERT`, `MQTT_TLS_KEY` and
+`MQTT_CLIENT_ID_PREFIX`. The Rust transport takes the same settings.
+
 `postgres` earns its place by needing no new infrastructure — but NOTIFY caps a
 payload at 8000 bytes, and oversized messages are dropped with an error rather
 than truncated into corruption.

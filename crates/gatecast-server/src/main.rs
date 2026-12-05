@@ -1444,6 +1444,11 @@ fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
             password: env("MQTT_PASSWORD"),
             qos: number("MQTT_QOS")?.map(|q| q.min(255) as u8),
             subject_prefix: env("PUBSUB_SUBJECT_PREFIX"),
+            tls: match (env("MQTT_TLS_CA"), env("MQTT_TLS_CERT"), env("MQTT_TLS_KEY")) {
+                (None, None, None) => None,
+                (ca, cert, key) => Some(gatecast_proxy::pubsub::MqttTls { ca, cert, key }),
+            },
+            client_id_prefix: env("MQTT_CLIENT_ID_PREFIX"),
         },
         amqp: AmqpConfig { url: env("AMQP_URL"), exchange: env("AMQP_EXCHANGE"), subject_prefix: env("PUBSUB_SUBJECT_PREFIX") },
         gcp_pubsub: GcpPubSubConfig {

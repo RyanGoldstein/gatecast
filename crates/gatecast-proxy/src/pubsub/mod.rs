@@ -288,6 +288,22 @@ pub struct MqttConfig {
     pub qos: Option<u8>,
     /// Default `proxy/pubsub`.
     pub subject_prefix: Option<String>,
+    /// TLS beyond the default (`mqtts://` with the system roots): a CA that
+    /// REPLACES the roots, and a client certificate — what AWS IoT Core and a
+    /// broker requiring mutual TLS ask for. Needs an `mqtts://` url.
+    pub tls: Option<MqttTls>,
+    /// The client id's prefix; the instance id is appended (two replicas
+    /// sharing one id would evict each other). Default `gatecast`. AWS IoT
+    /// Core: what the policy's `iot:Connect` allows.
+    pub client_id_prefix: Option<String>,
+}
+
+/// [`MqttConfig::tls`]: each value inline PEM or a file path (`tls::read_pem`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MqttTls {
+    pub ca: Option<String>,
+    pub cert: Option<String>,
+    pub key: Option<String>,
 }
 
 /// `amqp` — TypeScript's `AmqpConfig`. Feature `transport-amqp`.

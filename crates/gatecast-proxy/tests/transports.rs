@@ -249,15 +249,31 @@ mod mqtt {
     }
 
     async fn fake_broker() -> u16 {
+        fake_broker_with(None).await.0
+    }
+
+    /// The broker, behind `tls` when given; also the client ids it was sent.
+    async fn fake_broker_with(tls: Option<tokio_rustls::TlsAcceptor>) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let clients: Clients = Arc::default();
+        let ids: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&ids);
         tokio::spawn(async move {
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let (tcp, _) = listener.accept().await.unwrap();
                 let clients = Arc::clone(&clients);
+                let (tls, ids) = (tls.clone(), Arc::clone(&seen));
                 tokio::spawn(async move {
-                    let (mut read, mut write) = stream.into_split();
+                    let stream: Box<dyn Stream> = match tls {
+                        // A client without an acceptable certificate fails here.
+                        Some(acceptor) => match acceptor.accept(tcp).await {
+                            Ok(stream) => Box::new(stream),
+                            Err(_) => return,
+                        },
+                        None => Box::new(tcp),
+                    };
+                    let (mut read, mut write) = tokio::io::split(stream);
                     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
                     tokio::spawn(async move {
                         while let Some(bytes) = rx.recv().await {
@@ -289,7 +305,14 @@ mod mqtt {
                         let mut body = vec![0u8; len];
                         read.read_exact(&mut body).await.unwrap();
                         match head[0] >> 4 {
-                            1 => tx.send(vec![0x20, 0x02, 0x00, 0x00]).unwrap(), // CONNACK
+                            1 => {
+                                // CONNECT: protocol name, level, flags, keep-alive, then the client id.
+                                let name = u16::from_be_bytes([body[0], body[1]]) as usize;
+                                let at = 2 + name + 4;
+                                let len = u16::from_be_bytes([body[at], body[at + 1]]) as usize;
+                                ids.lock().unwrap().push(String::from_utf8_lossy(&body[at + 2..at + 2 + len]).into_owned());
+                                tx.send(vec![0x20, 0x02, 0x00, 0x00]).unwrap(); // CONNACK
+                            }
                             8 => {
                                 // SUBSCRIBE: packet id, then (topic, qos)*.
                                 let pid = [body[0], body[1]];
@@ -322,7 +345,130 @@ mod mqtt {
                 });
             }
         });
-        port
+        (port, ids)
+    }
+
+    trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+    impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
+    /// A CA, a server certificate for 127.0.0.1 and a client certificate, all PEM.
+    struct Pki {
+        ca: String,
+        server: (String, String),
+        client: (String, String),
+    }
+
+    fn pki() -> Pki {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, SanType};
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let server_key = KeyPair::generate().unwrap();
+        let mut server_params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        server_params.subject_alt_names.push(SanType::IpAddress("127.0.0.1".parse().unwrap()));
+        let server = server_params.signed_by(&server_key, &ca, &ca_key).unwrap();
+        let client_key = KeyPair::generate().unwrap();
+        let client = CertificateParams::new(vec!["pod".to_string()]).unwrap().signed_by(&client_key, &ca, &ca_key).unwrap();
+        Pki { ca: ca.pem(), server: (server.pem(), server_key.serialize_pem()), client: (client.pem(), client_key.serialize_pem()) }
+    }
+
+    /// A broker requiring a client certificate from `pki`'s CA, as AWS IoT Core does.
+    fn mutual_tls(pki: &Pki) -> tokio_rustls::TlsAcceptor {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_pemfile::certs(&mut pki.ca.as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build().unwrap();
+        let certs = rustls_pemfile::certs(&mut pki.server.0.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+        let key = rustls_pemfile::private_key(&mut pki.server.1.as_bytes()).unwrap().unwrap();
+        let config = rustls::ServerConfig::builder().with_client_cert_verifier(verifier).with_single_cert(certs, key).unwrap();
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+    }
+
+    #[tokio::test]
+    async fn mutual_tls_and_the_client_id_prefix_as_aws_iot_core_asks() {
+        let pki = pki();
+        let (port, ids) = fake_broker_with(Some(mutual_tls(&pki))).await;
+        // The CA as a file path, the client pair inline: both forms are taken.
+        let dir = std::env::temp_dir().join(format!("gatecast-mqtt-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca_file = dir.join("ca.pem");
+        std::fs::write(&ca_file, &pki.ca).unwrap();
+        let config = || MqttConfig {
+            url: Some(format!("mqtts://127.0.0.1:{port}")),
+            tls: Some(gatecast_proxy::pubsub::MqttTls {
+                ca: Some(ca_file.to_string_lossy().into_owned()),
+                cert: Some(pki.client.0.clone()),
+                key: Some(pki.client.1.clone()),
+            }),
+            client_id_prefix: Some("fleet".into()),
+            ..Default::default()
+        };
+        let a = pod(Arc::new(MqttTransport::new(config()).unwrap())).await;
+        let b = pod(Arc::new(MqttTransport::new(config()).unwrap())).await;
+        across(a, b, "room.1").await;
+        let ids = ids.lock().unwrap().clone();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("fleet-")), "{ids:?}");
+        assert_ne!(ids[0], ids[1], "two pods, two ids");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn without_a_client_certificate_the_broker_never_sees_a_connect() {
+        let pki = pki();
+        let (port, ids) = fake_broker_with(Some(mutual_tls(&pki))).await;
+        let config = MqttConfig {
+            url: Some(format!("mqtts://127.0.0.1:{port}")),
+            tls: Some(gatecast_proxy::pubsub::MqttTls { ca: Some(pki.ca.clone()), ..Default::default() }),
+            ..Default::default()
+        };
+        let _pod = pod(Arc::new(MqttTransport::new(config).unwrap())).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(ids.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn misconfiguration_is_refused_at_new_naming_the_field() {
+        use gatecast_proxy::pubsub::MqttTls;
+        let pki = pki();
+        let refused = |config: MqttConfig| MqttTransport::new(config).err().unwrap_or_default();
+        let tls = |tls: MqttTls| MqttConfig { url: Some("mqtts://broker:8883".into()), tls: Some(tls), ..Default::default() };
+        assert_eq!(refused(MqttConfig { url: Some("mqtt://broker".into()), tls: Some(MqttTls::default()), ..Default::default() }), "mqtt tls needs an mqtts:// url");
+        assert_eq!(refused(tls(MqttTls { cert: Some(pki.client.0.clone()), ..Default::default() })), "mqtt tls: cert and key go together");
+        assert!(refused(tls(MqttTls { ca: Some("not pem".into()), ..Default::default() })).starts_with("mqtt tls.ca: "));
+        assert_eq!(refused(tls(MqttTls { ca: Some(pki.client.1.clone()), ..Default::default() })), "mqtt tls.ca: no certificate in it");
+        // A key that does not match its certificate is not caught here: the
+        // broker's handshake refuses it, as Node's does in TypeScript.
+        assert_eq!(refused(MqttConfig { url: Some("mqtt://broker".into()), client_id_prefix: Some(String::new()), ..Default::default() }), "mqtt clientIdPrefix: empty");
+        assert!(MqttTransport::new(tls(MqttTls { ca: Some(pki.ca.clone()), cert: Some(pki.client.0.clone()), key: Some(pki.client.1.clone()) })).is_ok());
+    }
+
+    /// ⚠ The TypeScript plugin's config reaches the native addon as JSON, which
+    /// refuses unknown fields: `tls` and `clientIdPrefix` must be taken there too.
+    #[test]
+    fn the_typescript_config_shape_is_taken() {
+        use gatecast_proxy::pubsub::file_config::PubSubFileConfig;
+        let file = PubSubFileConfig::from_json(
+            r#"{"mqtt":{"url":"mqtts://b:8883","qos":1,"tls":{"ca":"/ca.pem","cert":"/c.pem","key":"/k.pem"},"clientIdPrefix":"fleet"}}"#,
+        )
+        .unwrap();
+        let mqtt = file.into_config().mqtt;
+        assert_eq!(mqtt.client_id_prefix.as_deref(), Some("fleet"));
+        assert_eq!(
+            mqtt.tls,
+            Some(gatecast_proxy::pubsub::MqttTls { ca: Some("/ca.pem".into()), cert: Some("/c.pem".into()), key: Some("/k.pem".into()) })
+        );
+        assert!(PubSubFileConfig::from_json(r#"{"mqtt":{"tls":{"passphrase":"x"}}}"#).is_err());
+    }
+
+    #[test]
+    fn the_client_id() {
+        use gatecast_proxy::pubsub::mqtt::client_id;
+        assert_eq!(client_id(&MqttConfig::default(), "i1"), "gatecast-i1");
+        assert_eq!(client_id(&MqttConfig { client_id_prefix: Some("fleet".into()), ..Default::default() }, "i1"), "fleet-i1");
     }
 
     #[tokio::test]

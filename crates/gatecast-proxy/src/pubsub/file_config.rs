@@ -97,6 +97,16 @@ pub struct MqttFileConfig {
     pub password: Option<String>,
     pub qos: Option<u8>,
     pub subject_prefix: Option<String>,
+    pub tls: Option<MqttTlsFileConfig>,
+    pub client_id_prefix: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MqttTlsFileConfig {
+    pub ca: Option<String>,
+    pub cert: Option<String>,
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -227,6 +237,8 @@ impl PubSubFileConfig {
                 password: c.password,
                 qos: c.qos,
                 subject_prefix: c.subject_prefix,
+                tls: c.tls.map(|t| crate::pubsub::MqttTls { ca: t.ca, cert: t.cert, key: t.key }),
+                client_id_prefix: c.client_id_prefix,
             }).unwrap_or_default(),
             amqp: self.amqp.map(|c| crate::pubsub::AmqpConfig { url: c.url, exchange: c.exchange, subject_prefix: c.subject_prefix }).unwrap_or_default(),
             gcp_pubsub: self.gcp_pubsub.map(|c| crate::pubsub::GcpPubSubConfig {
