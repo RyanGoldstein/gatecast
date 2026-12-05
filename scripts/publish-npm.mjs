@@ -103,7 +103,11 @@ const stale = [];
 const drifted = [];
 const familyList = families();
 for (const family of familyList) {
-  const sources = newest(familySources(family));
+  // Sources only: the loader's index.js and index.d.ts are tracked but GENERATED —
+  // release:build writes them after every binary (the loader step), so counting
+  // them made every platform package look stale.
+  const generated = new Set(['index.js', 'index.d.ts'].map((f) => join(family.dir, f)));
+  const sources = newest(familySources(family).filter((f) => !generated.has(f)));
   for (const dir of family.platforms) {
     const pkg = read(dir);
     if (!existsSync(join(dir, pkg.main))) {
