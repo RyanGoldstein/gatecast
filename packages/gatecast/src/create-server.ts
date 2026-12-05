@@ -14,6 +14,12 @@
  *   await server.gatecast.publish('news', { headline: 'hi' });
  *   server.listen(3000);
  *
+ * `ports` serves several ports, and HTTP/2 and HTTP/3 beside HTTP/1.1
+ * (`server-ports.ts`): `listen()` then binds them all.
+ *
+ *   const server = await createServer({ https: { key, cert }, ports: { 443: ['1.1', '2', '3'] } }, app);
+ *   server.listen(() => console.log(server.gatecast.addresses()));
+ *
  * `attachGateway` underneath; use it directly to add gatecast to a server you
  * create yourself.
  */
@@ -27,10 +33,20 @@ import type { RevokeOptions } from './topics.js';
 import type { TopicHandler } from './topic-handlers.js';
 import type { DrainOptions } from './drain.js';
 import type { Webhook } from './webhooks.js';
+import { resolvePorts, servePorts, type ListenerAddress, type PortsOption } from './server-ports.js';
 
 export interface CreateServerOptions extends AttachOptions {
   /** Serve HTTPS: Node's `https.createServer` options (`key`, `cert`, …). */
   https?: HttpsServerOptions;
+  /**
+   * Which HTTP versions each port serves: `{ 443: ['1.1', '2', '3'] }`, or
+   * `[{ port, versions, tls?, host?, advertise? }]`. `1.1` and `2` share a TCP
+   * listener; `3` is a UDP (QUIC) listener, which needs `https` and gatecast's
+   * native addon — `createServer` fails without them. With `ports`, call
+   * `listen()` with no port: it binds them all. Without it, the server is
+   * Node's own, HTTP/1.1 on whatever `listen` is given. See `server-ports.ts`.
+   */
+  ports?: PortsOption;
 }
 
 /** gatecast's events, and what each listener receives. */
@@ -66,6 +82,8 @@ export interface Gatecast {
   readonly gateway: StartServerResult;
   /** Stop the gateway (drains its connections) and give its paths back to the app. The server keeps running. */
   stop(options?: Partial<DrainOptions>): Promise<void>;
+  /** Every listener `ports` bound — TCP and UDP, each with its versions. Empty without `ports`, or before `listen`. */
+  addresses(): ListenerAddress[];
 }
 
 export type GatecastServer = Server & { readonly gatecast: Gatecast };
@@ -100,8 +118,11 @@ class Listeners {
 }
 
 export async function createServer(options: CreateServerOptions = {}, requestListener?: RequestListener): Promise<GatecastServer> {
-  const { https, ...attachOptions } = options;
-  const server: Server = https ? createHttpsServer(https, requestListener) : createHttpServer(requestListener);
+  const { https, ports, ...attachOptions } = options;
+  // With `ports`, TLS is the listeners' in front (`server-ports.ts`): this
+  // server only ever serves sockets handed to it.
+  const specs = ports === undefined ? undefined : resolvePorts(ports, https);
+  const server: Server = https && !specs ? createHttpsServer(https, requestListener) : createHttpServer(requestListener);
   const listeners = new Listeners(options.logPrefix ?? 'gatecast');
 
   // The events run after the app's own option callbacks, which keep working.
@@ -146,7 +167,35 @@ export async function createServer(options: CreateServerOptions = {}, requestLis
     revoke: (revokeOptions) => attached.gateway.revoke(revokeOptions),
     gateway: attached.gateway,
     stop: (stopOptions) => attached.stop(stopOptions),
+    addresses: () => fronts?.addresses() ?? [],
   } as Gatecast;
+
+  const fronts = specs ? servePorts(server, specs, https) : undefined;
+  if (fronts) {
+    // `listen`, `close`, `address` and `listening` are the fronts': this
+    // server never binds a socket of its own.
+    let bound = false;
+    server.on('listening', () => { bound = true; });
+    server.on('close', () => { bound = false; });
+    server.listen = ((...args: unknown[]) => {
+      const callback = args.find((a) => typeof a === 'function') as (() => void) | undefined;
+      if (args.some((a) => typeof a !== 'function' && a !== undefined)) {
+        throw new Error('createServer: with `ports`, call listen() without a port — it binds every port in `ports`');
+      }
+      fronts.listen(callback);
+      return server;
+    }) as typeof server.listen;
+    server.close = ((callback?: (err?: Error) => void) => {
+      fronts.close(callback);
+      return server;
+    }) as typeof server.close;
+    server.closeAllConnections = () => fronts.closeAllConnections();
+    server.address = () => {
+      const first = fronts.addresses().find((a) => a.transport === 'tcp');
+      return first ? { address: first.host ?? '::', family: first.host?.includes(':') === false ? 'IPv4' : 'IPv6', port: first.port } : null;
+    };
+    Object.defineProperty(server, 'listening', { get: () => bound, configurable: true });
+  }
 
   Object.defineProperty(server, 'gatecast', { value: gatecast, enumerable: false, writable: false });
   return server as GatecastServer;

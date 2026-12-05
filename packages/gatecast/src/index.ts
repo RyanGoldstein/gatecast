@@ -8,6 +8,7 @@ export { createServer } from './create-server.js';
 export { DEFAULT_WEBHOOK_HEADERS, DEFAULT_WEBHOOK_MAX_BODY_BYTES } from './webhooks.js';
 export type { Webhook, WebhookOptions } from './webhooks.js';
 export type { CreateServerOptions, Gatecast, GatecastEvents, GatecastListener, GatecastServer } from './create-server.js';
+export type { HttpVersion, ListenerAddress, PortSpec, PortsOption } from './server-ports.js';
 export type { AttachOptions, AttachedGateway } from './attach.js';
 export type { PeerMeshOptions, IceServer, SignalMessage, SignalType } from './peer-mesh.js';
 export { stunBindingResponse, startStunServer } from './stun.js';
