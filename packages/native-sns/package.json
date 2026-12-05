@@ -47,5 +47,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "gatecastSource": "ff48a140de2a4bd1e243dbac4478b2a4cda24b7ba52de8fef928259a07d17cb8"
 }
