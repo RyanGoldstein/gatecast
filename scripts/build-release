@@ -9,7 +9,8 @@
 #   npm run release:build -- native    one addon (packages/native)
 #
 # Prerequisites (once): Rust with the six targets, zig and cargo-zigbuild (see
-# packages/native/scripts/build-all), and npm ci at the root.
+# packages/native/scripts/build-all), and the root installed: `npm install
+# --package-lock=false` until package-lock.json has the platform packages, `npm ci` after.
 # Afterwards: cargo clean, if the target folder's size or file count matters.
 set -euo pipefail
 
@@ -26,7 +27,7 @@ for dir in packages/native packages/native-*; do
 done
 [ ${#addons[@]} -gt 0 ] || { echo "✖ no addon named ${ONLY}" >&2; exit 1; }
 
-[ -d node_modules ] || { echo "✖ run npm ci first" >&2; exit 1; }
+[ -d node_modules ] || { echo "✖ install first: npm install --package-lock=false (npm ci once the lockfile has the platform packages)" >&2; exit 1; }
 
 started=$(date +%s)
 for name in "${addons[@]}"; do

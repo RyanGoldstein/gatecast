@@ -1,58 +1,86 @@
 #!/usr/bin/env node
-// scripts/version <x.y.z> — set ONE version everywhere: every package.json, the
-// npm optionalDependencies pins between them, the Cargo workspace version and the
-// `version = "…"` on gatecast's internal crate dependencies. The vendored forks
-// (gatecast-h3, gatecast-h3-quinn) keep their upstream versions and are not touched.
-// Then refreshes Cargo.lock and package-lock.json. Commit, then tag v<x.y.z>.
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+// scripts/version <x.y.z> [--minor] [--dry-run] — npm run release:version
+//
+// Versions the npm packages for a release, so a release publishes only what
+// changed (npm's rate limit counts every package):
+//   - gatecast, the product, takes <x.y.z>;
+//   - each addon family (a loader and its six platform packages, pinned to each
+//     other exactly) is compared with what npm holds at its current version, by
+//     source fingerprint (scripts/release-lib.mjs): unchanged, it keeps its
+//     version and is not published; changed, it gets a patch bump (--minor: a
+//     minor, the breaking step in 0.x); not on npm yet, it keeps its version;
+//   - gatecast's range on @gatecast/native becomes ^<its version>, so an
+//     unchanged addon still satisfies it (the ABI check refuses a mismatched
+//     binary at run time). Nothing depends on the transport addons.
+// Each loader's package.json records its fingerprint (`gatecastSource`), which
+// is published with it and read back next time. The Rust crates keep their
+// versions (they are not published yet). --dry-run prints and writes nothing.
+// Then refreshes package-lock.json. Commit, then tag v<x.y.z>.
+import { writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { families, fingerprint, publishedManifest, readJson, rel, root, bump } from './release-lib.mjs';
 
-const version = process.argv[2];
-if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version ?? '')) {
-  console.error('usage: scripts/version <x.y.z>');
+const args = process.argv.slice(2);
+const product = args.find((a) => !a.startsWith('--'));
+if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(product ?? '')) {
+  console.error('usage: npm run release:version -- <x.y.z> [--minor] [--dry-run]');
   process.exit(2);
 }
-const root = new URL('..', import.meta.url).pathname;
-const rel = (p) => join(root, p);
+const dryRun = args.includes('--dry-run');
+const kind = args.includes('--minor') ? 'minor' : 'patch';
+const write = (file, pkg) => { if (!dryRun) writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n'); };
 
-// Every native addon: the main one and one per broker client (packages/native-<transport>).
-const addons = readdirSync(rel('packages')).filter((d) => d === 'native' || d.startsWith('native-'));
-const npmFiles = [
-  'packages/gatecast/package.json',
-  ...addons.flatMap((addon) => [
-    `packages/${addon}/package.json`,
-    ...readdirSync(rel(`packages/${addon}/npm`)).map((p) => `packages/${addon}/npm/${p}/package.json`),
-  ]),
-];
-for (const file of npmFiles) {
-  const pkg = JSON.parse(readFileSync(rel(file), 'utf8'));
-  pkg.version = version;
-  for (const dep of Object.keys(pkg.optionalDependencies ?? {})) {
-    if (dep.startsWith('@gatecast/')) pkg.optionalDependencies[dep] = version;
+const rows = [];
+const versions = {};
+for (const family of families()) {
+  const file = join(family.dir, 'package.json');
+  const loader = readJson(file);
+  const source = fingerprint(family);
+  const published = await publishedManifest(loader.name, loader.version);
+  let next = loader.version;
+  let why;
+  if (published === null) why = 'not on npm yet: publishes at its version';
+  else if (published.gatecastSource === source) why = 'unchanged: not published';
+  else {
+    next = bump(loader.version, kind);
+    why = published.gatecastSource ? `changed: ${kind}` : `${kind} (the published one has no fingerprint)`;
   }
-  writeFileSync(rel(file), JSON.stringify(pkg, null, 2) + '\n');
+  versions[loader.name] = next;
+  rows.push([loader.name, loader.version, next, why]);
+  loader.version = next;
+  loader.gatecastSource = source;
+  for (const dep of Object.keys(loader.optionalDependencies ?? {})) {
+    if (dep.startsWith('@gatecast/')) loader.optionalDependencies[dep] = next;
+  }
+  write(file, loader);
+  for (const dir of family.platforms) {
+    const pkg = readJson(join(dir, 'package.json'));
+    pkg.version = next;
+    write(join(dir, 'package.json'), pkg);
+  }
 }
 
-const workspace = rel('Cargo.toml');
-let cargo = readFileSync(workspace, 'utf8');
-const before = cargo;
-cargo = cargo.replace(/(\[workspace\.package\][^[]*?\nversion = )"[^"]*"/, `$1"${version}"`);
-if (cargo === before && !before.includes(`version = "${version}"`)) {
-  console.error('✗ could not find [workspace.package] version in Cargo.toml');
-  process.exit(1);
+const gatecastFile = rel('packages/gatecast/package.json');
+const gatecast = readJson(gatecastFile);
+rows.push([gatecast.name, gatecast.version, product, 'the product']);
+gatecast.version = product;
+for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+  for (const dep of Object.keys(gatecast[field] ?? {})) {
+    if (versions[dep]) gatecast[field][dep] = `^${versions[dep]}`;
+  }
 }
-writeFileSync(workspace, cargo);
+write(gatecastFile, gatecast);
 
-for (const crate of readdirSync(rel('crates'))) {
-  const file = rel(`crates/${crate}/Cargo.toml`);
-  const text = readFileSync(file, 'utf8').replace(
-    /(gatecast-(?:core|codec|http3|proxy|server|napi|wasm) = \{ path = "\.\.\/gatecast-[a-z0-9]+", version = )"[^"]*"/g,
-    `$1"${version}"`,
-  );
-  writeFileSync(file, text);
+const width = (i) => Math.max(...rows.map((r) => r[i].length));
+for (const r of rows) console.log(`${r[0].padEnd(width(0))}  ${r[1].padEnd(width(1))} → ${r[2].padEnd(width(2))}  ${r[3]}`);
+if (dryRun) {
+  console.log('dry run: nothing written');
+  process.exit(0);
 }
-
-execFileSync('cargo', ['update', '--workspace'], { cwd: root, stdio: 'inherit' });
-execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
-console.log(`✓ every package is ${version}. Commit, then: git tag v${version}`);
+try {
+  execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
+} catch {
+  console.warn('⚠ package-lock.json was not refreshed (platform packages not on npm yet?): refresh it after publishing');
+}
+console.log(`✓ gatecast is ${product}. Commit, then: git tag v${product}`);
