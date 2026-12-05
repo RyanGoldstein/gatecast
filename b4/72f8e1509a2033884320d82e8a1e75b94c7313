@@ -1,0 +1,35 @@
+crates/gatecast-proxy/src/pubsub/mod.rs
+  s_c839e404d51af9::t_924cbaa3dc6e18 291-306
+crates/gatecast-proxy/tests/transports.rs
+  s_c839e404d51af9::t_924cbaa3dc6e18 252-256,260-261,264,266,268-276,308-315,348-471
+crates/gatecast-proxy/src/pubsub/file_config.rs
+  s_c839e404d51af9::t_924cbaa3dc6e18 100-109,240-241
+crates/gatecast-proxy/src/pubsub/mqtt.rs
+  s_c839e404d51af9::t_924cbaa3dc6e18 8-12,24-25,53-96,99-108,124,129-131
+packages/gatecast/src/pubsub/plugins/mqtt.ts
+  s_c839e404d51af9::t_924cbaa3dc6e18 5,19,21-61,77-79,120-121
+packages/gatecast/README.md
+  s_c839e404d51af9::t_924cbaa3dc6e18 1588-1615
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_924cbaa3dc6e18 1447-1451
+packages/gatecast/test/mqtt-options.test.ts
+  s_c839e404d51af9::t_924cbaa3dc6e18 1-52
+CHANGELOG.md
+  s_c839e404d51af9::t_225cb679372acc 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b472f8e1509a2033884320d82e8a1e75b94c7313",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
