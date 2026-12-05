@@ -61,7 +61,12 @@ let otp = (args.find((a) => a.startsWith('--otp=')) ?? '').slice('--otp='.length
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const WAITS = [BACKOFF, BACKOFF, BACKOFF];
 const read = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-const expiredOtp = (out) => /EOTP|one-time pass/i.test(out);
+// ⚠ Only npm's own error lines are read for a verdict. `npm stage publish` and
+// `npm publish` print the package's whole file listing first — names and hashes
+// — and a hash containing "429" or "409" read as a rate limit or "already
+// staged", which recorded a FAILED stage as staged (aigile found it, 12-04).
+const errorsOf = (out) => out.split('\n').filter((l) => /^npm (error|ERR!)/.test(l)).join('\n');
+const expiredOtp = (out) => /EOTP|one-time pass/i.test(errorsOf(out));
 
 /** A fresh one-time code typed at the terminal; null without a terminal or when left blank. */
 async function askOtp() {
@@ -149,7 +154,7 @@ async function npm(argv, opts = {}) {
   for (let attempt = 0; ; attempt++) {
     const r = await run(argv, opts);
     if (PACE > 0) await sleep(PACE);
-    if (r.ok || !/\bE?429\b|Too Many Requests/i.test(r.out) || attempt >= WAITS.length) return r;
+    if (r.ok || !/\bE?429\b|Too Many Requests/i.test(errorsOf(r.out)) || attempt >= WAITS.length) return r;
     console.log(`  the registry answered 429 (too many requests); waiting ${WAITS[attempt] / 1000} s`);
     await sleep(WAITS[attempt]);
   }
@@ -273,7 +278,7 @@ for (const p of order) {
     console.log(`✓ ${p.name}: ${mode === 'stage' ? 'staged' : live ? 'published' : 'dry run ok'}`);
     if (mode === 'stage') remember(p.name, 'staged');
     else if (live) remember(p.name, 'published');
-  } else if (mode === 'stage' && /already (exists|staged)|staged version|\bE?409\b|Conflict/i.test(r.out)) {
+  } else if (mode === 'stage' && /already (exists|staged)|staged version|\bE?409\b|Conflict/i.test(errorsOf(r.out))) {
     remember(p.name, 'staged');
     console.log(`- ${p.name}: already staged at ${version}, skipped (remembered)`);
   }
