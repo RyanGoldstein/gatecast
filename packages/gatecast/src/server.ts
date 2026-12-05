@@ -1708,7 +1708,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           if ((session || routeSessions) && pathOf(url) === sessionPath) {
             const mintAuth = async (selector: AuthSelector) => {
               const outcome = await auth.authenticate(req, selector, connectionMetadata(req, 'main', 'http'));
-              if (outcome.ok) return outcome.principal ? { id: outcome.principal.id } : undefined;
+              if (outcome.ok) return outcome.principal ? { id: outcome.principal.id, claims: outcome.principal.claims } : undefined;
               return outcome.unavailable ? 'unavailable' as const : undefined;
             };
             // A route's session first (the request is routed like any other),

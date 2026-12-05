@@ -98,13 +98,14 @@ export async function verifySigned(
     if (typeof user !== 'string' || user === '') return { ok: false, reason: 'no usable principal claim' };
     id = user;
   }
-  return {
-    ok: true,
-    principal: {
-      id,
-      claims: typeof sub === 'string' ? { via: 'signed', sub } : { via: 'signed' },
-    },
-  };
+  // Every claim the token carries but its own audience and times: a session
+  // token's copied claims (`session.mint.claims`) reach the route this way.
+  const claims: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(payload)) {
+    if (!['aud', 'exp', 'iat', 'nbf'].includes(name)) claims[name] = value;
+  }
+  if (typeof sub !== 'string') delete claims.sub;
+  return { ok: true, principal: { id, claims: { ...claims, via: 'signed' } } };
 }
 
 /** Reasons that mean the signature never verified with that key. */

@@ -39,6 +39,15 @@ export interface SessionMintOptions {
   keyId?: string;
   /** The signer: a KMS or HSM call, or `localEd25519Signer(pem)`. */
   sign: SessionSigner;
+  /**
+   * Claims copied from the caller's verified token into the session token, so
+   * the hosts that accept it see them (`principal.claims`, through `signed`):
+   * `'all'` — every claim except the token's own identity and expiry (`iss`,
+   * `aud`, `exp`, `nbf`, `iat`, `jti`) — or a list of names. Default: none.
+   * ⚠ The token becomes a cookie: one over ~3.8 KB is refused at mint (500)
+   * rather than set and silently dropped by the browser.
+   */
+  claims?: 'all' | readonly string[];
 }
 
 export interface SessionAcceptOptions {
@@ -96,6 +105,11 @@ export function resolveSession(options: SessionOptions, routed = false): Resolve
     // or an optional selector (a caller it verifies is named, anyone else is
     // anonymous) are choices a deployment makes on purpose.
     if (m.auth === undefined) throw new Error('session.mint.auth is required: who may mint (a selector; optional or false for anonymous tokens)');
+    if (m.claims !== undefined && m.claims !== 'all') {
+      if (!Array.isArray(m.claims) || m.claims.some((c) => typeof c !== 'string' || c === '')) throw new Error("session.mint.claims: 'all' or a list of claim names");
+      const reserved = m.claims.find((c) => SESSION_RESERVED_CLAIMS.has(c) || c === 'uid');
+      if (reserved) throw new Error(`session.mint.claims: ${reserved} is the token's own, never copied`);
+    }
     out.mint = { ...m, audience, ttlSeconds: m.ttlSeconds ?? DEFAULT_SESSION_TTL_SECONDS };
   }
   if (options.accept) {
@@ -146,6 +160,23 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer | 'too-la
   });
 }
 
+/** A token's own identity and expiry: never copied into a session token. */
+export const SESSION_RESERVED_CLAIMS: ReadonlySet<string> = new Set(['iss', 'aud', 'exp', 'nbf', 'iat', 'jti']);
+/**
+ * The longest session token minted: it becomes a cookie, and a browser drops a
+ * cookie over 4096 bytes (name and attributes included) without saying so.
+ */
+export const MAX_SESSION_TOKEN_BYTES = 3800;
+
+/** The caller's claims to copy (`session.mint.claims`), or undefined for none. */
+export function copiedClaims(source: Record<string, unknown> | undefined, which: 'all' | readonly string[] | undefined): Record<string, unknown> | undefined {
+  if (!source || which === undefined) return undefined;
+  const names = which === 'all' ? Object.keys(source).filter((k) => !SESSION_RESERVED_CLAIMS.has(k) && k !== 'uid') : which;
+  const out: Record<string, unknown> = {};
+  for (const name of names) if (source[name] !== undefined) out[name] = source[name];
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Answer one request to the session path. `authenticate` runs the mint's auth
  * selector and gives the caller's principal id (undefined: refused; throws:
@@ -155,7 +186,7 @@ export async function handleSession(
   req: IncomingMessage,
   res: ServerResponse,
   session: ResolvedSession,
-  authenticate: (selector: AuthSelector) => Promise<{ id: string } | undefined | 'unavailable'>,
+  authenticate: (selector: AuthSelector) => Promise<{ id: string; claims?: Record<string, unknown> } | undefined | 'unavailable'>,
   routed = false,
 ): Promise<void> {
   const host = String(req.headers.host ?? '');
@@ -174,16 +205,25 @@ export async function handleSession(
       const { methods, required } = normaliseAuth(mint.auth, undefined);
       const caller = methods.length > 0 ? await authenticate(mint.auth) : undefined;
       let uid: string;
-      if (caller !== undefined && caller !== 'unavailable') uid = caller.id;
+      let claims: Record<string, unknown> | undefined;
+      if (caller !== undefined && caller !== 'unavailable') {
+        uid = caller.id;
+        claims = copiedClaims(caller.claims, mint.claims);
+      }
       // Optional: anyone it did not verify gets an anonymous token. ⇄ Rust.
       else if (!required) uid = `${ANONYMOUS_PREFIX}${randomUUID()}`;
       else if (caller === 'unavailable') return send(res, 503, { 'content-type': 'application/json' }, json('Service unavailable'));
       else return send(res, 401, { 'content-type': 'application/json' }, json('Unauthorized'));
       const iat = Math.floor(Date.now() / 1000);
       const exp = iat + mint.ttlSeconds;
-      const input = sessionSigningInput(mint.keyId, mint.audience, uid, iat, exp);
+      const input = sessionSigningInput(mint.keyId, mint.audience, uid, iat, exp, claims);
       const signature = Buffer.from(await mint.sign(Buffer.from(input)));
-      return send(res, 200, { 'content-type': 'application/json' }, sessionMintBody(sessionAssemble(input, signature), exp));
+      const token = sessionAssemble(input, signature);
+      if (token.length > MAX_SESSION_TOKEN_BYTES) {
+        console.error(`session: a ${token.length}-byte token would exceed the cookie limit (${MAX_SESSION_TOKEN_BYTES}); copy fewer claims (session.mint.claims)`);
+        return send(res, 500, { 'content-type': 'application/json' }, json('Session token too large'));
+      }
+      return send(res, 200, { 'content-type': 'application/json' }, sessionMintBody(token, exp));
     }
     default: {
       const accept = session.accept!;

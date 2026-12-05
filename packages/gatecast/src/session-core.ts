@@ -86,9 +86,10 @@ export function sessionCorsHeaders(origin: string | undefined, preflight: boolea
 const b64url = (bytes: Buffer | string) => Buffer.from(bytes).toString('base64url');
 
 /** The JWS signing input (`header.payload`): the bytes a signer signs. Keys in a fixed order. */
-export function sessionSigningInput(kid: string | undefined, audience: readonly string[], uid: string, iat: number, exp: number): string {
+export function sessionSigningInput(kid: string | undefined, audience: readonly string[], uid: string, iat: number, exp: number, claims?: Record<string, unknown>): string {
   const header = JSON.stringify({ alg: 'EdDSA', typ: 'JWT', ...(kid !== undefined ? { kid } : {}) });
-  const payload = JSON.stringify({ aud: audience.length === 1 ? audience[0] : [...audience], uid, iat, exp });
+  // Copied claims first: the session's own aud, uid, iat and exp always win.
+  const payload = JSON.stringify({ ...claims, aud: audience.length === 1 ? audience[0] : [...audience], uid, iat, exp });
   return `${b64url(header)}.${b64url(payload)}`;
 }
 

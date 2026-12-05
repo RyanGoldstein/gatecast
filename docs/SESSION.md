@@ -51,6 +51,19 @@ the minting caller's principal id. The signer is a callback (TypeScript
 key never enters the process; a local Ed25519 private key is built in for
 everything else.
 
+**Copied claims** (`mint.claims`, TypeScript; Rust in 0.2.0): the caller's
+verified claims can ride along, so the hosts that accept the token decide on
+them as the minting site could — `'all'` copies every claim except the source
+token's own identity and expiry (`iss`, `aud`, `exp`, `nbf`, `iat`, `jti`), a
+list copies those names. They come first in the payload and the session's own
+`aud`, `uid`, `iat` and `exp` always follow, so none can be overridden. On an
+accepting host, `signed` puts every claim but the audience and times on
+`principal.claims`. ⚠ The token becomes a cookie: one longer than
+`MAX_SESSION_TOKEN_BYTES` (3800) is refused at mint with 500 — a browser drops a
+cookie over 4 KB without a word. Copying everything also copies what the source
+token says about the user (email, groups, entitlements) into a cookie on every
+accepting host, for the token's lifetime.
+
 ## The cookie
 
 `<accept.cookieName>=<token>; Path=/; HttpOnly; Secure; SameSite=Strict;
