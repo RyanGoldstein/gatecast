@@ -1,0 +1,34 @@
+.github/workflows/release.yml
+  s_c839e404d51af9::t_8cca72620d8b94 3,28-29,32-39,41
+scripts/build-release
+  s_c839e404d51af9::t_599d6e8118fc90 12-13,30
+scripts/version
+  s_c839e404d51af9::t_630d6de5d8ed00 2-19,22,24-27,30-32,34-60,64-71,73,75-79,81-86
+CLAUDE.md
+  s_c839e404d51af9::t_fab1be03efd704 117-123
+scripts/release-lib.mjs
+  s_c839e404d51af9::t_bfb14dfc3bf22f 1-94,102-114,116-175
+  s_c839e404d51af9::t_630d6de5d8ed00 95-101,115
+scripts/publish-npm.mjs
+  s_c839e404d51af9::t_cedd75f50f2312 125-126,261,290
+  s_c839e404d51af9::t_7eb4aeffbd274b 206,212,254,267,286-287,289
+  s_c839e404d51af9::t_1ccaeeb58d8628 30-40,46,98-99,102-107,113-115,119-120,124,127,136-137,141-143,146,151-164,188-190,199-201,219,226-227,229,233,238,245-246,250
+CHANGELOG.md
+  s_c839e404d51af9::t_599d6e8118fc90 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a44e8341a32a9071b247ddb58a859af98f52d620",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
