@@ -1,0 +1,21 @@
+package.json
+  s_c839e404d51af9::t_2c670c5bf7f112 25
+scripts/publish-npm.mjs
+  s_c839e404d51af9::t_47443bca12d2cc 13-23,36-37,58,158-162,164-180,183-193,208-209,215-223,233,255,272-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "133e3f2e5eda683a2e71d835b4674160540ae38a",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
