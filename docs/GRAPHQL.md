@@ -30,6 +30,11 @@ gatecast has its own parser for executable documents (operations and fragments, 
 | `maxBodyBytes` | 1048576 | Request body. |
 | `introspection` | `true` | `false` refuses `__schema` and `__type` (not `__typename`). |
 | `persisted` | none | `{ queries: { <sha256 hex>: <query> }, only?: boolean }`. |
+| `requireAuth` | none | Operation types (`'query'`, `'mutation'`, `'subscription'`) that need a signed-in caller. See below. |
+
+### Access by operation type
+
+On a route whose auth is optional (`auth: { methods: ['oidc'], required: false }`), `requireAuth: ['mutation']` keeps queries open to everyone and refuses a mutation from a caller without a principal: 401, code `UNAUTHENTICATED`, before the backend sees it. A batch needs a caller if any of its operations does. A persisted-query hash forwarded unchecked (no `persisted` list here) counts as needing one, since its type is unknown. Over the socket, a subscription from an anonymous connection is told `Forbidden`. By type, not by operation name: the client chooses the name. On a route whose auth is required, every caller already has a principal and the option changes nothing.
 
 ### Telemetry
 
@@ -73,10 +78,6 @@ Status 400 (405 for a mutation over `GET`, 413 for a body over the limit, 415 fo
 | `PERSISTED_QUERY_NOT_ALLOWED` | `only: true` and a query not on the list. |
 
 A batch is refused whole if any of its operations is refused. A repeated JSON key takes its last value, as `JSON.parse` and most servers read it.
-
-### Not yet
-
-- Auth by operation type (say, mutations need a signed-in caller while queries are open). Not by operation name: the client chooses the name.
 
 ## Subscriptions
 

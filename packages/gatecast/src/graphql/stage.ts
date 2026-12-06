@@ -7,7 +7,7 @@ import type { IncomingMessage } from 'node:http';
 import { trace } from '@opentelemetry/api';
 import { next, respond, type Module } from '../module.js';
 import { readBounded } from '../route-transcode.js';
-import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, type GraphqlGuardOption, type GraphqlGuardPolicy } from './guard.js';
+import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, needsAuth, type GraphqlGuardOption, type GraphqlGuardPolicy } from './guard.js';
 import { recordRefusal } from '../telemetry.js';
 
 const compiled = new WeakMap<object, GraphqlGuardPolicy>();
@@ -46,6 +46,10 @@ export function graphqlStage(req: IncomingMessage, policy: GraphqlGuardPolicy): 
       }
       try {
         const passed = guardGraphql(ctx.method, ctx.headers['content-type'] as string | undefined, queryString, body, policy);
+        if (passed && !ctx.principal && needsAuth(passed, policy)) {
+          recordRefusal('unauthorized');
+          return refuse(new GraphqlRefusal(401, 'UNAUTHENTICATED', 'this operation needs a signed-in caller'));
+        }
         // OpenTelemetry's GraphQL attributes, on the request's span — for a
         // request of one operation (a batch has no single answer).
         const [only] = passed?.operations.length === 1 ? passed.operations : [];

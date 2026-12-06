@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, type GraphqlGuardOption } from '../src/graphql/guard.js';
+import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, needsAuth, type GraphqlGuardOption } from '../src/graphql/guard.js';
 
 const FILE = new URL('./fixtures/graphql/guard.json', import.meta.url);
 interface Case { name: string; policy: GraphqlGuardOption; method: string; contentType?: string; queryString: string; body: string; expect?: unknown }
@@ -14,9 +14,13 @@ const corpus = JSON.parse(readFileSync(FILE, 'utf8')) as { about: string; cases:
 
 function run(c: Case): unknown {
   try {
-    const passed = guardGraphql(c.method, c.contentType, c.queryString, Buffer.from(c.body, 'utf8'), graphqlGuardPolicy(c.policy));
+    const policy = graphqlGuardPolicy(c.policy);
+    const passed = guardGraphql(c.method, c.contentType, c.queryString, Buffer.from(c.body, 'utf8'), policy);
     if (!passed) return { notGraphql: true };
-    return { passed: { operations: passed.operations.map(([kind, name]) => [kind, name ?? null]), rewritten: passed.rewritten ?? null } };
+    return {
+      passed: { operations: passed.operations.map(([kind, name]) => [kind, name ?? null]), rewritten: passed.rewritten ?? null },
+      needsAuth: needsAuth(passed, policy),
+    };
   } catch (err) {
     if (!(err instanceof GraphqlRefusal)) throw err;
     return { refused: { status: err.status, body: err.body() } };
@@ -38,5 +42,11 @@ describe('GraphQL guard — the shared corpus', () => {
     expect(() => graphqlGuardPolicy({ maxDepht: 3 } as never)).toThrow(/unknown field/);
     expect(() => graphqlGuardPolicy({ persisted: { queries: { abc: '{ a }' } } })).toThrow(/SHA-256/);
     expect(() => graphqlGuardPolicy({ maxDepth: 0 })).toThrow(/positive integer/);
+  });
+
+  it('requireAuth is checked: a list of operation types', () => {
+    expect(() => graphqlGuardPolicy({ requireAuth: 'mutation' as never })).toThrow(/must be a list of operation types/);
+    expect(() => graphqlGuardPolicy({ requireAuth: ['delete'] as never })).toThrow(/"delete" is not an operation type/);
+    expect(graphqlGuardPolicy({ requireAuth: ['mutation', 'mutation', 'subscription'] }).requireAuth).toEqual(['mutation', 'subscription']);
   });
 });

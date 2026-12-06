@@ -150,3 +150,54 @@ describe('graphql-transport-ws — the same session on both runtimes', () => {
     client.close();
   });
 });
+
+describe('graphql-transport-ws — requireAuth on both runtimes', () => {
+  const GATED = { ...GRAPHQL, requireAuth: ['subscription'] };
+  let ts: StartServerResult;
+  let rust: ChildProcess | undefined;
+  let rustBase = '';
+
+  beforeAll(async () => {
+    const routes = join(dir, 'routes-gated');
+    mkdirSync(routes, { recursive: true });
+    writeFileSync(join(routes, 'live.js'), `export default { name: 'live', shouldHandle: '/', messaging: true, auth: false, graphql: ${JSON.stringify(GATED)} };`);
+    ts = await startServer({ port: 0, logPrefix: 'graphql-ws-gated', handlersDir: routes, backends: { default: 'http://127.0.0.1:9' } });
+    if (existsSync(RUST_BIN)) {
+      const port = await freePort();
+      const config = join(dir, 'gatecast-server-gated.json');
+      writeFileSync(config, JSON.stringify({
+        port, backend: '127.0.0.1:9',
+        routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GATED }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+      }));
+      rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
+        rust!.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+        rust!.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      });
+      rustBase = `http://127.0.0.1:${port}`;
+    }
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill();
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+
+  async function anonymousSubscribe(base: string): Promise<string> {
+    const client = await open(`${base.replace(/^http/, 'ws')}/`, ['graphql-transport-ws']);
+    client.send('{"type":"connection_init"}');
+    await client.next();
+    client.send(JSON.stringify({ id: 's', type: 'subscribe', payload: { query: 'subscription { messages(room: "lobby") { id } }' } }));
+    const frame = await client.next();
+    client.close();
+    return frame;
+  }
+
+  it('⚠ a subscription from a caller the route admitted anonymously is told Forbidden', async () => {
+    const fromTs = await anonymousSubscribe(`http://127.0.0.1:${(ts.server.address() as AddressInfo).port}`);
+    expect(fromTs).toBe('{"type":"error","id":"s","payload":[{"message":"Forbidden","extensions":{"code":"FORBIDDEN"}}]}');
+    if (rustBase) expect(await anonymousSubscribe(rustBase)).toBe(fromTs);
+  }, 20_000);
+});

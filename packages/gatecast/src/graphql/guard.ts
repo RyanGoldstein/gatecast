@@ -542,7 +542,18 @@ export interface GraphqlGuardOption {
   persisted?: { queries: Readonly<Record<string, string>>; only?: boolean };
   /** Subscription field → `{ topic }` template (`room.{room}`): GraphQL subscriptions served from gatecast topics. */
   subscriptions?: Readonly<Record<string, { topic: string }>>;
+  /**
+   * Operation types that need a signed-in caller — on a route whose auth is
+   * optional, say `['mutation']` keeps queries open. A caller without a
+   * principal is refused 401 (`UNAUTHENTICATED`); a subscription over the
+   * socket, `Forbidden`. A persisted-query hash forwarded unchecked counts as
+   * needing it: its type is unknown.
+   */
+  requireAuth?: readonly OperationType[];
 }
+
+export type OperationType = 'query' | 'mutation' | 'subscription';
+const OPERATION_TYPES: readonly string[] = ['query', 'mutation', 'subscription'];
 
 export interface GraphqlGuardPolicy {
   path?: string;
@@ -558,6 +569,8 @@ export interface GraphqlGuardPolicy {
   persistedOnly: boolean;
   /** Subscription field → topic template. */
   subscriptions: [string, string][];
+  /** Operation types that need a signed-in caller. */
+  requireAuth: OperationType[];
 }
 
 const NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
@@ -584,7 +597,7 @@ export function graphqlGuardPolicy(option: GraphqlGuardOption): GraphqlGuardPoli
   if (!option || typeof option !== 'object') throw new Error('graphql must be an object');
   const policy: GraphqlGuardPolicy = {
     maxDepth: 15, maxFields: 500, maxAliases: 30, maxQueryBytes: 100_000, maxTokens: 10_000, maxBatch: 10,
-    maxBodyBytes: 1_048_576, introspection: true, persistedOnly: false, subscriptions: [],
+    maxBodyBytes: 1_048_576, introspection: true, persistedOnly: false, subscriptions: [], requireAuth: [],
   };
   const count = (key: string, v: unknown, min = 1) => {
     if (!Number.isInteger(v) || (v as number) < min) throw new Error(`graphql.${key} must be a ${min === 1 ? 'positive' : 'non-negative'} integer`);
@@ -635,6 +648,14 @@ export function graphqlGuardPolicy(option: GraphqlGuardOption): GraphqlGuardPoli
         }
         break;
       }
+      case 'requireAuth': {
+        if (!Array.isArray(v)) throw new Error("graphql.requireAuth must be a list of operation types ('query', 'mutation', 'subscription')");
+        for (const t of v) {
+          if (typeof t !== 'string' || !OPERATION_TYPES.includes(t)) throw new Error(`graphql.requireAuth: ${JSON.stringify(t)} is not an operation type ('query', 'mutation', 'subscription')`);
+          if (!policy.requireAuth.includes(t as OperationType)) policy.requireAuth.push(t as OperationType);
+        }
+        break;
+      }
       default:
         throw new Error(`graphql: unknown field ${JSON.stringify(key)}`);
     }
@@ -651,6 +672,14 @@ export interface GraphqlPassed {
   operations: [string, string | undefined][];
   /** The body (POST) or query string (GET) to forward instead, when a persisted query was filled in. */
   rewritten?: string;
+  /** Requests forwarded unchecked: a persisted-query hash with no list here. */
+  unchecked: number;
+}
+
+/** Whether what passed needs a signed-in caller (`requireAuth`). ⇄ Rust `needs_auth`. */
+export function needsAuth(passed: GraphqlPassed, policy: GraphqlGuardPolicy): boolean {
+  if (policy.requireAuth.length === 0) return false;
+  return passed.unchecked > 0 || passed.operations.some(([kind]) => policy.requireAuth.includes(kind as OperationType));
 }
 
 const sha256Hex = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -828,11 +857,11 @@ export function guardGraphql(method: string, contentType: string | undefined, qu
   if (body.length > policy.maxBodyBytes) throw new GraphqlRefusal(413, 'GRAPHQL_BAD_REQUEST', `the request body exceeds ${policy.maxBodyBytes} bytes`);
   const got = read(method, contentType, queryString, body, policy);
   if (!got) return undefined;
-  const passed: GraphqlPassed = { operations: [] };
+  const passed: GraphqlPassed = { operations: [], unchecked: 0 };
   const filled: (string | undefined)[] = [];
   for (const req of got.requests) {
     const resolved = resolveQuery(req, policy);
-    if (!resolved) { filled.push(undefined); continue; }
+    if (!resolved) { filled.push(undefined); passed.unchecked += 1; continue; }
     const [query, fill] = resolved;
     const { operation } = checkGraphql(query, req.operationName, method === 'GET', policy);
     passed.operations.push([operation.kind, operation.name]);

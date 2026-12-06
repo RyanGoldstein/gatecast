@@ -358,6 +358,11 @@ function serveGraphqlWs(
         ws.close(action.close[0], action.close[1]);
       } else if ('subscribe' in action) {
         const [id, topic] = action.subscribe;
+        // `requireAuth`: a caller the route admitted anonymously is refused.
+        if (policy.requireAuth.includes('subscription') && !entry.principal) {
+          await run(session.subscribed(id, false));
+          continue;
+        }
         const result = await pubsub('subscribe', topic);
         await run(session.subscribed(id, result?.action === 'subscribed'));
       } else {

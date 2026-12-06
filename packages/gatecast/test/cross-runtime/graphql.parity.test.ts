@@ -22,6 +22,8 @@ const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta
 const ME = 'query Me { me { id name } }';
 const ME_HASH = createHash('sha256').update(ME).digest('hex');
 const GUARD = { path: '/graphql', maxDepth: 3, maxAliases: 2, introspection: false, persisted: { queries: { [ME_HASH]: ME } } };
+/** `requireAuth` on a route that admits everyone anonymously: mutations refused, queries open. */
+const GATED = { path: '/gated', requireAuth: ['mutation'] };
 
 let dir: string;
 let backend: Server;
@@ -58,6 +60,7 @@ async function typescript(engine: 'js' | 'native'): Promise<Target & { served: s
   const routes = join(dir, `routes-${engine}`);
   mkdirSync(routes, { recursive: true });
   writeFileSync(join(routes, 'api.js'), `export default { name: 'api', shouldHandle: '/', backend: 'web', auth: false, graphql: ${JSON.stringify(GUARD)} };`);
+  writeFileSync(join(routes, 'aa-gated.js'), `export default { name: 'gated', shouldHandle: '/gated', backend: 'web', auth: false, graphql: ${JSON.stringify(GATED)} };`);
   const log = vi.spyOn(console, 'log');
   let server: StartServerResult;
   let served = '';
@@ -80,7 +83,10 @@ async function rust(): Promise<Target> {
   const web = `127.0.0.1:${(backend.address() as AddressInfo).port}`;
   writeFileSync(config, JSON.stringify({
     port, backend: web, backends: { web },
-    routes: [{ name: 'api', path: '/', backend: 'web', auth: false, graphql: GUARD }],
+    routes: [
+      { name: 'gated', path: '/gated', backend: 'web', auth: false, graphql: GATED },
+      { name: 'api', path: '/', backend: 'web', auth: false, graphql: GUARD },
+    ],
   }));
   const child: ChildProcess = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise<void>((resolve, reject) => {
@@ -108,6 +114,10 @@ const CASES: [string, string, RequestInit][] = [
   ['⚠ text/plain', '/graphql', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{ a }' }],
   ['GET without GraphQL parameters passes', '/graphql?page=1', { method: 'GET' }],
   ['another path is not guarded', '/other', json({ query: '{ a { b { c { d } } } }' })],
+  ['requireAuth: a query stays open to an anonymous caller', '/gated', json({ query: '{ me { id } }' })],
+  ['⚠ requireAuth: an anonymous mutation is refused 401', '/gated', json({ query: 'mutation { rename(name: "x") { id } }' })],
+  ['⚠ requireAuth: a batch hiding a mutation is refused', '/gated', json([{ query: '{ a }' }, { query: 'mutation { b }' }])],
+  ['⚠ requireAuth: a hash forwarded unchecked counts as needing a caller', '/gated', json({ extensions: { persistedQuery: { version: 1, sha256Hash: '0'.repeat(64) } } })],
 ];
 
 async function transcript(base: string, label: string) {
@@ -138,7 +148,7 @@ describe.skipIf(!nativeAvailable())('GraphQL guard — the same requests on ever
   });
 
   it('the native listener serves the guarded route in Rust', () => {
-    expect(native.served).toContain('served in Rust: api');
+    expect(native.served).toContain('served in Rust: gated, api');
   });
 
   it('⚠ the same replies, and the backend sees the same — nothing, for a refusal', async () => {

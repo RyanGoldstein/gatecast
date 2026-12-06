@@ -227,6 +227,7 @@ async fn serve_graphql<S>(
         io: &mut S,
         control: &Arc<ControlPlane>,
         id: &str,
+        policy: &gatecast_core::graphql::GuardPolicy,
     ) -> bool {
         let mut queue: std::collections::VecDeque<Action> = actions.into();
         while let Some(action) = queue.pop_front() {
@@ -241,6 +242,11 @@ async fn serve_graphql<S>(
                     return false;
                 }
                 Action::Subscribe { id: sub, topic } => {
+                    // `require_auth`: a caller the route admitted anonymously is refused.
+                    if policy.require_auth.iter().any(|k| k == "subscription") && control.principal_of(id).is_none() {
+                        queue.extend(session.subscribed(&sub, false));
+                        continue;
+                    }
                     let reply = control.subscribe_action_since(id, &topic, None, None).await;
                     let allowed = gatecast_core::json::parse(&reply)
                         .and_then(|v| v.as_object().and_then(|o| o.get("action").cloned()))
@@ -324,7 +330,7 @@ async fn serve_graphql<S>(
                 actions
             }
         };
-        if !act(actions, &mut session, &mut io, control, id).await {
+        if !act(actions, &mut session, &mut io, control, id, policy).await {
             break;
         }
     }

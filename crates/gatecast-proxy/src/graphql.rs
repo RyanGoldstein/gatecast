@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use gatecast_core::graphql::{guard, GuardPolicy, Refusal};
+use gatecast_core::graphql::{guard, needs_auth, GuardPolicy, Refusal};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 
 use crate::module::{Context, Engine, Flow, Module};
@@ -66,6 +66,10 @@ impl Module for GraphqlModule {
         let content_type = ctx.headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
         match guard(ctx.method.as_str(), content_type.as_deref(), &query_string, &body, &self.policy) {
             Ok(Some(passed)) => {
+                if ctx.principal.is_none() && needs_auth(&passed, &self.policy) {
+                    crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
+                    return refuse(&Refusal::new(401, "UNAUTHENTICATED", "this operation needs a signed-in caller".to_string()));
+                }
                 // OpenTelemetry's GraphQL attributes, on the request's span —
                 // for a request of one operation (a batch has no single answer).
                 if let [(kind, name)] = passed.operations.as_slice() {

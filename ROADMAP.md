@@ -24,7 +24,7 @@ Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.m
 - **Resuming a pattern subscription** (`chat.*`), reported as a gap today.
 
 ### GraphQL (Track 181, `docs/GRAPHQL.md`)
-- **The guard** in both runtimes: limits, introspection, persisted queries, telemetry. Next: auth by operation type.
+- **The guard** in both runtimes: limits, introspection, persisted queries, telemetry, access by operation type (`requireAuth`).
 - **Subscriptions over gatecast messaging** (`graphql-transport-ws`), both runtimes. Next: queries and mutations over the socket.
 - **GraphQL from OpenAPI** (`transcode: { expose: 'graphql' }`).
 

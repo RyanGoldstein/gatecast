@@ -29,7 +29,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(status: u16, code: &'static str, message: impl Into<String>) -> Refusal {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Refusal {
         Refusal { status, code, message: message.into() }
     }
 
@@ -765,6 +765,9 @@ pub struct GuardPolicy {
     /// Subscription field → topic template (`room.{room}`): GraphQL
     /// subscriptions served from gatecast topics (`graphql_ws`).
     pub subscriptions: Vec<(String, String)>,
+    /// Operation types (`query`, `mutation`, `subscription`) that need a
+    /// signed-in caller. ⇄ TypeScript `requireAuth`.
+    pub require_auth: Vec<String>,
 }
 
 /// Whether `s` is a GraphQL name.
@@ -807,6 +810,7 @@ impl Default for GuardPolicy {
             persisted: None,
             persisted_only: false,
             subscriptions: Vec::new(),
+            require_auth: Vec::new(),
         }
     }
 }
@@ -867,6 +871,22 @@ impl GuardPolicy {
                         policy.subscriptions.push((field.clone(), topic.to_string()));
                     }
                 }
+                "requireAuth" => {
+                    let list = v
+                        .as_array()
+                        .ok_or("graphql.requireAuth must be a list of operation types ('query', 'mutation', 'subscription')")?;
+                    for t in list {
+                        match t.as_str() {
+                            Some(kind @ ("query" | "mutation" | "subscription")) => {
+                                if !policy.require_auth.iter().any(|k| k == kind) {
+                                    policy.require_auth.push(kind.to_string());
+                                }
+                            }
+                            // ⇄ TypeScript's JSON.stringify of the value.
+                            _ => return Err(format!("graphql.requireAuth: {t} is not an operation type ('query', 'mutation', 'subscription')")),
+                        }
+                    }
+                }
                 other => return Err(format!("graphql: unknown field {other:?}")),
             }
         }
@@ -891,6 +911,16 @@ pub struct Passed {
     /// The body (POST) or query string (GET) to forward instead, when a
     /// persisted query was filled in.
     pub rewritten: Option<String>,
+    /// Requests forwarded unchecked: a persisted-query hash with no list here.
+    pub unchecked: usize,
+}
+
+/// Whether what passed needs a signed-in caller (`require_auth`): an operation
+/// of a listed type, or any request forwarded unchecked (its type is unknown).
+/// ⇄ TypeScript `needsAuth`.
+pub fn needs_auth(passed: &Passed, policy: &GuardPolicy) -> bool {
+    !policy.require_auth.is_empty()
+        && (passed.unchecked > 0 || passed.operations.iter().any(|(kind, _)| policy.require_auth.contains(kind)))
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -1137,6 +1167,7 @@ pub fn guard(method: &str, content_type: Option<&str>, query_string: &str, body:
     for req in &requests {
         let Some((query, fill)) = resolve_query(req, policy)? else {
             filled.push(None);
+            passed.unchecked += 1;
             continue;
         };
         let checked = check(&query, req.operation_name.as_deref(), method == "GET", policy)?;

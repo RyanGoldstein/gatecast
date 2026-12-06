@@ -17,7 +17,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -36,7 +37,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -55,7 +57,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -340,7 +343,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -431,7 +435,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -498,7 +503,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -549,7 +555,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -602,7 +609,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -677,7 +685,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -724,7 +733,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -774,7 +784,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -792,7 +803,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -881,7 +893,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -900,7 +913,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1048,7 +1062,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1135,7 +1150,8 @@
       ]
      ],
      "rewritten": "{\"operationName\":\"Me\",\"variables\":{\"n\":1,\"big\":1e+21,\"small\":1.5e-7,\"x\":1},\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60EF33A4050D1CFDDF0DBF20373CFA01DAD4E013B84359D7AC73A0B823EAD6D8\"}},\"query\":\"query Me { me { id name } }\"}"
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1160,7 +1176,8 @@
       ]
      ],
      "rewritten": "{\"query\":\"query Me { me { id name } }\",\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}},\"z\":\"\\b\\f\\u0001\"}"
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1194,7 +1211,8 @@
     "passed": {
      "operations": [],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1227,7 +1245,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1267,7 +1286,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1312,7 +1332,8 @@
       ]
      ],
      "rewritten": "extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%2260ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8%22%7D%7D&operationName=Me&query=query%20Me%20%7B%20me%20%7B%20id%20name%20%7D%20%7D"
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1341,7 +1362,8 @@
       ]
      ],
      "rewritten": "[{\"query\":\"{ a }\"},{\"extensions\":{\"persistedQuery\":{\"version\":1,\"sha256Hash\":\"60ef33a4050d1cfddf0dbf20373cfa01dad4e013b84359d7ac73a0b823ead6d8\"}},\"query\":\"query Me { me { id name } }\"}]"
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1482,7 +1504,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1513,7 +1536,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1532,7 +1556,8 @@
       ]
      ],
      "rewritten": null
-    }
+    },
+    "needsAuth": false
    }
   },
   {
@@ -1554,6 +1579,163 @@
      "status": 400,
      "body": "{\"errors\":[{\"message\":\"the query is not on the persisted-query list\",\"extensions\":{\"code\":\"PERSISTED_QUERY_NOT_ALLOWED\"}}]}"
     }
+   }
+  },
+  {
+   "name": "requireAuth mutation: a query does not need a caller",
+   "policy": {
+    "requireAuth": [
+     "mutation"
+    ]
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": \"{ me { id } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    },
+    "needsAuth": false
+   }
+  },
+  {
+   "name": "requireAuth mutation: a mutation does",
+   "policy": {
+    "requireAuth": [
+     "mutation"
+    ]
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": \"mutation { rename(name: \\\"x\\\") { id } }\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "mutation",
+       null
+      ]
+     ],
+     "rewritten": null
+    },
+    "needsAuth": true
+   }
+  },
+  {
+   "name": "requireAuth mutation: a batch with one mutation does",
+   "policy": {
+    "requireAuth": [
+     "mutation"
+    ]
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "[{\"query\": \"{ a }\"}, {\"query\": \"mutation { b }\"}]",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ],
+      [
+       "mutation",
+       null
+      ]
+     ],
+     "rewritten": null
+    },
+    "needsAuth": true
+   }
+  },
+  {
+   "name": "requireAuth: the operation named by operationName decides",
+   "policy": {
+    "requireAuth": [
+     "mutation"
+    ]
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"query\": \"query Q { a } mutation M { b }\", \"operationName\": \"Q\"}",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       "Q"
+      ]
+     ],
+     "rewritten": null
+    },
+    "needsAuth": false
+   }
+  },
+  {
+   "name": "requireAuth: a hash forwarded unchecked (no list) does",
+   "policy": {
+    "requireAuth": [
+     "query"
+    ]
+   },
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}}",
+   "expect": {
+    "passed": {
+     "operations": [],
+     "rewritten": null
+    },
+    "needsAuth": true
+   }
+  },
+  {
+   "name": "requireAuth query: a GET query does",
+   "policy": {
+    "requireAuth": [
+     "query"
+    ]
+   },
+   "method": "GET",
+   "queryString": "query=%7Ba%7D",
+   "body": "",
+   "expect": {
+    "passed": {
+     "operations": [
+      [
+       "query",
+       null
+      ]
+     ],
+     "rewritten": null
+    },
+    "needsAuth": true
+   }
+  },
+  {
+   "name": "no requireAuth: nothing needs a caller, unchecked hash included",
+   "policy": {},
+   "method": "POST",
+   "contentType": "application/json",
+   "queryString": "",
+   "body": "{\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"0000000000000000000000000000000000000000000000000000000000000000\"}}}",
+   "expect": {
+    "passed": {
+     "operations": [],
+     "rewritten": null
+    },
+    "needsAuth": false
    }
   }
  ]
