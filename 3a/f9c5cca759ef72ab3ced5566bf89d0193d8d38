@@ -1,0 +1,29 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_7583b4cfe48610 7
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_937c6eed576c44 96-97
+packages/gatecast/src/react/MessageClientProvider.tsx
+  s_c839e404d51af9::t_c5a03a9b3ace7a 59-63,73-78,110-112,125,243-257
+packages/gatecast/src/react/hooks/useMessageClient.ts
+  s_c839e404d51af9::t_235c36932b1449 28-29,77
+packages/gatecast/src/react/hooks/useMessageClientInstance.ts
+  s_c839e404d51af9::t_87b60a8a24ead5 28,39-40,68
+packages/gatecast/test/react-hooks.test.tsx
+  s_c839e404d51af9::t_36633ec8f0d911 11,25,45-48,52,234-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3af9c5cca759ef72ab3ced5566bf89d0193d8d38",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
