@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gatecast_core::json::{Map, Value};
-use gatecast_core::replay::{limits_for, replay_rules, ReplayLimits, ReplayRule};
+use gatecast_core::replay::{limits_for, replay_rules, ReplayLimits, ReplayRule, MAX_PATTERN_TOPICS, PATTERN_CLOCK_MARGIN_MS};
 use gatecast_core::route::Route;
 
 use crate::pubsub::redis::RedisLists;
@@ -100,6 +100,11 @@ pub struct Replay {
     seq: AtomicU32,
     memory: Mutex<HashMap<String, Recorded>>,
     redis: Option<Arc<Redis>>,
+    /// Since when memory has seen every message (this store's start).
+    started_at: u64,
+    /// Per topic, the time of the newest message trimmed by count — a pattern
+    /// resume of a new topic from before it is a gap.
+    dropped_at: Mutex<HashMap<String, u64>>,
 }
 
 impl std::fmt::Debug for Replay {
@@ -143,6 +148,8 @@ impl Replay {
             seq: AtomicU32::new(0),
             memory: Mutex::new(HashMap::new()),
             redis,
+            started_at: now_ms(),
+            dropped_at: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -191,7 +198,9 @@ impl Replay {
                 return message;
             }
             list.push_back(Entry { id: id.clone(), at, frame: frame.clone() });
-            trim(list, seen, limits, at);
+            if let Some(dropped) = trim(list, seen, limits, at) {
+                self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
+            }
         }
         if let Some(redis) = self.redis.as_ref().filter(|_| fresh) {
             if redis.up() {
@@ -225,14 +234,74 @@ impl Replay {
         }
         let mut memory = self.memory.lock().expect("replay lock");
         let (list, seen) = memory.get_mut(topic)?;
-        trim(list, seen, limits, now);
+        if let Some(dropped) = trim(list, seen, limits, now) {
+            self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
+        }
         after(&mut list.iter())
+    }
+
+    /// Resume a pattern subscription (docs/REPLAY.md): each topic the client
+    /// names from its id, as [`since`](Self::since); and every other matching
+    /// topic from the subscription's `at` (less the clock margin), from memory.
+    /// `None` — a gap — when any part cannot be answered exactly: a known id
+    /// gone, a topic that does not match, too many topics, a `directed`
+    /// transport, or memory younger than `at`. ⇄ TypeScript `replayPatternSince`.
+    pub async fn pattern_since(&self, pattern: &str, topics: &[(String, String)], at: u64, directed: bool) -> Option<Vec<String>> {
+        if topics.len() > MAX_PATTERN_TOPICS {
+            return None;
+        }
+        let mut frames = Vec::new();
+        for (topic, id) in topics {
+            if limits_for(&self.rules, topic).is_none() || !gatecast_core::glob::topic_match(pattern, topic) {
+                return None;
+            }
+            frames.extend(self.since(topic, id).await?);
+        }
+        let known: HashSet<&str> = topics.iter().map(|(topic, _)| topic.as_str()).collect();
+        frames.extend(self.new_topics_since(pattern, &known, at.saturating_sub(PATTERN_CLOCK_MARGIN_MS), directed)?);
+        Some(frames)
+    }
+
+    /// The frames of topics matching `pattern` and not in `known`, recorded at
+    /// or after `cutoff`, oldest first per topic; `None` when memory cannot
+    /// vouch for that. ⇄ TypeScript `newTopicsSince`.
+    fn new_topics_since(&self, pattern: &str, known: &HashSet<&str>, cutoff: u64, directed: bool) -> Option<Vec<String>> {
+        let now = now_ms();
+        if directed || cutoff < self.started_at {
+            return None;
+        }
+        // Aged out under the shortest retention: a topic may be gone from memory entirely.
+        let shortest = self.rules.iter().filter_map(|rule| rule.limits.map(|l| l.max_age_ms)).min()?;
+        if now.saturating_sub(cutoff) > shortest {
+            return None;
+        }
+        let mut frames = Vec::new();
+        let mut memory = self.memory.lock().expect("replay lock");
+        let mut dropped_at = self.dropped_at.lock().expect("replay lock");
+        for (topic, (list, seen)) in memory.iter_mut() {
+            if known.contains(topic.as_str()) || !gatecast_core::glob::topic_match(pattern, topic) {
+                continue;
+            }
+            let Some(limits) = limits_for(&self.rules, topic) else { continue };
+            if let Some(dropped) = trim(list, seen, limits, now) {
+                dropped_at.insert(topic.clone(), dropped);
+            }
+            if dropped_at.get(topic).is_some_and(|dropped| *dropped >= cutoff) {
+                return None;
+            }
+            frames.extend(list.iter().filter(|entry| entry.at >= cutoff).map(|entry| entry.frame.clone()));
+        }
+        Some(frames)
     }
 }
 
-fn trim(list: &mut VecDeque<Entry>, seen: &mut HashSet<String>, limits: ReplayLimits, now: u64) {
+/// Trim by count, then by age. Returns the time of the newest entry trimmed
+/// by count, if any (TypeScript's `droppedAt`).
+fn trim(list: &mut VecDeque<Entry>, seen: &mut HashSet<String>, limits: ReplayLimits, now: u64) -> Option<u64> {
+    let mut dropped = None;
     while list.len() > limits.max_messages {
         if let Some(gone) = list.pop_front() {
+            dropped = Some(gone.at);
             seen.remove(&gone.id);
         }
     }
@@ -241,6 +310,7 @@ fn trim(list: &mut VecDeque<Entry>, seen: &mut HashSet<String>, limits: ReplayLi
             seen.remove(&gone.id);
         }
     }
+    dropped
 }
 
 /// One writer per store, so Redis holds the messages in the order they were published.

@@ -56,9 +56,41 @@ pub fn replay_rules(option: Option<&Value>) -> Vec<ReplayRule> {
     }
 }
 
-/// A topic that is a pattern cannot be resumed.
+/// A topic that is a pattern (`chat.*`): resumed per topic it matched.
 pub fn is_topic_pattern(topic: &str) -> bool {
     topic.contains('*')
+}
+
+/// How far before a pattern subscription's `at` a new topic is replayed from:
+/// `at` is one instance's clock, a message's time another's. ⇄ TypeScript
+/// `PATTERN_CLOCK_MARGIN_MS`.
+pub const PATTERN_CLOCK_MARGIN_MS: u64 = 2_000;
+
+/// The most topics a pattern resume names; more is a gap. ⇄ TypeScript
+/// `MAX_PATTERN_TOPICS`.
+pub const MAX_PATTERN_TOPICS: usize = 256;
+
+/// A pattern resume's `since` (`{ "topics": { topic: id }, "at": ms }`): the
+/// last id per topic the client received, and its subscription's `at`. `None`
+/// when `since` is not one — a gap. ⇄ TypeScript `patternSince`.
+pub fn pattern_since(since: &Value) -> Option<(Vec<(String, String)>, u64)> {
+    let object = since.as_object()?;
+    let topics = match object.get("topics")? {
+        Value::Object(topics) => topics,
+        _ => return None,
+    };
+    let at = match object.get("at")? {
+        Value::Number(n) => n.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)? as u64,
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(topics.len());
+    for (topic, id) in topics {
+        match id {
+            Value::String(id) if !id.is_empty() => out.push((topic.clone(), id.clone())),
+            _ => return None,
+        }
+    }
+    Some((out, at))
 }
 
 /// The limits `topic` is recorded with under `rules` (first match wins; a

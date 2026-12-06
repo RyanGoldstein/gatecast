@@ -455,6 +455,10 @@ impl ElasticsearchTransport {
 
 #[async_trait::async_trait]
 impl PubSubTransport for ElasticsearchTransport {
+    fn directed(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "elasticsearch"
     }

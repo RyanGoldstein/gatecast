@@ -78,6 +78,8 @@ function normalizer() {
         return `"id":"${ids.get(id)!}"`;
       })
       .replace(/\/callback\/(<conn\d+>)\/[0-9a-f]+/g, '/callback/$1/<sig>')
+      // A pattern subscription's `at`: each server's clock.
+      .replace(/"at":\d+/g, '"at":"<at>"')
       .replace(/https?:\/\/127\.0\.0\.1:\d+/g, '<base>'),
   );
 }
@@ -130,6 +132,29 @@ async function session(base: string): Promise<unknown[]> {
   const plain = await open('/plain');
   plain.send({ topic: 'chat.1', action: 'subscribe', since: first.id, _ref: 's7' });
   out.push(['route-without-replay', norm(await plain.next())]);
+
+  // A pattern: told `at`; resumed per topic it saw, and a new topic from at.
+  // The resume's at is moved past the clock margin so it starts after this
+  // server's memory began (otherwise, rightly, a gap).
+  let watcherP = await open('/chat');
+  watcherP.send({ topic: 'room.*', action: 'subscribe', _ref: 'sp1' });
+  const subscribedP = await watcherP.next();
+  out.push(['pattern-subscribed', norm(subscribedP)]);
+  const atP = (subscribedP.data as { at: number }).at + 2_000;
+  writer.send({ topic: 'room.a', data: { n: 1 }, _ref: 'pp1' });
+  await writer.next();
+  const seenP = await watcherP.next();
+  watcherP.close();
+  writer.send({ topic: 'room.a', data: { n: 2 }, _ref: 'pp2' });
+  await writer.next();
+  writer.send({ topic: 'room.b', data: { n: 1 }, _ref: 'pp3' });
+  await writer.next();
+  watcherP = await open('/chat');
+  watcherP.send({ topic: 'room.*', action: 'subscribe', since: { topics: { 'room.a': seenP.id }, at: atP }, _ref: 'sp2' });
+  out.push(['pattern-replayed-1', norm(await watcherP.next())], ['pattern-replayed-2', norm(await watcherP.next())], ['pattern-resumed', norm(await watcherP.next())]);
+  watcherP.send({ topic: 'room.*', action: 'subscribe', since: { topics: { 'room.a': seenP.id } }, _ref: 'sp3' });
+  out.push(['pattern-no-at', norm(await watcherP.next())]);
+  watcherP.close();
 
   // An unrecorded topic's messages carry no id.
   late.send({ topic: 'presence.1', data: { here: true }, echo: true, _ref: 'p7' });

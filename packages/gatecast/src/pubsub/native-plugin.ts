@@ -68,6 +68,8 @@ export function withNativeTransport(plugin: AnyPubSubPlugin, name: string): AnyP
   return {
     ...plugin,
     description: `${plugin.description ?? name} (native)`,
+    // Every native plugin forwards onSubscribe; directed only if the transport is.
+    directed: plugin.directed === true,
     async start(ctx: PubSubPluginContext<never>) {
       native = new Native(name, JSON.stringify({ [name]: ctx.config ?? {} }), ctx.instanceId, ctx.publishPath, (topic, message) => {
         ctx.deliver(topic, JSON.parse(message) as Record<string, unknown>);

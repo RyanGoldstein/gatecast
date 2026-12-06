@@ -135,6 +135,13 @@ pub trait PubSubTransport: Send + Sync {
     /// happened. Carries it to subscribers on other instances.
     async fn publish(&self, topic: &str, message: &gatecast_core::json::Map, ctx: &TransportContext);
 
+    /// A *directed* transport: an instance receives only what its own clients
+    /// subscribed to, so replay's memory cannot vouch for a topic it never
+    /// heard of (docs/REPLAY.md). ⇄ TypeScript `PubSubPlugin.directed`.
+    fn directed(&self) -> bool {
+        false
+    }
+
     /// A local client subscribed. Only a directed transport needs it.
     async fn on_subscribe(
         &self,

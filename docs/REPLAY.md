@@ -50,12 +50,34 @@ After authorizing and subscribing, the gateway sends every recorded message afte
 
 A process with nothing in memory — a server-side subscriber after a restart — passes the id it stored: `client.subscribe(topic, { since })`.
 
-`data.gap: true` (with `replayed: 0`) when it cannot resume exactly: `since` is unknown or aged out, the topic is a pattern, the topic is not recorded, or the route has no `replay`. The client then emits `gap` (`client.on('gap', topic => …)`; `useTopic`'s `onGap`) — the app reloads that topic's state. A subscribe without `since` is answered as before.
+`data.gap: true` (with `replayed: 0`) when it cannot resume exactly: `since` is unknown or aged out, the topic is not recorded, or the route has no `replay`. The client then emits `gap` (`client.on('gap', topic => …)`; `useTopic`'s `onGap`) — the app reloads that topic's state. A subscribe without `since` is answered as before.
 
 A message published while the replay is being sent can arrive twice (live and replayed); the client drops a repeated id.
+
+### Patterns (`chat.*`)
+
+A pattern subscription on a replaying route is answered with `data.at`: the server's clock (ms) as live delivery begins. The client remembers it, and the last id of each topic it received under the pattern (up to 256 topics), and resumes with both:
+
+```json
+{ "topic": "chat.*", "action": "subscribe", "since": { "topics": { "chat.1": "lfx2a-3k-9q" }, "at": 1796000000000 }, "_ref": "s8" }
+```
+
+- Each named topic resumes from its id, as above (Redis first, then memory).
+- Every other topic matching the pattern — one that began while the client was away — is replayed from `at` less a 2-second margin (the clocks of different instances), from this instance's memory.
+- The reply carries the new `at` (`{ "replayed": 2, "at": … }`), gap or not.
+
+A gap when any part cannot be answered exactly:
+
+- a named topic's id is unknown or aged out, a named topic does not match the pattern, or more than 256 are named (the client then sends no `at`);
+- `at` less the margin is before this instance started, or older than the shortest retention;
+- a new topic dropped messages by count after it;
+- the transport is **directed** (elasticsearch): an instance receives only what its own clients subscribed to, so its memory cannot vouch for a topic it never heard of. With a broadcast transport (Redis, NATS, Kafka, …) or a single instance, every instance has seen every message.
+
+So a client may reconnect to any instance. New topics come from memory only: their Redis lists are not searched (that would scan keys).
+
+A process restarted with nothing in memory cannot resume a pattern (`since` names one topic's id).
 
 ## Not covered (yet)
 
 - The publish endpoint's per-subscriber `onResponse` transform is not applied again to a replayed message: a replay sends the message as recorded.
-- Resuming a pattern subscription (`chat.*`): reported as a gap.
 - Retention beyond the configured window, or durable history: use a database; replay bridges reconnects.

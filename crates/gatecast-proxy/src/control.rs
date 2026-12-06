@@ -881,6 +881,15 @@ impl ControlPlane {
     /// recorded after it are sent first, then the reply says how many, or that
     /// it could not resume exactly (`gap`).
     pub async fn subscribe_action_since(&self, id: &str, topic: &str, reference: Option<&str>, since: Option<&str>) -> String {
+        let since = since.map(|s| Value::String(s.to_string()));
+        self.subscribe_action_resume(id, topic, reference, since.as_ref()).await
+    }
+
+    /// `{action:"subscribe", topic, since?}` with `since` as the frame carries
+    /// it: an id (one topic), or `{ topics, at }` (a pattern, docs/REPLAY.md).
+    /// A pattern on a replaying route is answered with `at`, this server's
+    /// clock as live delivery begins. ⇄ TypeScript `handleSubscribe`.
+    pub async fn subscribe_action_resume(&self, id: &str, topic: &str, reference: Option<&str>, since: Option<&Value>) -> String {
         let mut span = action_span("proxy.pubsub.subscribe", id, topic);
         if !self.exists(id) {
             return not_found(topic, reference);
@@ -906,6 +915,10 @@ impl ControlPlane {
         if !decision.allowed() {
             return refusal_reply(topic, reference, &decision);
         }
+        let route = self.inner.lock().expect("control plane lock").registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
+        let replay = self.replay.get().filter(|r| r.resumes(&route)).cloned();
+        let pattern = gatecast_core::replay::is_topic_pattern(topic);
+        let at = (replay.is_some() && pattern).then(now_millis);
         if !self.subscribe(id, topic) {
             return not_found(topic, reference);
         }
@@ -915,13 +928,27 @@ impl ControlPlane {
         i.subscriptions_active.add(1, &[]);
         let t = topic.to_string();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_subscribe(&t, &info).await });
-        let resumed = match since {
+        // A resume: an id (one topic), or `{ topics, at }` (a pattern). One
+        // that cannot be read — or a shape for the other kind of topic — is a gap.
+        let since = since.filter(|s| match s {
+            Value::String(s) => !s.is_empty(),
+            Value::Object(_) => true,
+            _ => false,
+        });
+        let mut resumed = match since {
             None => None,
             Some(since) => {
-                let route = self.inner.lock().expect("control plane lock").registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
-                let frames = match self.replay.get().filter(|r| r.resumes(&route)) {
-                    Some(replay) => replay.since(topic, since).await,
-                    None => None,
+                let frames = match (replay.as_ref(), since) {
+                    (None, _) => None,
+                    (Some(replay), Value::String(since)) if !pattern => replay.since(topic, since).await,
+                    (Some(replay), since) if pattern => match gatecast_core::replay::pattern_since(since) {
+                        Some((topics, at)) => {
+                            let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
+                            replay.pattern_since(topic, &topics, at, directed).await
+                        }
+                        None => None,
+                    },
+                    _ => None,
                 };
                 let mut data = gatecast_core::json::Map::new();
                 match frames {
@@ -940,10 +967,13 @@ impl ControlPlane {
                         data.insert("gap".into(), Value::Bool(true));
                     }
                 }
-                Some(Value::Object(data))
+                Some(data)
             }
         };
-        reply_envelope(topic, "subscribed", reference, resumed)
+        if let Some(at) = at {
+            resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
+        }
+        reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object))
     }
 
     /// `{action:"unsubscribe", topic}` — decided too, as in TypeScript.
@@ -1721,6 +1751,11 @@ fn authorized(span: &mut opentelemetry::global::BoxedSpan, allowed: bool) {
     span.set_attribute(opentelemetry::KeyValue::new("pubsub.authorized", allowed));
 }
 
+/// Milliseconds since the epoch: a pattern subscription's `at`.
+fn now_millis() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)] // test names use caps for emphasis
 mod tests {
@@ -2120,6 +2155,70 @@ mod tests {
         assert!(plane.subscribe_action_since("p", "room", None, Some(&ids[1])).await.contains(r#""gap":true"#));
         // Without `since`, as before.
         assert_eq!(plane.subscribe_action("p", "room", Some("s3")).await, r#"{"topic":"room","action":"subscribed","_ref":"s3"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_PATTERN_resumes_the_topics_it_saw_from_their_ids_and_a_NEW_topic_from_at() {
+        let plane = Arc::new(plane());
+        let mut chat = gatecast_core::route::Route::new("chat", gatecast_core::route::ShouldHandle::path("/chat"));
+        chat.replay = gatecast_core::json::parse(r#"{"maxMessages":3}"#);
+        let replay = crate::replay::Replay::from_routes(&[chat], plane.instance_id(), None).unwrap();
+        plane.set_replay(Arc::clone(&replay));
+        // Memory has seen everything since now: an `at` whose margin starts here is answerable.
+        let t0 = super::now_millis();
+        let at = t0 + gatecast_core::replay::PATTERN_CLOCK_MARGIN_MS;
+
+        let _w = plane.open("w".into(), "chat", Transport::WebSocket);
+        let mut s = plane.open("s".into(), "chat", Transport::WebSocket);
+        let first = plane.subscribe_action("s", "room.*", Some("s0")).await;
+        assert!(first.starts_with(r#"{"topic":"room.*","action":"subscribed","_ref":"s0","data":{"at":"#), "{first}");
+        plane.publish_action("w", "room.a", None, &obj(r#"{"topic":"room.a","data":1}"#)).await;
+        let seen = id_of(&drain(&mut s)[0]);
+        plane.publish_action("w", "room.a", None, &obj(r#"{"topic":"room.a","data":2}"#)).await;
+        plane.publish_action("w", "room.b", None, &obj(r#"{"topic":"room.b","data":1}"#)).await;
+        plane.publish_action("w", "other.c", None, &obj(r#"{"topic":"other.c","data":1}"#)).await;
+
+        let since = |topics: &str, at: Option<u64>| {
+            let at = at.map(|at| format!(r#","at":{at}"#)).unwrap_or_default();
+            gatecast_core::json::parse(&format!(r#"{{"topics":{topics}{at}}}"#)).unwrap()
+        };
+        let mut r = plane.open("r".into(), "chat", Transport::WebSocket);
+        let known = format!(r#"{{"room.a":"{seen}"}}"#);
+        let reply = plane.subscribe_action_resume("r", "room.*", Some("s1"), Some(&since(&known, Some(at)))).await;
+        let frames: Vec<String> = drain(&mut r).iter().map(|f| {
+            let v = gatecast_core::json::parse(f).unwrap();
+            let o = v.as_object().unwrap();
+            format!("{}={}", o.get("topic").unwrap().to_string(), o.get("data").unwrap().to_string())
+        }).collect();
+        assert_eq!(frames, [r#""room.a"=2"#, r#""room.b"=1"#], "known from its id, the new topic from at; other.c never");
+        assert!(reply.starts_with(r#"{"topic":"room.*","action":"subscribed","_ref":"s1","data":{"replayed":2,"at":"#), "{reply}");
+
+        // What it cannot answer exactly is a gap — with `at` all the same.
+        let gap = |reply: String| assert!(reply.contains(r#""data":{"replayed":0,"gap":true,"at":"#), "{reply}");
+        gap(plane.subscribe_action_resume("r", "room.*", None, Some(&since("{}", None))).await);
+        gap(plane.subscribe_action_resume("r", "room.*", None, Some(&since("{}", Some(0)))).await);
+        gap(plane.subscribe_action_resume("r", "room.*", None, Some(&since(r#"{"other.c":"x-1-y"}"#, Some(at)))).await);
+        gap(plane.subscribe_action_resume("r", "room.*", None, Some(&since(r#"{"room.a":"nope-1-x"}"#, Some(at)))).await);
+        // The pattern shape on one topic.
+        assert!(plane.subscribe_action_resume("r", "room.a", None, Some(&since("{}", Some(at)))).await.contains(r#""gap":true"#));
+        // A directed transport cannot vouch for new topics.
+        assert!(replay.pattern_since("room.*", &[], at, true).await.is_none());
+        assert!(replay.pattern_since("room.*", &[], at, false).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_PATTERN_resume_is_a_gap_when_a_new_topic_dropped_messages_by_count_after_at() {
+        let plane = Arc::new(plane());
+        let mut chat = gatecast_core::route::Route::new("chat", gatecast_core::route::ShouldHandle::path("/chat"));
+        chat.replay = gatecast_core::json::parse(r#"{"maxMessages":3}"#);
+        let replay = crate::replay::Replay::from_routes(&[chat], plane.instance_id(), None).unwrap();
+        plane.set_replay(Arc::clone(&replay));
+        let at = super::now_millis() + gatecast_core::replay::PATTERN_CLOCK_MARGIN_MS;
+        let _w = plane.open("w".into(), "chat", Transport::WebSocket);
+        for n in 1..=4 {
+            plane.publish_action("w", "lane.x", None, &obj(&format!(r#"{{"topic":"lane.x","data":{n}}}"#))).await;
+        }
+        assert!(replay.pattern_since("lane.*", &[], at, false).await.is_none());
     }
 
     #[tokio::test]

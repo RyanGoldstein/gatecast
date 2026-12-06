@@ -20,8 +20,7 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 - the standalone binary passing the full conformance suite as a deployed process.
 
 ### Web apps
-Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.md`) and replay (`docs/REPLAY.md`) are in. Next:
-- **Resuming a pattern subscription** (`chat.*`), reported as a gap today.
+Client module, React hooks, `attachGateway`, a Next.js example (`docs/WEB-APPS.md`) and replay (`docs/REPLAY.md`), pattern subscriptions included, are in.
 
 ### GraphQL (Track 181, `docs/GRAPHQL.md`)
 - **The guard** in both runtimes: limits, introspection, persisted queries, telemetry, access by operation type (`requireAuth`).

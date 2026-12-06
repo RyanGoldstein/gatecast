@@ -52,10 +52,19 @@ export function replayRules(option: ReplayOption | undefined): ReplayRule[] {
   }));
 }
 
-/** A topic that is a pattern cannot be resumed (v1). */
+/** A topic that is a pattern (`chat.*`): resumed per topic it matched (`replayPatternSince`). */
 export function isTopicPattern(topic: string): boolean {
   return topic.includes('*');
 }
+
+/**
+ * How far before a pattern subscription's `at` a new topic is replayed from:
+ * `at` is one instance's clock, a message's time another's. ⇄ Rust
+ * `PATTERN_CLOCK_MARGIN_MS`.
+ */
+export const PATTERN_CLOCK_MARGIN_MS = 2_000;
+/** The most topics a pattern resume names; more is a gap. ⇄ Rust `MAX_PATTERN_TOPICS`. */
+export const MAX_PATTERN_TOPICS = 256;
 
 // ── Storage ──────────────────────────────────────────────────────────────
 
@@ -94,6 +103,16 @@ class ReplayStore {
   private writes: Promise<void> = Promise.resolve();
   private redisDownUntil = 0;
   private seq = 0;
+  /** Since when memory has seen every message (this store's start). */
+  private readonly startedAt = Date.now();
+  /** Per topic, the time of the newest message trimmed by count — a resume from before it is a gap. */
+  private readonly droppedAt = new Map<string, number>();
+  /**
+   * A directed transport (one with `onSubscribe`) delivers to an instance only
+   * what its own clients subscribed to, so memory cannot vouch for a topic it
+   * never heard of: a pattern resume's new topics are a gap.
+   */
+  directed = false;
 
   constructor(
     private readonly rules: readonly ReplayRule[],
@@ -141,7 +160,9 @@ class ReplayStore {
 
   private trim(topic: string, list: Entry[], limits: Required<ReplayLimits>, now: number): void {
     const seen = this.ids.get(topic);
-    let drop = Math.max(0, list.length - limits.maxMessages);
+    const byCount = Math.max(0, list.length - limits.maxMessages);
+    if (byCount > 0) this.droppedAt.set(topic, list[byCount - 1].at);
+    let drop = byCount;
     while (drop < list.length && now - list[drop].at > limits.maxAgeMs) drop += 1;
     for (const gone of list.splice(0, drop)) seen?.delete(gone.id);
   }
@@ -160,6 +181,29 @@ class ReplayStore {
     const list = this.memory.get(topic) ?? [];
     this.trim(topic, list, limits, now);
     return after(list);
+  }
+
+  /**
+   * The frames of topics matching `pattern` that are not in `known`, recorded
+   * at or after `cutoff`, oldest first per topic; undefined when memory cannot
+   * vouch for that (see `replayPatternSince`).
+   */
+  newTopicsSince(pattern: string, known: ReadonlySet<string>, cutoff: number): string[] | undefined {
+    const now = Date.now();
+    if (this.directed || cutoff < this.startedAt) return undefined;
+    // Aged out under the shortest retention: a topic may be gone from memory entirely.
+    const shortest = Math.min(...this.rules.flatMap((rule) => (rule.limits ? [rule.limits.maxAgeMs] : [])));
+    if (now - cutoff > shortest) return undefined;
+    const frames: string[] = [];
+    for (const [topic, list] of this.memory) {
+      if (known.has(topic) || !topicMatch(pattern, topic)) continue;
+      const limits = this.limitsFor(topic);
+      if (!limits) continue;
+      this.trim(topic, list, limits, now);
+      if ((this.droppedAt.get(topic) ?? -Infinity) >= cutoff) return undefined;
+      for (const entry of list) if (entry.at >= cutoff) frames.push(entry.frame);
+    }
+    return frames;
   }
 
   // Redis: best effort. Every failure leaves memory answering.
@@ -277,4 +321,52 @@ export async function replaySince(topic: string, since: string): Promise<ReplayA
   if (!store || !limits) return { gap: true };
   const frames = await store.since(topic, since, limits);
   return frames ? { frames } : { gap: true };
+}
+
+/** Whether the active transport is directed (`docs/REPLAY.md`): set once it is known. */
+export function setReplayDirected(directed: boolean): void {
+  if (store) store.directed = directed;
+}
+
+/** A pattern resume's `since`: the last id per topic the client received, and its subscription's `at`. */
+export interface PatternSince { topics: Record<string, string>; at: number }
+
+/** `since` as a pattern resume, or undefined when it is not one. */
+export function patternSince(since: unknown): PatternSince | undefined {
+  if (!since || typeof since !== 'object' || Array.isArray(since)) return undefined;
+  const { topics, at } = since as { topics?: unknown; at?: unknown };
+  if (!topics || typeof topics !== 'object' || Array.isArray(topics)) return undefined;
+  if (typeof at !== 'number' || !Number.isFinite(at)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [topic, id] of Object.entries(topics)) {
+    if (typeof id !== 'string' || id === '') return undefined;
+    out[topic] = id;
+  }
+  return { topics: out, at };
+}
+
+/**
+ * Resume a pattern subscription (`docs/REPLAY.md`): each topic the client
+ * names from its id, as `replaySince`; and every other matching topic from
+ * the subscription's `at` (less `PATTERN_CLOCK_MARGIN_MS`), from memory. A gap
+ * when any part cannot be answered exactly: a known id gone, a topic that does
+ * not match, more than `MAX_PATTERN_TOPICS`, a directed transport, or memory
+ * younger than `at`. ⇄ Rust `Replay::pattern_since`.
+ */
+export async function replayPatternSince(pattern: string, since: PatternSince): Promise<ReplayAnswer> {
+  if (!store) return { gap: true };
+  const known = Object.entries(since.topics);
+  if (known.length > MAX_PATTERN_TOPICS) return { gap: true };
+  const frames: string[] = [];
+  for (const [topic, id] of known) {
+    const limits = store.limitsFor(topic);
+    if (!limits || !topicMatch(pattern, topic)) return { gap: true };
+    const after = await store.since(topic, id, limits);
+    if (!after) return { gap: true };
+    frames.push(...after);
+  }
+  const fresh = store.newTopicsSince(pattern, new Set(known.map(([topic]) => topic)), since.at - PATTERN_CLOCK_MARGIN_MS);
+  if (!fresh) return { gap: true };
+  frames.push(...fresh);
+  return { frames };
 }

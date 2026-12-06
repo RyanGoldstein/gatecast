@@ -119,6 +119,8 @@ export interface PubSubRuntime {
   readonly active: readonly LoadedPlugin<AnyPubSubPlugin>[];
   /** True when at least one active plugin can decode inbound publish bodies. */
   readonly hasDecoder: boolean;
+  /** True when an active transport is directed (`PubSubPlugin.directed`). */
+  readonly directed: boolean;
   /** Open broker connections. Called once the server is listening. */
   start(): Promise<void>;
   /** Close broker connections. Called on shutdown. */
@@ -244,6 +246,7 @@ export async function createPubSubRuntime(
     discovered,
     active,
     hasDecoder,
+    directed: active.some((entry) => entry.plugin.directed ?? typeof entry.plugin.onSubscribe === 'function'),
 
     async start(): Promise<void> {
       for (const entry of active) {

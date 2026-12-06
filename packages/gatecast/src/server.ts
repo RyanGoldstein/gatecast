@@ -88,7 +88,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadyCheck, type ReadyCheck } from './ready.js';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeAuthFor, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
-import { configureReplay, recordForReplay, replayRules } from './replay.js';
+import { configureReplay, recordForReplay, replayRules, setReplayDirected } from './replay.js';
 import { publishToSubscribers } from './publish.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
@@ -1368,6 +1368,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     publishPath,
     publishUrl: callbackBaseUrl ? `${callbackBaseUrl.replace(/\/$/, '')}${publishPath}` : undefined,
   });
+  // Replay's pattern resumes: a directed transport's memory cannot vouch for new topics.
+  setReplayDirected(pubsub.directed);
 
   // Signals cross pods through the transport directly — not through a
   // consumer's `onPublish`, which is for content, and may store or index it.

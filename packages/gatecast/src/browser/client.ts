@@ -299,6 +299,13 @@ function _createMatcher(pattern: string | RegExp): (topic: string) => boolean {
 class ReplayCursor {
   private readonly last = new Map<string, string>();
   private readonly recent = new Map<string, string[]>();
+  /**
+   * Pattern subscriptions (`chat.*`): the gateway's `at` from the last reply,
+   * and the last id per topic received under the pattern — up to
+   * `MAX_PATTERN_TOPICS`; more, and the next resume asks for nothing it cannot
+   * answer (a gap).
+   */
+  private readonly patterns = new Map<string, { match: (topic: string) => boolean; at?: number; topics: Map<string, string>; overflow: boolean }>();
 
   /** False when this id was already delivered on this topic. */
   accept(topic: string, id: unknown): boolean {
@@ -309,11 +316,37 @@ class ReplayCursor {
     if (seen.length > 256) seen.shift();
     this.recent.set(topic, seen);
     this.last.set(topic, id);
+    for (const p of this.patterns.values()) {
+      if (!p.match(topic)) continue;
+      if (p.topics.has(topic) || p.topics.size < MAX_PATTERN_TOPICS) p.topics.set(topic, id);
+      else p.overflow = true;
+    }
     return true;
   }
 
   since(topic: string): string | undefined {
     return this.last.get(topic);
+  }
+
+  /** A pattern's resume (`{ topics, at }`), once a reply gave it an `at`; with too many topics, no `at` (a gap). */
+  patternSince(pattern: string): { topics: Record<string, string>; at?: number } | undefined {
+    const p = this.patterns.get(pattern);
+    if (!p || p.at === undefined) return undefined;
+    return { topics: Object.fromEntries(p.topics), ...(p.overflow ? {} : { at: p.at }) };
+  }
+
+  /** A pattern subscription was sent: start following it. */
+  watchPattern(pattern: string): void {
+    if (!this.patterns.has(pattern)) this.patterns.set(pattern, { match: _createMatcher(pattern), topics: new Map(), overflow: false });
+  }
+
+  /** The reply to a pattern subscribe: its `at` is where the next resume starts new topics. */
+  patternSubscribed(pattern: string, ack: unknown): void {
+    const p = this.patterns.get(pattern);
+    const at = (ack as { data?: { at?: unknown } } | undefined)?.data?.at;
+    if (!p || typeof at !== 'number') return;
+    p.at = at;
+    p.overflow = false;
   }
 
   /** Resume `topic` from `id` (one the app stored), as if it had just been delivered. */
@@ -334,8 +367,17 @@ export interface SubscribeOptions {
   since?: string;
 }
 
+/** The most topics a pattern resume names. ⇄ the gateway's `MAX_PATTERN_TOPICS`. */
+const MAX_PATTERN_TOPICS = 256;
+
 /** A subscribe frame, resuming where the topic was left when there is a place. */
 function subscribeFrame(topic: string, cursor: ReplayCursor, options?: SubscribeOptions): Message | Record<string, unknown> {
+  // A pattern resumes per topic it matched (docs/REPLAY.md); `since` names one topic's id, so not here.
+  if (topic.includes('*')) {
+    cursor.watchPattern(topic);
+    const resume = cursor.patternSince(topic);
+    return resume ? { topic, action: 'subscribe', since: resume } : new Message(topic, { action: 'subscribe' });
+  }
   if (options?.since) cursor.seed(topic, options.since);
   const since = cursor.since(topic);
   return since ? { topic, action: 'subscribe', since } : new Message(topic, { action: 'subscribe' });
@@ -709,6 +751,7 @@ class MessageClient {
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     log.debug('subscribe', topic);
     return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
+      if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
@@ -1542,6 +1585,7 @@ class SharedConnection {
 
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
+      if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;

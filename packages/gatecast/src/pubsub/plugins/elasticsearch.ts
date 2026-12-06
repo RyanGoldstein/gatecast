@@ -214,6 +214,7 @@ function globToRegExp(pattern: string): RegExp {
 
 const plugin: PubSubPlugin<ElasticsearchConfig> = {
   name: 'elasticsearch',
+  directed: true,
   description: 'Directed pub-sub: subscriptions stored in ElasticSearch, delivered per subscriber',
   priority: 25,
 

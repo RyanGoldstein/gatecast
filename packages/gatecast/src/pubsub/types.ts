@@ -157,6 +157,14 @@ export interface PubSubPlugin<C = EmptyConfig> {
   ): void | Promise<void>;
 
   /**
+   * A *directed* transport: an instance receives only what its own clients
+   * subscribed to. Replay reads it (`docs/REPLAY.md`): such an instance's
+   * memory cannot vouch for a topic it never heard of. Omitted: directed when
+   * `onSubscribe` is defined.
+   */
+  directed?: boolean;
+
+  /**
    * Called when a local client subscribes to a topic.
    *
    * Only a *directed* transport needs this — one that keeps a registry of who

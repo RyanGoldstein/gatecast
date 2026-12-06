@@ -1,4 +1,4 @@
-import { recordForReplay, replaySince } from './replay.js';
+import { isTopicPattern, patternSince, recordForReplay, replayPatternSince, replaySince } from './replay.js';
 import type { ConnectionInfo, TopicAuthContext, TopicAuthDecision } from './hooks.js';
 import { TopicDecisionCache, decisionKey, refusalData, stampPublish, reauthAllowed } from './messaging-rules.js';
 import {
@@ -257,14 +257,24 @@ async function handleSubscribe(
         return refusal(topic, _ref, decision);
       }
 
+      // A pattern on a replaying route: the reply carries `at`, this server's
+      // clock as live delivery begins — where the client's next resume of the
+      // pattern starts new topics from (docs/REPLAY.md).
+      const at = route.replay && isTopicPattern(topic) ? Date.now() : undefined;
       addSubscription(entry.connectionId, topic);
       getInstruments().pubsubActions.add(1, { action: 'subscribe' });
 
       // Resuming: what was published since the client's last message, sent
       // before the reply — or a gap (see replay.ts, docs/REPLAY.md).
-      let resumed: { replayed: number; gap?: true } | undefined;
-      if (typeof since === 'string' && since !== '') {
-        const answer = route.replay ? await replaySince(topic, since) : { gap: true as const };
+      let resumed: { replayed?: number; gap?: true; at?: number } | undefined;
+      // A resume: an id (one topic), or `{ topics, at }` (a pattern). One that
+      // cannot be read — or a shape for the other kind of topic — is a gap.
+      if ((typeof since === 'string' && since !== '') || (since !== null && typeof since === 'object')) {
+        const pattern = isTopicPattern(topic) ? patternSince(since) : undefined;
+        const answer = !route.replay ? { gap: true as const }
+          : pattern ? await replayPatternSince(topic, pattern)
+          : typeof since === 'string' ? await replaySince(topic, since)
+          : { gap: true as const };
         if ('frames' in answer) {
           for (const frame of answer.frames) entry.push(frame);
           resumed = { replayed: answer.frames.length };
@@ -272,6 +282,7 @@ async function handleSubscribe(
           resumed = { replayed: 0, gap: true };
         }
       }
+      if (at !== undefined) resumed = { ...resumed, at };
       getInstruments().subscriptionsActive.add(1);
       debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
 

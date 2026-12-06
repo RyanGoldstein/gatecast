@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import { startServer, type StartServerResult } from '../src/server.js';
 import { MessageClient } from '../src/browser/index';
-import { replayRules } from '../src/replay.js';
+import { PATTERN_CLOCK_MARGIN_MS, replayRules } from '../src/replay.js';
 
 describe('replayRules', () => {
   it('true: every topic, default limits', () => {
@@ -32,6 +32,8 @@ describe('replayRules', () => {
 let proxy: StartServerResult;
 let base: string;
 let dir: string;
+/** When the server (and its replay memory) started. */
+let startedAt = 0;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gatecast-replay-'));
@@ -44,6 +46,8 @@ beforeAll(async () => {
     pubsubConfig: { redis: { url: 'redis://127.0.0.1:1' } },
   });
   base = `http://127.0.0.1:${(proxy.server.address() as AddressInfo).port}`;
+  // After start-up: no earlier than the replay store's own start, which the margin must clear.
+  startedAt = Date.now();
 });
 
 afterAll(async () => {
@@ -117,6 +121,62 @@ describe('resuming after a reconnect', () => {
   });
 });
 
+describe('resuming a pattern subscription', () => {
+  it('⚠ the topics it saw from their ids, and a topic that began while away from at', async () => {
+    const reader = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+    const writer = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+    const got: { topic: string; data: unknown }[] = [];
+    const gaps: string[] = [];
+    reader.on('topic', 'room.*', (m: { topic: string; data: unknown }) => got.push({ topic: m.topic, data: m.data }));
+    reader.on('gap', (topic: string) => gaps.push(topic));
+    // New topics replay from at less the clock margin, which must not reach
+    // back before this server's memory began (that would be a gap).
+    const wait = startedAt + PATTERN_CLOCK_MARGIN_MS + 50 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    try {
+      await Promise.all([connected(reader), connected(writer)]);
+      const first = await reader.subscribe('room.*') as { data?: { at?: unknown } };
+      expect(typeof first.data?.at).toBe('number');
+      await writer.publish('room.a', { n: 1 });
+      await until(() => got.length === 1);
+
+      reader.disconnect();
+      await writer.publish('room.a', { n: 2 });
+      await writer.publish('room.b', { n: 1 });
+      const before = got.length;
+
+      await connected(reader);
+      const ack = await reader.subscribe('room.*') as { data?: { replayed?: number; at?: number } };
+      await until(() => got.length === 3);
+      expect(got).toEqual([
+        { topic: 'room.a', data: { n: 1 } },
+        { topic: 'room.a', data: { n: 2 } },
+        { topic: 'room.b', data: { n: 1 } },
+      ]);
+      expect(ack.data?.replayed).toBe(3 - before);
+      expect(gaps).toEqual([]);
+    } finally {
+      reader.disconnect();
+      writer.disconnect();
+    }
+  });
+
+  it('a topic that dropped messages by count after at is a gap', async () => {
+    const at = Date.now();
+    const writer = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+    try {
+      await connected(writer);
+      // maxMessages 3: the fourth trims the first, recorded after at.
+      for (let n = 1; n <= 4; n++) await writer.publish('lane.x', { n });
+      await new Promise((r) => setTimeout(r, 50));
+    } finally {
+      writer.disconnect();
+    }
+    const replies = await raw('/chat', [{ topic: 'lane.*', action: 'subscribe', since: { topics: {}, at }, _ref: 's' }]);
+    expect(replies.at(-1)).toMatchObject({ data: { replayed: 0, gap: true } });
+  });
+});
+
 /** A raw WebSocket exchange, to send what the client would not. */
 async function raw(path: string, frames: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
   const ws = new WebSocket(`${base.replace('http', 'ws')}${path}`);
@@ -140,15 +200,42 @@ describe('what a resume cannot answer is a gap', () => {
     ['an unknown since', '/chat', 'chat.9'],
     ['a route without replay', '/plain', 'chat.9'],
     ['a topic the route does not record (presence.*: false)', '/chat', 'presence.1'],
-    ['a pattern subscription', '/chat', 'chat.*'],
+    ['a pattern subscription with one topic\'s id', '/chat', 'chat.*'],
   ])('%s', async (_label, path, topic) => {
     const replies = await raw(path, [{ topic, action: 'subscribe', since: 'nope-1-x', _ref: 's' }]);
     expect(replies.at(-1)).toMatchObject({ topic, action: 'subscribed', _ref: 's', data: { replayed: 0, gap: true } });
   });
 
+  it.each([
+    ['no at (the client followed too many topics)', { topics: {} }],
+    ['an at before this instance started', { topics: {}, at: 0 }],
+    ['a topic the pattern does not match', { topics: { 'other.1': 'x-1-y' }, at: Date.now() }],
+    ['a known topic\'s id gone', { topics: { 'chat.p': 'nope-1-x' }, at: Date.now() }],
+  ])('a pattern resume: %s', async (_label, since) => {
+    const replies = await raw('/chat', [{ topic: 'chat.*', action: 'subscribe', since, _ref: 's' }]);
+    expect(replies.at(-1)).toMatchObject({ topic: 'chat.*', action: 'subscribed', _ref: 's', data: { replayed: 0, gap: true } });
+    expect(typeof (replies.at(-1)!.data as { at?: unknown }).at).toBe('number');
+  });
+
+  it('a pattern resume shape on one topic is a gap', async () => {
+    const replies = await raw('/chat', [{ topic: 'chat.9', action: 'subscribe', since: { topics: {}, at: Date.now() }, _ref: 's' }]);
+    expect(replies.at(-1)).toMatchObject({ data: { replayed: 0, gap: true } });
+  });
+
   it('a subscribe without since is answered as before', async () => {
     const replies = await raw('/chat', [{ topic: 'chat.9', action: 'subscribe', _ref: 's' }]);
     expect(replies.at(-1)).toEqual({ topic: 'chat.9', action: 'subscribed', _ref: 's' });
+  });
+
+  it('a pattern subscription on a replaying route is told this server\'s at; elsewhere, as before', async () => {
+    const before = Date.now();
+    const [reply] = await raw('/chat', [{ topic: 'chat.*', action: 'subscribe', _ref: 's' }]);
+    expect(reply).toMatchObject({ topic: 'chat.*', action: 'subscribed', _ref: 's' });
+    const at = (reply.data as { at: number }).at;
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(Date.now());
+    const plain = await raw('/plain', [{ topic: 'chat.*', action: 'subscribe', _ref: 's' }]);
+    expect(plain.at(-1)).toEqual({ topic: 'chat.*', action: 'subscribed', _ref: 's' });
   });
 });
 
