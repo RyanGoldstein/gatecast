@@ -1,0 +1,52 @@
+ROADMAP.md
+  s_c839e404d51af9::t_c79737cb15e8c9 27
+packages/gatecast/test/graphql-guard.test.ts
+  s_c839e404d51af9::t_596e1b62192a19 51
+  s_c839e404d51af9::t_34fb9db5bdf6af 9,17-18,20-23,46-50
+crates/gatecast-proxy/tests/graphql_require_auth.rs
+  s_c839e404d51af9::t_34fb9db5bdf6af 1-42
+packages/gatecast/src/graphql/stage.ts
+  s_c839e404d51af9::t_34fb9db5bdf6af 10,49-52
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_34fb9db5bdf6af 230,245-249,333
+packages/gatecast/test/cross-runtime/graphql.parity.test.ts
+  s_c839e404d51af9::t_00dd2e78fc8b1a 151
+  s_c839e404d51af9::t_34fb9db5bdf6af 25-26,63,86-89,117-120
+packages/gatecast/test/cross-runtime/graphql-ws.parity.test.ts
+  s_c839e404d51af9::t_34fb9db5bdf6af 153-203
+packages/gatecast/test/fixtures/graphql/guard.json
+  s_c839e404d51af9::t_34fb9db5bdf6af 20-21,40-41,60-61,346-347,438-439,506-507,558-559,612-613,688-689,736-737,787-788,806-807,896-897,916-917,1065-1066,1153-1154,1179-1180,1214-1215,1248-1249,1289-1290,1335-1336,1365-1366,1507-1508,1539-1540,1559-1560,1583-1739
+packages/gatecast/test/graphql-require-auth.test.ts
+  s_c839e404d51af9::t_34fb9db5bdf6af 1-42
+crates/gatecast-core/src/graphql.rs
+  s_c839e404d51af9::t_34fb9db5bdf6af 32,768-770,813,874-889,914-923,1170
+crates/gatecast-core/tests/graphql_guard.rs
+  s_c839e404d51af9::t_34fb9db5bdf6af 5,16-22,48-55
+  s_c839e404d51af9::t_66eab78b953f2d 56
+packages/gatecast/src/graphql/guard.ts
+  s_c839e404d51af9::t_34fb9db5bdf6af 545-552,555-557,572-573,600,651-658,675-682,860,864
+docs/GRAPHQL.md
+  s_c839e404d51af9::t_c79737cb15e8c9 33-37
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_34fb9db5bdf6af 361-365
+crates/gatecast-proxy/src/graphql.rs
+  s_c839e404d51af9::t_34fb9db5bdf6af 9,69-72
+CHANGELOG.md
+  s_c839e404d51af9::t_c79737cb15e8c9 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bd311a028325b18e552574123221e7029a8bcb32",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
