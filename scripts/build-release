@@ -41,6 +41,9 @@ for name in "${addons[@]}"; do
 done
 
 printf '\n══ gatecast (TypeScript) ══\n'
+# From a clean dist: tsc never deletes the output of a moved or removed
+# source, and the whole of dist/ is published.
+rm -rf packages/gatecast/dist
 npm run build -w gatecast
 
 printf '\n══ summary ══\n'
