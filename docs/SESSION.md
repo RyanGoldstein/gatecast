@@ -51,7 +51,7 @@ the minting caller's principal id. The signer is a callback (TypeScript
 key never enters the process; a local Ed25519 private key is built in for
 everything else.
 
-**Copied claims** (`mint.claims`, TypeScript; Rust in 0.2.0): the caller's
+**Copied claims** (`mint.claims`, both runtimes): the caller's
 verified claims can ride along, so the hosts that accept the token decide on
 them as the minting site could — `'all'` copies every claim except the source
 token's own identity and expiry (`iss`, `aud`, `exp`, `nbf`, `iat`, `jti`), a

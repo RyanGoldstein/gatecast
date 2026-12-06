@@ -33,7 +33,10 @@ fn run(fun: &str, a: &[Value]) -> Value {
             .map(|(k, v)| json!([k, v]))
             .collect::<Vec<_>>()),
         "token" => {
-            let input = session::signing_input(a[0].as_str(), &strings(&a[1]), &s(2), a[3].as_u64().expect("iat"), a[4].as_u64().expect("exp"));
+            // Optional seventh argument: the copied claims (`session.mint.claims`),
+            // in the corpus's own key order (see `ordered`).
+            let claims = a.get(6).map(|_| ordered_claims(&s(2), a[3].as_u64().expect("iat")));
+            let input = session::signing_input(a[0].as_str(), &strings(&a[1]), &s(2), a[3].as_u64().expect("iat"), a[4].as_u64().expect("exp"), claims.as_ref());
             let seed: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&s(5)[2 * i..2 * i + 2], 16).expect("hex")).collect();
             let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(&seed).expect("seed");
             let token = session::assemble(&input, key.sign(input.as_bytes()).as_ref());
@@ -47,6 +50,31 @@ fn run(fun: &str, a: &[Value]) -> Value {
         "stripCookie" => json!(session::strip_cookie(&s(0), &s(1))),
         other => panic!("unknown fn {other}"),
     }
+}
+
+/// A `token` case's claims argument with its keys in the corpus's order —
+/// key order is part of the signed bytes, and serde_json sorts them — read
+/// with gatecast-core's own order-keeping parser. The case is the token case
+/// with this uid and iat that has claims.
+fn ordered_claims(uid: &str, iat: u64) -> gatecast_core::json::Map {
+    use gatecast_core::json::Value as V;
+    let corpus = gatecast_core::json::parse(CORPUS).expect("corpus");
+    let cases = match corpus.as_object().and_then(|o| o.get("cases")) {
+        Some(V::Array(cases)) => cases.clone(),
+        _ => panic!("cases"),
+    };
+    let mut found = cases.iter().filter_map(|c| {
+        let args = match c.as_object()?.get("args")? {
+            V::Array(args) => args.clone(),
+            _ => return None,
+        };
+        let same = matches!(args.get(2), Some(V::String(u)) if u == uid) && matches!(args.get(3), Some(V::Number(n)) if *n == iat.to_string());
+        match (same, args.get(6)) {
+            (true, Some(V::Object(map))) => Some(map.clone()),
+            _ => None,
+        }
+    });
+    found.next().expect("claims")
 }
 
 #[test]

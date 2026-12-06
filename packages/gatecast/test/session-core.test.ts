@@ -25,7 +25,7 @@ function run(c: Case): unknown {
     case 'originAllowed': return s.sessionOriginAllowed(a[0] ?? undefined, a[1]);
     case 'cors': return s.sessionCorsHeaders(a[0] ?? undefined, a[1]);
     case 'token': {
-      const input = s.sessionSigningInput(a[0] ?? undefined, a[1], a[2], a[3], a[4]);
+      const input = s.sessionSigningInput(a[0] ?? undefined, a[1], a[2], a[3], a[4], a[6]);
       return { signingInput: input, token: s.sessionAssemble(input, sign(null, Buffer.from(input), keyFromSeed(a[5]))) };
     }
     case 'mintBody': return s.sessionMintBody(a[0], a[1]);

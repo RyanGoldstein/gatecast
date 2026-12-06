@@ -14,6 +14,7 @@ use gatecast_core::auth::AuthSelector;
 use gatecast_core::paths::{AuthPathPolicy, PathFilter};
 use gatecast_core::pipeline::PolicySet;
 use gatecast_core::route::{Route, Router, ShouldHandle};
+use gatecast_core::session::CopyClaims;
 use gatecast_core::surfaces::ResolvedSurface;
 use gatecast_proxy::session::{spki_to_jwk, Accept, LocalEd25519Signer, Mint, SessionConfig};
 use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
@@ -78,6 +79,10 @@ async fn start_proxy(backend: SocketAddr, keys: &Keys, internal: &str) -> Socket
 }
 
 async fn start_proxy_with(backend: SocketAddr, keys: &Keys, internal: &str, mint_auth: AuthSelector) -> SocketAddr {
+    start_proxy_claims(backend, keys, internal, mint_auth, None).await
+}
+
+async fn start_proxy_claims(backend: SocketAddr, keys: &Keys, internal: &str, mint_auth: AuthSelector, claims: Option<CopyClaims>) -> SocketAddr {
     let mut route = Route::new("apm", ShouldHandle::path("/"));
     route.backend = Some("web".into());
     route.auth = Some(AuthSelector::required("signed"));
@@ -112,6 +117,7 @@ async fn start_proxy_with(backend: SocketAddr, keys: &Keys, internal: &str, mint
             ttl_seconds: 900,
             key_id: Some("k1".into()),
             signer: Arc::new(LocalEd25519Signer::from_pem(&keys.pem).unwrap()),
+            claims,
         }),
         accept: Some(Accept {
             hosts: vec!["apm.test".into()],
@@ -152,7 +158,7 @@ fn now() -> u64 {
 }
 
 fn token(pair: &ring::signature::Ed25519KeyPair, aud: &str, exp: u64) -> String {
-    let input = gatecast_core::session::signing_input(Some("k1"), &[aud.to_string()], "alice", exp - 900, exp);
+    let input = gatecast_core::session::signing_input(Some("k1"), &[aud.to_string()], "alice", exp - 900, exp, None);
     gatecast_core::session::assemble(&input, pair.sign(input.as_bytes()).as_ref())
 }
 
@@ -264,4 +270,116 @@ async fn an_optional_mint_names_whom_it_verifies_and_makes_anyone_else_anonymous
     let never = start_proxy_with(backend, &keys, "127.0.0.1/32", AuthSelector { methods: Vec::new(), required: false }).await;
     let anyone = send(never, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice")], "").await;
     assert!(uid(&anyone.body).starts_with("anonymous:"));
+}
+
+// ── session.mint.claims: TypeScript's session-claims.test.ts ───────────────
+
+/// The caller's verified claims, as an identity provider's token would carry
+/// them — here through the internal claims header.
+const IDP_CLAIMS: &str = r#"{"iss":"https://idp.example","aud":"api://default","exp":4000000000,"iat":1700000000,"nbf":1700000000,"jti":"j1","sub":"alice@example.com","uid":"spoofed","tenant_id":"t-42","groups":["editors"],"data_share":true}"#;
+
+async fn mint_with_claims(claims: Option<CopyClaims>, header: &str) -> (Keys, Reply) {
+    let keys = keys();
+    let (backend, _) = start_backend().await;
+    let proxy = start_proxy_claims(backend, &keys, "127.0.0.1/32", AuthSelector::required("internal"), claims).await;
+    let reply = send(proxy, "POST", "site.test", "/_/session", &[("x-internal-principal", "alice"), ("x-internal-claims", header)], "").await;
+    (keys, reply)
+}
+
+fn token_of(reply: &Reply) -> String {
+    serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["token"].as_str().unwrap().to_string()
+}
+
+fn payload_of(token: &str) -> serde_json::Value {
+    serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn claims_all_copies_every_claim_but_the_tokens_own() {
+    let (_, reply) = mint_with_claims(Some(CopyClaims::All), IDP_CLAIMS).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let payload = payload_of(&token_of(&reply));
+    assert_eq!(payload["aud"], "apm");
+    assert_eq!(payload["uid"], "alice");
+    assert_eq!(payload["sub"], "alice@example.com");
+    assert_eq!(payload["tenant_id"], "t-42");
+    assert_eq!(payload["groups"], serde_json::json!(["editors"]));
+    assert_eq!(payload["data_share"], true);
+    for gone in ["iss", "jti", "nbf"] {
+        assert!(payload.get(gone).is_none(), "{gone}");
+    }
+    assert!(payload["exp"].as_u64().unwrap() < 4_000_000_000);
+    assert!(payload["iat"].as_u64().unwrap() > 1_700_000_000);
+}
+
+#[tokio::test]
+async fn claims_a_list_copies_only_those_and_none_by_default() {
+    let keys_of = |payload: &serde_json::Value| {
+        let mut keys: Vec<String> = payload.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    let (_, listed) = mint_with_claims(Some(CopyClaims::Only(vec!["tenant_id".into(), "absent".into()])), IDP_CLAIMS).await;
+    assert_eq!(keys_of(&payload_of(&token_of(&listed))), ["aud", "exp", "iat", "tenant_id", "uid"]);
+    let (_, none) = mint_with_claims(None, IDP_CLAIMS).await;
+    assert_eq!(keys_of(&payload_of(&token_of(&none))), ["aud", "exp", "iat", "uid"]);
+}
+
+#[tokio::test]
+async fn claims_reach_the_accepting_host_through_signed() {
+    let (keys, reply) = mint_with_claims(Some(CopyClaims::All), IDP_CLAIMS).await;
+    let jwks = serde_json::json!({ "keys": [spki_to_jwk(&keys.spki).unwrap()] }).to_string();
+    let policy = gatecast_core::oidc::SignedPolicy { audience: "apm".into(), max_lifetime_secs: 900, leeway_secs: 60, user_claim: Some("uid".into()) };
+    let principal = gatecast_core::oidc::verify_signed_any(&token_of(&reply), &jwks, &policy, now()).unwrap();
+    assert_eq!(principal.id, "alice");
+    let claims: serde_json::Value = serde_json::from_str(&principal.claims).unwrap();
+    assert_eq!(claims["tenant_id"], "t-42");
+    assert_eq!(claims["groups"], serde_json::json!(["editors"]));
+    assert_eq!(claims["sub"], "alice@example.com");
+    assert_eq!(claims["uid"], "alice");
+    assert_eq!(claims["via"], "signed");
+    for gone in ["aud", "exp", "iat"] {
+        assert!(claims.get(gone).is_none(), "{gone}");
+    }
+}
+
+#[tokio::test]
+async fn claims_a_token_too_big_for_a_cookie_is_refused_at_mint() {
+    let big = format!(r#"{{"big":"{}"}}"#, "x".repeat(gatecast_core::session::MAX_TOKEN_BYTES));
+    let (_, reply) = mint_with_claims(Some(CopyClaims::All), &big).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(reply.body.contains("too large"), "{}", reply.body);
+}
+
+#[test]
+fn claims_a_bad_option_is_refused_at_start_up() {
+    let dir = std::env::temp_dir().join(format!("gatecast-claims-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("key.pem");
+    std::fs::write(&file, keys().pem).unwrap();
+    let config = |claims: serde_json::Value| {
+        let value = serde_json::json!({ "mint": { "hosts": ["site.test"], "auth": false, "audience": ["apm"], "privateKeyFile": file, "claims": claims } });
+        gatecast_proxy::session::from_json(&value, "/_/session", false).err()
+    };
+    assert!(config(serde_json::json!(["exp"])).unwrap().contains("exp is the token's own"));
+    assert!(config(serde_json::json!(["uid"])).unwrap().contains("uid is the token's own"));
+    assert!(config(serde_json::json!("everything")).unwrap().contains("'all' or a list"));
+    assert!(config(serde_json::json!([""])).unwrap().contains("'all' or a list"));
+    assert!(config(serde_json::json!("all")).is_none());
+    assert!(config(serde_json::json!(["tenant_id"])).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copied_claims_as_typescript() {
+    use gatecast_core::json::{parse, Value};
+    let map = |text: &str| match parse(text) {
+        Some(Value::Object(m)) => m,
+        _ => panic!("object"),
+    };
+    let copy = gatecast_core::session::copied_claims;
+    assert_eq!(copy(None, Some(&CopyClaims::All)), None);
+    assert_eq!(copy(Some(&map(r#"{"a":1}"#)), None), None);
+    assert_eq!(copy(Some(&map(r#"{"iss":"x","exp":1}"#)), Some(&CopyClaims::All)), None);
+    assert_eq!(copy(Some(&map(r#"{"a":1,"b":2}"#)), Some(&CopyClaims::Only(vec!["b".into(), "c".into()]))), Some(map(r#"{"b":2}"#)));
 }

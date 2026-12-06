@@ -51,6 +51,9 @@ pub struct Mint {
     pub ttl_seconds: u64,
     pub key_id: Option<String>,
     pub signer: Arc<dyn SessionSigner>,
+    /// The caller's verified claims a token carries (`session.mint.claims`);
+    /// `None` for none.
+    pub claims: Option<core::CopyClaims>,
 }
 
 pub struct Accept {
@@ -151,23 +154,37 @@ pub(crate) async fn serve(
             } else {
                 Some(crate::auth::authenticate_at(&mint.auth, &connection, config.oidc.as_ref(), &config.jwks, path, &headers, crate::auth::now_secs()).await)
             };
-            let caller = match outcome {
-                Some(crate::auth::Outcome::Authenticated(principal)) => principal.id,
+            let (caller, claims) = match outcome {
+                Some(crate::auth::Outcome::Authenticated(principal)) => {
+                    let source = match gatecast_core::json::parse(&principal.claims) {
+                        Some(gatecast_core::json::Value::Object(map)) => Some(map),
+                        _ => None,
+                    };
+                    (principal.id, core::copied_claims(source.as_ref(), mint.claims.as_ref()))
+                }
                 // Optional (or no methods): anyone it did not verify gets an
                 // anonymous token. ⇄ TypeScript.
-                _ if !mint.auth.required || mint.auth.methods.is_empty() => format!("{ANONYMOUS_PREFIX}{}", gatecast_core::messaging::random_connection_id()),
+                _ if !mint.auth.required || mint.auth.methods.is_empty() => (format!("{ANONYMOUS_PREFIX}{}", gatecast_core::messaging::random_connection_id()), None),
                 Some(crate::auth::Outcome::Unavailable(_)) => return json_error(StatusCode::SERVICE_UNAVAILABLE, Vec::new(), "Service unavailable"),
                 _ => return json_error(StatusCode::UNAUTHORIZED, Vec::new(), "Unauthorized"),
             };
             let iat = crate::auth::now_secs();
             let exp = iat + mint.ttl_seconds;
-            let input = core::signing_input(mint.key_id.as_deref(), &mint.audience, &caller, iat, exp);
+            let input = core::signing_input(mint.key_id.as_deref(), &mint.audience, &caller, iat, exp, claims.as_ref());
             match mint.signer.sign(input.as_bytes()).await {
-                Ok(signature) => answer(
-                    StatusCode::OK,
-                    vec![("content-type", "application/json".into())],
-                    core::mint_body(&core::assemble(&input, &signature), exp),
-                ),
+                Ok(signature) => {
+                    let token = core::assemble(&input, &signature);
+                    // A cookie a browser would drop without saying so. ⇄ TypeScript.
+                    if token.len() > core::MAX_TOKEN_BYTES {
+                        gatecast_core::dp_error!(
+                            "session: a {}-byte token would exceed the cookie limit ({}); copy fewer claims (session.mint.claims)",
+                            token.len(),
+                            core::MAX_TOKEN_BYTES
+                        );
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, Vec::new(), "Session token too large");
+                    }
+                    answer(StatusCode::OK, vec![("content-type", "application/json".into())], core::mint_body(&token, exp))
+                }
                 Err(why) => {
                     gatecast_core::dp_error!("gatecast-proxy: session: signing failed: {why}");
                     json_error(StatusCode::SERVICE_UNAVAILABLE, Vec::new(), "Service unavailable")
@@ -277,7 +294,7 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
     let mint = match top.get("mint") {
         None => None,
         Some(m) => {
-            let m = object(m, "session.mint", &["hosts", "auth", "audience", "ttlSeconds", "keyId", "privateKeyFile"])?;
+            let m = object(m, "session.mint", &["hosts", "auth", "audience", "ttlSeconds", "keyId", "privateKeyFile", "claims"])?;
             let file = m.get("privateKeyFile").and_then(|v| v.as_str()).ok_or("session.mint.privateKeyFile is required")?;
             let pem = std::fs::read_to_string(file).map_err(|e| format!("session.mint.privateKeyFile {file:?}: {e}"))?;
             let signer = LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("session.mint.privateKeyFile: {e}"))?;
@@ -294,6 +311,23 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
             if audience.is_empty() {
                 return Err("session.mint.audience is empty".into());
             }
+            // ⇄ TypeScript's wording.
+            let claims = match m.get("claims") {
+                None => None,
+                Some(serde_json::Value::String(all)) if all == "all" => Some(core::CopyClaims::All),
+                Some(serde_json::Value::Array(list)) => {
+                    let names: Vec<String> = list
+                        .iter()
+                        .map(|c| c.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect::<Option<_>>()
+                        .ok_or("session.mint.claims: 'all' or a list of claim names")?;
+                    if let Some(reserved) = names.iter().find(|n| core::reserved_claim(n)) {
+                        return Err(format!("session.mint.claims: {reserved} is the token's own, never copied"));
+                    }
+                    Some(core::CopyClaims::Only(names))
+                }
+                Some(_) => return Err("session.mint.claims: 'all' or a list of claim names".into()),
+            };
             Some(Mint {
                 hosts: hosts(m, "session.mint")?,
                 auth,
@@ -301,6 +335,7 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
                 ttl_seconds: m.get("ttlSeconds").and_then(|v| v.as_u64()).unwrap_or(core::DEFAULT_TTL_SECONDS),
                 key_id: m.get("keyId").and_then(|v| v.as_str()).map(str::to_string),
                 signer: Arc::new(signer),
+                claims,
             })
         }
     };

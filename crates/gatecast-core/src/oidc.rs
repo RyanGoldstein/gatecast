@@ -299,11 +299,18 @@ pub fn verify_signed(
         },
         None => format!("anonymous:{}", policy.audience),
     };
+    // Every claim but the token's audience and times — a session token's
+    // copied claims (`session.mint.claims`) reach the route this way — and a
+    // `sub` only when it is a string. ⇄ TypeScript `verifySignedAny`.
     let mut principal_claims = serde_json::Map::new();
-    principal_claims.insert("via".into(), serde_json::Value::String("signed".into()));
-    if let Some(sub) = claims.get("sub").and_then(|v| v.as_str()) {
-        principal_claims.insert("sub".into(), serde_json::Value::String(sub.into()));
+    if let Some(all) = claims.as_object() {
+        for (name, value) in all {
+            if !matches!(name.as_str(), "aud" | "exp" | "iat" | "nbf") && !(name == "sub" && !value.is_string()) {
+                principal_claims.insert(name.clone(), value.clone());
+            }
+        }
     }
+    principal_claims.insert("via".into(), serde_json::Value::String("signed".into()));
     Ok(Principal {
         id,
         claims: serde_json::Value::Object(principal_claims).to_string(),

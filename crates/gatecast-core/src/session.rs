@@ -17,6 +17,41 @@ pub const DEFAULT_TTL_SECONDS: u64 = 900;
 /// The largest accepted `PUT` body.
 pub const MAX_BODY_BYTES: usize = 4096;
 
+/// Claims a session token sets itself, never copied from the caller's
+/// (`session.mint.claims`). `uid` is the token's own too. ⇄ TypeScript
+/// `SESSION_RESERVED_CLAIMS`.
+pub const RESERVED_CLAIMS: [&str; 6] = ["iss", "aud", "exp", "nbf", "iat", "jti"];
+
+/// The longest session token minted: it becomes a cookie, and a browser drops
+/// a cookie over 4096 bytes (name and attributes included) without saying so.
+/// ⇄ TypeScript `MAX_SESSION_TOKEN_BYTES`.
+pub const MAX_TOKEN_BYTES: usize = 3800;
+
+/// Which of the caller's verified claims a minted token carries
+/// (`session.mint.claims`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyClaims {
+    /// Every claim but [`RESERVED_CLAIMS`] and `uid`.
+    All,
+    /// Only these, when present.
+    Only(Vec<String>),
+}
+
+/// A claim name the token sets itself: refused in `session.mint.claims`.
+pub fn reserved_claim(name: &str) -> bool {
+    name == "uid" || RESERVED_CLAIMS.contains(&name)
+}
+
+/// The caller's claims to copy, or `None` for none. ⇄ TypeScript `copiedClaims`.
+pub fn copied_claims(source: Option<&crate::json::Map>, which: Option<&CopyClaims>) -> Option<crate::json::Map> {
+    let (source, which) = (source?, which?);
+    let out: crate::json::Map = match which {
+        CopyClaims::All => source.iter().filter(|(k, _)| !reserved_claim(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        CopyClaims::Only(names) => names.iter().filter_map(|n| source.get(n).map(|v| (n.clone(), v.clone()))).collect(),
+    };
+    (!out.is_empty()).then_some(out)
+}
+
 /// What a request to the session endpoint is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -113,14 +148,18 @@ fn b64url(bytes: &[u8]) -> String {
 /// The JWS signing input (`header.payload`, base64url) for a token: the bytes
 /// a signer signs. Header and payload keys in a fixed order, so both runtimes
 /// produce the same bytes.
-pub fn signing_input(kid: Option<&str>, audience: &[String], uid: &str, iat: u64, exp: u64) -> String {
+///
+/// Copied claims (`session.mint.claims`) come first; the token's own `aud`,
+/// `uid`, `iat` and `exp` follow and win. ⇄ TypeScript `sessionSigningInput`.
+pub fn signing_input(kid: Option<&str>, audience: &[String], uid: &str, iat: u64, exp: u64, claims: Option<&crate::json::Map>) -> String {
     let mut header = crate::json::Map::new();
     header.insert("alg".into(), Value::String("EdDSA".into()));
     header.insert("typ".into(), Value::String("JWT".into()));
     if let Some(kid) = kid {
         header.insert("kid".into(), Value::String(kid.into()));
     }
-    let mut payload = crate::json::Map::new();
+    // An existing key keeps its place, as in a JavaScript object spread.
+    let mut payload = claims.cloned().unwrap_or_default();
     payload.insert(
         "aud".into(),
         match audience {

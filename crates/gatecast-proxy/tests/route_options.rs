@@ -117,6 +117,7 @@ impl RouteHandler for Site {
                 ttl_seconds: 900,
                 key_id: None,
                 signer: self.0.clone(),
+                claims: None,
             }),
             accept: None,
         })

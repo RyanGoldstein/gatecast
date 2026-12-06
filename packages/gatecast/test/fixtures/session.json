@@ -396,6 +396,63 @@
    }
   },
   {
+   "fn": "token",
+   "args": [
+    "k1",
+    [
+     "fd-proxy"
+    ],
+    "alice",
+    1795000000,
+    1795000900,
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    {
+     "sub": "alice@example.com",
+     "tenant_id": "t-42",
+     "groups": [
+      "editors",
+      "é😀"
+     ],
+     "data_share": true,
+     "n": 7,
+     "nested": {
+      "a": null,
+      "b": [
+       1,
+       "x\"\n"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "signingInput": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhbGljZUBleGFtcGxlLmNvbSIsInRlbmFudF9pZCI6InQtNDIiLCJncm91cHMiOlsiZWRpdG9ycyIsIsOp8J-YgCJdLCJkYXRhX3NoYXJlIjp0cnVlLCJuIjo3LCJuZXN0ZWQiOnsiYSI6bnVsbCwiYiI6WzEsInhcIlxuIl19LCJhdWQiOiJmZC1wcm94eSIsInVpZCI6ImFsaWNlIiwiaWF0IjoxNzk1MDAwMDAwLCJleHAiOjE3OTUwMDA5MDB9",
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhbGljZUBleGFtcGxlLmNvbSIsInRlbmFudF9pZCI6InQtNDIiLCJncm91cHMiOlsiZWRpdG9ycyIsIsOp8J-YgCJdLCJkYXRhX3NoYXJlIjp0cnVlLCJuIjo3LCJuZXN0ZWQiOnsiYSI6bnVsbCwiYiI6WzEsInhcIlxuIl19LCJhdWQiOiJmZC1wcm94eSIsInVpZCI6ImFsaWNlIiwiaWF0IjoxNzk1MDAwMDAwLCJleHAiOjE3OTUwMDA5MDB9.mSymL6b0__HywpXOIl99Q37eflQE_vK2ucvCkzWH-WWWBf0rr4WgpWel1b-Nl4jJRZsRZjHhVJzhF4iZ_0AMDg"
+   }
+  },
+  {
+   "fn": "token",
+   "args": [
+    null,
+    [
+     "fd-proxy"
+    ],
+    "alice",
+    1795000100,
+    1795001000,
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    {
+     "tenant_id": "t-42",
+     "aud": "spoofed",
+     "uid": "spoofed",
+     "exp": 1
+    }
+   ],
+   "expect": {
+    "signingInput": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0ZW5hbnRfaWQiOiJ0LTQyIiwiYXVkIjoiZmQtcHJveHkiLCJ1aWQiOiJhbGljZSIsImV4cCI6MTc5NTAwMTAwMCwiaWF0IjoxNzk1MDAwMTAwfQ",
+    "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJ0ZW5hbnRfaWQiOiJ0LTQyIiwiYXVkIjoiZmQtcHJveHkiLCJ1aWQiOiJhbGljZSIsImV4cCI6MTc5NTAwMTAwMCwiaWF0IjoxNzk1MDAwMTAwfQ.t7megMkqowXPT804lKW-oxmi948xfAT1T7N6iNQbGntj91t-3uFPmVsHy1fsLr4bDdbaMkigz0ABAsZ7G46dCQ"
+   }
+  },
+  {
    "fn": "mintBody",
    "args": [
     "abc.def.ghi",
