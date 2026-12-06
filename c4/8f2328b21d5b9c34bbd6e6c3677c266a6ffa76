@@ -1,0 +1,29 @@
+packages/gatecast/test/replay-directed.test.ts
+  s_c839e404d51af9::t_81209debb31837 20,37-50
+crates/gatecast-proxy/src/replay.rs
+  s_c839e404d51af9::t_81209debb31837 215-219,238-240,264
+docs/REPLAY.md
+  s_c839e404d51af9::t_81209debb31837 31
+CHANGELOG.md
+  s_c839e404d51af9::t_81209debb31837 7
+packages/gatecast/src/replay.ts
+  s_c839e404d51af9::t_81209debb31837 181-184
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_81209debb31837 941,944,946,2202-2203,2205-2206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c48f2328b21d5b9c34bbd6e6c3677c266a6ffa76",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
