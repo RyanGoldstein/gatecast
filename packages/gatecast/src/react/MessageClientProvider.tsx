@@ -56,6 +56,11 @@ export interface MessageClientProviderProps {
    * served script's page session (`gatecast.session(options)`), with the
    * gateway that served it always among the hosts. An instance: used as is —
    * the way with a bundled `client` (`createSession` from `gatecast/client`).
+   *
+   * Followed when it changes — signing in or out without a reload: the
+   * connection is made again with the new session. An instance is compared by
+   * identity, options by value (their functions are not compared), so a new
+   * object literal with the same options on every render changes nothing.
    */
   session?: SessionOptions | ISession;
   children: ReactNode;
@@ -63,6 +68,12 @@ export interface MessageClientProviderProps {
 
 function isSession(s: unknown): s is ISession {
   return s != null && typeof (s as ISession).ready === 'function';
+}
+
+/** What identifies a `session` prop: an instance by identity, options by value. */
+function sessionKeyOf(s: SessionOptions | ISession | undefined): unknown {
+  if (!s) return null;
+  return isSession(s) ? s : JSON.stringify(s);
 }
 
 /** Check whether window.MessageClient is the real client (has .init) vs our stub */
@@ -96,6 +107,9 @@ export function MessageClientProvider({
   credentials.current = { token, tokenTransport, tokenQueryParam, tokenSubprotocolPrefix, withCredentials, ...(path ? { path } : {}) };
   const sessionProp = useRef(session);
   sessionProp.current = session;
+  const sessionKey = sessionKeyOf(session);
+  /** The session the client was initialised with (its key); null before the first init. */
+  const initialisedWith = useRef<{ key: unknown } | null>(null);
 
   /** The session to use, once the client is there: an instance as is; options through the served script. */
   const resolveSession = (): ISession | null => {
@@ -108,6 +122,7 @@ export function MessageClientProvider({
   };
   /** The init options: the credentials, and the session when there is one. */
   const initOptions = (): { options: Partial<MessageClientOptions>; session: ISession | null } => {
+    initialisedWith.current = { key: sessionKeyOf(sessionProp.current) };
     const s = resolveSession();
     return { options: { ...credentials.current, ...(s ? { session: s } : {}) }, session: s };
   };
@@ -224,6 +239,21 @@ export function MessageClientProvider({
 
     document.head.appendChild(script);
   }, [activeBaseUrl, enabled, prefix, client, scriptUrl]);
+
+  // A `session` prop that changes once the client is up (signing in without a
+  // reload): the client takes its session — and the cookie transport — when the
+  // connection is created, so the connection is made again with the new one.
+  // The hooks follow the context's `session`.
+  useEffect(() => {
+    const MC = value.MessageClient;
+    if (!value.isReady || !MC || !initialisedWith.current) return;
+    if (initialisedWith.current.key === sessionKeyOf(sessionProp.current)) return;
+    const { options, session: s } = initOptions();
+    MC.destroy();
+    // The base URL as the first init gave it: a script from `scriptUrl` fills its own in.
+    MC.init({ ...(scriptUrl ? {} : { baseUrl: value.baseUrl }), ...(client ? { controlPrefix: prefix } : {}), ...options });
+    setValue((prev) => ({ ...prev, session: s }));
+  }, [sessionKey, value.isReady, value.MessageClient]);
 
   // Update enabled flag if it changes after initial load
   useEffect(() => {

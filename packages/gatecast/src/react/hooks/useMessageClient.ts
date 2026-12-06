@@ -25,7 +25,8 @@ const noop = () => {};
  * Falls back to a per-tab connection when SharedWorker is unavailable.
  */
 export function useMessageClient(options?: UseMessageClientOptions): UseMessageClientResult {
-  const { MessageClient, isReady, enabled, baseUrl } = useContext(MessageClientContext);
+  // `session`: the provider makes the connection again when it changes.
+  const { MessageClient, isReady, enabled, baseUrl, session } = useContext(MessageClientContext);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionId, setConnectionId] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -73,7 +74,7 @@ export function useMessageClient(options?: UseMessageClientOptions): UseMessageC
       setIsConnected(false);
       setConnectionId(null);
     };
-  }, [isReady, enabled, MessageClient, options?.path, autoConnect, baseUrl]);
+  }, [isReady, enabled, MessageClient, options?.path, autoConnect, baseUrl, session]);
 
   const connect = useCallback(() => {
     clientRef.current?.connect();

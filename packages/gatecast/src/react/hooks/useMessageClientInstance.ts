@@ -25,7 +25,7 @@ const noop = () => {};
  * Unlike useMessageClient(), this does NOT share a connection across tabs via SharedWorker.
  */
 export function useMessageClientInstance(options?: UseMessageClientInstanceOptions): UseMessageClientInstanceResult {
-  const { MessageClient, isReady, enabled, baseUrl } = useContext(MessageClientContext);
+  const { MessageClient, isReady, enabled, baseUrl, session } = useContext(MessageClientContext);
   const [isConnected, setIsConnected] = useState(false);
   const [connectionId, setConnectionId] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -36,7 +36,8 @@ export function useMessageClientInstance(options?: UseMessageClientInstanceOptio
     if (!isReady || !enabled || !MessageClient) return;
 
     const { autoConnect: _, ...proxyOptions } = options ?? {};
-    const client = new MessageClient({ ...proxyOptions, baseUrl });
+    // The provider's session, as the shared connection has it, unless the options name one.
+    const client = new MessageClient({ ...(session ? { session } : {}), ...proxyOptions, baseUrl });
     clientRef.current = client;
 
     client.onConnect((info: ConnectInfo) => {
@@ -64,7 +65,7 @@ export function useMessageClientInstance(options?: UseMessageClientInstanceOptio
       setIsConnected(false);
       setConnectionId(null);
     };
-  }, [isReady, enabled, MessageClient, options?.path, autoConnect, baseUrl]);
+  }, [isReady, enabled, MessageClient, options?.path, autoConnect, baseUrl, session]);
 
   const connect = useCallback(() => {
     clientRef.current?.connect();

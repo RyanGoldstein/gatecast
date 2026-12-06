@@ -93,6 +93,8 @@ Session tokens: `session` on the provider — options with `scriptUrl` (the serv
 const { state, signOut, fetch } = useSession();   // state.status: 'active', 'signed-out', …
 ```
 
+The prop is followed: pass it once the user has signed in (and drop it on sign-out) and the provider makes the connection again with the new session — no reload. Options are compared by value, so an inline object is fine; an instance by identity, so keep one per sign-in (`useMemo`).
+
 The provider is a client component (`'use client'`); render it from a server component as any other.
 
 ## Publishing from the server

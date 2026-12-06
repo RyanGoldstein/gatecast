@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import { useContext, useState, type ReactNode } from 'react';
-import { MessageClientProvider, usePublish, useRequest, useSession, useTopic } from '../src/react/index';
+import { MessageClientProvider, useMessageClient, useMessageClientInstance, usePublish, useRequest, useSession, useTopic } from '../src/react/index';
 import { MessageClientContext } from '../src/react/context';
 import type { IMessage, IMessageClientConstructor, ISession, MessageClientOptions, SessionOptions, SessionState } from '../src/react/types';
 
@@ -22,6 +22,7 @@ function fakeClient() {
   const calls: string[] = [];
   const topicHandlers: { pattern: string; cb: (m: IMessage) => void }[] = [];
   let initOptions: MessageClientOptions | undefined;
+  const inits: (MessageClientOptions | undefined)[] = [];
   const instance = {
     isConnected: true,
     connectionId: 'c1',
@@ -41,11 +42,14 @@ function fakeClient() {
     publish: async (topic: string, data: unknown) => { calls.push(`publish ${topic} ${JSON.stringify(data)}`); },
     request: async (init: { path?: string }) => { calls.push(`request ${init.path}`); return { status: 200, headers: {}, body: 'ok' }; },
   };
-  const Client = { init(options?: MessageClientOptions) { initOptions = options; return instance; } } as unknown as IMessageClientConstructor;
+  const Client = {
+    init(options?: MessageClientOptions) { initOptions = options; inits.push(options); return instance; },
+    destroy() { calls.push('destroy'); },
+  } as unknown as IMessageClientConstructor;
   const deliver = (topic: string, data: unknown) => {
     for (const h of topicHandlers.filter((x) => x.pattern === topic)) h.cb({ topic, data } as unknown as IMessage);
   };
-  return { Client, calls, deliver, initOptions: () => initOptions, handlers: () => topicHandlers.length };
+  return { Client, calls, deliver, initOptions: () => initOptions, inits: () => inits, handlers: () => topicHandlers.length };
 }
 
 function withClient(Client: IMessageClientConstructor, children: ReactNode) {
@@ -225,5 +229,99 @@ describe('session prop and useSession', () => {
     expect(seen?.session).toBeNull();
     expect(seen?.state).toBeNull();
     expect(fake.initOptions()?.session).toBeUndefined();
+  });
+});
+
+describe('a session prop that changes', () => {
+  /** The provider's own init (the hooks' carry no control prefix). */
+  const providerInits = (inits: (MessageClientOptions | undefined)[]) => inits.filter((o) => o?.controlPrefix === '_');
+
+  it('⚠ signing in and out without a reload: the connection is made again with the session, and the hooks follow', async () => {
+    const fake = fakeClient();
+    const s = fakeSession();
+    let seen: ReturnType<typeof useSession> | undefined;
+    function Probe() { seen = useSession(); useMessageClient(); return null; }
+    const tree = (session?: ISession) => <MessageClientProvider baseUrl="" client={fake.Client} session={session}><Probe /></MessageClientProvider>;
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(tree()); });
+    expect(seen?.session).toBeNull();
+    const hookInits = fake.inits().length - providerInits(fake.inits()).length;
+
+    await act(async () => { view.rerender(tree(s.session)); });
+    expect(fake.calls).toEqual(['destroy']);
+    expect(providerInits(fake.inits()).at(-1)).toMatchObject({ baseUrl: window.location.origin, controlPrefix: '_', session: s.session });
+    expect(seen?.session).toBe(s.session);
+    // useMessageClient attached to the new connection.
+    expect(fake.inits().length - providerInits(fake.inits()).length).toBe(hookInits + 1);
+
+    await act(async () => { view.rerender(tree()); });
+    expect(fake.calls).toEqual(['destroy', 'destroy']);
+    expect(providerInits(fake.inits()).at(-1)?.session).toBeUndefined();
+    expect(seen?.session).toBeNull();
+  });
+
+  it('the same instance again changes nothing', async () => {
+    const fake = fakeClient();
+    const s = fakeSession();
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<MessageClientProvider baseUrl="" client={fake.Client} session={s.session}><span /></MessageClientProvider>); });
+    await act(async () => { view.rerender(<MessageClientProvider baseUrl="" client={fake.Client} session={s.session}><span /></MessageClientProvider>); });
+    expect(fake.calls).toEqual([]);
+    expect(providerInits(fake.inits())).toHaveLength(1);
+  });
+
+  it('options, by value: a new literal with the same options changes nothing; different ones make the page session again', async () => {
+    const fake = fakeClient();
+    const first = fakeSession();
+    const second = fakeSession();
+    const asked: (SessionOptions | undefined)[] = [];
+    let seen: ReturnType<typeof useSession> | undefined;
+    function Probe() { seen = useSession(); return null; }
+    const tree = (hosts: string[]) => (
+      <MessageClientProvider scriptUrl="https://messages.example/_/client.js" session={{ hosts }}><Probe /></MessageClientProvider>
+    );
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(tree(['https://apm.example'])); });
+    await act(async () => {
+      Object.assign(fake.Client as object, { served: { baseUrl: 'https://messages.example', prefix: '/_', path: '/' } });
+      (window as unknown as Record<string, unknown>).MessageClient = fake.Client;
+      (window as unknown as Record<string, unknown>).gatecast = { session: (o?: SessionOptions) => { asked.push(o); return asked.length === 1 ? first.session : second.session; } };
+      document.querySelector('script')!.onload?.(new Event('load'));
+    });
+    expect(seen?.session).toBe(first.session);
+
+    await act(async () => { view.rerender(tree(['https://apm.example'])); });
+    expect(asked).toHaveLength(1);
+    expect(fake.calls).toEqual([]);
+
+    await act(async () => { view.rerender(tree(['https://apm.example', 'https://metrics.example'])); });
+    expect(asked).toEqual([{ hosts: ['https://apm.example'] }, { hosts: ['https://apm.example', 'https://metrics.example'] }]);
+    expect(fake.calls).toEqual(['destroy']);
+    // The served script fills its own base URL in: still nothing passed for it.
+    expect(fake.initOptions()).toMatchObject({ session: second.session });
+    expect(fake.initOptions()?.baseUrl).toBeUndefined();
+    expect(seen?.session).toBe(second.session);
+    delete (window as unknown as Record<string, unknown>).MessageClient;
+    delete (window as unknown as Record<string, unknown>).gatecast;
+  });
+
+  it('useMessageClientInstance: a dedicated connection gets the provider\'s session too', async () => {
+    const s = fakeSession();
+    const made: MessageClientOptions[] = [];
+    class Dedicated {
+      static init() { return {}; }
+      static destroy() {}
+      constructor(options: MessageClientOptions) { made.push(options); }
+      onConnect() {}
+      onDisconnect() {}
+      onError() {}
+      connect() {}
+      disconnect() {}
+    }
+    function Probe() { useMessageClientInstance(); return null; }
+    await act(async () => {
+      render(<MessageClientProvider baseUrl="" client={Dedicated as unknown as IMessageClientConstructor} session={s.session}><Probe /></MessageClientProvider>);
+    });
+    expect(made.at(-1)?.session).toBe(s.session);
   });
 });
