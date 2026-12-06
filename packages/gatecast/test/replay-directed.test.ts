@@ -17,7 +17,7 @@ const until = async (check: () => boolean) => {
 };
 
 describe('a directed transport', () => {
-  it('⚠ new topics cannot be vouched for: a pattern resume is a gap', async () => {
+  it('⚠ memory cannot vouch for a resume: a pattern and a single topic are gaps (no Redis)', async () => {
     const d = mkdtempSync(join(tmpdir(), 'gatecast-replay-directed-'));
     writeFileSync(join(d, 'chat.js'), `export default { name: 'chat', shouldHandle: '/', auth: false, messaging: true, replay: true };`);
     const directed = await startServer({
@@ -33,8 +33,21 @@ describe('a directed transport', () => {
       ws.on('message', (m) => replies.push(JSON.parse(String(m)) as Record<string, unknown>));
       ws.send(JSON.stringify({ topic: 'room.*', action: 'subscribe', since: { topics: {}, at: Date.now() }, _ref: 's' }));
       await until(() => replies.some((r) => r._ref === 's'));
-      ws.close();
       expect(replies.find((r) => r._ref === 's')).toMatchObject({ data: { replayed: 0, gap: true } });
+
+      // ⚠ One topic too: memory holds the id, but under a directed transport it
+      // may have missed what came after (no local subscriber) — without Redis, a gap.
+      ws.send(JSON.stringify({ topic: 'doc.1', action: 'subscribe', _ref: 'd1' }));
+      await until(() => replies.some((r) => r._ref === 'd1'));
+      ws.send(JSON.stringify({ topic: 'doc.1', data: { n: 1 }, echo: true, _ref: 'p1' }));
+      await until(() => replies.some((r) => r.topic === 'doc.1' && typeof r.id === 'string'));
+      const id = replies.find((r) => r.topic === 'doc.1' && typeof r.id === 'string')!.id;
+      ws.send(JSON.stringify({ topic: 'doc.1', data: { n: 2 }, _ref: 'p2' }));
+      await until(() => replies.some((r) => r._ref === 'p2'));
+      ws.send(JSON.stringify({ topic: 'doc.1', action: 'subscribe', since: id, _ref: 'd2' }));
+      await until(() => replies.some((r) => r._ref === 'd2'));
+      ws.close();
+      expect(replies.find((r) => r._ref === 'd2')).toMatchObject({ data: { replayed: 0, gap: true } });
     } finally {
       await directed.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
       rmSync(d, { recursive: true, force: true });

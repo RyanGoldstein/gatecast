@@ -938,14 +938,12 @@ impl ControlPlane {
         let mut resumed = match since {
             None => None,
             Some(since) => {
+                let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
                 let frames = match (replay.as_ref(), since) {
                     (None, _) => None,
-                    (Some(replay), Value::String(since)) if !pattern => replay.since(topic, since).await,
+                    (Some(replay), Value::String(since)) if !pattern => replay.since(topic, since, directed).await,
                     (Some(replay), since) if pattern => match gatecast_core::replay::pattern_since(since) {
-                        Some((topics, at)) => {
-                            let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
-                            replay.pattern_since(topic, &topics, at, directed).await
-                        }
+                        Some((topics, at)) => replay.pattern_since(topic, &topics, at, directed).await,
                         None => None,
                     },
                     _ => None,
@@ -2201,8 +2199,11 @@ mod tests {
         gap(plane.subscribe_action_resume("r", "room.*", None, Some(&since(r#"{"room.a":"nope-1-x"}"#, Some(at)))).await);
         // The pattern shape on one topic.
         assert!(plane.subscribe_action_resume("r", "room.a", None, Some(&since("{}", Some(at)))).await.contains(r#""gap":true"#));
-        // A directed transport cannot vouch for new topics.
+        // A directed transport cannot vouch for new topics — nor, without Redis,
+        // for what followed a known id in memory.
         assert!(replay.pattern_since("room.*", &[], at, true).await.is_none());
+        assert!(replay.since("room.a", &seen, true).await.is_none());
+        assert!(replay.since("room.a", &seen, false).await.is_some());
         assert!(replay.pattern_since("room.*", &[], at, false).await.is_some());
     }
 

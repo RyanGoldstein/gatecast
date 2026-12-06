@@ -212,8 +212,11 @@ impl Replay {
     }
 
     /// The recorded frames after `since`, oldest first — `None` when that
-    /// cannot be answered exactly (a gap).
-    pub async fn since(&self, topic: &str, since: &str) -> Option<Vec<String>> {
+    /// cannot be answered exactly (a gap). `directed`: the transport delivers
+    /// to this instance only while its own clients subscribe, so memory may
+    /// hold `since` and still miss what came after — only Redis answers.
+    /// ⇄ TypeScript `ReplayStore.since`.
+    pub async fn since(&self, topic: &str, since: &str, directed: bool) -> Option<Vec<String>> {
         let limits = limits_for(&self.rules, topic)?;
         let now = now_ms();
         let after = |entries: &mut dyn Iterator<Item = &Entry>| -> Option<Vec<String>> {
@@ -231,6 +234,9 @@ impl Replay {
                 }
                 Err(_) => redis.down(),
             }
+        }
+        if directed {
+            return None;
         }
         let mut memory = self.memory.lock().expect("replay lock");
         let (list, seen) = memory.get_mut(topic)?;
@@ -255,7 +261,7 @@ impl Replay {
             if limits_for(&self.rules, topic).is_none() || !gatecast_core::glob::topic_match(pattern, topic) {
                 return None;
             }
-            frames.extend(self.since(topic, id).await?);
+            frames.extend(self.since(topic, id, directed).await?);
         }
         let known: HashSet<&str> = topics.iter().map(|(topic, _)| topic.as_str()).collect();
         frames.extend(self.new_topics_since(pattern, &known, at.saturating_sub(PATTERN_CLOCK_MARGIN_MS), directed)?);

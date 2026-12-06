@@ -178,6 +178,10 @@ class ReplayStore {
     const fromRedis = await this.redisRead(topic);
     const answer = fromRedis ? after(fromRedis) : undefined;
     if (answer) return answer;
+    // A directed transport delivers to this instance only while one of its own
+    // clients is subscribed: memory may hold `since` and still miss what came
+    // after. Only Redis — written by whichever instance gave the id — is whole.
+    if (this.directed) return undefined;
     const list = this.memory.get(topic) ?? [];
     this.trim(topic, list, limits, now);
     return after(list);
