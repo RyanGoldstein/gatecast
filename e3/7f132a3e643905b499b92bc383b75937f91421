@@ -1,0 +1,43 @@
+crates/gatecast-core/tests/session.rs
+  s_c839e404d51af9::t_7faae47e081fdc 39
+  s_c839e404d51af9::t_c39bd39f5de34e 36-38,55-77
+  s_c839e404d51af9::t_bd712e096a7335 78-79
+packages/gatecast/test/fixtures/session.json
+  s_c839e404d51af9::t_23700e3c9c1a54 440-441,451-452
+  s_c839e404d51af9::t_b73b90ad32b52b 398-425,431-439,442-448,454
+  s_c839e404d51af9::t_dbe6df8ad92f65 426-430,449-450,453
+packages/gatecast/test/session-core.test.ts
+  s_c839e404d51af9::t_b73b90ad32b52b 28
+crates/gatecast-proxy/src/session.rs
+  s_c839e404d51af9::t_cc8095e22e3b4a 54-56,157-164,167,173,175-187,297,314-330,338
+crates/gatecast-proxy/tests/session.rs
+  s_c839e404d51af9::t_5a671759c0333c 161
+  s_c839e404d51af9::t_c252a78d781107 17,82-85,120,274-385
+crates/gatecast-core/src/oidc.rs
+  s_c839e404d51af9::t_1ade2a7c03025f 302-304,306-311,313
+crates/gatecast-core/src/session.rs
+  s_c839e404d51af9::t_49505fe9163f0e 20-54,151-154,162
+  s_c839e404d51af9::t_7faae47e081fdc 161
+docs/SESSION.md
+  s_c839e404d51af9::t_8501a0f6a3a649 54
+CHANGELOG.md
+  s_c839e404d51af9::t_8501a0f6a3a649 7
+crates/gatecast-proxy/tests/route_options.rs
+  s_c839e404d51af9::t_5737e52218a0c4 120
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e37f132a3e643905b499b92bc383b75937f91421",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
