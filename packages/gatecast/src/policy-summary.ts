@@ -57,6 +57,12 @@ export interface PolicySummaryInput {
    * not in config, and before 3.0.0 they displaced the transport silently.
    */
   transportHooks?: { onPublish?: boolean; decodePublishMessage?: boolean };
+  /**
+   * Whether a pub-sub transport is in use. `false`: nothing crosses instances,
+   * so no surface hosting "publish" is expected and not warned about.
+   * Omitted: unknown, and the warning stays.
+   */
+  pubsub?: boolean;
   /** Which implementation each pipeline stage resolved to. */
   engine?: EngineResolution;
   /** TLS termination, when the proxy does it rather than the load balancer. */
@@ -255,7 +261,8 @@ export function describePolicy(input: PolicySummaryInput): string[] {
 
   const publishSurface = input.surfaces.find((s) => s.endpoints.has('publish'));
   if (!publishSurface) {
-    lines.push('    WARNING: no surface hosts "publish" — cross-instance delivery cannot arrive');
+    // Without a transport there is no cross-instance delivery to arrive.
+    if (input.pubsub !== false) lines.push('    WARNING: no surface hosts "publish" — cross-instance delivery cannot arrive');
   } else if (!publishSurface.auth && !publishSurface.trusted) {
     // A deny covering the endpoint is the guard a deployment chose (fd-proxy
     // denies it on its public surface): say that, not that anyone may publish.

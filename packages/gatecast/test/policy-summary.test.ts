@@ -175,6 +175,14 @@ describe('describePolicy', () => {
     expect(out).toContain('no surface hosts "publish"');
   });
 
+  it('⚠ stays quiet about publish when no pub-sub transport is in use: nothing crosses instances', () => {
+    const out = render(input({
+      surfaces: withSurfaces({ public: { endpoints: ['message'], proxy: true } }),
+      pubsub: false,
+    }));
+    expect(out).not.toContain('no surface hosts "publish"');
+  });
+
   it('warns loudly when nothing is authenticated', () => {
     expect(render(input())).toContain('WARNING: nothing is authenticated');
   });

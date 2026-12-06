@@ -2001,6 +2001,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           onPublish: Boolean(options.onPublish),
           decodePublishMessage: Boolean(options.decodePublishMessage),
         },
+        pubsub: capabilities.pubsub,
         surfaces,
         engine,
         tls,
