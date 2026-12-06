@@ -1,0 +1,34 @@
+packages/gatecast/src/http2.ts
+  s_c839e404d51af9::t_5d93c0bc5c6aed 40-41,124-125,171-174,179-188,204-285
+  s_c839e404d51af9::t_6f97e74f95c344 286-287
+CHANGELOG.md
+  s_c839e404d51af9::t_5d93c0bc5c6aed 7
+packages/gatecast/src/server-ports.ts
+  s_c839e404d51af9::t_5d93c0bc5c6aed 146-147
+ROADMAP.md
+  s_c839e404d51af9::t_5d93c0bc5c6aed 32
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_5d93c0bc5c6aed 40-41
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_5d93c0bc5c6aed 769-770,933-938,940-947
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_5d93c0bc5c6aed 56-86,140,206-216
+packages/gatecast/test/http2-websocket.test.ts
+  s_c839e404d51af9::t_5d93c0bc5c6aed 1-182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "290b5fbadb2ecb7e81f6d7a7856bc6bc6fe4c677",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
