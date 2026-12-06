@@ -766,6 +766,8 @@ fn timeout_response(BackendTimedOut(limit): BackendTimedOut) -> Response<ProxyBo
 /// oversized request head (`docs/LIMITS.md` §4).
 fn connection_builder(config: &ProxyConfig) -> auto::Builder<TokioExecutor> {
     let mut builder = auto::Builder::new(TokioExecutor::new());
+    // WebSockets over HTTP/2 (RFC 8441): extended CONNECT is offered.
+    builder.http2().enable_connect_protocol();
     builder
         .http1()
         .timer(hyper_util::rt::TokioTimer::new())
@@ -928,7 +930,21 @@ pub(crate) async fn serve(
     // place every HTTP response (HTTP/1, /2 and, through serve_io, /3) leaves by.
     let stamp = config.response_headers.clone();
     let asked_upgrade = req.version() == http::Version::HTTP_11 && req.headers().contains_key(http::header::UPGRADE);
+    // A WebSocket over HTTP/2 (RFC 8441) takes the HTTP/1.1 upgrade's path.
+    let mut req = req;
+    let over_h2 = crate::websocket::is_h2_websocket(&req);
+    if over_h2 {
+        crate::websocket::reshape_h2(&mut req);
+    }
     let mut response = serve_request(req, config, client, peer).await?;
+    // A WebSocket proxied to a backend answers 101; on HTTP/2 the stream opens
+    // with 200 and carries no connection-level headers (RFC 8441).
+    if over_h2 && response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        *response.status_mut() = StatusCode::OK;
+        for name in ["connection", "upgrade", "sec-websocket-accept"] {
+            response.headers_mut().remove(name);
+        }
+    }
     for (name, value) in stamp {
         response.headers_mut().insert(name, value);
     }

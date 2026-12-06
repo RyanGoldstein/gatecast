@@ -37,6 +37,8 @@ const server = await createServer({
 server.listen(() => console.log(server.gatecast.addresses()));
 ```
 
+WebSockets ride HTTP/2 too (RFC 8441, extended CONNECT), so a browser on an HTTP/2 connection opens the gateway's socket on a stream of it instead of a separate HTTP/1.1 connection; the same upgrade handling serves it, refusals included. Both runtimes, on every listener that speaks HTTP/2.
+
 `ports` says which HTTP versions each port serves. `1.1` and `2` share a TCP listener: over TLS, ALPN picks; without TLS, HTTP/2 is told apart by its preface (prior knowledge, what gRPC clients send; browsers never use HTTP/2 without TLS). `3` is a UDP (QUIC) listener, on the same number or another. The long form takes more per port: `[{ port: 80, versions: ['1.1'], tls: false }, { port: 443, versions: ['1.1', '2', '3'], host?, advertise? }]` — `tls` defaults to whether `https` is given; `host` binds TCP only (an HTTP/3 entry may not have one); `advertise` is the port `Alt-Svc` names for HTTP/3, when a load balancer publishes another.
 
 - Every version reaches the app and gatecast the same way: one `http.Server` serves them all, and never listens itself. An HTTP/3 request arrives as an in-memory HTTP/1.1 connection carrying the QUIC client's address, so `req.httpVersion` is `1.1`; `protocolVersion(req)` says `3`. WebSockets use HTTP/1.1 over TCP, and RFC 9220 over HTTP/3.

@@ -53,6 +53,37 @@ const CREDENTIAL_SUBPROTOCOL_PREFIX: &str = "bearer.";
 ///
 /// `Connection` is a comma-separated list of tokens, so a substring test would
 /// both miss `keep-alive, Upgrade` and match a header that merely mentions it.
+/// Marks a request that arrived as an HTTP/2 extended CONNECT (RFC 8441) and
+/// was reshaped into the HTTP/1.1 upgrade form ([`reshape_h2`]): the answer is
+/// `200` on the stream, not `101`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OverHttp2;
+
+/// A WebSocket over HTTP/2 (RFC 8441: `CONNECT` with `:protocol: websocket`)?
+pub(crate) fn is_h2_websocket<B>(req: &http::Request<B>) -> bool {
+    req.version() == http::Version::HTTP_2
+        && req.method() == http::Method::CONNECT
+        && req.extensions().get::<hyper::ext::Protocol>().is_some_and(|p| p.as_str().eq_ignore_ascii_case("websocket"))
+}
+
+/// Reshape an RFC 8441 request into the HTTP/1.1 upgrade form — `GET` with
+/// `Upgrade`, `Connection` and a fresh `Sec-WebSocket-Key` — so routing, the
+/// path filter, auth, origin checks and admission are the HTTP/1.1 code,
+/// unchanged; [`accept`] answers it with `200`. ⇄ TypeScript's HTTP/2 bridge
+/// (`http2.ts` `bridgeWebSocket`).
+pub(crate) fn reshape_h2<B>(req: &mut http::Request<B>) {
+    *req.method_mut() = http::Method::GET;
+    let headers = req.headers_mut();
+    headers.insert(http::header::UPGRADE, http::HeaderValue::from_static("websocket"));
+    headers.insert(http::header::CONNECTION, http::HeaderValue::from_static("upgrade"));
+    headers.insert("sec-websocket-version", http::HeaderValue::from_static("13"));
+    let key = gatecast_core::base64::encode(&gatecast_core::messaging::random_bytes::<16>());
+    if let Ok(key) = http::HeaderValue::from_str(&key) {
+        headers.insert("sec-websocket-key", key);
+    }
+    req.extensions_mut().insert(OverHttp2);
+}
+
 pub(crate) fn wants_websocket(headers: &HeaderMap) -> bool {
     let has_upgrade_token = header(headers, "connection")
         .map(|value| {
@@ -106,6 +137,7 @@ pub(crate) fn accept(
         return crate::error_response(StatusCode::BAD_REQUEST, "malformed Sec-WebSocket-Key");
     }
     let accept_key = ws::accept_key(key);
+    let over_h2 = parts.extensions.get::<OverHttp2>().is_some();
 
     // `selectSubprotocol`: the CREDENTIAL entry is echoed when one was offered,
     // else the first. A browser cannot set headers on `new WebSocket(...)`, so
@@ -171,11 +203,17 @@ pub(crate) fn accept(
         control.close(&id);
     });
 
-    let mut response = Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "Upgrade")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-accept", accept_key);
+    // RFC 8441: over HTTP/2 the WebSocket opens with 200 on the stream, and no
+    // connection-level headers.
+    let mut response = if over_h2 {
+        Response::builder().status(StatusCode::OK)
+    } else {
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-accept", accept_key)
+    };
     if let Some(protocol) = agreed {
         response = response.header("sec-websocket-protocol", protocol);
     }

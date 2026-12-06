@@ -143,7 +143,8 @@ export function servePorts(server: Server, specs: readonly PortSpec[], https: Ht
   const closeIdle = server.closeIdleConnections.bind(server);
   const closeAll = server.closeAllConnections.bind(server);
   let companion: Http2Companion | undefined;
-  const http2 = (): Http2Companion => (companion ??= createHttp2Companion((req, res) => { server.emit('request', req, res); }));
+  // `server` again for WebSockets over HTTP/2: its own upgrade handling serves them.
+  const http2 = (): Http2Companion => (companion ??= createHttp2Companion((req, res) => { server.emit('request', req, res); }, server));
   const http1 = (socket: Socket): void => { server.emit('connection', socket); };
 
   // Alt-Svc on every response of a TLS port with HTTP/3 beside it. Ahead of
