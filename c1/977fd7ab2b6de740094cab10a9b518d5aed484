@@ -1,0 +1,132 @@
+packages/gatecast/test/limits-timeouts.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 115
+  s_c839e404d51af9::t_b74a56767e9240 127
+packages/gatecast/test/cross-runtime/graphql-ws.parity.test.ts
+  s_c839e404d51af9::t_96bed4ba686433 38-39
+packages/gatecast/test/limits-ip.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 60
+packages/gatecast/test/ws-credentials.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 8,65
+  s_c839e404d51af9::t_96bed4ba686433 63-64
+  s_c839e404d51af9::t_4a2079c4bd79f2 94,96,99,102
+packages/gatecast/test/path-filter-integration.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 48
+packages/gatecast/test/native-listener.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 164
+packages/gatecast/test/replay.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 182
+crates/gatecast-proxy/tests/websocket.rs
+  s_c839e404d51af9::t_476a28f3183be5 226,246-247
+  s_c839e404d51af9::t_e1ed10ceda3a26 401-402
+  s_c839e404d51af9::t_1662e3dbb5a76e 631
+  s_c839e404d51af9::t_4a71651869b410 103,195,239,576-586
+  s_c839e404d51af9::t_5948ea2ccddcdc 593,615
+  s_c839e404d51af9::t_30db34aebd9950 587-592,594-614,616,618-630,632-633
+  s_c839e404d51af9::t_4961df403af486 617
+crates/gatecast-proxy/tests/http3_forwarding.rs
+  s_c839e404d51af9::t_30db34aebd9950 427
+packages/gatecast/test/http2-websocket.test.ts
+  s_c839e404d51af9::t_b74a56767e9240 86,108-109,111,168-169
+packages/gatecast/test/explicit-protocols.test.ts
+  s_c839e404d51af9::t_33a536e492b945 1-77
+packages/gatecast/test/http2.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 148
+packages/gatecast/test/ws.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 46,269
+packages/gatecast/test/origin-integration.test.ts
+  s_c839e404d51af9::t_4a2079c4bd79f2 56
+crates/gatecast-proxy/tests/connection_metadata.rs
+  s_c839e404d51af9::t_4a71651869b410 69,88-98
+  s_c839e404d51af9::t_978d0f1e07ecc3 99
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_f56bf981a28393 19
+  s_c839e404d51af9::t_6b50f73ee174a7 53-55,65-93,117-125,174,179-189,349,364,372
+docs/TYPED-STREAMS.md
+  s_c839e404d51af9::t_57788516607c3b 3,23,67-69,99,106
+  s_c839e404d51af9::t_0ba00a83b3824c 24,83-87,103,105,107-108
+  s_c839e404d51af9::t_4c20568299ca3c 1-2,4-22,25-66,70-82,88-98,100-102,104
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_f56bf981a28393 18
+  s_c839e404d51af9::t_6b50f73ee174a7 966-967,975
+packages/gatecast/test/pubsub-revocation.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 47
+packages/gatecast/test/limits-rate.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 71
+packages/gatecast/test/route-topic-auth.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 33
+packages/gatecast/test/cross-runtime/replay.parity.test.ts
+  s_c839e404d51af9::t_c910eb8e4389db 43
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_47dd48c0f94345 323-325
+packages/gatecast/src/browser/worker.ts
+  s_c839e404d51af9::t_f56bf981a28393 17
+  s_c839e404d51af9::t_6b50f73ee174a7 257-258,266
+packages/gatecast/test/attach-embedded.test.ts
+  s_c839e404d51af9::t_662adb6b130d16 72
+packages/gatecast/test/client-message-principal.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 45
+packages/gatecast/test/cross-runtime/pubsub-native.parity.test.ts
+  s_c839e404d51af9::t_c759774907de49 170
+packages/gatecast/test/cross-runtime/webhooks.parity.test.ts
+  s_c839e404d51af9::t_c759774907de49 40
+packages/gatecast/test/browser-session.test.ts
+  s_c839e404d51af9::t_4a2079c4bd79f2 282-283
+crates/gatecast-proxy/tests/client_messages.rs
+  s_c839e404d51af9::t_e1ed10ceda3a26 266,271
+  s_c839e404d51af9::t_4a71651869b410 161,326-336
+  s_c839e404d51af9::t_578f99ee6da7f4 337
+packages/gatecast/test/limits-actions.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 50
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_8b5c8e995c3619 138-141
+  s_c839e404d51af9::t_476a28f3183be5 142-149
+  s_c839e404d51af9::t_c11ad474b46a53 150-168,171,563-575
+packages/gatecast/test/replay-directed.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 30
+packages/gatecast/test/create-server.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 144
+crates/gatecast-core/src/messaging.rs
+  s_c839e404d51af9::t_c11ad474b46a53 94-109
+crates/gatecast-proxy/tests/route_options.rs
+  s_c839e404d51af9::t_4a71651869b410 299
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_4a71651869b410 124,212-213,227,261,276,286,301,305,358,412,485-495
+  s_c839e404d51af9::t_39091a0cb23403 496
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_c910eb8e4389db 174
+packages/gatecast/test/rpc.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 171
+crates/gatecast-proxy/tests/telemetry.rs
+  s_c839e404d51af9::t_4a71651869b410 170,307-317
+  s_c839e404d51af9::t_28ff26b2bb6054 318
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_c910eb8e4389db 42
+packages/gatecast/test/http3-pipe.test.ts
+  s_c839e404d51af9::t_b74a56767e9240 129
+packages/gatecast/test/route-options.test.ts
+  s_c839e404d51af9::t_d6bc035e03af06 101
+CHANGELOG.md
+  s_c839e404d51af9::t_275fee73f12cfc 7
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_b33530440d029a 137-138
+packages/gatecast/README.md
+  s_c839e404d51af9::t_5e34e8648330b0 1969-1976
+packages/gatecast/src/browser/protocols.ts
+  s_c839e404d51af9::t_a5fba6c885dbf8 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c1977fd7ab2b6de740094cab10a9b518d5aed484",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
