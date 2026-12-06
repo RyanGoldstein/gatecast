@@ -1,0 +1,44 @@
+crates/gatecast-core/tests/graphql_ws.rs
+  s_c839e404d51af9::t_ca8e1acd5ffb53 20
+  s_c839e404d51af9::t_d2ed2358d439b1 48-51
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_d2ed2358d439b1 91,99-103,348,351-352,366-367,382-407,409-410,415-428
+packages/gatecast/src/graphql/ws-session.ts
+  s_c839e404d51af9::t_d2ed2358d439b1 2-8,28-34,134-135,167,169-175,189,216-223,251-275,301-302
+packages/gatecast/test/fixtures/graphql/ws.json
+  s_c839e404d51af9::t_d2ed2358d439b1 1336,1369-1373,1378-1382,2135-2466
+crates/gatecast-core/src/graphql_ws.rs
+  s_c839e404d51af9::t_d2ed2358d439b1 32-41,59-60,219,223,228-231,243,278-288,316,322-349,402-405
+packages/gatecast/test/graphql-ws.test.ts
+  s_c839e404d51af9::t_d2ed2358d439b1 13-14,26-27
+ROADMAP.md
+  s_c839e404d51af9::t_d2ed2358d439b1 27
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_d2ed2358d439b1 122-123,162-163,198-247,264,285,314-326,329-344,364,420
+  s_c839e404d51af9::t_cbaa00152b0f21 327-328
+docs/GRAPHQL.md
+  s_c839e404d51af9::t_d2ed2358d439b1 90,97
+packages/gatecast/test/cross-runtime/graphql-ws.parity.test.ts
+  s_c839e404d51af9::t_d2ed2358d439b1 18,205-292
+  s_c839e404d51af9::t_ab6ca4eac97f43 293
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_d2ed2358d439b1 1662
+CHANGELOG.md
+  s_c839e404d51af9::t_94577b0a7e5508 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "99677f8690fa89093a87537cea2372c286641beb",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
