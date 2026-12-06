@@ -69,7 +69,7 @@ const connected = (c: Client) => new Promise<void>((resolve, reject) => {
 /** A raw WebSocket with request headers (a browser sends the cookie itself). */
 function raw(headers: Record<string, string>, protocols: string[] = [], path = '/_'): Promise<{ status?: number; ws?: WsWebSocket; first?: Record<string, unknown> }> {
   return new Promise((resolve) => {
-    const ws = new WsWebSocket(`${base.replace('http', 'ws')}${path}`, protocols, { headers });
+    const ws = new WsWebSocket(`${base.replace("http", "ws")}${path}`, ["gatecast.json.v1", ...protocols], { headers });
     ws.once('unexpected-response', (_req, res) => resolve({ status: res.statusCode }));
     ws.once('message', (m) => resolve({ ws, first: JSON.parse(String(m)) as Record<string, unknown> }));
     ws.once('error', () => resolve({}));

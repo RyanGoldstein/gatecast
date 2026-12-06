@@ -14,6 +14,7 @@ const DEFAULT_PATH = typeof __DEFAULT_PATH__ !== 'undefined' ? __DEFAULT_PATH__ 
 // Force TypeScript to treat this file as a module (avoids redeclaration errors
 // with client.ts). esbuild strips `export {}` for IIFE output.
 export {};
+import { GATECAST_JSON } from './protocols';
 
 // ── Logging ─────────────────────────────────────────────────────────────
 
@@ -253,7 +254,8 @@ function openWS(): void {
 
   const token = connOptions?.token;
   const transport = effectiveTokenTransport();
-  const protocols: string[] = [];
+  // The protocol first (docs/TYPED-STREAMS.md): the gateway refuses a socket without it.
+  const protocols: string[] = [GATECAST_JSON];
   if (token && transport === 'subprotocol') {
     protocols.push((connOptions?.tokenSubprotocolPrefix || 'bearer.') + token);
   } else if (token && transport === 'query') {
@@ -261,7 +263,7 @@ function openWS(): void {
   }
 
   log.info('opening WebSocket', url);
-  const ws = protocols.length > 0 ? new WebSocket(url, protocols) : new WebSocket(url);
+  const ws = new WebSocket(url, protocols);
   conn = ws;
 
   ws.onopen = () => {

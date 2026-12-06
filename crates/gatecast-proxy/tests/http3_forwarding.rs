@@ -424,6 +424,7 @@ async fn a_WEBSOCKET_over_http3_is_the_same_realtime_connection() {
     let mut req = Request::builder()
         .method("CONNECT")
         .uri("https://localhost/rooms")
+        .header("sec-websocket-protocol", "gatecast.json.v1")
         .body(())
         .unwrap();
     req.extensions_mut().insert(h3::ext::Protocol::WEBSOCKET);

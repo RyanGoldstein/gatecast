@@ -39,7 +39,7 @@ function freePort(): Promise<number> {
 
 /** A WebSocket client that queues every frame it receives. */
 async function socket(url: string): Promise<{ send(f: Frame): void; next(): Promise<Frame>; close(): void }> {
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, 'gatecast.json.v1');
   const queue: Frame[] = [];
   const waiters: ((f: Frame) => void)[] = [];
   ws.onmessage = (e) => {

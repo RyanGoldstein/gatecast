@@ -30,7 +30,7 @@ afterAll(async () => {
 });
 
 async function reply(frame: object): Promise<{ action: string }> {
-  const ws = new WebSocket(`ws://127.0.0.1:${(server.server.address() as AddressInfo).port}/`);
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.server.address() as AddressInfo).port}/`, 'gatecast.json.v1');
   const frames: string[] = [];
   ws.on('message', (d) => frames.push(String(d)));
   await new Promise((r) => ws.once('open', r));

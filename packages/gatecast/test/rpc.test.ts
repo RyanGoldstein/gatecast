@@ -168,7 +168,7 @@ function connect(port: number): Promise<{
   waitFor: (n: number, ms?: number) => Promise<string[]>;
 }> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`, 'gatecast.json.v1');
     const all: string[] = [];
     const waiters: { n: number; resolve: (m: string[]) => void }[] = [];
     ws.on('message', (d) => {

@@ -126,7 +126,7 @@ describe('HTTP/3 through the pipeline', () => {
   it('a WebSocket upgrade over the pipe is the server\'s own (RFC 9220 arrives this way)', async () => {
     const pipe = fakePipe();
     serveHttp3Pipe(proxy.server, pipe, '10.9.9.9', 50002);
-    pipe.send('GET /rooms HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+    pipe.send('GET /rooms HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: gatecast.json.v1\r\n'
       + 'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n');
     await until(() => pipe.received().includes('connectionId'));
     expect(pipe.received()).toMatch(/^HTTP\/1\.1 101/);

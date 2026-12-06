@@ -16,7 +16,7 @@ import {
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import { connectionMetadata } from './auth/connection.js';
-import { selectSubprotocol } from './auth/token-sources.js';
+import { GATECAST_JSON, offeredProtocols } from './browser/protocols.js';
 import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from './graphql/ws-session.js';
 import type { GraphqlGuardPolicy } from './graphql/guard.js';
 import { ProxyConfig } from './config.js';
@@ -50,10 +50,9 @@ function serverFor(maxMessageBytes: number): WebSocketServer {
     server = new WebSocketServer({
       noServer: true,
       maxPayload: maxMessageBytes,
-      // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
-      // when offered (a credential entry beside it has already been read).
-      handleProtocols: (protocols, req) =>
-        graphqlUpgrades.has(req) && protocols.has(GRAPHQL_WS_SUBPROTOCOL) ? GRAPHQL_WS_SUBPROTOCOL : selectSubprotocol(protocols),
+      // The protocol agreed before the handshake (`handleUpgrade`): the typed
+      // one, never the credential entry (already read by admission).
+      handleProtocols: (_protocols, req) => agreedProtocols.get(req) ?? false,
     });
     servers.set(maxMessageBytes, server);
   }
@@ -63,8 +62,35 @@ function serverFor(maxMessageBytes: number): WebSocketServer {
 /** `websocket.maxMessageBytes`' default. ⇄ Rust `WsLimits::default().max_message`. */
 export const DEFAULT_WS_MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 
-/** Upgrades to a route that serves GraphQL subscriptions. */
-const graphqlUpgrades = new WeakSet<IncomingMessage>();
+/** Whether a frame is one JSON object (what `gatecast.json.v1` frames are). */
+function isJsonObject(frame: Buffer): boolean {
+  try {
+    const value: unknown = JSON.parse(frame.toString('utf8'));
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+/** The subprotocol each accepted upgrade speaks, decided before the handshake. */
+const agreedProtocols = new WeakMap<IncomingMessage, string>();
+
+/**
+ * The protocol a socket speaks: what the client offers and the route serves —
+ * `graphql-transport-ws` on a route with a `graphql` option, else gatecast
+ * messaging (`gatecast.json.v1`). Undefined: refused, there is no default.
+ * ⇄ Rust `websocket::agreed_protocol`.
+ */
+export function agreedProtocol(offered: readonly string[], route: { graphqlGuard?: unknown }): string | undefined {
+  if (route.graphqlGuard && offered.includes(GRAPHQL_WS_SUBPROTOCOL)) return GRAPHQL_WS_SUBPROTOCOL;
+  if (offered.includes(GATECAST_JSON)) return GATECAST_JSON;
+  return undefined;
+}
+
+/** What a route's sockets may offer, for the refusal. */
+function servedProtocols(route: { graphqlGuard?: unknown }): string[] {
+  return route.graphqlGuard ? [GATECAST_JSON, GRAPHQL_WS_SUBPROTOCOL] : [GATECAST_JSON];
+}
 
 /** How long a GraphQL client has to send `connection_init`. */
 const GRAPHQL_INIT_TIMEOUT_MS = 3_000;
@@ -88,7 +114,15 @@ export function handleUpgrade(
   // Captured before the upgrade completes — the frame handlers below need the
   // provenance of the original HTTP request, not of anything sent later.
   const origin = connectionMetadata(req, 'main', 'ws');
-  if (route.graphqlGuard) graphqlUpgrades.add(req);
+  // Explicit protocols only (docs/TYPED-STREAMS.md): no offer the route
+  // serves, no socket.
+  const agreed = agreedProtocol(offeredProtocols(req.headers['sec-websocket-protocol']), route);
+  if (agreed === undefined) {
+    debug('[ws] refused: no WebSocket subprotocol this route serves was offered');
+    rejectUpgrade(socket, 400, undefined, { error: 'Offer a WebSocket subprotocol this route serves', protocols: servedProtocols(route) });
+    return;
+  }
+  agreedProtocols.set(req, agreed);
   serverFor(config.wsMaxMessageBytes ?? DEFAULT_WS_MAX_MESSAGE_BYTES).handleUpgrade(req, socket, head, (ws: WebSocket) => {
     // ⚠ A client breaking the protocol (a reserved opcode, an unmasked frame,
     // a message over the cap) makes `ws` emit `error`, then close the
@@ -137,10 +171,21 @@ export function handleUpgrade(
       });
     }
 
-    ws.on('message', async (rawMessage: Buffer | ArrayBuffer | Buffer[]) => {
+    ws.on('message', async (rawMessage: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       const messageBuffer = Buffer.isBuffer(rawMessage)
         ? rawMessage
         : Buffer.from(rawMessage as ArrayBuffer);
+
+      // `gatecast.json.v1`: JSON objects in text frames, nothing else — never
+      // guessed at. ⇄ Rust `websocket::run`.
+      if (isBinary) {
+        ws.close(1003, 'gatecast.json.v1 carries text frames');
+        return;
+      }
+      if (!isJsonObject(messageBuffer)) {
+        ws.close(4400, 'Invalid message: not a JSON object');
+        return;
+      }
 
       getInstruments().messagesReceived.add(1, { transport: 'ws' });
       // Counting messages says how often; this says how much. A throughput
@@ -301,6 +346,7 @@ export function handleUpgrade(
  */
 /** Status lines for the codes an upgrade can be refused with. */
 const REJECT_REASONS: Record<number, string> = {
+  400: 'Bad Request',
   403: 'Forbidden',
   429: 'Too Many Requests',
   404: 'Not Found',
@@ -315,7 +361,7 @@ const REJECT_REASONS: Record<number, string> = {
  * that is switched off looks absent rather than advertising that it exists and is
  * being withheld.
  */
-export function rejectUpgrade(socket: Duplex, status = 403, retryAfter?: number): void {
+export function rejectUpgrade(socket: Duplex, status = 403, retryAfter?: number, body?: Record<string, unknown>): void {
   const reason = REJECT_REASONS[status] ?? 'Forbidden';
   socket.write(
     `HTTP/1.1 ${status} ${reason}\r\n` +
@@ -323,7 +369,7 @@ export function rejectUpgrade(socket: Duplex, status = 403, retryAfter?: number)
       (retryAfter === undefined ? '' : `Retry-After: ${retryAfter}\r\n`) +
       'Connection: close\r\n' +
       '\r\n' +
-      JSON.stringify({ error: reason }),
+      JSON.stringify(body ?? { error: reason }),
   );
   // Ended, then destroyed once flushed: the response is not lost, and the
   // connection closes at once (a handed-over socket ends on `end`).

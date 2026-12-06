@@ -5,7 +5,7 @@ import type { AuthPlugin } from '../src/auth/types.js';
 import { extractToken } from '../src/auth/token-sources.js';
 
 /**
- * A browser cannot set an Authorization header on `new WebSocket(...)`, so these
+ * A browser cannot set an Authorization header on `new WebSocket(..., 'gatecast.json.v1')`, so these
  * cover the transports that remain. The subprotocol case is the important one:
  * it is the only way to authenticate a browser WebSocket without putting the
  * token in the URL.
@@ -60,8 +60,9 @@ interface Attempt {
 function connect(path: string, protocols?: string | string[]): Promise<Attempt> {
   return new Promise((resolve) => {
     const ws = protocols
-      ? new WebSocket(`ws://127.0.0.1:${port}${path}`, protocols)
-      : new WebSocket(`ws://127.0.0.1:${port}${path}`);
+      // The credential beside the protocol, as the client offers them.
+      ? new WebSocket(`ws://127.0.0.1:${port}${path}`, ['gatecast.json.v1', ...(Array.isArray(protocols) ? protocols : [protocols])])
+      : new WebSocket(`ws://127.0.0.1:${port}${path}`, 'gatecast.json.v1');
 
     const done = (result: Attempt) => {
       try { ws.close(); } catch { /* already closed */ }
@@ -90,15 +91,15 @@ describe('WebSocket credentials', () => {
     expect(attempt.init).toHaveProperty('connectionId');
   });
 
-  it('echoes the credential subprotocol back, without which a browser would hang up', async () => {
+  it('echoes the typed protocol, not the credential beside it (which admission has already read)', async () => {
     const attempt = await connect('/', ['bearer.good-alice']);
-    expect(attempt.protocol).toBe('bearer.good-alice');
+    expect(attempt.protocol).toBe('gatecast.json.v1');
   });
 
-  it('picks the credential subprotocol out of a list', async () => {
+  it('reads the credential out of a longer list', async () => {
     const attempt = await connect('/', ['graphql-ws', 'bearer.good-alice']);
     expect(attempt.opened).toBe(true);
-    expect(attempt.protocol).toBe('bearer.good-alice');
+    expect(attempt.protocol).toBe('gatecast.json.v1');
   });
 
   it('rejects an upgrade whose subprotocol token is invalid', async () => {

@@ -161,7 +161,7 @@ describe.runIf(nativeAvailable())('the native listener in front of startServer',
 
   it('a WebSocket on a messaging route connects through the hand-over', async () => {
     const outcome = await new Promise<string>((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/rooms`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/rooms`, 'gatecast.json.v1');
       ws.on('message', (m) => { ws.close(); resolve(String(m)); });
       ws.on('error', (err) => resolve(`error ${err.message}`));
       setTimeout(() => resolve('timeout'), 3000);

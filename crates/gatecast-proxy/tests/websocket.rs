@@ -100,7 +100,7 @@ async fn connect(proxy: SocketAddr) -> Socket {
     // failure report than a failed assertion.
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio_tungstenite::connect_async(format!("ws://{proxy}/")),
+        tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/"))),
     )
     .await
     .expect("the handshake completes")
@@ -192,6 +192,7 @@ async fn an_unsupported_websocket_VERSION_is_refused_with_the_one_to_use() {
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "8")
         .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "gatecast.json.v1")
         .body(Full::new(Bytes::new()))
         .unwrap();
     let response = client.request(request).await.unwrap();
@@ -222,7 +223,7 @@ async fn a_MALFORMED_key_is_refused() {
 }
 
 #[tokio::test]
-async fn a_CREDENTIAL_SUBPROTOCOL_is_echoed_as_TypeScript_does() {
+async fn a_CREDENTIAL_beside_the_protocol_is_read_and_the_PROTOCOL_echoed_as_TypeScript_does() {
     // `selectSubprotocol`: the credential entry is echoed — a browser that
     // offers subprotocols and gets none back closes the socket at once. The
     // token itself is verified by admission when the route authenticates.
@@ -235,16 +236,15 @@ async fn a_CREDENTIAL_SUBPROTOCOL_is_echoed_as_TypeScript_does() {
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "gatecast.json.v1")
         .header("sec-websocket-protocol", "bearer.a-real-looking-token")
         .body(Full::new(Bytes::new()))
         .unwrap();
     let response = client.request(request).await.unwrap();
 
     assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-    assert_eq!(
-        response.headers()["sec-websocket-protocol"],
-        "bearer.a-real-looking-token"
-    );
+    // The typed protocol is echoed, never the credential beside it.
+    assert_eq!(response.headers()["sec-websocket-protocol"], "gatecast.json.v1");
 }
 
 // ── delivery ──────────────────────────────────────────────────────────
@@ -398,7 +398,8 @@ async fn a_NON_PUBSUB_frame_goes_to_the_backend_and_is_answered_BY_NAME_when_the
         r#"{"error":"Unknown backend: primary"}"#
     );
 
-    send(&mut socket, "not json at all").await;
+    // A JSON object that is neither pub-sub nor RPC: a bare client message.
+    send(&mut socket, r#"{"note":"for the backend"}"#).await;
     assert_eq!(
         next_text(&mut socket).await,
         r#"{"error":"Unknown backend: primary"}"#
@@ -571,4 +572,62 @@ async fn a_callback_that_is_NOT_JSON_arrives_wrapped_and_a_bad_signature_is_name
         (status, body.as_str()),
         (StatusCode::FORBIDDEN, r#"{"error":"Invalid signature"}"#)
     );
+}
+
+/// A gatecast client's request: it offers `gatecast.json.v1` (explicit
+/// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
+fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = request.into_client_request().unwrap();
+    let offered = match request.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
+        Some(existing) => format!("{existing}, gatecast.json.v1"),
+        None => "gatecast.json.v1".to_string(),
+    };
+    request.headers_mut().insert("sec-websocket-protocol", offered.parse().unwrap());
+    request
+}
+
+// ── explicit protocols (docs/TYPED-STREAMS.md) ─────────────────────────
+
+#[tokio::test]
+async fn NO_PROTOCOL_offered_is_refused_400_naming_what_the_route_serves() {
+    let proxy = start_proxy().await;
+    for offered in [None, Some("other"), Some("bearer.x")] {
+        let mut request = Request::builder()
+            .uri(format!("http://{proxy}/"))
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if let Some(offered) = offered {
+            request = request.header("sec-websocket-protocol", offered);
+        }
+        let client: hyper_util::client::legacy::Client<_, Full<Bytes>> =
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build_http();
+        let response = client.request(request.body(Full::new(Bytes::new())).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{offered:?}");
+        let body = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"error":"Offer a WebSocket subprotocol this route serves","protocols":["gatecast.json.v1"]}"#);
+    }
+}
+
+#[tokio::test]
+async fn a_BINARY_frame_closes_1003_and_a_frame_that_is_NOT_A_JSON_OBJECT_closes_4400() {
+    let proxy = start_proxy().await;
+    for (frame, code, reason) in [
+        (Message::Binary(br#"{"topic":"room","action":"subscribe"}"#.to_vec()), 1003u16, "gatecast.json.v1 carries text frames"),
+        (Message::Text("not json".into()), 4400, "Invalid message: not a JSON object"),
+        (Message::Text("[1,2]".into()), 4400, "Invalid message: not a JSON object"),
+    ] {
+        let mut socket = connect(proxy).await;
+        hello(&mut socket).await;
+        socket.send(frame).await.unwrap();
+        let closed = loop {
+            match tokio::time::timeout(Duration::from_secs(5), socket.next()).await.expect("closes") {
+                Some(Ok(Message::Close(Some(close)))) => break close,
+                Some(Ok(_)) => continue,
+                other => panic!("expected a close, got {other:?}"),
+            }
+        };
+        assert_eq!((u16::from(closed.code), closed.reason.to_string()), (code, reason.to_string()));
+    }
 }

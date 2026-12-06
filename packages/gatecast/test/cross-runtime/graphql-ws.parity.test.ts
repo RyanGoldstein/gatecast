@@ -35,7 +35,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A socket whose frames (and close) queue up to be read in order. */
 async function open(url: string, protocols?: string[]) {
-  const ws = new WebSocket(url, protocols);
+  // A plain gatecast client offers gatecast messaging.
+  const ws = new WebSocket(url, protocols ?? ['gatecast.json.v1']);
   const queue: string[] = [];
   const waiters: ((s: string) => void)[] = [];
   const put = (s: string) => { const w = waiters.shift(); if (w) w(s); else queue.push(s); };

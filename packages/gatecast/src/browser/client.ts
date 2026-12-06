@@ -15,6 +15,7 @@ declare const __WORKER_HASH__: string | undefined;
 const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : undefined;
 
 
+import { GATECAST_JSON } from './protocols';
 import { PeerMesh, type MeshOptions } from './peer-mesh';
 
 // ── Logging ─────────────────────────────────────────────────────────────
@@ -962,7 +963,8 @@ class MessageClient {
 
     // The subprotocol keeps the credential out of the URL — and so out of every
     // access log between here and the proxy. Preferred wherever it works.
-    const protocols: string[] = [];
+    // The protocol first (docs/TYPED-STREAMS.md): the gateway refuses a socket without it.
+    const protocols: string[] = [GATECAST_JSON];
     if (token && transport === 'subprotocol') {
       protocols.push(this._tokenSubprotocolPrefix + token);
     } else if (token && transport === 'query') {
@@ -970,7 +972,7 @@ class MessageClient {
     }
 
     log.info('opening WebSocket', url);
-    const ws = protocols.length > 0 ? new WebSocket(url, protocols) : new WebSocket(url);
+    const ws = new WebSocket(url, protocols);
     this._conn = ws;
 
     ws.onopen = () => {

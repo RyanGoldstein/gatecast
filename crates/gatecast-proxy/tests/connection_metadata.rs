@@ -66,7 +66,7 @@ async fn connected_headers(allowlist: &[&str]) -> Option<Vec<(String, String)>> 
     request
         .headers_mut()
         .insert("cookie", "session=secret".parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(request)).await.unwrap();
     let _hello = socket.next().await;
     for _ in 0..100 {
         if let Some(headers) = seen.lock().unwrap().first() {
@@ -84,4 +84,16 @@ async fn only_ALLOWLISTED_headers_are_kept_and_none_without_a_list() {
         Some(vec![("x-tenant".to_string(), "t1".to_string())])
     );
     assert_eq!(connected_headers(&[]).await, None);
+}
+
+/// A gatecast client's request: it offers `gatecast.json.v1` (explicit
+/// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
+fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = request.into_client_request().unwrap();
+    let offered = match request.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
+        Some(existing) => format!("{existing}, gatecast.json.v1"),
+        None => "gatecast.json.v1".to_string(),
+    };
+    request.headers_mut().insert("sec-websocket-protocol", offered.parse().unwrap());
+    request
 }

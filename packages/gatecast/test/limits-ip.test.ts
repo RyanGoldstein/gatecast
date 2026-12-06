@@ -57,7 +57,7 @@ function get(server: StartServerResult, path: string, from: string): Promise<num
 
 function upgrade(server: StartServerResult, from: string): Promise<number> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, { headers: { 'x-forwarded-for': from } });
+    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, 'gatecast.json.v1', { headers: { 'x-forwarded-for': from } });
     ws.once('open', () => { ws.close(); resolve(101); });
     ws.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode!); });
     ws.once('error', () => undefined);

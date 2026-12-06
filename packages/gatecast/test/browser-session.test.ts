@@ -279,7 +279,8 @@ describe('MessageClient with a session', () => {
     release();
     await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(3));
     client.disconnect();
-    expect(sockets[0]).toEqual({ url: 'wss://messages.test/', protocols: undefined });
+    // The protocol only: no token in the URL or a credential subprotocol.
+    expect(sockets[0]).toEqual({ url: 'wss://messages.test/', protocols: ['gatecast.json.v1'] });
     expect(session.refresh).toHaveBeenCalledTimes(1);
   });
 });

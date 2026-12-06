@@ -145,7 +145,7 @@ describe('plaintext: HTTP/2 with prior knowledge beside HTTP/1.1', () => {
 
   it('WebSockets still upgrade over HTTP/1.1 on the same port', async () => {
     const outcome = await new Promise<string>((resolve) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}/`);
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/`, 'gatecast.json.v1');
       socket.on('open', () => { socket.close(); resolve('open'); });
       socket.on('error', (err: Error) => resolve(err.message));
       setTimeout(() => resolve('timeout'), 3000);

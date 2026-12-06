@@ -43,7 +43,7 @@ function connectWS(port: number, path = '/'): Promise<{
   waitForMessages: (count: number, timeoutMs?: number) => Promise<string[]>;
 }> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, 'gatecast.json.v1');
     const all: string[] = [];
     const waiters: Array<{ count: number; resolve: (msgs: string[]) => void }> = [];
 
@@ -266,7 +266,7 @@ describe('WebSocket', () => {
 
     const rejectPort = await listenOn(rejectProxy);
 
-    const ws = new WebSocket(`ws://127.0.0.1:${rejectPort}/test`);
+    const ws = new WebSocket(`ws://127.0.0.1:${rejectPort}/test`, 'gatecast.json.v1');
 
     await new Promise<void>((resolve) => {
       ws.on('error', () => resolve());

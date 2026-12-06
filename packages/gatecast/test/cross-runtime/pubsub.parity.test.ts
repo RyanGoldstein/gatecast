@@ -171,7 +171,7 @@ function fakeElasticsearch(): { server: HttpServer; docs: Map<string, Doc> } {
 // ── Clients and pods ──────────────────────────────────────────────────────
 
 async function socket(url: string): Promise<{ id: string; send(f: Frame): void; frames: Frame[]; close(): void }> {
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, 'gatecast.json.v1');
   const frames: Frame[] = [];
   ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)) as Frame);
   await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error(`ws ${url}`)); });

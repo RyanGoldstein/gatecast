@@ -1966,11 +1966,14 @@ never widen what is trusted.
 `ServerOptions.tokenSources` sets the same list in code, for every plugin at once;
 a plugin reading its own configuration still overrides it for itself.
 
-**The subprotocol echo matters.** A browser that offers `Sec-WebSocket-Protocol`
-and receives nothing back closes the connection immediately, so the server confirms
-the credential entry in the handshake response. That is automatic; it is only worth
-knowing about if you add a real application subprotocol, in which case the
-credential entry is preferred and yours still negotiates.
+**The credential rides beside the protocol.** Every gatecast socket offers the
+protocol it speaks (`gatecast.json.v1`, or `graphql-transport-ws`;
+`docs/TYPED-STREAMS.md`), and a socket offering none the route serves is refused
+at the handshake (400). The `bearer.<token>` entry is offered beside it: the
+server reads the credential from the offer and confirms the protocol in the
+handshake response, never the credential. The served client and `gatecast/client`
+do this for you; a hand-written client offers both, e.g.
+`new WebSocket(url, ['gatecast.json.v1', 'bearer.' + token])`.
 
 ### Authenticating by Provenance
 

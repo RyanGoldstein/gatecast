@@ -141,7 +141,7 @@ describe('createServer with https', () => {
         expect(secure).toBeInstanceOf(HttpsServer);
         await new Promise<void>((r) => secure.listen(0, '127.0.0.1', r));
         const port = (secure.address() as AddressInfo).port;
-        const ws = new WebSocket(`wss://127.0.0.1:${port}/_`, { rejectUnauthorized: false });
+        const ws = new WebSocket(`wss://127.0.0.1:${port}/_`, 'gatecast.json.v1', { rejectUnauthorized: false });
         const hello = await new Promise<Record<string, unknown>>((resolve, reject) => {
           ws.once('message', (m) => resolve(JSON.parse(String(m)) as Record<string, unknown>));
           ws.once('error', reject);

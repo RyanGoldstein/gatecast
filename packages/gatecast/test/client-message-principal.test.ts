@@ -42,7 +42,7 @@ describe('client messages and the principal header', () => {
   });
 
   it('⚠ an RPC request cannot set it, in any casing', async () => {
-    const ws = new WebSocket(`ws://${base}/`);
+    const ws = new WebSocket(`ws://${base}/`, 'gatecast.json.v1');
     const frames: string[] = [];
     ws.onmessage = (e) => frames.push(String(e.data));
     await new Promise<void>((r) => { ws.onopen = () => r(); });

@@ -112,7 +112,7 @@ describe.each(engines)('limits (%s listener)', (engine) => {
   });
 
   it('a WebSocket message over maxMessageBytes closes with 1009', async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`);
+    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, 'gatecast.json.v1');
     await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
     const code = await new Promise<number>((resolve) => {
       ws.once('close', (c) => resolve(c));
@@ -124,7 +124,7 @@ describe.each(engines)('limits (%s listener)', (engine) => {
   it('⚠ a malformed WebSocket frame closes that connection and nothing else (it stopped the process)', async () => {
     const reply = await new Promise<string>((resolve, reject) => {
       const socket = connect(portOf(server), '127.0.0.1', () => socket.write(
-        'GET /rooms HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+        'GET /rooms HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: gatecast.json.v1\r\n'
         + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'));
       let seen = Buffer.alloc(0);
       let sent = false;

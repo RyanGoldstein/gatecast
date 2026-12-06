@@ -167,7 +167,7 @@ function freePort(): Promise<number> {
 }
 
 async function socket(url: string): Promise<{ send(f: Frame): void; next(): Promise<Frame>; close(): void }> {
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, 'gatecast.json.v1');
   const queue: Frame[] = [];
   const waiters: ((f: Frame) => void)[] = [];
   ws.onmessage = (e) => {

@@ -68,7 +68,7 @@ function get(server: StartServerResult, path: string, headers: Record<string, st
 
 function open(server: StartServerResult, headers: Record<string, string> = {}): Promise<{ ws?: WebSocket; status?: number; retryAfter?: string }> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, { headers });
+    const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, 'gatecast.json.v1', { headers });
     ws.once('open', () => resolve({ ws }));
     ws.once('unexpected-response', (_req, res) => { res.resume(); resolve({ status: res.statusCode, retryAfter: res.headers['retry-after'] as string | undefined }); });
     ws.once('error', () => undefined);

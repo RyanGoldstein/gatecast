@@ -320,3 +320,6 @@ export {
   SpanStatusCode,
 } from './telemetry.js';
 export type { TelemetryOptions, TelemetryClient, Instruments } from './telemetry.js';
+// WebSocket subprotocols (docs/TYPED-STREAMS.md).
+export { GATECAST_JSON, offeredProtocols } from './browser/protocols.js';
+export { agreedProtocol } from './ws.js';

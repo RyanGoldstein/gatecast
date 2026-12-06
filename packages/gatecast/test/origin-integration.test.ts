@@ -53,7 +53,7 @@ function sse(port: number, path: string, headers: Record<string, string> = {}) {
 /** Attempt a WebSocket upgrade; resolve with 'open' or the rejection message. */
 function ws(port: number, path: string, origin?: string) {
   return new Promise<string>((resolve) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, origin ? { origin } : {});
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, 'gatecast.json.v1', origin ? { origin } : {});
     socket.on('open', () => { socket.close(); resolve('open'); });
     socket.on('error', (err: Error) => resolve(err.message));
     setTimeout(() => resolve('timeout'), 2000);

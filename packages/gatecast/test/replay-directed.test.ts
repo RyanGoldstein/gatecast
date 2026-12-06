@@ -27,7 +27,7 @@ describe('a directed transport', () => {
     });
     try {
       const url = `ws://127.0.0.1:${(directed.server.address() as AddressInfo).port}/`;
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, 'gatecast.json.v1');
       const replies: Record<string, unknown>[] = [];
       await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
       ws.on('message', (m) => replies.push(JSON.parse(String(m)) as Record<string, unknown>));

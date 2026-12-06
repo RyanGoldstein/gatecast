@@ -91,6 +91,22 @@ fn hex(bytes: &[u8]) -> String {
 
 pub const DEFAULT_PREFIX: &str = "/_";
 
+/// gatecast messaging's WebSocket subprotocol: JSON envelopes in text frames
+/// (`docs/TYPED-STREAMS.md`). A socket's protocol is what the client offers
+/// and the route serves, never guessed from its frames. ⇄ TypeScript
+/// `GATECAST_JSON`.
+pub const GATECAST_JSON: &str = "gatecast.json.v1";
+
+/// The protocol a socket speaks: `graphql-transport-ws` on a route serving
+/// GraphQL, else gatecast messaging — whichever was offered. `None`: refused,
+/// there is no default. ⇄ TypeScript `agreedProtocol`.
+pub fn agreed_protocol(offered: &[&str], graphql: bool) -> Option<&'static str> {
+    if graphql && offered.contains(&crate::graphql_ws::SUBPROTOCOL) {
+        return Some(crate::graphql_ws::SUBPROTOCOL);
+    }
+    offered.contains(&GATECAST_JSON).then_some(GATECAST_JSON)
+}
+
 /// Build the callback URL a backend pushes to.
 pub fn callback_url(base_url: &str, prefix: &str, connection_id: &str, key: &SigningKey) -> String {
     format!(

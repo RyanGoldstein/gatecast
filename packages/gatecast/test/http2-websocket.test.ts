@@ -83,7 +83,7 @@ async function notMessaging(on: ClientHttp2Session): Promise<number> {
 }
 
 function open(path: string, extra: Record<string, string> = {}, on: ClientHttp2Session = session): Promise<{ status: number; headers: Record<string, unknown>; stream: ClientHttp2Stream }> {
-  const stream = on.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': path, ':scheme': 'http', 'sec-websocket-version': '13', ...extra });
+  const stream = on.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': path, ':scheme': 'http', 'sec-websocket-version': '13', 'sec-websocket-protocol': 'gatecast.json.v1', ...extra });
   return new Promise((resolve, reject) => {
     stream.once('response', (headers) => resolve({ status: Number(headers[':status']), headers, stream }));
     stream.once('error', reject);
@@ -105,10 +105,10 @@ describe('WebSockets over HTTP/2 (RFC 8441)', () => {
     stream.close();
   });
 
-  it('the subprotocol is agreed as over HTTP/1.1', async () => {
-    const { status, headers, stream } = await open('/chat', { 'sec-websocket-protocol': 'bearer.x, other' });
+  it('the typed protocol is agreed (not the credential beside it), as over HTTP/1.1', async () => {
+    const { status, headers, stream } = await open('/chat', { 'sec-websocket-protocol': 'bearer.x, gatecast.json.v1' });
     expect(status).toBe(200);
-    expect(headers['sec-websocket-protocol']).toBe('bearer.x');
+    expect(headers['sec-websocket-protocol']).toBe('gatecast.json.v1');
     stream.close();
   });
 
@@ -165,8 +165,8 @@ describe.skipIf(!existsSync(RUST_BIN))('WebSockets over HTTP/2 — gatecast-serv
     stream.write(clientText(JSON.stringify({ topic: 'room', action: 'subscribe', _ref: 's1' })));
     expect(JSON.parse(await next())).toMatchObject({ topic: 'room', action: 'subscribed', _ref: 's1' });
     stream.close();
-    const agreed = await open('/chat', { 'sec-websocket-protocol': 'bearer.x, other' }, rust);
-    expect(agreed.headers['sec-websocket-protocol']).toBe('bearer.x');
+    const agreed = await open('/chat', { 'sec-websocket-protocol': 'bearer.x, gatecast.json.v1' }, rust);
+    expect(agreed.headers['sec-websocket-protocol']).toBe('gatecast.json.v1');
     agreed.stream.close();
   });
 

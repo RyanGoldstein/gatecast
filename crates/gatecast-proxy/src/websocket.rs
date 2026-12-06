@@ -44,10 +44,6 @@ use tokio::sync::mpsc;
 use crate::control::{Admission, ControlPlane, SignalOutcome};
 use crate::ProxyBody;
 
-/// The prefix that marks a subprotocol entry as carrying a credential.
-///
-/// Must match `DEFAULT_SUBPROTOCOL_PREFIX` in `gatecast/src/auth/token-sources.ts`.
-const CREDENTIAL_SUBPROTOCOL_PREFIX: &str = "bearer.";
 
 /// Is this request asking to become a WebSocket?
 ///
@@ -139,29 +135,40 @@ pub(crate) fn accept(
     let accept_key = ws::accept_key(key);
     let over_h2 = parts.extensions.get::<OverHttp2>().is_some();
 
-    // `selectSubprotocol`: the CREDENTIAL entry is echoed when one was offered,
-    // else the first. A browser cannot set headers on `new WebSocket(...)`, so
-    // its token travels as a subprotocol — and one that offers subprotocols and
-    // gets none back closes the connection at once. The token was already
-    // verified by admission (the route's auth), so echoing it confirms nothing
-    // that was not checked.
-    let offered: Vec<&str> = header(&parts.headers, "sec-websocket-protocol")
-        .map(|value| value.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
-        .unwrap_or_default();
-    // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
-    // when offered, and the connection speaks it (`serve_graphql`).
-    let graphql = graphql.filter(|_| offered.contains(&gatecast_core::graphql_ws::SUBPROTOCOL));
+    // A browser cannot set headers on `new WebSocket(...)`, so its token
+    // travels as a `bearer.` subprotocol beside the protocol it speaks; the
+    // token was verified by admission (the route's auth). A client offering
+    // subprotocols must get one of them back, and gets the typed one.
+    // Every `Sec-WebSocket-Protocol` line, as Node joins repeated ones.
+    let offered: Vec<&str> = parts
+        .headers
+        .get_all("sec-websocket-protocol")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|value| value.split(',').map(str::trim).filter(|p| !p.is_empty()))
+        .collect();
+    // Explicit protocols only (docs/TYPED-STREAMS.md): the typed protocol the
+    // client offered and the route serves is echoed — never the credential
+    // beside it, which admission has already read. None: refused, naming what
+    // the route serves. ⇄ TypeScript `handleUpgrade`.
+    let Some(protocol) = gatecast_core::messaging::agreed_protocol(&offered, graphql.is_some()) else {
+        let mut served = vec![Value::String(gatecast_core::messaging::GATECAST_JSON.into())];
+        if graphql.is_some() {
+            served.push(Value::String(gatecast_core::graphql_ws::SUBPROTOCOL.into()));
+        }
+        let mut body = gatecast_core::json::Map::new();
+        body.insert("error".into(), Value::String("Offer a WebSocket subprotocol this route serves".into()));
+        body.insert("protocols".into(), Value::Array(served));
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(Value::Object(body).to_string())).map_err(|never| match never {}).boxed())
+            .expect("refusal builds");
+    };
+    let graphql = graphql.filter(|_| protocol == gatecast_core::graphql_ws::SUBPROTOCOL);
     // Where a query or mutation goes: the guard's path, or this socket's own.
     let graphql_path = graphql.as_ref().map(|p| p.path.clone().unwrap_or_else(|| parts.uri.path().to_string()));
-    let agreed = if graphql.is_some() {
-        Some(gatecast_core::graphql_ws::SUBPROTOCOL.to_string())
-    } else {
-        offered
-            .iter()
-            .find(|p| p.starts_with(CREDENTIAL_SUBPROTOCOL_PREFIX))
-            .or_else(|| offered.first())
-            .map(|p| p.to_string())
-    };
+    let agreed = Some(protocol.to_string());
 
     let Some(on_upgrade) = parts.extensions.remove::<OnUpgrade>() else {
         // HTTP/2 carries no Upgrade mechanism, and a server not built with
@@ -553,8 +560,19 @@ where
             // every message queued for this client — for as long as the
             // route's authorizer takes to answer, which is a network call.
             // TypeScript's per-message handlers run concurrently the same way.
-            Message::Text(text) => spawn_frame(control, id, text.into_bytes()),
-            Message::Binary(bytes) => spawn_frame(control, id, bytes.to_vec()),
+            // `gatecast.json.v1`: JSON objects in text frames, nothing else —
+            // never guessed at. ⇄ TypeScript `ws.ts`.
+            Message::Text(text) => {
+                if !matches!(gatecast_core::json::parse(&text), Some(Value::Object(_))) {
+                    let _ = io.write_all(&ws::close_frame(4400, "Invalid message: not a JSON object")).await;
+                    return Ok(false);
+                }
+                spawn_frame(control, id, text.into_bytes())
+            }
+            Message::Binary(_) => {
+                let _ = io.write_all(&ws::close_frame(1003, "gatecast.json.v1 carries text frames")).await;
+                return Ok(false);
+            }
         }
     }
 

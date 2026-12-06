@@ -296,7 +296,7 @@ async fn a_refused_upgrade_closes_its_connection() {
     let proxy = start().await;
     let mut stream = tokio::net::TcpStream::connect(proxy).await.unwrap();
     stream
-        .write_all(b"GET /office/x HTTP/1.1\r\nHost: x.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        .write_all(b"GET /office/x HTTP/1.1\r\nHost: x.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: gatecast.json.v1\r\n\r\n")
         .await
         .unwrap();
     let mut answer = Vec::new();

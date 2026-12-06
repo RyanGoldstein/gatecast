@@ -167,7 +167,7 @@ async fn the_proxy_records_TypeScripts_instruments_and_one_connected_trace() {
     let _ = response.into_body().collect().await;
 
     // ── a realtime session ───────────────────────────────────────────
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms"))
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms")))
         .await
         .unwrap();
     let _hello = socket.next().await;
@@ -303,4 +303,16 @@ async fn the_proxy_records_TypeScripts_instruments_and_one_connected_trace() {
         .attributes
         .iter()
         .any(|kv| kv.key.as_str() == "pubsub.authorized" && kv.value == Value::Bool(true)));
+}
+
+/// A gatecast client's request: it offers `gatecast.json.v1` (explicit
+/// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
+fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = request.into_client_request().unwrap();
+    let offered = match request.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
+        Some(existing) => format!("{existing}, gatecast.json.v1"),
+        None => "gatecast.json.v1".to_string(),
+    };
+    request.headers_mut().insert("sec-websocket-protocol", offered.parse().unwrap());
+    request
 }

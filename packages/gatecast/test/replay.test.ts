@@ -179,7 +179,7 @@ describe('resuming a pattern subscription', () => {
 
 /** A raw WebSocket exchange, to send what the client would not. */
 async function raw(path: string, frames: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
-  const ws = new WebSocket(`${base.replace('http', 'ws')}${path}`);
+  const ws = new WebSocket(`${base.replace('http', 'ws')}${path}`, 'gatecast.json.v1');
   const replies: Record<string, unknown>[] = [];
   await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
   ws.on('message', (m) => replies.push(JSON.parse(String(m)) as Record<string, unknown>));

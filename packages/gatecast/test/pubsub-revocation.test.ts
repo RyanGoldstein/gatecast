@@ -44,7 +44,7 @@ describe('revocation and the transport', () => {
 
   it('⚠ revoking a subscription unsubscribes it from the transport', async () => {
     const port = (server.server.address() as { port: number }).port;
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`, 'gatecast.json.v1');
     const frames: Record<string, unknown>[] = [];
     ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)) as Record<string, unknown>);
     await new Promise<void>((resolve) => { ws.onopen = () => resolve(); });

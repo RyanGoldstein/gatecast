@@ -121,6 +121,7 @@ async fn upgrade_status(url: String) -> StatusCode {
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("sec-websocket-protocol", "gatecast.json.v1")
         .body(Full::new(Bytes::new()))
         .unwrap();
     client().request(request).await.unwrap().status()
@@ -208,8 +209,8 @@ async fn connection_caps_and_the_connections_rate_limit_and_a_closed_connection_
         config.connection_caps = Arc::new(caps);
     })
     .await;
-    let (first, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
-    let (second, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (first, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
+    let (second, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     // ⚠ The per-key cap: 429.
     assert_eq!(upgrade_status(format!("http://{proxy}/rooms")).await, StatusCode::TOO_MANY_REQUESTS);
     drop(first);
@@ -223,6 +224,7 @@ async fn connection_caps_and_the_connections_rate_limit_and_a_closed_connection_
                 .header("upgrade", "websocket")
                 .header("sec-websocket-version", "13")
                 .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .header("sec-websocket-protocol", "gatecast.json.v1")
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -256,7 +258,7 @@ async fn limited_proxy(limits: serde_json::Value) -> SocketAddr {
 #[tokio::test]
 async fn subscriptions_per_connection_and_the_subscribe_publish_and_message_limits() {
     let proxy = limited_proxy(serde_json::json!({ "subscriptionsPerConnection": 2 })).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     let _hello = socket.next().await.unwrap().unwrap();
     assert!(!exchange(&mut socket, r#"{"topic":"open.t1","action":"subscribe","_ref":"r1"}"#).await.contains("error"));
     assert!(!exchange(&mut socket, r#"{"topic":"open.t2","action":"subscribe","_ref":"r2"}"#).await.contains("error"));
@@ -271,7 +273,7 @@ async fn subscriptions_per_connection_and_the_subscribe_publish_and_message_limi
         { "name": "pub", "count": "publishes", "key": "global", "rate": "1/min" }
     ] }))
     .await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     let _hello = socket.next().await.unwrap().unwrap();
     assert!(!exchange(&mut socket, r#"{"topic":"open.a","action":"subscribe","_ref":"s1"}"#).await.contains("error"));
     let refused = exchange(&mut socket, r#"{"topic":"open.b","action":"subscribe","_ref":"s2"}"#).await;
@@ -281,7 +283,7 @@ async fn subscriptions_per_connection_and_the_subscribe_publish_and_message_limi
     assert!(refused.starts_with(r#"{"topic":"open.a","action":"error","_ref":"p2","data":"RateLimited","retryAfterMs":"#), "{refused}");
 
     let proxy = limited_proxy(serde_json::json!({ "rate": [{ "name": "msg", "count": "messages", "key": "global", "rate": "1/min" }] })).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     let _hello = socket.next().await.unwrap().unwrap();
     assert!(!exchange(&mut socket, r#"{"topic":"open.a","action":"subscribe","_ref":"m1"}"#).await.contains("RateLimited"));
     let refused = exchange(&mut socket, r#"{"topic":"open.b","action":"subscribe"}"#).await;
@@ -296,11 +298,11 @@ async fn the_total_cap_is_503_and_frees_on_close() {
         );
     })
     .await;
-    let (first, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (first, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     assert_eq!(upgrade_status(format!("http://{proxy}/rooms")).await, StatusCode::SERVICE_UNAVAILABLE);
     drop(first);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let (again, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms")).await.unwrap();
+    let (again, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms"))).await.unwrap();
     drop(again);
 }
 
@@ -353,7 +355,7 @@ async fn the_bundles_are_served_by_version_as_typescript_serves_them() {
 #[tokio::test]
 async fn the_routes_ON_TOPIC_AUTH_decides_subscriptions_over_the_wire() {
     let proxy = start(false).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms"))
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms")))
         .await
         .unwrap();
     let _hello = socket.next().await.unwrap().unwrap();
@@ -407,7 +409,7 @@ async fn an_SSE_client_subscribes_through_the_MESSAGE_endpoint_and_receives_publ
     // Pushed to the connection too, as TypeScript does.
     assert!(next_event(&mut body).await.contains("subscribed"));
 
-    let (mut publisher, _) = tokio_tungstenite::connect_async(format!("ws://{proxy}/rooms"))
+    let (mut publisher, _) = tokio_tungstenite::connect_async(offer_json(format!("ws://{proxy}/rooms")))
         .await
         .unwrap();
     let _ = publisher.next().await;
@@ -479,4 +481,16 @@ async fn the_ORIGIN_allowlist_refuses_a_cross_site_connection_and_message_with_4
         client().request(request).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+}
+
+/// A gatecast client's request: it offers `gatecast.json.v1` (explicit
+/// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
+fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = request.into_client_request().unwrap();
+    let offered = match request.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
+        Some(existing) => format!("{existing}, gatecast.json.v1"),
+        None => "gatecast.json.v1".to_string(),
+    };
+    request.headers_mut().insert("sec-websocket-protocol", offered.parse().unwrap());
+    request
 }

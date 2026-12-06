@@ -158,7 +158,7 @@ async fn connect(url: String, principal: Option<&str>) -> Socket {
             .headers_mut()
             .insert("x-internal-principal", p.parse().unwrap());
     }
-    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::connect_async(offer_json(request)).await.unwrap();
     let _hello = socket.next().await.unwrap().unwrap();
     socket
 }
@@ -263,12 +263,12 @@ async fn ON_MESSAGE_redirects_the_forward_and_an_UNKNOWN_backend_is_named() {
     let proxy = proxy(echo_backend().await, 32, 30_000).await;
     let mut socket = connect(format!("ws://{proxy}/redirect"), None).await;
     socket
-        .send(Message::Text("not json at all".into()))
+        .send(Message::Text(r#"{"note":"redirected"}"#.into()))
         .await
         .unwrap();
     let echo = next_json(&mut socket).await;
     assert_eq!(echo["path"], "/elsewhere");
-    assert_eq!(echo["body"], "not json at all");
+    assert_eq!(echo["body"], r#"{"note":"redirected"}"#);
 
     let mut nowhere = connect(format!("ws://{proxy}/nowhere"), None).await;
     nowhere.send(Message::Text("{}".into())).await.unwrap();
@@ -322,4 +322,16 @@ async fn an_SSE_clients_message_is_forwarded_with_202_and_the_reply_pushed() {
         echo["headers"].get("proxy-principal-id").is_none(),
         "{echo}"
     );
+}
+
+/// A gatecast client's request: it offers `gatecast.json.v1` (explicit
+/// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
+fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    let mut request = request.into_client_request().unwrap();
+    let offered = match request.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()) {
+        Some(existing) => format!("{existing}, gatecast.json.v1"),
+        None => "gatecast.json.v1".to_string(),
+    };
+    request.headers_mut().insert("sec-websocket-protocol", offered.parse().unwrap());
+    request
 }

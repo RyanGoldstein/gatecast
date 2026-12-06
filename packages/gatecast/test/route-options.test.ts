@@ -98,7 +98,7 @@ describe.each(engines)('route options (%s listener)', (engine) => {
 
   it('a route\'s connection cap counts connections opened on it', async () => {
     const open = () => new Promise<WebSocket | number>((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`);
+      const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, 'gatecast.json.v1');
       ws.once('open', () => resolve(ws));
       ws.once('unexpected-response', (_q, r) => { r.resume(); resolve(r.statusCode!); });
       ws.once('error', () => undefined);

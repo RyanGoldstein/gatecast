@@ -47,7 +47,7 @@ const portOf = (s: StartServerResult) => (s.server.address() as AddressInfo).por
 
 /** A socket, and the reply to each frame by its `_ref` (or the raw frame). */
 async function socket(server: StartServerResult): Promise<{ ws: WebSocket; send: (frame: Record<string, unknown>) => Promise<string> }> {
-  const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`);
+  const ws = new WebSocket(`ws://127.0.0.1:${portOf(server)}/rooms`, 'gatecast.json.v1');
   const frames: string[] = [];
   const waiters: (() => void)[] = [];
   ws.on('message', (data) => { frames.push(data.toString()); waiters.splice(0).forEach((w) => w()); });
