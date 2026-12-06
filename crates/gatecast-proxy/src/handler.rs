@@ -422,11 +422,13 @@ impl PathPolicyConfig {
     }
 }
 
-/// A route's `transcode` option (`expose` is gRPC): the OpenAPI spec as JSON
-/// text, and the names and limit TypeScript's `TranscodeOption` carries.
+/// A route's `transcode` option: the OpenAPI spec as JSON text, and the
+/// names, limit and direction TypeScript's `TranscodeOption` carries.
 #[derive(Debug, Clone, Default)]
 pub struct TranscodeOption {
     pub spec_json: String,
+    /// gRPC clients and a REST backend (the default), or REST clients and a gRPC backend.
+    pub expose: crate::transcode::Expose,
     pub package_name: Option<String>,
     pub service_name: Option<String>,
     pub max_body_bytes: Option<usize>,
@@ -483,7 +485,8 @@ pub async fn start_server(
                 option.service_name,
                 option.max_body_bytes,
             )
-            .map_err(std::io::Error::other)?;
+            .map_err(std::io::Error::other)?
+            .with_expose(option.expose);
             transcodes.insert(handler.name().to_string(), Arc::new(compiled));
         }
     }

@@ -19,7 +19,7 @@ import type { IncomingMessage } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { compileOpenApi } from './schema/openapi.js';
 import { nativeBindings } from './native.js';
-import { frameGrpcMessage, GrpcStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
+import { frameGrpcMessage, GrpcStatus, grpcToHttpStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import { buildResponse, decodeText, encodeText, grpcWebContentType, parseGrpcWebContentType, type GrpcWebEncoding } from './schema/grpc-web.js';
 import type { HttpRule } from './schema/types.js';
 import { next, respond, type Module } from './module.js';
@@ -48,8 +48,12 @@ function percentEncode(text: string): string {
 export interface TranscodeOption {
   /** The OpenAPI 3 document: an object, or a path to a JSON file. */
   spec: string | Record<string, unknown>;
-  /** What clients see. `grpc`: gRPC and gRPC-Web clients, a REST backend. */
-  expose: 'grpc';
+  /**
+   * What clients see. `grpc`: gRPC and gRPC-Web clients, a REST backend.
+   * `rest`: REST (JSON) clients, a gRPC backend implementing the service the
+   * spec compiles to, reached over HTTP/2.
+   */
+  expose: 'grpc' | 'rest';
   /** Proto package for the generated service. Default: `openapi`. */
   packageName?: string;
   /** Service name. Default: `Api`. ⚠ Must not equal a schema name in the spec. */
@@ -74,6 +78,8 @@ export interface Codec {
 
 /** A compiled `transcode` option. */
 export interface RouteTranscode {
+  /** Which way: gRPC clients and a REST backend, or REST clients and a gRPC backend. */
+  expose: 'grpc' | 'rest';
   /** Paths and rules — and the JavaScript codec. */
   transcoder: Transcoder;
   /** The codec this route runs: the JavaScript one unless its plan chose native (`withCodecEngine`). */
@@ -121,8 +127,8 @@ const compiled = new WeakMap<object, RouteTranscode>();
 
 /** Compile a route's option. Throws, naming the route, when it cannot be served. */
 export function compileTranscode(routeName: string, option: TranscodeOption): RouteTranscode {
-  if (option.expose !== 'grpc') {
-    throw new Error(`route ${routeName}: transcode.expose must be "grpc" (got ${JSON.stringify(option.expose)})`);
+  if (option.expose !== 'grpc' && option.expose !== 'rest') {
+    throw new Error(`route ${routeName}: transcode.expose must be "grpc" or "rest" (got ${JSON.stringify(option.expose)})`);
   }
   const doc = typeof option.spec === 'string'
     ? JSON.parse(readFileSync(option.spec, 'utf8')) as Record<string, unknown>
@@ -140,6 +146,7 @@ export function compileTranscode(routeName: string, option: TranscodeOption): Ro
   const transcoder = Transcoder.from(result.descriptorSet, result.httpRules);
   const byPath = new Map(result.httpRules.map((rule) => [transcoder.grpcPath(rule), rule] as const));
   return {
+    expose: option.expose,
     transcoder,
     codec: jsCodec(transcoder),
     byPath,
@@ -200,8 +207,112 @@ function answer(wire: Wire, message: Buffer | undefined, status: GrpcStatus, tex
     : { body: Buffer.alloc(0), headers: { 'content-type': 'application/grpc', ...statusHeaders } };
 }
 
-/** The pipeline stage: gRPC in → REST to the backend → gRPC out. */
+/** `grpc-message` is percent-encoded (gRPC over HTTP/2). */
+function percentDecode(text: string): string {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
+/** A query string as the transcoder takes it: a repeated key, a list. */
+function queryOf(path: string): Record<string, string | string[]> {
+  const at = path.indexOf('?');
+  const out: Record<string, string | string[]> = {};
+  if (at < 0) return out;
+  for (const [name, value] of new URLSearchParams(path.slice(at + 1))) {
+    const prior = out[name];
+    out[name] = prior === undefined ? value : [...(Array.isArray(prior) ? prior : [prior]), value];
+  }
+  return out;
+}
+
+const json = (status: number, value: unknown) => respond(status, Buffer.from(JSON.stringify(value)), { 'content-type': 'application/json' });
+
+/**
+ * `expose: 'rest'`: REST in → gRPC to the backend → JSON out. A request
+ * matching an operation of the spec becomes its rpc's message (path, query
+ * and body merged, as gRPC-Gateway does) and goes to the backend as native
+ * gRPC over HTTP/2 (the forwarder: `grpc-upstream.ts`); the answer comes back
+ * as the operation's JSON — unwrapped from `<Rpc>Response { result }` — with
+ * a non-OK `grpc-status` as its HTTP status. Anything matching no operation
+ * is 404: a gRPC backend has no REST paths. The JavaScript codec, whatever
+ * the route's `codec` engine. ⇄ Rust `RestExposeModule`.
+ */
+function restExposeStage(req: IncomingMessage, transcode: RouteTranscode): Module {
+  let call: HttpRule | undefined;
+  return {
+    name: 'transcode',
+    engine: 'js',
+    hasResponsePhase: true,
+    async onRequest(ctx) {
+      const matched = transcode.transcoder.match(ctx.method, ctx.path);
+      if (!matched) return json(404, { error: 'Not found' });
+      if (matched.rule.streaming !== 'none') return json(501, { error: 'streaming rpcs are not served to REST clients' });
+      let body: unknown;
+      if (ctx.method !== 'GET' && ctx.method !== 'HEAD' && ctx.method !== 'DELETE') {
+        const raw = await readBounded(req, transcode.maxBodyBytes);
+        if (raw === 'too-large') {
+          recordRefusal('body_too_large');
+          return json(413, { error: 'request too large' });
+        }
+        if (raw.length > 0) {
+          try { body = JSON.parse(raw.toString('utf8')); } catch { return json(400, { error: 'the body is not JSON' }); }
+        }
+      }
+      let grpc;
+      try {
+        grpc = transcode.transcoder.restToGrpc(matched, queryOf(ctx.path), body);
+      } catch (err) {
+        return json(400, { error: err instanceof Error ? err.message : 'invalid request' });
+      }
+      call = matched.rule;
+      ctx.method = 'POST';
+      ctx.path = grpc.path;
+      const headers = { ...ctx.headers };
+      for (const name of ['content-type', 'content-length', 'accept', 'accept-encoding']) delete headers[name];
+      ctx.headers = headers;
+      ctx.setBody(grpc.frame);
+      return next;
+    },
+    async onResponse(ctx) {
+      if (!call || ctx.respondedBy !== 'forward' || !ctx.response) return next;
+      const response = ctx.response;
+      const body = response.body ?? Buffer.alloc(0);
+      const trailers = response.trailers ?? {};
+      const header = (name: string) => trailers[name] ?? (response.headers[name] as string | undefined);
+      const grpcStatus = header('grpc-status');
+      let status: number;
+      let value: unknown;
+      if (response.status !== 200 || grpcStatus === undefined) {
+        status = 502;
+        value = { error: `the backend did not answer as gRPC (HTTP ${response.status})` };
+      } else if (Number(grpcStatus) !== GrpcStatus.OK) {
+        const code = Number(grpcStatus) as GrpcStatus;
+        status = grpcToHttpStatus(code);
+        value = { error: percentDecode(header('grpc-message') ?? '') || GrpcStatus[code] || 'error', code };
+      } else {
+        try {
+          const decoded = transcode.transcoder.grpcToRest(call.rpc, body);
+          // The compiler wraps a schema'd answer as `<Rpc>Response { result }`.
+          const wrapped = call.responseType.endsWith(`.${call.rpc}Response`) && decoded !== null && typeof decoded === 'object';
+          status = 200;
+          value = wrapped ? ((decoded as { result?: unknown }).result ?? null) : decoded;
+        } catch (err) {
+          status = 502;
+          value = { error: `backend answer not transcodable: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      }
+      response.status = status;
+      response.headers = { 'content-type': 'application/json' };
+      response.body = Buffer.from(JSON.stringify(value));
+      delete response.trailers;
+      delete response.bodyStream;
+      return next;
+    },
+  };
+}
+
+/** The pipeline stage: gRPC in → REST to the backend → gRPC out (or, `expose: 'rest'`, the other way). */
 export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode): Module {
+  if (transcode.expose === 'rest') return restExposeStage(req, transcode);
   let call: { rule: HttpRule; wire: Wire } | undefined;
   const fail = (wire: Wire, status: GrpcStatus, message: string) => {
     const reply = answer(wire, undefined, status, message);

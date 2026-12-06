@@ -65,7 +65,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # A JWKS endpoint is HTTPS by definition — see `jwks.rs`. `webpki-roots` rather
 # than the platform store so a scratch container without ca-certificates fails
 # at build time rather than at the first authenticated request.
-hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "tls12", "webpki-roots"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "http2", "tls12", "webpki-roots"] }
 tokio-stream = "0.1"
 # The same roots `hyper-rustls` uses, needed by hand when a client certificate
 # forces an explicit `ClientConfig` — see `upstream_connector`.

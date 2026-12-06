@@ -82,16 +82,18 @@ use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
 use gatecast_proxy::{H3Proxy, Http3Server};
 
 /// A route's `transcode` block: `{ "spec": "<path to OpenAPI JSON>", "expose":
-/// "grpc", "packageName"?, "serviceName"?, "maxBodyBytes"? }`.
+/// "grpc" | "rest", "packageName"?, "serviceName"?, "maxBodyBytes"? }`.
 fn compile_route_transcode(route: &str, option: &serde_json::Value) -> Result<gatecast_proxy::transcode::RouteTranscode, String> {
     let field = |name: &str| option.get(name).and_then(|v| v.as_str()).map(str::to_string);
-    if field("expose").as_deref() != Some("grpc") {
-        return Err(format!("route {route}: transcode.expose must be \"grpc\""));
-    }
+    let expose = match field("expose").as_deref() {
+        Some("grpc") => gatecast_proxy::transcode::Expose::Grpc,
+        Some("rest") => gatecast_proxy::transcode::Expose::Rest,
+        _ => return Err(format!("route {route}: transcode.expose must be \"grpc\" or \"rest\"")),
+    };
     let path = field("spec").ok_or_else(|| format!("route {route}: transcode.spec (a path to an OpenAPI JSON file) is required"))?;
     let spec = std::fs::read_to_string(&path).map_err(|e| format!("route {route}: transcode.spec {path}: {e}"))?;
     let max_body = option.get("maxBodyBytes").and_then(|v| v.as_u64()).map(|n| n as usize);
-    gatecast_proxy::transcode::compile_transcode(route, &spec, field("packageName"), field("serviceName"), max_body)
+    gatecast_proxy::transcode::compile_transcode(route, &spec, field("packageName"), field("serviceName"), max_body).map(|t| t.with_expose(expose))
 }
 
 fn env(name: &str) -> Option<String> {

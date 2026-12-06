@@ -23,11 +23,34 @@ use crate::module::{Context, Engine, Flow, Module};
 /// gRPC's own default message limit.
 pub const DEFAULT_TRANSCODE_MAX_BODY: usize = 4 * 1024 * 1024;
 
+/// What a transcoding route's clients see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Expose {
+    /// gRPC and gRPC-Web clients, a REST backend.
+    #[default]
+    Grpc,
+    /// REST (JSON) clients, a gRPC backend implementing the compiled service.
+    Rest,
+}
+
 /// A route's compiled `transcode` option.
 pub struct RouteTranscode {
     transcoder: Transcoder,
     by_path: HashMap<String, HttpRule>,
     max_body: usize,
+    expose: Expose,
+}
+
+impl RouteTranscode {
+    /// The same option, serving `expose`'s clients. ⇄ TypeScript `expose`.
+    pub fn with_expose(mut self, expose: Expose) -> Self {
+        self.expose = expose;
+        self
+    }
+
+    pub fn expose(&self) -> Expose {
+        self.expose
+    }
 }
 
 impl std::fmt::Debug for RouteTranscode {
@@ -54,7 +77,7 @@ pub fn compile_transcode(
     let transcoder = Transcoder::from(&compiled.descriptor_set, &compiled.http_rules)
         .map_err(|e| format!("route {route}: transcode spec does not compile: {e}"))?;
     let by_path = compiled.http_rules.iter().map(|r| (Transcoder::grpc_path(r), r.clone())).collect();
-    Ok(RouteTranscode { transcoder, by_path, max_body: max_body.unwrap_or(DEFAULT_TRANSCODE_MAX_BODY) })
+    Ok(RouteTranscode { transcoder, by_path, max_body: max_body.unwrap_or(DEFAULT_TRANSCODE_MAX_BODY), expose: Expose::Grpc })
 }
 
 #[derive(Clone, Copy)]
@@ -225,5 +248,180 @@ impl Module for TranscodeModule {
             response.trailers = trailers;
         }
         Flow::Next
+    }
+}
+
+// ── expose: rest ──────────────────────────────────────────────────────
+
+/// The name `grpc-status` code `code` goes by, as TypeScript's `GrpcStatus` enum.
+fn status_name(code: GrpcStatus) -> &'static str {
+    const NAMES: [&str; 17] = [
+        "OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED",
+    ];
+    NAMES.get(code as usize).copied().unwrap_or("")
+}
+
+/// `grpc-message` is percent-encoded (gRPC over HTTP/2).
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// A query string as the transcoder takes it: a repeated key, a list.
+fn query_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    let Some((_, query)) = path.split_once('?') else { return out };
+    // `application/x-www-form-urlencoded`, as TypeScript's `URLSearchParams` reads it.
+    let decode = |part: &str| percent_decode(&part.replace('+', " "));
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let (name, value) = (decode(name), serde_json::Value::String(decode(value)));
+        match out.get_mut(&name) {
+            Some(serde_json::Value::Array(list)) => list.push(value),
+            Some(prior) => {
+                let first = prior.take();
+                *prior = serde_json::Value::Array(vec![first, value]);
+            }
+            None => {
+                out.insert(name, value);
+            }
+        }
+    }
+    out
+}
+
+fn json_answer(status: StatusCode, value: &serde_json::Value) -> Flow {
+    let mut headers = HeaderMap::new();
+    headers.insert(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    Flow::Respond { status, headers, body: Bytes::from(value.to_string()) }
+}
+
+/// `expose: "rest"`: REST in → native gRPC to the backend over HTTP/2 → JSON
+/// out, answered here. A request matching an operation of the spec becomes its
+/// rpc's message (path, query and body merged, as gRPC-Gateway does); the
+/// answer comes back as the operation's JSON — unwrapped from
+/// `<Rpc>Response { result }` — with a non-OK `grpc-status` as its HTTP
+/// status. Anything matching no operation is 404: a gRPC backend has no REST
+/// paths. ⇄ TypeScript `restExposeStage` with the forwarder's `forwardGrpc`.
+pub struct RestExposeModule {
+    transcode: std::sync::Arc<RouteTranscode>,
+    config: std::sync::Arc<crate::ProxyConfig>,
+    backend: crate::Backend,
+    chosen_name: Option<String>,
+}
+
+impl RestExposeModule {
+    pub fn new(
+        transcode: std::sync::Arc<RouteTranscode>,
+        config: std::sync::Arc<crate::ProxyConfig>,
+        backend: crate::Backend,
+        chosen_name: Option<String>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(RestExposeModule { transcode, config, backend, chosen_name })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for RestExposeModule {
+    fn name(&self) -> &str {
+        "transcode"
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        let error = |status: StatusCode, message: &str| json_answer(status, &serde_json::json!({ "error": message }));
+        let matched = match self.transcode.transcoder.match_route(ctx.method.as_str(), &ctx.path) {
+            Ok(Some(matched)) => matched,
+            _ => return error(StatusCode::NOT_FOUND, "Not found"),
+        };
+        if matched.rule.streaming != "none" {
+            return error(StatusCode::NOT_IMPLEMENTED, "streaming rpcs are not served to REST clients");
+        }
+        let mut body = None;
+        if !matches!(ctx.method, Method::GET | Method::HEAD | Method::DELETE) {
+            let raw = match ctx.body().await {
+                Ok(raw) => raw,
+                Err(e) => return error(StatusCode::BAD_REQUEST, &e.to_string()),
+            };
+            if raw.len() > self.transcode.max_body {
+                crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+                return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+            }
+            if !raw.is_empty() {
+                match serde_json::from_slice::<serde_json::Value>(&raw) {
+                    Ok(value) => body = Some(value),
+                    Err(_) => return error(StatusCode::BAD_REQUEST, "the body is not JSON"),
+                }
+            }
+        }
+        let (path, frame) = match self.transcode.transcoder.rest_to_grpc(&matched, &query_of(&ctx.path), body.as_ref()) {
+            Ok(call) => call,
+            Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+        };
+        // The route's backend — or the one a hook chose by assigning it.
+        let backend = match ctx.backend.as_deref() {
+            Some(picked) if Some(picked) != self.chosen_name.as_deref() => match self.config.backends.get(picked) {
+                Some(found) => found.clone(),
+                None => return error(StatusCode::BAD_GATEWAY, &format!("Unknown backend: {picked}")),
+            },
+            _ => self.backend.clone(),
+        };
+        let mut headers = ctx.headers.clone();
+        for name in ["content-type", "content-length", "accept", "accept-encoding"] {
+            headers.remove(name);
+        }
+        let rule = matched.rule;
+        let answer = match crate::grpc_upstream::call(&self.config, &backend, &path, &headers, ctx.principal.as_ref(), Bytes::from(frame)).await {
+            Ok(answer) => answer,
+            Err((status, why)) => return error(status, &why),
+        };
+        let header = |name: &str| -> Option<String> {
+            answer
+                .trailers
+                .as_ref()
+                .and_then(|t| t.get(name))
+                .or_else(|| answer.headers.get(name))
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let Some(grpc_status) = header("grpc-status").filter(|_| answer.status == StatusCode::OK) else {
+            return error(StatusCode::BAD_GATEWAY, &format!("the backend did not answer as gRPC (HTTP {})", answer.status.as_u16()));
+        };
+        let code: GrpcStatus = grpc_status.trim().parse().unwrap_or(status::UNKNOWN);
+        if code != status::OK {
+            let message = percent_decode(&header("grpc-message").unwrap_or_default());
+            let message = if message.is_empty() { status_name(code).to_string() } else { message };
+            let status = StatusCode::from_u16(gatecast_codec::grpc::grpc_to_http_status(code)).unwrap_or(StatusCode::BAD_GATEWAY);
+            return json_answer(status, &serde_json::json!({ "error": if message.is_empty() { "error".to_string() } else { message }, "code": code }));
+        }
+        match self.transcode.transcoder.grpc_to_rest(&rule.rpc, &answer.body) {
+            Ok(decoded) => {
+                // The compiler wraps a schema'd answer as `<Rpc>Response { result }`.
+                let value = if rule.response_type.ends_with(&format!(".{}Response", rule.rpc)) && decoded.is_object() {
+                    decoded.get("result").cloned().unwrap_or(serde_json::Value::Null)
+                } else {
+                    decoded
+                };
+                json_answer(StatusCode::OK, &value)
+            }
+            Err(e) => error(StatusCode::BAD_GATEWAY, &format!("backend answer not transcodable: {e}")),
+        }
     }
 }

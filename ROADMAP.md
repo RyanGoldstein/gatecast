@@ -37,7 +37,7 @@ In both runtimes, off by default (`http3` feature in the Rust crates; TLS termin
 
 ### gRPC and transcoding
 Code complete in both runtimes.
-- **Route transcoding, next steps** (v1 serves a REST backend to unary gRPC and gRPC-Web clients in both runtimes, `docs/TRANSCODING.md`): `expose: 'rest'` (a gRPC backend served to REST clients); streaming rpcs; compressed messages.
+- **Route transcoding, next steps** (both directions for unary rpcs in both runtimes, `docs/TRANSCODING.md`: a REST backend to gRPC and gRPC-Web clients, and `expose: 'rest'`, a gRPC backend to REST clients): streaming rpcs; compressed messages; literal paths before templates when matching.
 
 ### Telemetry intake
 - **Optional authentication** works on routes in both runtimes (`{ methods, required: false }`): a signed-in caller's principal reaches the collector in the principal header, anyone else is admitted anonymously. Open:

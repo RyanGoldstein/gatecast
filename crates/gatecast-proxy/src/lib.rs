@@ -34,6 +34,7 @@ pub mod control;
 pub mod h3_bridge;
 pub mod exchange;
 pub mod graphql;
+pub(crate) mod grpc_upstream;
 pub mod replay;
 pub mod log;
 pub mod handler;
@@ -727,10 +728,10 @@ pub const DEFAULT_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub const DEFAULT_MAX_HEADER_BYTES: usize = 16 * 1024;
 
 /// The backend did not send its response headers in time.
-struct BackendTimedOut(std::time::Duration);
+pub(crate) struct BackendTimedOut(pub(crate) std::time::Duration);
 
 /// A backend call, bounded by `backend_timeout`.
-async fn within_backend_timeout<T>(
+pub(crate) async fn within_backend_timeout<T>(
     limit: Option<std::time::Duration>,
     call: impl std::future::Future<Output = T>,
 ) -> Result<T, BackendTimedOut> {
@@ -863,6 +864,16 @@ fn upstream_connector(
     roots: Option<rustls::RootCertStore>,
     client_cert: Option<UpstreamClientCert>,
 ) -> hyper_rustls::HttpsConnector<HttpConnector> {
+    upstream_connector_for(roots, client_cert, false)
+}
+
+/// The upstream connector; `http2`: offer only `h2` over TLS (native gRPC to
+/// a backend, `grpc_upstream`), else HTTP/1.1.
+pub(crate) fn upstream_connector_for(
+    roots: Option<rustls::RootCertStore>,
+    client_cert: Option<UpstreamClientCert>,
+    http2: bool,
+) -> hyper_rustls::HttpsConnector<HttpConnector> {
     let builder = hyper_rustls::HttpsConnectorBuilder::new();
     // ⚠ A client certificate needs an explicit `ClientConfig`, so the webpki
     // roots are loaded by hand for that case rather than through the
@@ -896,13 +907,15 @@ fn upstream_connector(
             builder.with_tls_config(config)
         }
     };
-    builder
-        // ⚠ Both, and in that order. An https backend gets TLS; an http one is
-        // still plaintext. Forcing `https_only` would break every in-cluster
-        // backend addressed by service name.
-        .https_or_http()
-        .enable_http1()
-        .build()
+    // ⚠ Both, and in that order. An https backend gets TLS; an http one is
+    // still plaintext. Forcing `https_only` would break every in-cluster
+    // backend addressed by service name.
+    let builder = builder.https_or_http();
+    if http2 {
+        builder.enable_http2().build()
+    } else {
+        builder.enable_http1().build()
+    }
 }
 
 /// The response body the proxy hands back.
@@ -1464,7 +1477,12 @@ async fn forward(
     // gRPC ⇄ REST, last before the wire, as TypeScript: hooks see what the
     // client sent.
     if let Some(transcode) = config.transcodes.get(&route_name) {
-        modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode)));
+        if transcode.expose() == crate::transcode::Expose::Rest {
+            // A gRPC backend for REST clients: answered by the module itself.
+            modules.push(crate::transcode::RestExposeModule::new(Arc::clone(transcode), Arc::clone(&config), backend.clone(), chosen_name.clone()));
+        } else {
+            modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode)));
+        }
     }
     modules.push(crate::stages::ForwardModule::new(
         Arc::clone(&shared),

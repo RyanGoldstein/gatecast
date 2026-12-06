@@ -33,6 +33,7 @@
  * `ctx.deliver`, and the listener that owns the socket supplies that.
  */
 
+import { forwardGrpc } from './grpc-upstream.js';
 import type { IncomingMessage } from 'node:http';
 import { SpanKind } from '@opentelemetry/api';
 import type { ProxyConfig } from './config.js';
@@ -440,6 +441,18 @@ export function forwardStage(
         // same route — which looks like an intermittent backend fault, not a
         // config error.
         const upstreamTls = upstreamSecureContext(config.upstreamTls);
+
+        // A gRPC backend served to REST clients (`transcode.expose: 'rest'`):
+        // native gRPC over HTTP/2, the stage's framed message, trailers kept.
+        if (route.transcode?.expose === 'rest') {
+          injectTraceContext(outgoingHeaders);
+          const answer = await forwardGrpc(backendUrl, path, outgoingHeaders, await ctx.body(), config.backendTimeoutMs, upstreamTls);
+          getInstruments().backendInFlight.add(-1, attrs);
+          getInstruments().backendRequestDuration.record(performance.now() - backendStart, attrs);
+          ctx.response = { status: answer.status, headers: answer.headers, body: answer.body, trailers: answer.trailers };
+          ctx.respondedBy = FORWARD;
+          return next;
+        }
 
         const h3 = await forwardOverHttp3(req, route, config, ctx, backendUrl, backendName, path, outgoingHeaders);
         if (h3 !== undefined) {

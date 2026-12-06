@@ -1,4 +1,5 @@
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
+import { closeGrpcSessions } from './grpc-upstream.js';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
 import { handleSession, resolveSession } from './session.js';
@@ -2195,6 +2196,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
   server.on('close', () => {
     for (const extra of extraServers.values()) extra.close();
+    closeGrpcSessions();
     if (options.onShutdown) {
       Promise.resolve(options.onShutdown()).catch((err) => {
         console.error(`${logPrefix()}: onShutdown error:`, err);
