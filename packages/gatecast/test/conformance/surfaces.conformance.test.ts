@@ -29,7 +29,7 @@ import { nativeAvailable } from '../../src/native.js';
  */
 
 interface NativeSurfaces {
-  endpointsFor(messaging: boolean, pubsub: boolean): string[];
+  endpointsFor(messaging: boolean, pubsub: boolean, browserTools?: boolean): string[];
   surfacesReplay(request: string): string;
 }
 
@@ -65,12 +65,18 @@ describe('endpoint derivation — TypeScript vs Rust', () => {
     }
   });
 
-  it.skipIf(!available)('both derive NOTHING from no capabilities', () => {
-    // Agreement on emptiness specifically: two implementations that both served
-    // `publish` unconditionally would agree perfectly and both be wrong.
+  it.skipIf(!available)('both derive ONLY readiness from no capabilities', () => {
+    // Agreement on near-emptiness specifically: two implementations that both
+    // served `publish` unconditionally would agree perfectly and both be wrong.
     const native = loadNative();
-    expect([...endpointsFor({})]).toEqual([]);
-    expect(native.endpointsFor(false, false)).toEqual([]);
+    expect([...endpointsFor({})]).toEqual(['ready']);
+    expect(native.endpointsFor(false, false)).toEqual(['ready']);
+  });
+
+  it.skipIf(!available)('both serve the browser tools without messaging: client and worker, not message', () => {
+    const native = loadNative();
+    expect([...endpointsFor({ browserTools: true })].sort()).toEqual(['client', 'ready', 'worker']);
+    expect([...native.endpointsFor(false, false, true)].sort()).toEqual(['client', 'ready', 'worker']);
   });
 
   it.skipIf(!available)('both require a TRANSPORT for publish, not just messaging', () => {
@@ -90,8 +96,9 @@ describe('endpoint derivation — TypeScript vs Rust', () => {
     const frontend = all.filter((e) => (FRONTEND_ENDPOINTS as readonly string[]).includes(e));
     expect(canonical(backend)).toEqual(canonical(BACKEND_ENDPOINTS));
     expect(canonical(frontend)).toEqual(canonical(FRONTEND_ENDPOINTS));
-    // Nothing is in neither list.
-    expect(backend.length + frontend.length).toBe(all.length);
+    // Nothing is in neither list but readiness, which goes with the surface
+    // taking traffic (docs/READINESS.md).
+    expect(all.filter((e) => !backend.includes(e) && !frontend.includes(e))).toEqual(['ready']);
   });
 });
 

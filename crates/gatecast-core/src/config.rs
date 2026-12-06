@@ -288,7 +288,14 @@ pub fn build_policy(raw: &RawConfig) -> Result<PolicySet, ConfigError> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(crate::surfaces::DEFAULT_PREFIX),
-            split_list(raw.control_endpoints),
+            {
+                // Readiness on every listener, whatever CONTROL_ENDPOINTS lists.
+                let mut endpoints = split_list(raw.control_endpoints);
+                if !endpoints.iter().any(|e| e == "ready") {
+                    endpoints.push("ready".into());
+                }
+                endpoints
+            },
         )],
         default_method,
     })

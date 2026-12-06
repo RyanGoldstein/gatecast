@@ -251,17 +251,23 @@ describe('resolveSurfaces — endpoint groups split across surfaces', () => {
 });
 
 describe('endpoints derived from route capabilities', () => {
-  it('serves NO control endpoints when nothing is realtime', () => {
+  it('serves only readiness when nothing is realtime', () => {
     // The apm/metrics-only shape. An endpoint nothing needs should not be
     // reachable — the message bus was served on a telemetry hostname for
-    // exactly as long as these existed with no route using them.
+    // exactly as long as these existed with no route using them. Readiness is
+    // the one every surface taking traffic needs (docs/READINESS.md).
     const [surface] = resolveSurfaces({ proxyPort: 3000, capabilities: {} });
-    expect([...surface.endpoints]).toEqual([]);
+    expect([...surface.endpoints]).toEqual(['ready']);
+  });
+
+  it('the browser tools without messaging: the script and worker, not the write path', () => {
+    const [surface] = resolveSurfaces({ proxyPort: 3000, capabilities: { browserTools: true } });
+    expect([...surface.endpoints].sort()).toEqual(['client', 'ready', 'worker']);
   });
 
   it('a transport alone serves publish — a publisher-only node', () => {
     const [surface] = resolveSurfaces({ proxyPort: 3000, capabilities: { pubsub: true } });
-    expect([...surface.endpoints]).toEqual(['publish']);
+    expect([...surface.endpoints].sort()).toEqual(['publish', 'ready']);
   });
 
   it('realtime WITHOUT a transport serves no publish endpoint', () => {
@@ -271,7 +277,7 @@ describe('endpoints derived from route capabilities', () => {
     // would reach only co-located subscribers on a multi-replica deployment, and
     // silently. Absent beats silently lossy.
     const [surface] = resolveSurfaces({ proxyPort: 3000, capabilities: { messaging: true } });
-    expect([...surface.endpoints].sort()).toEqual(['callback', 'client', 'message', 'worker']);
+    expect([...surface.endpoints].sort()).toEqual(['callback', 'client', 'message', 'ready', 'worker']);
     expect(surface.endpoints.has('publish')).toBe(false);
   });
 
@@ -280,7 +286,7 @@ describe('endpoints derived from route capabilities', () => {
       proxyPort: 3000, capabilities: { messaging: true, pubsub: true },
     });
     expect([...surface.endpoints].sort()).toEqual(
-      ['callback', 'client', 'message', 'publish', 'worker'],
+      ['callback', 'client', 'message', 'publish', 'ready', 'worker'],
     );
   });
 
@@ -297,7 +303,7 @@ describe('endpoints derived from route capabilities', () => {
     // The split is intrinsic to the endpoint, not to the deployment; `trusted`
     // is the deployment's half of the answer and is already declared.
     expect(byName.internal).toEqual(['callback', 'publish']);
-    expect(byName.public).toEqual(['client', 'message', 'worker']);
+    expect(byName.public).toEqual(['client', 'message', 'ready', 'worker']);
   });
 
   it('keeps everything on one surface when none is trusted', () => {
@@ -307,7 +313,7 @@ describe('endpoints derived from route capabilities', () => {
       surfaces: { only: { proxy: true } },
     });
     expect([...surfaces[0].endpoints].sort()).toEqual(
-      ['callback', 'client', 'message', 'publish', 'worker'],
+      ['callback', 'client', 'message', 'publish', 'ready', 'worker'],
     );
   });
 

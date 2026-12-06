@@ -339,8 +339,8 @@ pub fn rpc_replay(script: Vec<String>, max_in_flight: u32) -> Vec<String> {
 /// route using them is what once made a telemetry hostname an anonymous message
 /// bus.
 #[napi]
-pub fn endpoints_for(messaging: bool, pubsub: bool) -> Vec<String> {
-    gatecast_core::surfaces::endpoints_for(gatecast_core::surfaces::RouteCapabilities { messaging, pubsub })
+pub fn endpoints_for(messaging: bool, pubsub: bool, browser_tools: Option<bool>) -> Vec<String> {
+    gatecast_core::surfaces::endpoints_for(gatecast_core::surfaces::RouteCapabilities { messaging, pubsub, browser_tools: browser_tools == Some(true) })
         .into_iter()
         .map(|e| e.to_string())
         .collect()
@@ -390,6 +390,7 @@ pub fn surfaces_replay(request: String) -> String {
     let capabilities = request["capabilities"].as_object().map(|c| RouteCapabilities {
         messaging: c.get("messaging").and_then(Value::as_bool) == Some(true),
         pubsub: c.get("pubsub").and_then(Value::as_bool) == Some(true),
+        browser_tools: c.get("browserTools").and_then(Value::as_bool) == Some(true),
     });
     let proxy_port = request["proxyPort"].as_u64().unwrap_or(0) as u16;
     let input = ResolveSurfacesInput {

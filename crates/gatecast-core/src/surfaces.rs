@@ -24,7 +24,7 @@
 //! configuration with the field absent must land on deny — invariant 1.
 
 /// Every control endpoint, in a stable order.
-pub const CONTROL_ENDPOINTS: [&str; 6] = ["publish", "callback", "message", "client", "worker", "config"];
+pub const CONTROL_ENDPOINTS: [&str; 7] = ["publish", "callback", "message", "client", "worker", "config", "ready"];
 
 /// Called by an OPERATOR — never derived, opt-in per surface (TypeScript's
 /// `OPERATOR_ENDPOINTS`): `config` changes how every request is served.
@@ -45,6 +45,9 @@ pub struct RouteCapabilities {
     pub messaging: bool,
     /// Some route publishes through a cross-instance transport.
     pub pubsub: bool,
+    /// The browser tools without messaging: a session is configured, or
+    /// `browserTools` — `client` and `worker`, not `message`. ⇄ TypeScript.
+    pub browser_tools: bool,
 }
 
 /// The control endpoints a set of capabilities requires.
@@ -63,7 +66,16 @@ pub fn endpoints_for(capabilities: RouteCapabilities) -> Vec<&'static str> {
         needed.push("publish");
     }
 
+    // Readiness: every surface a load balancer or kubelet might probe.
+    needed.push("ready");
+
+    // The served script without messaging: sessions and diagnose.
+    if capabilities.browser_tools {
+        needed.extend(["client", "worker"]);
+    }
+
     if !capabilities.messaging {
+        needed.sort_by_key(|e| CONTROL_ENDPOINTS.iter().position(|c| c == e).unwrap_or(usize::MAX));
         return needed;
     }
 
@@ -74,6 +86,8 @@ pub fn endpoints_for(capabilities: RouteCapabilities) -> Vec<&'static str> {
     // Browser-facing: the client bundle, the SharedWorker it starts, and the
     // client's write path.
     needed.extend(FRONTEND_ENDPOINTS);
+    needed.sort();
+    needed.dedup();
 
     // Canonical order, so two deployments with the same capabilities produce
     // identical startup output and can be diffed.
@@ -356,6 +370,9 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
     if path == format!("{prefix}/config") {
         return hosted("config");
     }
+    if path == format!("{prefix}/ready") || path.starts_with(&format!("{prefix}/ready?")) {
+        return hosted("ready");
+    }
     None
 }
 
@@ -551,17 +568,23 @@ mod tests {
     }
 
     #[test]
-    fn no_capabilities_means_NO_endpoints_at_all() {
+    fn no_capabilities_means_only_ready() {
         // The bug this prevents: `publish` and `callback` existing on a
         // deployment with no route using them served an anonymous message bus on
-        // a telemetry hostname.
-        assert!(endpoints_for(RouteCapabilities::default()).is_empty());
+        // a telemetry hostname. Readiness is the one endpoint every surface needs.
+        assert_eq!(endpoints_for(RouteCapabilities::default()), vec!["ready"]);
+    }
+
+    #[test]
+    fn browser_tools_bring_the_script_and_worker_not_the_write_path() {
+        let e = endpoints_for(RouteCapabilities { messaging: false, pubsub: false, browser_tools: true });
+        assert_eq!(e, vec!["client", "worker", "ready"]);
     }
 
     #[test]
     fn messaging_brings_the_browser_endpoints_and_callback() {
-        let e = endpoints_for(RouteCapabilities { messaging: true, pubsub: false });
-        assert_eq!(e, vec!["callback", "message", "client", "worker"]);
+        let e = endpoints_for(RouteCapabilities { messaging: true, pubsub: false, browser_tools: false });
+        assert_eq!(e, vec!["callback", "message", "client", "worker", "ready"]);
         // NOT publish — that needs a transport.
         assert!(!e.contains(&"publish"));
     }
@@ -571,27 +594,27 @@ mod tests {
         // Serving it without one means serving an optimisation with nothing to
         // optimise: on more than one replica it silently reaches only the
         // subscribers sharing a pod with the publisher.
-        let e = endpoints_for(RouteCapabilities { messaging: false, pubsub: true });
-        assert_eq!(e, vec!["publish"]);
+        let e = endpoints_for(RouteCapabilities { messaging: false, pubsub: true, browser_tools: false });
+        assert_eq!(e, vec!["publish", "ready"]);
     }
 
     #[test]
     fn both_capabilities_bring_everything() {
-        let e = endpoints_for(RouteCapabilities { messaging: true, pubsub: true });
-        assert_eq!(e, vec!["publish", "callback", "message", "client", "worker"]);
+        let e = endpoints_for(RouteCapabilities { messaging: true, pubsub: true, browser_tools: false });
+        assert_eq!(e, vec!["publish", "callback", "message", "client", "worker", "ready"]);
     }
 
     #[test]
     fn backend_endpoints_go_to_the_trusted_surface() {
         let resolved = resolve(
             &[surface("public", false, true), surface("internal", true, false)],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         let internal = resolved.iter().find(|s| s.name == "internal").unwrap();
         let public = resolved.iter().find(|s| s.name == "public").unwrap();
 
         assert_eq!(internal.endpoints, vec!["publish", "callback"]);
-        assert_eq!(public.endpoints, vec!["message", "client", "worker"]);
+        assert_eq!(public.endpoints, vec!["message", "client", "worker", "ready"]);
     }
 
     #[test]
@@ -599,7 +622,7 @@ mod tests {
         // A browser cannot reach it, so serving them there serves them nowhere.
         let resolved = resolve(
             &[surface("internal", true, false), surface("public", false, true)],
-            RouteCapabilities { messaging: true, pubsub: false },
+            RouteCapabilities { messaging: true, pubsub: false, browser_tools: false },
         );
         let internal = resolved.iter().find(|s| s.name == "internal").unwrap();
         assert_eq!(internal.endpoints, vec!["callback"]);
@@ -609,11 +632,11 @@ mod tests {
     fn with_one_surface_everything_lands_on_it() {
         let resolved = resolve(
             &[surface("main", false, true)],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         assert_eq!(
             resolved[0].endpoints,
-            vec!["publish", "callback", "message", "client", "worker"]
+            vec!["publish", "callback", "message", "client", "worker", "ready"]
         );
     }
 
@@ -621,7 +644,7 @@ mod tests {
     fn a_single_untrusted_surface_hosting_publish_WARNS() {
         let resolved = resolve(
             &[surface("main", false, true)],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         let w = warnings(&resolved);
         assert_eq!(w.len(), 1);
@@ -633,7 +656,7 @@ mod tests {
     fn publish_on_a_trusted_surface_is_quiet() {
         let resolved = resolve(
             &[surface("public", false, true), surface("internal", true, false)],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         assert!(warnings(&resolved).is_empty());
     }
@@ -642,7 +665,7 @@ mod tests {
     fn no_publish_endpoint_means_no_warning() {
         let resolved = resolve(
             &[surface("main", false, true)],
-            RouteCapabilities { messaging: true, pubsub: false },
+            RouteCapabilities { messaging: true, pubsub: false, browser_tools: false },
         );
         assert!(warnings(&resolved).is_empty());
     }
@@ -655,7 +678,7 @@ mod tests {
         explicit.endpoints = Some(vec!["message".into()]);
         let resolved = resolve(
             &[explicit],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         assert_eq!(resolved[0].endpoints, vec!["message"]);
     }
@@ -668,7 +691,7 @@ mod tests {
         explicit.endpoints = Some(vec!["publish".into()]);
         let resolved = resolve(
             &[surface("public", false, true), explicit],
-            RouteCapabilities { messaging: true, pubsub: true },
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
         );
         let public = resolved.iter().find(|s| s.name == "public").unwrap();
         assert!(public.endpoints.is_empty());
@@ -678,8 +701,8 @@ mod tests {
     fn endpoint_order_is_canonical_not_incidental() {
         // So two deployments with the same capabilities produce identical
         // startup output and can be diffed.
-        let a = endpoints_for(RouteCapabilities { messaging: true, pubsub: true });
-        let b = endpoints_for(RouteCapabilities { pubsub: true, messaging: true });
+        let a = endpoints_for(RouteCapabilities { messaging: true, pubsub: true, browser_tools: false });
+        let b = endpoints_for(RouteCapabilities { pubsub: true, messaging: true, browser_tools: false });
         assert_eq!(a, b);
         assert_eq!(a.first(), Some(&"publish"));
     }
@@ -742,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_control_path_ELSEWHERE_is_one_that_surface_HOSTS() {
-        let all = resolve(&[surface("public", false, true), surface("internal", true, false)], RouteCapabilities { messaging: true, pubsub: true });
+        let all = resolve(&[surface("public", false, true), surface("internal", true, false)], RouteCapabilities { messaging: true, pubsub: true, browser_tools: false });
         assert!(is_control_path_elsewhere("/_/publish/a/b", &all, 3000));
         assert!(is_control_path_elsewhere("/_/callback/c1/sig", &all, 3000));
         // Served on this port, not elsewhere.
@@ -762,7 +785,7 @@ mod tests {
     fn warns_about_a_trusted_surface_SHARING_a_public_port() {
         let mut internal = surface("internal", true, false);
         internal.port = None;
-        let all = resolve(&[surface("public", false, true), internal], RouteCapabilities { messaging: true, pubsub: true });
+        let all = resolve(&[surface("public", false, true), internal], RouteCapabilities { messaging: true, pubsub: true, browser_tools: false });
         let w = warn_about_surfaces(&all, "dp");
         assert!(w.iter().any(|w| w.contains("shares port 3000 with untrusted surface(s) \"public\"")), "{w:?}");
     }

@@ -19,7 +19,7 @@ import { parseProxyPath, parsePublishPath } from './connections.js';
  */
 
 /** The control endpoints a surface can host. */
-export const CONTROL_ENDPOINTS = ['publish', 'callback', 'message', 'client', 'worker', 'config'] as const;
+export const CONTROL_ENDPOINTS = ['publish', 'callback', 'message', 'client', 'worker', 'config', 'ready'] as const;
 export type ControlEndpoint = (typeof CONTROL_ENDPOINTS)[number];
 
 /** Endpoints backends call. */
@@ -137,6 +137,14 @@ export interface RouteCapabilities {
    * `publish` endpoint to exist at all — see `endpointsFor`.
    */
   pubsub?: boolean;
+  /**
+   * The browser tools are wanted without messaging: a session (mint or accept)
+   * is configured, or `browserTools: true`. The served script carries
+   * `gatecast.session()` and `gatecast.diagnose()` as well as the messaging
+   * client, so `client` and `worker` are served — but not `message`, the
+   * messaging write path.
+   */
+  browserTools?: boolean;
 }
 
 /**
@@ -184,6 +192,15 @@ export function endpointsFor(capabilities: RouteCapabilities): Set<ControlEndpoi
   // with more than one replica it silently reaches only the subscribers that
   // share a pod with the publisher. Absent beats silently lossy.
   if (capabilities.pubsub) needed.add('publish');
+
+  // Readiness (ready.ts): every surface a load balancer or kubelet might probe.
+  needed.add('ready');
+
+  // The served script without messaging: sessions and diagnose.
+  if (capabilities.browserTools) {
+    needed.add('client');
+    needed.add('worker');
+  }
 
   if (!capabilities.messaging) return needed;
 
@@ -351,6 +368,7 @@ export function controlEndpointAt(url: string, surface: ResolvedSurface): Contro
   const bundle = bundlePath(url, prefix);
   if (bundle) return hosted(bundle.endpoint);
   if (url === `${prefix}/config`) return hosted('config');
+  if (url === `${prefix}/ready` || url.startsWith(`${prefix}/ready?`)) return hosted('ready');
   return undefined;
 }
 

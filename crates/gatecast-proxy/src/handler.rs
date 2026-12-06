@@ -378,6 +378,9 @@ pub struct ServerOptions {
     /// The server-wide session handoff, by host (`docs/SESSION.md`). Routes
     /// may have their own (`RouteHandler::session`).
     pub session: Option<crate::session::SessionConfig>,
+    /// Serve the browser files without messaging — TypeScript's
+    /// `browserTools`. Implied by any session.
+    pub browser_tools: bool,
     /// The app's Redis, for replay's shared store (docs/REPLAY.md) —
     /// TypeScript's `pubsubConfig.redis`. `None`: replay keeps memory only.
     pub replay_redis: Option<crate::pubsub::RedisConfig>,
@@ -501,6 +504,8 @@ pub async fn start_server(
     let capabilities = surfaces_mod::RouteCapabilities {
         messaging: handlers.iter().any(|h| h.messaging()),
         pubsub: options.pubsub.is_some(),
+        // The served script is also the session and diagnose tools. ⇄ TypeScript.
+        browser_tools: options.browser_tools || options.session.is_some() || handlers.iter().any(|h| h.session().is_some()),
     };
     let resolved = surfaces_mod::resolve_surfaces(&surfaces_mod::ResolveSurfacesInput {
         surfaces: &options.surfaces,

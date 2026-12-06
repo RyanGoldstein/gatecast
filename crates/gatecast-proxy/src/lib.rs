@@ -42,6 +42,7 @@ pub mod module;
 pub mod mtls;
 pub mod pubsub;
 pub mod rate_store;
+pub mod ready;
 pub mod route_options;
 pub mod session;
 pub mod stages;
@@ -300,6 +301,8 @@ pub struct ProxyConfig {
     /// Server-wide `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), against
     /// the client address. Routes carry their own (`Route::ip`).
     pub ip_list: Option<gatecast_core::ip_list::IpList>,
+    /// Readiness (`<prefix>/ready`): the loopback echo and the drain flag. ⇄ TypeScript `ready.ts`.
+    pub ready: Arc<crate::ready::Ready>,
     /// Routes' own connection caps, by route name (`route_options`).
     pub route_caps: std::collections::HashMap<String, Arc<gatecast_core::rate_limit::ConnectionCaps>>,
     /// Routes' own session handoff, by route name (`route_options`).
@@ -443,6 +446,7 @@ impl ProxyConfig {
             limiter: None,
             connection_caps: Default::default(),
             ip_list: None,
+            ready: Arc::default(),
             route_caps: std::collections::HashMap::new(),
             route_sessions: std::collections::HashMap::new(),
             transcodes: std::collections::HashMap::new(),
@@ -1231,6 +1235,11 @@ async fn forward(
             // something and dropping it is worse than saying so.
             gatecast_core::pipeline::Decision::Control { endpoint, surface } => {
                 let surface = &policy.surfaces[surface];
+                // Readiness needs no control plane, and no credential — a load
+                // balancer and the kubelet probe it. ⇄ TypeScript.
+                if endpoint == "ready" {
+                    return Ok(serve_ready(&parts.method, &config, &client).await);
+                }
                 if config.control.is_none() {
                     return Ok(error_response(
                         StatusCode::NOT_IMPLEMENTED,
@@ -2272,6 +2281,25 @@ fn serve_bundle(control: &crate::control::ControlPlane, bundle: &gatecast_core::
     response.body(Full::new(body).map_err(|never| match never {}).boxed()).expect("bundle response builds")
 }
 
+/// `<prefix>/ready`: GET or HEAD; 200 `{"status":"ready"}`, or 503 with why. ⇄ TypeScript.
+async fn serve_ready(method: &http::Method, config: &ProxyConfig, client: &HttpClient) -> Response<ProxyBody> {
+    if method != http::Method::GET && method != http::Method::HEAD {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    let (status, body) = match config.ready.probe(client).await {
+        Ok(()) => (StatusCode::OK, r#"{"status":"ready"}"#.to_string()),
+        Err(crate::ready::NotReady::Draining) => (StatusCode::SERVICE_UNAVAILABLE, r#"{"status":"draining","reason":"draining"}"#.to_string()),
+        Err(why) => (StatusCode::SERVICE_UNAVAILABLE, format!(r#"{{"status":"unready","reason":"{}"}}"#, why.as_str())),
+    };
+    let body = if method == http::Method::HEAD { Bytes::new() } else { Bytes::from(body) };
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .header("cache-control", "no-store")
+        .body(Full::new(body).map_err(|never| match never {}).boxed())
+        .expect("ready response builds")
+}
+
 /// Serve one control endpoint.
 ///
 /// Kept out of `forward` because it is a different shape of work: `forward`
@@ -3222,6 +3250,11 @@ impl HttpServer {
         let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let idle = Arc::new(tokio::sync::Notify::new());
 
+        // Readiness' echo backend, before the first connection is accepted.
+        if let Err(err) = self.config.ready.start_echo().await {
+            gatecast_core::dp_error!("gatecast-proxy: readiness echo backend did not start ({err}): /ready will answer 503");
+        }
+
         tokio::pin!(shutdown);
         // ⚠ A DEADLINE, not a sleep. An earlier version awaited the pre-stop
         // delay inside the shutdown branch, which stopped polling `accept()`
@@ -3249,6 +3282,11 @@ impl HttpServer {
                 None => tokio::select! {
                     biased;
                     _ = &mut shutdown => {
+                        // ⚠ FIRST: readiness answers 503 from now on, while
+                        // the listener keeps accepting through the pre-stop
+                        // window — load balancers stop sending new connections
+                        // before accepting stops. ⇄ TypeScript `stop()`.
+                        self.config.ready.drain();
                         if drain.pre_stop.is_zero() {
                             break;
                         }

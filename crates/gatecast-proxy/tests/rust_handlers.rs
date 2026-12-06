@@ -202,6 +202,7 @@ async fn start_with(backend: SocketAddr, calls: Arc<AtomicUsize>, response_heade
         limiter: None,
         connection_caps: None,
         session: None,
+        browser_tools: false,
         replay_redis: None,
         webhooks: None,
     };
@@ -358,6 +359,7 @@ async fn an_invalid_response_header_is_refused_at_start() {
         limiter: None,
         connection_caps: None,
         session: None,
+        browser_tools: false,
         replay_redis: None,
         webhooks: None,
     };

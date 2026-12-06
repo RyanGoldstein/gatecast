@@ -212,6 +212,7 @@ async fn start() -> SocketAddr {
         limiter: None,
         connection_caps: None,
         session: None,
+        browser_tools: false,
         replay_redis: None,
         webhooks: None,
     };

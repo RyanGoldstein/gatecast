@@ -447,7 +447,8 @@ async fn main() {
         // A control plane only when this listener hosts control endpoints.
         // Creating one unconditionally would mean a proxy with no control
         // endpoints still held a registry and a signing key for nothing.
-        if !policy.surfaces[0].endpoints.is_empty() {
+        // `ready` alone needs no control plane (no registry, no signing key).
+        if policy.surfaces[0].endpoints.iter().any(|e| e != "ready") {
             let mesh = match peer_mesh_config(
                 env("PEER_MESH").as_deref() == Some("true"),
                 env("PEER_MESH_CANDIDATES"),
@@ -802,7 +803,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             surfaces: vec![gatecast_core::surfaces::ResolvedSurface {
                 trusted: config.provenance.surface_trusted,
                 auth: control_selector(config.control.auth.clone()),
-                ..gatecast_core::surfaces::ResolvedSurface::main(&config.control.prefix, config.control.endpoints.clone())
+                // Readiness on every listener, as TypeScript's surfaces: a
+                // load balancer or kubelet probes it whatever else is served.
+                ..gatecast_core::surfaces::ResolvedSurface::main(&config.control.prefix, with_ready(&config.control.endpoints))
             }],
             default_method: config.control.default_auth.clone(),
         }));
@@ -1466,4 +1469,13 @@ fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
         },
         postgres: PostgresConfig { url: env("POSTGRES_PUBSUB_URL"), channel: env("POSTGRES_PUBSUB_CHANNEL") },
     })
+}
+
+/// The configured control endpoints plus `ready`, which every listener serves.
+fn with_ready(endpoints: &[String]) -> Vec<String> {
+    let mut out = endpoints.to_vec();
+    if !out.iter().any(|e| e == "ready") {
+        out.push("ready".into());
+    }
+    out
 }

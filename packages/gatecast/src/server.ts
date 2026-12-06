@@ -85,6 +85,7 @@ import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUN
 import { setLogPrefix, logPrefix } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
+import { createReadyCheck, type ReadyCheck } from './ready.js';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeAuthFor, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { configureReplay, recordForReplay, replayRules } from './replay.js';
@@ -311,6 +312,14 @@ export interface ServerOptions {
    * only. See `http2.ts`.
    */
   http2?: boolean;
+
+  /**
+   * Serve the browser files (`<prefix>/client.js`, its types and worker) even
+   * when no route has messaging — for `gatecast.session()` and
+   * `gatecast.diagnose()`. Implied by any session (`session`, or a route's).
+   * Default: false.
+   */
+  browserTools?: boolean;
 
   /**
    * Which implementation runs each pipeline stage — see `engine.ts`.
@@ -1262,6 +1271,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     pubsub: routePubSub.length > 0
       || Boolean(options.pubsub)
       || (typeof options.hooks?.pubsub === 'string' && options.hooks.pubsub.length > 0),
+    // The served script is also the session and diagnose tools.
+    browserTools: options.browserTools === true
+      || options.session !== undefined
+      || routeEntries.some((entry) => entry.handler.session !== undefined),
   };
 
   const surfaces = resolveSurfaces({
@@ -1545,6 +1558,9 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const proxyHandler = createProxyHandler(config, hooksInput, authorize, pathFilter, (route) => selectForwarder(route));
 
   const overrides = new Overrides();
+  // Readiness (ready.ts): the echo backend starts before the listener does.
+  const readyCheck = createReadyCheck();
+  await readyCheck.start();
   const controlCtx: ControlContext = {
     upstreamAltSvc,
     nativeForwarder,
@@ -1557,6 +1573,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     auth,
     decodePublish,
     bundlesFor,
+    ready: readyCheck,
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -2243,6 +2260,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // waiting on — turning a graceful shutdown into the severing it exists
       // to prevent.
       stopping ??= (async () => {
+        // ⚠ FIRST of all: readiness answers 503 from this moment, while the
+        // listeners keep serving through the pre-stop window — so load
+        // balancers stop sending new connections before accepting stops.
+        readyCheck.drain();
         // ⚠ FIRST, and not awaited: the QUIC listener drains on its own
         // schedule inside Rust, and it has to START draining at the same
         // moment the TCP one does. Stopping it after the TCP drain completes
@@ -2267,6 +2288,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           ...stopOptions,
         });
         await nativeStopped;
+        await readyCheck.close();
         // Last, deliberately: the drain is the part worth having spans for, and
         // flushing first would lose exactly the window that explains a bad
         // rollout.
@@ -2587,6 +2609,8 @@ interface ControlContext {
   nativeForwarder?: NativeForwarder;
   /** Runtime overrides applied since startup, for the `config` endpoint. */
   overrides: Overrides;
+  /** Readiness: the loopback echo probe and the drain flag (`ready.ts`). */
+  ready: ReadyCheck;
 }
 
 type PublishDecoder = (
@@ -2819,6 +2843,19 @@ async function tryControlSurface(
     getInstruments().reconfigurations.add(1);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(outcome));
+    return true;
+  }
+
+  // ── readiness ─────────────────────────────────────────────────────
+  //
+  // Unauthenticated, whatever the surface's auth: a load balancer and the
+  // kubelet probe it. It reveals nothing but "ready / draining / unready".
+  if (surface.endpoints.has('ready') && (url === prefix + '/ready' || url.startsWith(prefix + '/ready?'))) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+    const outcome = await ctx.ready.probe();
+    const body = outcome.ok ? { status: 'ready' } : { status: outcome.reason === 'draining' ? 'draining' : 'unready', reason: outcome.reason };
+    res.writeHead(outcome.ok ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : JSON.stringify(body));
     return true;
   }
 

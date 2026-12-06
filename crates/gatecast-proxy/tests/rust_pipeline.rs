@@ -173,6 +173,7 @@ async fn start() -> Fixture {
         limiter: None,
         connection_caps: None,
         session: None,
+        browser_tools: false,
         replay_redis: None,
         webhooks: None,
     };
@@ -288,6 +289,7 @@ async fn start_with_rewrapping() -> SocketAddr {
         limiter: None,
         connection_caps: None,
         session: None,
+        browser_tools: false,
         replay_redis: None,
         webhooks: None,
     };
