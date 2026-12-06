@@ -140,10 +140,10 @@ describe('CLIENT_JS content', () => {
     expect(CLIENT_JS).toContain('contentType');
   });
 
-  it('exports as global or module', () => {
+  it('exports as globals only — no CommonJS export in an ESM package (gatecast/client is the module)', () => {
     expect(CLIENT_JS).toContain('globalThis');
     expect(CLIENT_JS).toContain('MessageClient');
-    expect(CLIENT_JS).toContain('module.exports');
+    expect(CLIENT_JS).not.toContain('module.exports');
   });
 });
 

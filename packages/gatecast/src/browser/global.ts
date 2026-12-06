@@ -90,8 +90,5 @@ const gatecast = {
 const target = (typeof globalThis !== 'undefined' ? globalThis : self) as unknown as Record<string, unknown>;
 target.gatecast = gatecast;
 target.MessageClient = ServedMessageClient;
-
-declare const module: { exports: unknown } | undefined;
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = gatecast;
-}
+// Globals only: this file is a browser script. Code that imports the client
+// uses the `gatecast/client` module.
