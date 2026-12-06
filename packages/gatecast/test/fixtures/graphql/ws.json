@@ -1333,7 +1333,7 @@
    ]
   },
   {
-   "name": "queries and mutations go over HTTP",
+   "name": "queries and mutations are executed on the backend (an execute action each)",
    "policy": {
     "subscriptions": {
      "messages": {
@@ -1366,12 +1366,20 @@
     ],
     [
      {
-      "send": "{\"type\":\"error\",\"id\":\"q\",\"payload\":[{\"message\":\"queries and mutations are sent over HTTP\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+      "execute": [
+       "q",
+       "query",
+       "{\"query\":\"{ counter }\"}"
+      ]
      }
     ],
     [
      {
-      "send": "{\"type\":\"error\",\"id\":\"m\",\"payload\":[{\"message\":\"queries and mutations are sent over HTTP\",\"extensions\":{\"code\":\"GRAPHQL_BAD_REQUEST\"}}]}"
+      "execute": [
+       "m",
+       "mutation",
+       "{\"query\":\"mutation { send }\"}"
+      ]
      }
     ]
    ]
@@ -2121,6 +2129,338 @@
     [
      {
       "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"Syntax error at line 1, column 32\",\"extensions\":{\"code\":\"GRAPHQL_PARSE_FAILED\"}}]}"
+     }
+    ]
+   ]
+  },
+  {
+   "name": "⚠ a query and a mutation: each answered once, then complete; a late answer is ignored",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\": \"connection_init\"}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ me { id } }\"}}"
+    },
+    {
+     "executed": [
+      "q",
+      200,
+      "{\"data\": {\"me\": {\"id\": \"1\"}}}"
+     ]
+    },
+    {
+     "frame": "{\"id\": \"m\", \"type\": \"subscribe\", \"payload\": {\"query\": \"mutation Rename($n: String!) { rename(name: $n) { id } }\", \"operationName\": \"Rename\", \"variables\": {\"n\": \"x\", \"k\": 1.0}}}"
+    },
+    {
+     "executed": [
+      "m",
+      200,
+      "{\"errors\": [{\"message\": \"no\"}], \"data\": null}"
+     ]
+    },
+    {
+     "executed": [
+      "q",
+      200,
+      "{\"data\": {}}"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "q",
+       "query",
+       "{\"query\":\"{ me { id } }\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"q\",\"payload\":{\"data\":{\"me\":{\"id\":\"1\"}}}}"
+     },
+     {
+      "send": "{\"type\":\"complete\",\"id\":\"q\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "m",
+       "mutation",
+       "{\"query\":\"mutation Rename($n: String!) { rename(name: $n) { id } }\",\"operationName\":\"Rename\",\"variables\":{\"n\":\"x\",\"k\":1}}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"next\",\"id\":\"m\",\"payload\":{\"errors\":[{\"message\":\"no\"}],\"data\":null}}"
+     },
+     {
+      "send": "{\"type\":\"complete\",\"id\":\"m\"}"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "complete while in flight drops the answer; the id is free again",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\": \"connection_init\"}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ a }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"complete\"}"
+    },
+    {
+     "executed": [
+      "q",
+      200,
+      "{\"data\": {\"a\": 1}}"
+     ]
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ a }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "q",
+       "query",
+       "{\"query\":\"{ a }\"}"
+      ]
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "execute": [
+       "q",
+       "query",
+       "{\"query\":\"{ a }\"}"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "a duplicate id while a query is in flight closes 4409",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\": \"connection_init\"}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ a }\"}}"
+    },
+    {
+     "frame": "{\"id\": \"q\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ b }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "q",
+       "query",
+       "{\"query\":\"{ a }\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "close": [
+       4409,
+       "Subscriber for q already exists"
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "name": "not a GraphQL response, and failures, are errors",
+   "policy": {
+    "subscriptions": {
+     "messages": {
+      "topic": "room.{room}"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\": \"connection_init\"}"
+    },
+    {
+     "frame": "{\"id\": \"a\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ a }\"}}"
+    },
+    {
+     "executed": [
+      "a",
+      502,
+      null
+     ]
+    },
+    {
+     "frame": "{\"id\": \"b\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ b }\"}}"
+    },
+    {
+     "executed": [
+      "b",
+      200,
+      "[1, 2]"
+     ]
+    },
+    {
+     "frame": "{\"id\": \"c\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ c }\"}}"
+    },
+    {
+     "failed": [
+      "c",
+      "the backend did not answer in time",
+      "BACKEND_ERROR"
+     ]
+    },
+    {
+     "failed": [
+      "c",
+      "again",
+      "BACKEND_ERROR"
+     ]
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "a",
+       "query",
+       "{\"query\":\"{ a }\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"a\",\"payload\":[{\"message\":\"the backend answered 502 without a GraphQL response\",\"extensions\":{\"code\":\"BACKEND_ERROR\"}}]}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "b",
+       "query",
+       "{\"query\":\"{ b }\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"b\",\"payload\":[{\"message\":\"the backend answered 200 without a GraphQL response\",\"extensions\":{\"code\":\"BACKEND_ERROR\"}}]}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "c",
+       "query",
+       "{\"query\":\"{ c }\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"c\",\"payload\":[{\"message\":\"the backend did not answer in time\",\"extensions\":{\"code\":\"BACKEND_ERROR\"}}]}"
+     }
+    ],
+    []
+   ]
+  },
+  {
+   "name": "a persisted query is sent in full; still guarded (depth)",
+   "policy": {
+    "maxDepth": 2,
+    "persisted": {
+     "queries": {
+      "2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab": "query Me { me { id } }"
+     }
+    }
+   },
+   "steps": [
+    {
+     "frame": "{\"type\": \"connection_init\"}"
+    },
+    {
+     "frame": "{\"id\": \"p\", \"type\": \"subscribe\", \"payload\": {\"extensions\": {\"persistedQuery\": {\"version\": 1, \"sha256Hash\": \"2e3e49f19828396c35f7f9415f5558239d37f5d85b674851f58bf43337f5aaab\"}}, \"operationName\": \"Me\"}}"
+    },
+    {
+     "frame": "{\"id\": \"d\", \"type\": \"subscribe\", \"payload\": {\"query\": \"{ a { b { c } } }\"}}"
+    }
+   ],
+   "expect": [
+    [
+     {
+      "send": "{\"type\":\"connection_ack\"}"
+     }
+    ],
+    [
+     {
+      "execute": [
+       "p",
+       "query",
+       "{\"query\":\"query Me { me { id } }\",\"operationName\":\"Me\"}"
+      ]
+     }
+    ],
+    [
+     {
+      "send": "{\"type\":\"error\",\"id\":\"d\",\"payload\":[{\"message\":\"query depth 3 exceeds the limit of 2\",\"extensions\":{\"code\":\"GRAPHQL_TOO_DEEP\"}}]}"
      }
     ]
    ]

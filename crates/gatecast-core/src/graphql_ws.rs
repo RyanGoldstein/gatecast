@@ -29,6 +29,16 @@ pub enum Action {
     Subscribe { id: String, topic: String },
     /// Leave `topic`: no subscription on this connection uses it any more.
     Unsubscribe(String),
+    /// Run a query or mutation: POST `body` (a GraphQL request, JSON) to the
+    /// route's backend, then report with [`Session::executed`] — or
+    /// [`Session::failed`]. ⇄ TypeScript `{ execute: [id, kind, body] }`.
+    Execute { id: String, kind: String, body: String },
+}
+
+/// What a `subscribe` message starts: a subscription, or an operation to run.
+enum Started {
+    Subscription(Subscription),
+    Execute { kind: String, body: String },
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +56,8 @@ struct Subscription {
 pub struct Session {
     init: bool,
     subscriptions: Vec<Subscription>,
+    /// Queries and mutations sent to the backend and not yet answered or completed.
+    operations: std::collections::HashSet<String>,
 }
 
 fn error_frame(id: &str, message: &str, code: &str) -> String {
@@ -204,14 +216,18 @@ impl Session {
                 if id.is_empty() {
                     return invalid_message();
                 }
-                if self.subscriptions.iter().any(|s| &s.id == id) {
+                if self.subscriptions.iter().any(|s| &s.id == id) || self.operations.contains(id) {
                     return vec![Action::Close(4409, format!("Subscriber for {id} already exists"))];
                 }
                 match self.subscribe(id, payload, policy) {
-                    Ok(subscription) => {
+                    Ok(Started::Subscription(subscription)) => {
                         let topic = subscription.topic.clone();
                         self.subscriptions.push(subscription);
                         vec![Action::Subscribe { id: id.clone(), topic }]
+                    }
+                    Ok(Started::Execute { kind, body }) => {
+                        self.operations.insert(id.clone());
+                        vec![Action::Execute { id: id.clone(), kind, body }]
                     }
                     Err(refusal) => vec![Action::Send(error_frame(id, &refusal.message, refusal.code))],
                 }
@@ -224,7 +240,7 @@ impl Session {
         }
     }
 
-    fn subscribe(&self, id: &str, payload: &json::Map, policy: &GuardPolicy) -> Result<Subscription, Refusal> {
+    fn subscribe(&self, id: &str, payload: &json::Map, policy: &GuardPolicy) -> Result<Started, Refusal> {
         let not_a_request = || Refusal { status: 400, code: "GRAPHQL_BAD_REQUEST", message: "the subscribe payload is not a GraphQL request".into() };
         let text = |key: &str| -> Result<Option<String>, Refusal> {
             match payload.get(key) {
@@ -259,7 +275,17 @@ impl Session {
         let checked = check(&query, req.operation_name.as_deref(), false, policy)?;
         let operation = checked.operation();
         if operation.kind != "subscription" {
-            return Err(Refusal { status: 400, code: "GRAPHQL_BAD_REQUEST", message: "queries and mutations are sent over HTTP".into() });
+            // A query or mutation: the backend runs it, as over HTTP. The query
+            // is sent in full (a persisted one filled in), with the variables.
+            let mut body = json::Map::new();
+            body.insert("query".into(), Json::String(query.clone()));
+            if let Some(name) = &req.operation_name {
+                body.insert("operationName".into(), Json::String(name.clone()));
+            }
+            if let Some(variables) = variables {
+                body.insert("variables".into(), Json::Object(variables.clone()));
+            }
+            return Ok(Started::Execute { kind: operation.kind.clone(), body: json::stringify_js(&Json::Object(body)) });
         }
         let mut roots = Vec::new();
         root_fields(&operation.selections, &checked.doc.fragments, 0, &mut roots);
@@ -287,13 +313,40 @@ impl Session {
             rest = &rest[close + 1..];
         }
         topic.push_str(rest);
-        Ok(Subscription {
+        Ok(Started::Subscription(Subscription {
             id: id.to_string(),
             topic,
             key: alias.clone().unwrap_or_else(|| name.clone()),
             selections: selections.clone(),
             fragments: checked.doc.fragments.clone(),
-        })
+        }))
+    }
+
+    /// The backend's answer to [`Action::Execute`]: its status and body (JSON
+    /// text, or `None` when it was not JSON). A GraphQL response (an object
+    /// with `data` or `errors`) is the operation's one result, then it
+    /// completes; anything else is an error. Ignored once the client completed
+    /// it. ⇄ TypeScript `executed`.
+    pub fn executed(&mut self, id: &str, status: u16, body: Option<&str>) -> Vec<Action> {
+        if !self.operations.remove(id) {
+            return Vec::new();
+        }
+        match body.and_then(json::parse) {
+            Some(value @ Json::Object(_)) if value.as_object().is_some_and(|o| o.contains_key("data") || o.contains_key("errors")) => vec![
+                Action::Send(format!(r#"{{"type":"next","id":{},"payload":{}}}"#, Json::String(id.into()).to_string(), json::stringify_js(&value))),
+                Action::Send(format!(r#"{{"type":"complete","id":{}}}"#, Json::String(id.into()).to_string())),
+            ],
+            _ => vec![Action::Send(error_frame(id, &format!("the backend answered {status} without a GraphQL response"), "BACKEND_ERROR"))],
+        }
+    }
+
+    /// An [`Action::Execute`] that could not be carried out (refused,
+    /// unreachable, timed out). ⇄ TypeScript `failed`.
+    pub fn failed(&mut self, id: &str, message: &str, code: &str) -> Vec<Action> {
+        if !self.operations.remove(id) {
+            return Vec::new();
+        }
+        vec![Action::Send(error_frame(id, message, code))]
     }
 
     /// The runtime's answer to [`Action::Subscribe`].
@@ -346,6 +399,10 @@ impl Session {
     }
 
     fn end(&mut self, id: &str) -> Vec<Action> {
+        // A query or mutation in flight: its answer is dropped when it arrives.
+        if self.operations.remove(id) {
+            return Vec::new();
+        }
         let Some(at) = self.subscriptions.iter().position(|s| s.id == id) else { return Vec::new() };
         let gone = self.subscriptions.remove(at);
         if self.subscriptions.iter().any(|s| s.topic == gone.topic) {

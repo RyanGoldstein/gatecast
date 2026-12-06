@@ -88,7 +88,7 @@ export function handleUpgrade(
   // Captured before the upgrade completes — the frame handlers below need the
   // provenance of the original HTTP request, not of anything sent later.
   const origin = connectionMetadata(req, 'main', 'ws');
-  if (route.graphqlGuard && route.graphqlGuard.subscriptions.length > 0) graphqlUpgrades.add(req);
+  if (route.graphqlGuard) graphqlUpgrades.add(req);
   serverFor(config.wsMaxMessageBytes ?? DEFAULT_WS_MAX_MESSAGE_BYTES).handleUpgrade(req, socket, head, (ws: WebSocket) => {
     // ⚠ A client breaking the protocol (a reserved opcode, an unmasked frame,
     // a message over the cap) makes `ws` emit `error`, then close the
@@ -96,7 +96,11 @@ export function handleUpgrade(
     // uncaught exception: one six-byte frame stopped the process.
     ws.on('error', (err: Error & { code?: string }) => debug('[ws] protocol error, closing: %s', err.code ?? err.message));
     if (ws.protocol === GRAPHQL_WS_SUBPROTOCOL && route.graphqlGuard) {
-      serveGraphqlWs(ws, route, route.graphqlGuard, reqCtx, pubsubHooks, { origin });
+      serveGraphqlWs(ws, route, route.graphqlGuard, reqCtx, pubsubHooks, { origin }, {
+        config, backends, rpcLimits,
+        // Where a query or mutation goes: the guard's path, or this socket's own.
+        path: route.graphqlGuard.path ?? (req.url ?? '/').split('?')[0],
+      });
       return;
     }
     const push = (data: string) => {
@@ -341,8 +345,11 @@ function serveGraphqlWs(
   reqCtx: Context,
   pubsubHooks: PubSubServerHooks,
   caller: { origin: ReturnType<typeof connectionMetadata> },
+  backend: { config: ProxyConfig; backends: Map<string, URL>; rpcLimits: RpcLimits; path: string },
 ): void {
   const session = new GraphqlWsSession();
+  // A query or mutation's answer arrives as an RPC response frame under this ref.
+  const OPERATION_REF = 'graphql:';
   // Frames handled strictly in order: a subscribe awaits its authorization.
   let queue: Promise<void> = Promise.resolve();
   const enqueue = (work: () => Promise<void> | void) => {
@@ -356,6 +363,8 @@ function serveGraphqlWs(
         if (ws.readyState === WebSocket.OPEN) ws.send(action.send);
       } else if ('close' in action) {
         ws.close(action.close[0], action.close[1]);
+      } else if ('execute' in action) {
+        execute(...action.execute);
       } else if ('subscribe' in action) {
         const [id, topic] = action.subscribe;
         // `requireAuth`: a caller the route admitted anonymously is refused.
@@ -370,12 +379,53 @@ function serveGraphqlWs(
       }
     }
   };
+  /**
+   * A query or mutation: POSTed to the route's backend as an RPC request —
+   * the same path a `client.request` takes, so the caller's identity, the
+   * connection's in-flight cap and the timeout apply. Not awaited: an
+   * operation never holds up the frames after it. `requireAuth` first.
+   */
+  const execute = (id: string, kind: string, body: string) => {
+    if (policy.requireAuth.includes(kind as 'query' | 'mutation') && !entry.principal) {
+      enqueue(() => run(session.failed(id, 'this operation needs a signed-in caller', 'UNAUTHENTICATED')));
+      return;
+    }
+    if (!reserveSlot(entry, backend.rpcLimits)) {
+      getInstruments().rpcRejected.add(1, { limit: backend.rpcLimits.maxInFlight });
+      enqueue(() => run(session.failed(id, `too many requests in flight on this connection (limit ${backend.rpcLimits.maxInFlight})`, 'TOO_MANY_REQUESTS')));
+      return;
+    }
+    void handleClientMessage(
+      entry, Buffer.from(body, 'utf8'), { 'content-type': 'application/json', accept: 'application/json' },
+      backend.config, backend.backends, { path: backend.path, method: 'POST' },
+      { ref: `${OPERATION_REF}${id}`, timeoutMs: backend.rpcLimits.timeoutMs },
+    ).catch((err: unknown) => {
+      const status = (err as { statusCode?: number }).statusCode;
+      enqueue(() => run(session.failed(id, status === 504 ? 'the backend did not answer in time' : 'the backend could not be reached', 'BACKEND_ERROR')));
+    }).finally(() => releaseSlot(entry));
+  };
+
   // What gatecast pushes to this connection: a published message
-  // (`{ topic, data, id? }`) or a revocation (`{ topic, action: 'revoked' }`).
+  // (`{ topic, data, id? }`), a revocation (`{ topic, action: 'revoked' }`),
+  // or a query or mutation's answer (`{ _ref: 'graphql:<id>', response }`).
   const deliver = (frame: string) => {
     let message: unknown;
     try { message = JSON.parse(frame); } catch { return; }
     if (!message || typeof message !== 'object') return;
+    const r = message as { _ref?: unknown; response?: { status?: unknown; body?: unknown } };
+    if (typeof r._ref === 'string' && r._ref.startsWith(OPERATION_REF)) {
+      const id = r._ref.slice(OPERATION_REF.length);
+      const status = typeof r.response?.status === 'number' ? r.response.status : 502;
+      const body = r.response?.body as unknown;
+      // A JSON body arrives as a value (`rpcResponseFrame`). Another JSON type —
+      // `application/graphql-response+json`, GraphQL over HTTP's own — as base64.
+      const encoded = body as { contentType?: unknown; data?: unknown } | null;
+      const text = encoded && typeof encoded === 'object' && typeof encoded.contentType === 'string' && typeof encoded.data === 'string'
+        ? (/[/+]json\b/i.test(encoded.contentType) ? Buffer.from(encoded.data, 'base64').toString('utf8') : null)
+        : body !== null && typeof body === 'object' ? JSON.stringify(body) : null;
+      enqueue(() => run(session.executed(id, status, text)));
+      return;
+    }
     const m = message as { topic?: unknown; action?: unknown; data?: unknown };
     if (typeof m.topic !== 'string') return;
     const topic = m.topic;

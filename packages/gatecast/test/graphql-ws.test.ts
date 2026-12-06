@@ -10,7 +10,8 @@ import { graphqlGuardPolicy, type GraphqlGuardOption } from '../src/graphql/guar
 import { GraphqlWsSession, type GraphqlWsAction } from '../src/graphql/ws-session.js';
 
 const FILE = new URL('./fixtures/graphql/ws.json', import.meta.url);
-type Step = { frame: string } | { subscribed: [string, boolean] } | { publish: [string, string] } | { revoked: string } | { timeout: true };
+type Step = { frame: string } | { subscribed: [string, boolean] } | { publish: [string, string] } | { revoked: string } | { timeout: true }
+  | { executed: [string, number, string | null] } | { failed: [string, string, string] };
 interface Session { name: string; policy: GraphqlGuardOption; steps: Step[]; expect?: GraphqlWsAction[][] }
 const corpus = JSON.parse(readFileSync(FILE, 'utf8')) as { about: string; sessions: Session[] };
 
@@ -22,6 +23,8 @@ function run(c: Session): GraphqlWsAction[][] {
     if ('subscribed' in step) return session.subscribed(step.subscribed[0], step.subscribed[1]);
     if ('publish' in step) return session.publish(step.publish[0], step.publish[1]);
     if ('revoked' in step) return session.revoked(step.revoked);
+    if ('executed' in step) return session.executed(...step.executed);
+    if ('failed' in step) return session.failed(...step.failed);
     return session.timeout();
   });
 }

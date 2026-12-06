@@ -119,6 +119,8 @@ pub(crate) fn accept(
     // A route serving GraphQL subscriptions confirms `graphql-transport-ws`
     // when offered, and the connection speaks it (`serve_graphql`).
     let graphql = graphql.filter(|_| offered.contains(&gatecast_core::graphql_ws::SUBPROTOCOL));
+    // Where a query or mutation goes: the guard's path, or this socket's own.
+    let graphql_path = graphql.as_ref().map(|p| p.path.clone().unwrap_or_else(|| parts.uri.path().to_string()));
     let agreed = if graphql.is_some() {
         Some(gatecast_core::graphql_ws::SUBPROTOCOL.to_string())
     } else {
@@ -157,7 +159,8 @@ pub(crate) fn accept(
         let _span = crate::telemetry::connection_span("ws", &id);
         if let Some(policy) = graphql {
             control.connected(&id);
-            serve_graphql(TokioIo::new(upgraded), &id, &control, rx, limits, &policy).await;
+            let path = graphql_path.unwrap_or_else(|| "/".into());
+            serve_graphql(TokioIo::new(upgraded), &id, &control, rx, limits, &policy, &path).await;
             control.close(&id);
             return;
         }
@@ -192,6 +195,56 @@ pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base
     Value::Object(fields).to_string()
 }
 
+/// A query or mutation's answer arrives as an RPC frame under this ref.
+const GRAPHQL_OPERATION_REF: &str = "graphql:";
+
+/// An RPC frame answering a query or mutation (`{_ref, response}` or
+/// `{_ref, error}`), as the session's `executed` or `failed`. ⇄ TypeScript
+/// `serveGraphqlWs`'s `deliver` and `execute`.
+fn operation_answer(session: &mut gatecast_core::graphql_ws::Session, frame: &gatecast_core::json::Map) -> Vec<gatecast_core::graphql_ws::Action> {
+    let Some(Value::String(reference)) = frame.get("_ref") else { return Vec::new() };
+    let op = &reference[GRAPHQL_OPERATION_REF.len()..];
+    let number = |v: Option<&Value>| match v {
+        Some(Value::Number(n)) => n.parse::<f64>().ok().map(|n| n as u16),
+        _ => None,
+    };
+    if let Some(Value::Object(error)) = frame.get("error") {
+        let status = number(error.get("status")).unwrap_or(502);
+        return match status {
+            429 => {
+                let message = match error.get("message") {
+                    Some(Value::String(m)) => m.clone(),
+                    _ => "too many requests in flight on this connection".into(),
+                };
+                session.failed(op, &message, "TOO_MANY_REQUESTS")
+            }
+            504 => session.failed(op, "the backend did not answer in time", "BACKEND_ERROR"),
+            _ => session.failed(op, "the backend could not be reached", "BACKEND_ERROR"),
+        };
+    }
+    let Some(Value::Object(response)) = frame.get("response") else { return Vec::new() };
+    let status = number(response.get("status")).unwrap_or(502);
+    // A JSON body arrives as a value; another JSON type — GraphQL over HTTP's
+    // `application/graphql-response+json` — as base64.
+    let text = match response.get("body") {
+        Some(Value::Object(o)) => match (o.get("contentType"), o.get("data")) {
+            (Some(Value::String(ct)), Some(Value::String(data))) => {
+                let ct = ct.to_ascii_lowercase();
+                if ct.contains("/json") || ct.contains("+json") {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.decode(data).ok().and_then(|b| String::from_utf8(b).ok())
+                } else {
+                    None
+                }
+            }
+            _ => Some(Value::Object(o.clone()).to_string()),
+        },
+        Some(other @ Value::Array(_)) => Some(other.to_string()),
+        _ => None,
+    };
+    session.executed(op, status, text.as_deref())
+}
+
 /// How long a GraphQL client has to send `connection_init`.
 const GRAPHQL_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -208,6 +261,7 @@ async fn serve_graphql<S>(
     mut rx: mpsc::UnboundedReceiver<Bytes>,
     limits: WsLimits,
     policy: &gatecast_core::graphql::GuardPolicy,
+    path: &str,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -228,6 +282,7 @@ async fn serve_graphql<S>(
         control: &Arc<ControlPlane>,
         id: &str,
         policy: &gatecast_core::graphql::GuardPolicy,
+        path: &str,
     ) -> bool {
         let mut queue: std::collections::VecDeque<Action> = actions.into();
         while let Some(action) = queue.pop_front() {
@@ -256,6 +311,37 @@ async fn serve_graphql<S>(
                 Action::Unsubscribe(topic) => {
                     control.unsubscribe_action(id, &topic, None).await;
                 }
+                // A query or mutation: POSTed to the route's backend as an RPC
+                // request — the path a client's `request` takes, so the
+                // caller's identity, the in-flight cap and the timeout apply.
+                // Spawned: it never holds up the frames after it. Its answer
+                // comes back on this connection under `graphql:<id>`.
+                Action::Execute { id: op, kind, body } => {
+                    if policy.require_auth.iter().any(|k| k == &kind) && control.principal_of(id).is_none() {
+                        queue.extend(session.failed(&op, "this operation needs a signed-in caller", "UNAUTHENTICATED"));
+                        continue;
+                    }
+                    let reference = format!("{GRAPHQL_OPERATION_REF}{op}");
+                    let envelope = format!(
+                        r#"{{"_ref":{},"request":{{"method":"POST","path":{},"headers":{{"accept":"application/json"}},"body":{body}}}}}"#,
+                        Value::String(reference.clone()).to_string(),
+                        Value::String(path.to_string()).to_string(),
+                    );
+                    let control = Arc::clone(control);
+                    let id = id.to_string();
+                    tokio::spawn(async move {
+                        let outbound = crate::client_message::Outbound {
+                            body: Bytes::from(envelope),
+                            headers: vec![("content-type".into(), "application/json".into())],
+                            method: None,
+                            path: None,
+                            backend: None,
+                        };
+                        if let Err((status, why)) = crate::client_message::forward(&control, &id, outbound, true).await {
+                            control.push(&id, gatecast_core::rpc::error_frame(&reference, status, &why).as_bytes());
+                        }
+                    });
+                }
             }
         }
         true
@@ -275,6 +361,7 @@ async fn serve_graphql<S>(
                 match parsed.as_ref().and_then(Value::as_object) {
                     Some(m) => match (m.get("topic"), m.get("action"), m.get("data")) {
                         (Some(Value::String(topic)), Some(Value::String(a)), _) if a == "revoked" => session.revoked(topic),
+                        _ if matches!(m.get("_ref"), Some(Value::String(r)) if r.starts_with(GRAPHQL_OPERATION_REF)) => operation_answer(&mut session, m),
                         (Some(Value::String(topic)), None, Some(data)) => session.publish(topic, &data.to_string()),
                         _ => Vec::new(),
                     },
@@ -330,7 +417,7 @@ async fn serve_graphql<S>(
                 actions
             }
         };
-        if !act(actions, &mut session, &mut io, control, id, policy).await {
+        if !act(actions, &mut session, &mut io, control, id, policy, path).await {
             break;
         }
     }

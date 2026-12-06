@@ -17,6 +17,7 @@ fn as_json(actions: Vec<Action>) -> Value {
                 Action::Close(code, reason) => json!({ "close": [code, reason] }),
                 Action::Subscribe { id, topic } => json!({ "subscribe": [id, topic] }),
                 Action::Unsubscribe(topic) => json!({ "unsubscribe": topic }),
+                Action::Execute { id, kind, body } => json!({ "execute": [id, kind, body] }),
             })
             .collect(),
     )
@@ -44,6 +45,10 @@ fn every_session_in_the_shared_corpus() {
                     session.publish(p[0].as_str().expect("topic"), p[1].as_str().expect("data"))
                 } else if let Some(topic) = step.get("revoked") {
                     session.revoked(topic.as_str().expect("topic"))
+                } else if let Some(e) = step.get("executed") {
+                    session.executed(e[0].as_str().expect("id"), e[1].as_u64().expect("status") as u16, e[2].as_str())
+                } else if let Some(f) = step.get("failed") {
+                    session.failed(f[0].as_str().expect("id"), f[1].as_str().expect("message"), f[2].as_str().expect("code"))
                 } else {
                     session.timeout()
                 })

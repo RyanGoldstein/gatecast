@@ -1,10 +1,11 @@
 /**
- * GraphQL subscriptions over gatecast messaging: the `graphql-transport-ws`
- * protocol (the `graphql-ws` library's), as a pure state machine
- * (`docs/GRAPHQL.md`). Frames and events go in; frames to send, a close, and
- * topics to subscribe to or leave come out. The WebSocket handler carries
- * them out — subscribing through gatecast's own topic authorization — and
- * reports back.
+ * GraphQL over gatecast messaging: the `graphql-transport-ws` protocol (the
+ * `graphql-ws` library's), as a pure state machine (`docs/GRAPHQL.md`).
+ * Frames and events go in; frames to send, a close, topics to subscribe to or
+ * leave, and operations to execute come out. The WebSocket handler carries
+ * them out — subscribing through gatecast's own topic authorization, and
+ * sending a query or mutation to the route's backend as an HTTP request —
+ * and reports back.
  *
  * ⚠ The SAME machine as Rust's `gatecast_core::graphql_ws`, held to the shared
  * corpus `test/fixtures/graphql/ws.json`.
@@ -24,7 +25,13 @@ export type GraphqlWsAction =
   /** Subscribe this connection to `topic` (authorized as any subscription), then report with `subscribed`. */
   | { subscribe: [string, string] }
   /** Leave `topic`: no subscription on this connection uses it any more. */
-  | { unsubscribe: string };
+  | { unsubscribe: string }
+  /**
+   * Run a query or mutation (`[id, kind, body]`): POST `body` (a GraphQL
+   * request, JSON) to the route's backend, then report with `executed` — or
+   * `failed` when it could not be sent or answered.
+   */
+  | { execute: [string, string, string] };
 
 interface Subscription {
   id: string;
@@ -124,6 +131,8 @@ const refusal = (code: string, message: string) => new GraphqlRefusal(400, code,
 export class GraphqlWsSession {
   private init = false;
   private subscriptions: Subscription[] = [];
+  /** Queries and mutations sent to the backend and not yet answered or completed. */
+  private operations = new Set<string>();
 
   /** The topics this connection's subscriptions use, for cleanup. */
   topics(): string[] {
@@ -155,11 +164,15 @@ export class GraphqlWsSession {
         if (!this.init) return [{ close: [4401, 'Unauthorized'] }];
         const { id, payload } = message;
         if (typeof id !== 'string' || !isObject(payload) || id === '') return invalidMessage();
-        if (this.subscriptions.some((s) => s.id === id)) return [{ close: [4409, `Subscriber for ${id} already exists`] }];
+        if (this.subscriptions.some((s) => s.id === id) || this.operations.has(id)) return [{ close: [4409, `Subscriber for ${id} already exists`] }];
         try {
-          const subscription = this.subscribe(id, payload, policy);
-          this.subscriptions.push(subscription);
-          return [{ subscribe: [id, subscription.topic] }];
+          const started = this.subscribe(id, payload, policy);
+          if ('execute' in started) {
+            this.operations.add(id);
+            return [started];
+          }
+          this.subscriptions.push(started);
+          return [{ subscribe: [id, started.topic] }];
         } catch (err) {
           if (!(err instanceof GraphqlRefusal)) throw err;
           return [{ send: errorFrame(id, err.message, err.code) }];
@@ -173,7 +186,7 @@ export class GraphqlWsSession {
     }
   }
 
-  private subscribe(id: string, payload: Record<string, unknown>, policy: GraphqlGuardPolicy): Subscription {
+  private subscribe(id: string, payload: Record<string, unknown>, policy: GraphqlGuardPolicy): Subscription | { execute: [string, string, string] } {
     const notARequest = () => refusal('GRAPHQL_BAD_REQUEST', 'the subscribe payload is not a GraphQL request');
     const text = (key: string): string | undefined => {
       const v = payload[key];
@@ -200,7 +213,14 @@ export class GraphqlWsSession {
     const resolved = resolveQuery(req, policy);
     if (!resolved) throw new GraphqlRefusal(200, 'PERSISTED_QUERY_NOT_FOUND', 'PersistedQueryNotFound');
     const { doc, operation } = checkGraphql(resolved[0], req.operationName, false, policy);
-    if (operation.kind !== 'subscription') throw refusal('GRAPHQL_BAD_REQUEST', 'queries and mutations are sent over HTTP');
+    if (operation.kind !== 'subscription') {
+      // A query or mutation: the backend runs it, as over HTTP. The query is
+      // sent in full (a persisted one filled in), with the client's variables.
+      const body: Record<string, unknown> = { query: resolved[0] };
+      if (req.operationName !== undefined) body.operationName = req.operationName;
+      if (variables !== undefined) body.variables = variables;
+      return { execute: [id, operation.kind, JSON.stringify(body)] };
+    }
     const roots: Selection[] = [];
     rootFields(operation.selections, doc.fragments, 0, roots);
     const field = roots.length === 1 && roots[0].kind === 'field' ? roots[0] : undefined;
@@ -228,6 +248,31 @@ export class GraphqlWsSession {
     return out;
   }
 
+  /**
+   * The backend's answer to an `execute` action: its status and body (JSON
+   * text, or null when it was not JSON). A GraphQL response (an object with
+   * `data` or `errors`) is the operation's one result, then it completes;
+   * anything else is an error. Ignored once the client completed it.
+   */
+  executed(id: string, status: number, body: string | null): GraphqlWsAction[] {
+    if (!this.operations.delete(id)) return [];
+    let value: unknown;
+    try { value = body === null ? undefined : parseJson(body); } catch { value = undefined; }
+    if (isObject(value) && ('data' in value || 'errors' in value)) {
+      return [
+        { send: `{"type":"next","id":${quote(id)},"payload":${JSON.stringify(value)}}` },
+        { send: `{"type":"complete","id":${quote(id)}}` },
+      ];
+    }
+    return [{ send: errorFrame(id, `the backend answered ${status} without a GraphQL response`, 'BACKEND_ERROR') }];
+  }
+
+  /** An `execute` action that could not be carried out (refused, unreachable, timed out). */
+  failed(id: string, message: string, code: string): GraphqlWsAction[] {
+    if (!this.operations.delete(id)) return [];
+    return [{ send: errorFrame(id, message, code) }];
+  }
+
   /** A message published on `topic` (its `data`, JSON). */
   publish(topic: string, data: string): GraphqlWsAction[] {
     let value: unknown;
@@ -253,6 +298,8 @@ export class GraphqlWsSession {
   }
 
   private end(id: string): GraphqlWsAction[] {
+    // A query or mutation in flight: its answer is dropped when it arrives.
+    if (this.operations.delete(id)) return [];
     const at = this.subscriptions.findIndex((s) => s.id === id);
     if (at < 0) return [];
     const [gone] = this.subscriptions.splice(at, 1);
