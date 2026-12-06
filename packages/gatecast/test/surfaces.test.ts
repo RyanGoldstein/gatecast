@@ -328,3 +328,14 @@ describe('endpoints derived from route capabilities', () => {
     expect([...surfaces[0].endpoints]).toEqual(['message']);
   });
 });
+
+describe('warnAboutSurfaces and the path filter', () => {
+  it('⚠ an unhosted endpoint the path filter refuses is said as refused, not forwarded', async () => {
+    const { createPathFilter } = await import('../src/paths.js');
+    const surfaces = resolveSurfaces({ proxyPort: 3000, capabilities: {} });
+    const refused = warnAboutSurfaces(surfaces, createPathFilter({ deny: ['/_/publish'] }));
+    expect(refused.find((w) => w.includes('"publish"'))).toMatch(/the path filter refuses it \(404\)/);
+    expect(refused.find((w) => w.includes('"callback"'))).toMatch(/FORWARDED/);
+    expect(warnAboutSurfaces(surfaces).find((w) => w.includes('"publish"'))).toMatch(/FORWARDED/);
+  });
+});

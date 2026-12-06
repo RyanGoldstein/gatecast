@@ -409,7 +409,7 @@ export function surfaceFor(
  * about exposure rather than statements that cannot be executed, and a deployment
  * may have a reason. They are loud because the failure mode is silent.
  */
-export function warnAboutSurfaces(surfaces: readonly ResolvedSurface[]): string[] {
+export function warnAboutSurfaces(surfaces: readonly ResolvedSurface[], pathFilter?: { allows(url: string): boolean; status: number }): string[] {
   const warnings: string[] = [];
   const pfx = logPrefix();
 
@@ -451,6 +451,12 @@ export function warnAboutSurfaces(surfaces: readonly ResolvedSurface[]): string[
     // because the other warnings here are real.
     if (OPERATOR_ENDPOINTS.includes(endpoint)) continue;
     if (!surfaceFor(surfaces, endpoint)) {
+      // Refused by the path filter on every surface's prefix: not forwarded.
+      const prefixes = [...new Set(surfaces.map((s) => s.prefix))];
+      if (pathFilter && prefixes.every((p) => !pathFilter.allows(`${p}/${endpoint}/probe`) && !pathFilter.allows(`${p}/${endpoint}`))) {
+        warnings.push(`${pfx}: no surface hosts the "${endpoint}" endpoint, and the path filter refuses it (${pathFilter.status}).`);
+        continue;
+      }
       // ⚠ "not served" rather than "unavailable". The old wording read as
       // "refused", and an operator auditing an environment would conclude the
       // path was closed. It is not: a control path no surface hosts falls

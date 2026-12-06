@@ -490,14 +490,25 @@ export function describeTelemetry(): string[] {
 
   const fields = propagation.fields();
 
+  // Metrics apart from traces: a host may export one and not the other (fd-proxy
+  // sends metrics with no traces endpoint), and one line for both said "no SDK"
+  // while metrics were arriving. The metrics API has no proxy provider, so a
+  // registered one is simply not the no-op default.
+  const meterRegistered = metrics.getMeterProvider().constructor.name !== 'NoopMeterProvider';
+
   const lines: string[] = [];
-  lines.push(
-    provider
-      ? '  telemetry: an SDK is registered'
-      : '  telemetry: NO SDK REGISTERED — every metric and span is a no-op and ' +
+  if (!provider && !meterRegistered) {
+    lines.push(
+      '  telemetry: NO SDK REGISTERED — every metric and span is a no-op and ' +
         'NOTHING is exported. gatecast is API-only by design: the host ' +
         'application must register a MeterProvider and TracerProvider.',
-  );
+    );
+  } else {
+    lines.push(
+      `  telemetry: metrics ${meterRegistered ? 'recorded (a MeterProvider is registered)' : 'NOT recorded (no MeterProvider)'}; ` +
+        `traces ${provider ? 'recorded (a TracerProvider is registered)' : 'NOT recorded (no TracerProvider)'}`,
+    );
+  }
   if (provider && !contextWorks) {
     lines.push(
       '  ⚠ NO CONTEXT MANAGER — spans are created but never become active, so ' +

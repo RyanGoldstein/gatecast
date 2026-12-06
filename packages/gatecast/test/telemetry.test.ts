@@ -371,6 +371,14 @@ describe('trace context propagation', () => {
     expect(summary).toContain('inert without a context manager');
   });
 
+  it('⚠ metrics without traces is said as such, not as "no SDK" (fd-proxy exports metrics only)', async () => {
+    const { MeterProvider } = await import('@opentelemetry/sdk-metrics');
+    metrics.setGlobalMeterProvider(new MeterProvider());
+    const summary = describeTelemetry().join('\n');
+    expect(summary).not.toContain('NO SDK REGISTERED');
+    expect(summary).toContain('metrics recorded (a MeterProvider is registered); traces NOT recorded (no TracerProvider)');
+  });
+
   it('says plainly when no SDK is registered at all', () => {
     initTelemetry({ serviceName: 'propagation-test' });
     expect(describeTelemetry().join('\n')).toContain('NO SDK REGISTERED');

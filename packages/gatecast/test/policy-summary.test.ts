@@ -138,6 +138,16 @@ describe('describePolicy', () => {
     expect(render(input())).toContain('any caller that can reach it may publish to any topic');
   });
 
+  it('⚠ says the path filter refuses publish, rather than warning that anyone may publish', () => {
+    // fd-proxy denies /_/publish on its public surface: the guard is real, and
+    // the old warning read as an open message bus during an incident review.
+    const out = render(input({ pathFilter: createPathFilter({ deny: ['/_/publish'] }) }));
+    expect(out).not.toContain('may publish to any topic');
+    expect(out).toContain('the path filter refuses /_/publish (404) — nothing can publish there');
+    // A deny that does not cover it still warns.
+    expect(render(input({ pathFilter: createPathFilter({ deny: ['/_/other'] }) }))).toContain('may publish to any topic');
+  });
+
   it('stays quiet when publish sits on a trusted surface', () => {
     const out = render(input({
       surfaces: withSurfaces({

@@ -2072,7 +2072,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     for (const warning of warnAboutEngineCost(engine, routeEntries)) {
       console.warn(`${logPrefix()}: ${warning}`);
     }
-    for (const warning of warnAboutSurfaces(surfaces)) console.warn(warning);
+    for (const warning of warnAboutSurfaces(surfaces, pathFilter)) console.warn(warning);
     warnIfControlPathsExcluded(pathFilter, surfaces.map((surface) => surface.prefix));
 
     if (options.onListening) {

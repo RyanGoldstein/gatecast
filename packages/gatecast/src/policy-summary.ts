@@ -257,10 +257,20 @@ export function describePolicy(input: PolicySummaryInput): string[] {
   if (!publishSurface) {
     lines.push('    WARNING: no surface hosts "publish" — cross-instance delivery cannot arrive');
   } else if (!publishSurface.auth && !publishSurface.trusted) {
-    lines.push(
-      `    WARNING: "publish" is on surface "${publishSurface.name}", which is neither ` +
-        'authenticated nor trusted — any caller that can reach it may publish to any topic',
-    );
+    // A deny covering the endpoint is the guard a deployment chose (fd-proxy
+    // denies it on its public surface): say that, not that anyone may publish.
+    if (!input.pathFilter.allows(`${publishSurface.prefix}/publish/probe`)) {
+      lines.push(
+        `    note: "publish" is on surface "${publishSurface.name}", which is neither ` +
+          `authenticated nor trusted, but the path filter refuses ${publishSurface.prefix}/publish ` +
+          `(${input.pathFilter.status}) — nothing can publish there`,
+      );
+    } else {
+      lines.push(
+        `    WARNING: "publish" is on surface "${publishSurface.name}", which is neither ` +
+          'authenticated nor trusted — any caller that can reach it may publish to any topic',
+      );
+    }
   }
 
   // ── The headline, when there is no authentication at all ──────────

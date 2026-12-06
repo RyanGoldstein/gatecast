@@ -508,6 +508,12 @@ pub fn warn_about_surfaces(surfaces: &[ResolvedSurface], pfx: &str) -> Vec<Strin
 /// during an incident, and "publish is on an untrusted surface" means nothing
 /// to whoever is holding the pager at the time.
 pub fn warnings(surfaces: &[ResolvedSurface]) -> Vec<String> {
+    warnings_with_filter(surfaces, None)
+}
+
+/// [`warnings`], knowing the path filter: a deny covering `publish` is the
+/// guard the deployment chose, and is said as such. ⇄ TypeScript's policy summary.
+pub fn warnings_with_filter(surfaces: &[ResolvedSurface], filter: Option<&crate::paths::PathFilter>) -> Vec<String> {
     let mut out = Vec::new();
 
     let publish_surface = surfaces
@@ -515,11 +521,21 @@ pub fn warnings(surfaces: &[ResolvedSurface]) -> Vec<String> {
         .find(|s| s.endpoints.iter().any(|e| e == "publish"));
 
     match publish_surface {
-        Some(surface) if !surface.trusted => out.push(format!(
-            "WARNING: \"publish\" is on surface \"{}\", which is not trusted — \
-             any caller that can reach it may publish to any topic",
-            surface.name
-        )),
+        Some(surface) if !surface.trusted => {
+            let refused = filter.is_some_and(|f| !f.allows(&format!("{}/publish/probe", surface.prefix), None));
+            out.push(if refused {
+                format!(
+                    "note: \"publish\" is on surface \"{}\", which is not trusted, but the path filter refuses {}/publish — nothing can publish there",
+                    surface.name, surface.prefix
+                )
+            } else {
+                format!(
+                    "WARNING: \"publish\" is on surface \"{}\", which is not trusted — \
+                     any caller that can reach it may publish to any topic",
+                    surface.name
+                )
+            });
+        }
         _ => {}
     }
 
@@ -650,6 +666,21 @@ mod tests {
         assert_eq!(w.len(), 1);
         // The consequence, not the setting name.
         assert!(w[0].contains("may publish to any topic"), "{}", w[0]);
+    }
+
+    #[test]
+    fn a_path_filter_deny_on_publish_is_SAID_not_warned() {
+        let resolved = resolve(
+            &[surface("main", false, true)],
+            RouteCapabilities { messaging: true, pubsub: true, browser_tools: false },
+        );
+        let filter = crate::paths::PathFilter::new(&[], &["/_/publish"], 404);
+        let w = warnings_with_filter(&resolved, Some(&filter));
+        assert_eq!(w.len(), 1);
+        assert!(w[0].starts_with("note:") && w[0].contains("the path filter refuses /_/publish"), "{}", w[0]);
+        // A filter that does not cover it still warns.
+        let other = crate::paths::PathFilter::new(&[], &["/_/other"], 404);
+        assert!(warnings_with_filter(&resolved, Some(&other))[0].contains("may publish to any topic"));
     }
 
     #[test]
