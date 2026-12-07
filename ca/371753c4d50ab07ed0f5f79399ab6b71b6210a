@@ -1,0 +1,47 @@
+packages/gatecast/src/cli/connect.ts
+  s_c839e404d51af9::t_8b9e9bab10fcc9 1-3,5-28,45-132,134-167
+  s_c839e404d51af9::t_2490b020713f6b 30-32,35,38,40-42,133
+  s_c839e404d51af9::t_1e7b54107544c1 29,33-34,36-37,39,43-44
+  s_c839e404d51af9::t_640a109e0ba431 4
+packages/gatecast/src/cli/args.ts
+  s_c839e404d51af9::t_18b1466615bfb2 1-50
+docs/CLI.md
+  s_c839e404d51af9::t_640a109e0ba431 1-83
+packages/gatecast/src/cli/diagnose.ts
+  s_c839e404d51af9::t_035525369e06f2 1-95,99-100,102-131
+  s_c839e404d51af9::t_1e7b54107544c1 96-98,101
+packages/gatecast/package.json
+  s_c839e404d51af9::t_2631f7a1cc1069 35-37
+packages/gatecast/src/cli/bin.ts
+  s_c839e404d51af9::t_2631f7a1cc1069 1-11
+packages/gatecast/src/cli/index.ts
+  s_c839e404d51af9::t_25d0a7db43e850 1-2,4-66
+  s_c839e404d51af9::t_2631f7a1cc1069 3
+CHANGELOG.md
+  s_c839e404d51af9::t_640a109e0ba431 7
+packages/gatecast/test/cli.test.ts
+  s_c839e404d51af9::t_1214a1c46d77eb 1-7,9-62,64-94,99-142
+  s_c839e404d51af9::t_0c3d437ab7c90d 8,63,95-98
+packages/gatecast/src/cli/version.ts
+  s_c839e404d51af9::t_25d0a7db43e850 1-34
+packages/gatecast/src/cli/proto.ts
+  s_c839e404d51af9::t_06c4c2635fae3c 1-59
+package-lock.json
+  s_c839e404d51af9::t_2173785529bfcb 5068-5070
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ca371753c4d50ab07ed0f5f79399ab6b71b6210a",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
