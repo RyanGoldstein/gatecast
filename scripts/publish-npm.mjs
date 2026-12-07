@@ -107,7 +107,11 @@ for (const family of familyList) {
   // release:build writes them after every binary (the loader step), so counting
   // them made every platform package look stale.
   const generated = new Set(['index.js', 'index.d.ts'].map((f) => join(family.dir, f)));
-  const sources = newest(familySources(family).filter((f) => !generated.has(f)));
+  // Nor the manifests: release:version rewrites them (version, fingerprint) and
+  // that made a build taken BEFORE it look stale, forcing a second hour-long
+  // build for a version number. What in a manifest bears on the build is in
+  // the fingerprint, which the drift check below compares (0.3.0, 12-07).
+  const sources = newest(familySources(family).filter((f) => !generated.has(f) && !f.endsWith('package.json')));
   for (const dir of family.platforms) {
     const pkg = read(dir);
     if (!existsSync(join(dir, pkg.main))) {
