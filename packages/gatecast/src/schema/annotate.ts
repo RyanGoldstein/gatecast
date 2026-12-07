@@ -36,7 +36,7 @@ function lenField(field: number, bytes: Uint8Array): Buffer {
   return Buffer.concat([Buffer.from(varint(field * 8 + 2)), Buffer.from(varint(bytes.length)), bytes]);
 }
 
-function readVarint(buf: Uint8Array, at: { i: number }): number | undefined {
+export function readVarint(buf: Uint8Array, at: { i: number }): number | undefined {
   let v = 0;
   let mul = 1;
   for (let n = 0; n < 10; n++) {
@@ -50,13 +50,14 @@ function readVarint(buf: Uint8Array, at: { i: number }): number | undefined {
   return undefined;
 }
 
-interface Field {
+export interface Field {
   number: number;
   raw: Uint8Array;
   payload?: Uint8Array;
 }
 
-function fields(buf: Uint8Array): Field[] | undefined {
+/** The fields of an encoded message, in order; undefined when it is malformed. */
+export function fields(buf: Uint8Array): Field[] | undefined {
   const out: Field[] = [];
   const at = { i: 0 };
   while (at.i < buf.length) {

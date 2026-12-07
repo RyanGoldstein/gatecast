@@ -15,6 +15,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, SerializeOptions};
 pub mod annotate;
 pub mod grpc;
 pub mod openapi;
+pub mod print;
 mod ordered;
 pub mod grpc_web;
 pub mod streaming;

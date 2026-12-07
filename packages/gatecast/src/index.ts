@@ -19,6 +19,7 @@ export type { HttpHeaders } from './http.js';
 
 // OpenAPI -> protobuf descriptor compilation (gRPC transcoding)
 export { compileOpenApi, pascal, snake } from './schema/openapi.js';
+export { descriptorSetToProto } from './schema/proto-print.js';
 export { DescriptorCodec } from './schema/codec.js';
 export {
   Transcoder, frameGrpcMessage, unframeGrpcMessage,

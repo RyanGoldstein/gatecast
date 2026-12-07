@@ -51,6 +51,33 @@ The backend implements the service the spec compiles to (generate its stubs from
 
 Operations match in the spec's order: a literal path listed after a template that also matches it (`/pets/{petId}` before `/pets/watch`) is reached through the template.
 
+## Printing `.proto`
+
+`compileOpenApi(doc, options).descriptorSet` is a binary `FileDescriptorSet`: buf and protoc generate code from it, and the `google.api.http` rules are in it. `descriptorSetToProto(descriptorSet)` prints the same service as `.proto` source, which you can commit, review, or hand to a team without buf. It returns `{ [fileName]: source }` (Rust: `gatecast_codec::print::descriptor_set_to_proto`, as `(name, source)` pairs).
+
+```ts
+const { descriptorSet } = compileOpenApi(doc, { packageName: 'notes.v1', serviceName: 'Notes' });
+for (const [name, source] of Object.entries(descriptorSetToProto(descriptorSet))) writeFileSync(name, source);
+```
+
+**What it prints, for each file:**
+- `syntax`, `package` and imports;
+- messages, with nested messages and enums inside them;
+- `map<K, V>`, `optional` (proto3) and real `oneof`s;
+- `[json_name = "…"]` where it differs from protoc's default;
+- enums, including negative values;
+- services, with `stream` and each rpc's `option (google.api.http) = { … }`: every pattern, `custom`, `body`, `response_body` and `additional_bindings`.
+
+**Well-known types** aren't printed. protobufjs carries its own copy in `google_protobuf.proto`, so each printed file instead imports the standard file of each well-known type it uses (`google/protobuf/struct.proto`, `timestamp.proto` …), plus `google/api/annotations.proto` when it has HTTP rules.
+
+**Type references** are relative to the package, unless a nested type would capture the name; then they are fully qualified.
+
+**Not printed:** field options other than `json_name`, and file, message and enum options.
+
+**Pinned by:**
+- the shared corpus `test/fixtures/proto-print.json`, byte for byte in both runtimes (`test/proto-print.test.ts`, `crates/gatecast-codec/tests/print.rs`);
+- a round trip: every printed file parses back to the same messages, fields, enums, rpcs and HTTP rules.
+
 ## Gotchas
 
 - **int64 travels as a JSON string.** proto3's JSON mapping writes 64-bit integers as strings (JSON numbers cannot hold them safely), so the backend receives `{"id": "12"}` for an `integer`/`int64` field — the same as Envoy's transcoder. Backends must accept both.

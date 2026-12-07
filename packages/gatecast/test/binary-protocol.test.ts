@@ -230,7 +230,9 @@ describe.skipIf(!existsSync(RUST_BIN))('gatecast.binary.v1 — the same session 
   }
 
   it('⚠ the same frames from both, and the backend saw the same bytes', async () => {
-    const strip = (v: unknown) => JSON.parse(JSON.stringify(v).replace(/"id":"[^"]+"/g, '"id":"<id>"').replace(/"recipients":\d+/g, '"recipients":"<n>"')) as unknown;
+    // The backend's Date header is the clock's, not the gateway's: two runs a
+    // second apart differ there (it failed the gate across a second boundary).
+    const strip = (v: unknown) => JSON.parse(JSON.stringify(v).replace(/"id":"[^"]+"/g, '"id":"<id>"').replace(/"recipients":\d+/g, '"recipients":"<n>"').replace(/"date":"[^"]+"/g, '"date":"<date>"')) as unknown;
     const fromTs = strip(await session(base));
     const fromRust = strip(await session(rustBase));
     if (process.env.PARITY_DUMP) console.log(JSON.stringify(fromTs, null, 1));
