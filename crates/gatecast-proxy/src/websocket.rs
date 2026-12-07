@@ -110,6 +110,7 @@ pub(crate) fn accept(
     admission: Admission,
     base_url: String,
     graphql: Option<Arc<gatecast_core::graphql::GuardPolicy>>,
+    protocols: Option<Vec<String>>,
 ) -> Response<ProxyBody> {
     // §4.2.1: version 13 is the only version there is. A client asking for
     // another is told which one to ask for rather than merely refused.
@@ -151,11 +152,11 @@ pub(crate) fn accept(
     // client offered and the route serves is echoed — never the credential
     // beside it, which admission has already read. None: refused, naming what
     // the route serves. ⇄ TypeScript `handleUpgrade`.
-    let Some(protocol) = gatecast_core::messaging::agreed_protocol(&offered, graphql.is_some()) else {
-        let mut served = vec![Value::String(gatecast_core::messaging::GATECAST_JSON.into())];
-        if graphql.is_some() {
-            served.push(Value::String(gatecast_core::graphql_ws::SUBPROTOCOL.into()));
-        }
+    let Some(protocol) = gatecast_core::messaging::agreed_protocol(&offered, graphql.is_some(), protocols.as_deref()) else {
+        let served: Vec<Value> = gatecast_core::messaging::served_protocols(graphql.is_some(), protocols.as_deref())
+            .into_iter()
+            .map(|p| Value::String(p.into()))
+            .collect();
         let mut body = gatecast_core::json::Map::new();
         body.insert("error".into(), Value::String("Offer a WebSocket subprotocol this route serves".into()));
         body.insert("protocols".into(), Value::Array(served));
@@ -206,7 +207,7 @@ pub(crate) fn accept(
         control.deliver_hello(&id, connection_details(&control, &id, &callback_base, &base_url).as_bytes());
         control.connected(&id);
 
-        run(TokioIo::new(upgraded), &id, &control, rx, limits).await;
+        run(TokioIo::new(upgraded), &id, &control, rx, limits, protocol == gatecast_core::messaging::GATECAST_BINARY).await;
         control.close(&id);
     });
 
@@ -481,6 +482,7 @@ async fn run<S>(
     control: &Arc<ControlPlane>,
     mut rx: mpsc::UnboundedReceiver<Bytes>,
     limits: WsLimits,
+    binary: bool,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -492,7 +494,23 @@ async fn run<S>(
         tokio::select! {
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
-                if io.write_all(&ws::encode_frame(OpCode::Text, &message)).await.is_err() {
+                // `gatecast.binary.v1`: every frame the gateway sends becomes a
+                // binary frame (header, then any payload). ⇄ TypeScript `push`.
+                let frame = if binary {
+                    let parsed = std::str::from_utf8(&message).ok().and_then(gatecast_core::json::parse);
+                    let object = match parsed {
+                        Some(Value::Object(object)) => object,
+                        other => {
+                            let mut wrapped = gatecast_core::json::Map::new();
+                            wrapped.insert("data".into(), other.unwrap_or_else(|| Value::String(String::from_utf8_lossy(&message).into_owned())));
+                            wrapped
+                        }
+                    };
+                    ws::encode_frame(OpCode::Binary, &gatecast_core::binary_frame::message_to_binary(&object))
+                } else {
+                    ws::encode_frame(OpCode::Text, &message)
+                };
+                if io.write_all(&frame).await.is_err() {
                     break;
                 }
             }
@@ -502,7 +520,7 @@ async fn run<S>(
                     Ok(count) => count,
                 };
                 pending.extend_from_slice(&chunk[..count]);
-                match drain(&mut pending, &mut assembler, &mut io, control, id, &limits).await {
+                match drain(&mut pending, &mut assembler, &mut io, control, id, &limits, binary).await {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(err) => {
@@ -529,6 +547,7 @@ async fn drain<S>(
     control: &Arc<ControlPlane>,
     id: &str,
     limits: &WsLimits,
+    binary: bool,
 ) -> Result<bool, ProtocolError>
 where
     S: AsyncWrite + Unpin,
@@ -560,6 +579,24 @@ where
             // every message queued for this client — for as long as the
             // route's authorizer takes to answer, which is a network call.
             // TypeScript's per-message handlers run concurrently the same way.
+            // The protocol decides what a frame is — never its contents.
+            // `gatecast.binary.v1`: binary frames, a JSON header then the
+            // payload, made into the same message (a payload as `dataBase64`,
+            // an RPC body as `bodyBase64`); one with neither `topic` nor
+            // `_ref` goes to the backend as raw bytes. ⇄ TypeScript `ws.ts`.
+            Message::Text(_) if binary => {
+                let _ = io.write_all(&ws::close_frame(1003, "gatecast.binary.v1 carries binary frames")).await;
+                return Ok(false);
+            }
+            Message::Binary(bytes) if binary => match binary_inbound(&bytes) {
+                Ok(Inbound::Message(message)) => spawn_frame(control, id, message.into_bytes()),
+                Ok(Inbound::Bare { body, content_type }) => spawn_bare(control, id, body, content_type),
+                Err(why) => {
+                    let reason: String = format!("Invalid message: {why}").chars().take(120).collect();
+                    let _ = io.write_all(&ws::close_frame(4400, &reason)).await;
+                    return Ok(false);
+                }
+            },
             // `gatecast.json.v1`: JSON objects in text frames, nothing else —
             // never guessed at. ⇄ TypeScript `ws.ts`.
             Message::Text(text) => {
@@ -582,6 +619,60 @@ where
         return Err(ProtocolError::FrameTooLarge);
     }
     Ok(true)
+}
+
+/// What a `gatecast.binary.v1` frame becomes: a message the gateway handles
+/// as JSON, or raw bytes for the backend.
+enum Inbound {
+    Message(String),
+    Bare { body: Vec<u8>, content_type: String },
+}
+
+fn binary_inbound(frame: &[u8]) -> Result<Inbound, String> {
+    use gatecast_core::binary_frame::{binary_to_message, decode_binary_frame};
+    let (header, payload) = decode_binary_frame(frame).map_err(str::to_string)?;
+    let content_type = match header.get("contentType") {
+        Some(Value::String(ct)) => ct.clone(),
+        _ => "application/octet-stream".to_string(),
+    };
+    if let (Some(Value::String(_)), Some(Value::Object(request))) = (header.get("_ref"), header.get("request")) {
+        let mut request = request.clone();
+        if !payload.is_empty() {
+            request.insert("bodyBase64".into(), Value::String(gatecast_core::base64::encode(payload)));
+            let mut headers = match request.get("headers") {
+                Some(Value::Object(h)) => h.clone(),
+                _ => gatecast_core::json::Map::new(),
+            };
+            headers.insert("content-type".into(), Value::String(content_type));
+            request.insert("headers".into(), Value::Object(headers));
+        }
+        let mut message = header.clone();
+        message.insert("request".into(), Value::Object(request));
+        return Ok(Inbound::Message(gatecast_core::json::stringify_js(&Value::Object(message))));
+    }
+    let message = binary_to_message(&header, payload)?;
+    if matches!(header.get("topic"), Some(Value::String(_))) {
+        return Ok(Inbound::Message(gatecast_core::json::stringify_js(&Value::Object(message))));
+    }
+    Ok(Inbound::Bare { body: payload.to_vec(), content_type })
+}
+
+/// Raw bytes for the backend (a binary frame naming no topic and no `_ref`):
+/// never read as pub-sub or RPC, whatever they contain.
+fn spawn_bare(control: &Arc<ControlPlane>, id: &str, body: Vec<u8>, content_type: String) {
+    let control = Arc::clone(control);
+    let id = id.to_string();
+    tokio::spawn(async move {
+        if let Some(refused) = control.limited(&id, gatecast_core::rate_limit::Counted::Messages, "", None).await {
+            control.push(&id, refused.as_bytes());
+            return;
+        }
+        let (outbound, _) = on_message(&control, &id, Bytes::from(body), vec![("content-type".into(), content_type)]).await;
+        if let Err((_, why)) = crate::client_message::forward(&control, &id, outbound, false).await {
+            gatecast_core::dp_error!("gatecast-proxy: WS message handling error on {id}: {why}");
+            control.push(&id, br#"{"error":"Internal proxy error"}"#);
+        }
+    });
 }
 
 fn spawn_frame(control: &Arc<ControlPlane>, id: &str, frame: Vec<u8>) {

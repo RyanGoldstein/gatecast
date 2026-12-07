@@ -37,6 +37,8 @@ export interface RpcRequest {
   headers?: Record<string, string>;
   /** Object or string. Objects are JSON-encoded; strings are sent as-is. */
   body?: unknown;
+  /** The body as bytes, base64 — sent untouched; takes the place of `body`. */
+  bodyBase64?: string;
   /** Named backend, resolved exactly as a route's `backend` is. */
   backend?: string;
 }

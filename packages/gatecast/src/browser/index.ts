@@ -20,3 +20,6 @@ export type { Session, SessionOptions, SessionState, SessionStatus, SessionHostS
 export { diagnose } from './diagnose';
 export type { DiagnoseOptions, DiagnoseReport, DiagnoseCheck } from './diagnose';
 export { retryAfterMs } from './retry-after';
+// WebSocket protocols and the binary frame codec (docs/TYPED-STREAMS.md).
+export { GATECAST_JSON, GATECAST_BINARY, encodeBinaryFrame, decodeBinaryFrame } from './protocols';
+export type { BinaryMetadata } from './protocols';

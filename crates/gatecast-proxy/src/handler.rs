@@ -240,6 +240,12 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// The WebSocket protocols this messaging route serves (`"json"`,
+    /// `"binary"`) — TypeScript's `RouteHandler.protocols`. `None`: `["json"]`.
+    fn protocols(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Whether `on_request` needs the body buffered before it is called.
     ///
     /// ⚠ Costs streaming: the pipeline must read the whole request before the
@@ -449,6 +455,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             route.auth = handler.auth_selector();
             route.messaging = handler.messaging();
             route.replay = handler.replay();
+            route.protocols = handler.protocols();
             // Checked by `start_server` (`route_options::check_handlers`); a
             // list that does not parse here was refused there.
             route.ip = gatecast_core::ip_list::IpList::new(&handler.allow_cidrs(), &handler.deny_cidrs(), handler.name()).ok().flatten();

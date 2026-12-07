@@ -97,14 +97,41 @@ pub const DEFAULT_PREFIX: &str = "/_";
 /// `GATECAST_JSON`.
 pub const GATECAST_JSON: &str = "gatecast.json.v1";
 
+/// gatecast messaging with payloads as bytes: binary frames, a JSON header
+/// then the payload (`binary_frame`). ⇄ TypeScript `GATECAST_BINARY`.
+pub const GATECAST_BINARY: &str = "gatecast.binary.v1";
+
+/// A route's messaging protocols, by name, from its `protocols` option
+/// (`["json"]` when absent). ⇄ TypeScript `messagingProtocols`.
+pub fn messaging_protocols(protocols: Option<&[String]>) -> Vec<&'static str> {
+    let has = |kind: &str| protocols.map_or(kind == "json", |p| p.iter().any(|k| k == kind));
+    let mut out = Vec::new();
+    if has("json") {
+        out.push(GATECAST_JSON);
+    }
+    if has("binary") {
+        out.push(GATECAST_BINARY);
+    }
+    out
+}
+
 /// The protocol a socket speaks: `graphql-transport-ws` on a route serving
-/// GraphQL, else gatecast messaging — whichever was offered. `None`: refused,
-/// there is no default. ⇄ TypeScript `agreedProtocol`.
-pub fn agreed_protocol(offered: &[&str], graphql: bool) -> Option<&'static str> {
+/// GraphQL, else a messaging protocol the route serves — whichever was
+/// offered. `None`: refused, there is no default. ⇄ TypeScript `agreedProtocol`.
+pub fn agreed_protocol(offered: &[&str], graphql: bool, protocols: Option<&[String]>) -> Option<&'static str> {
     if graphql && offered.contains(&crate::graphql_ws::SUBPROTOCOL) {
         return Some(crate::graphql_ws::SUBPROTOCOL);
     }
-    offered.contains(&GATECAST_JSON).then_some(GATECAST_JSON)
+    messaging_protocols(protocols).into_iter().find(|p| offered.contains(p))
+}
+
+/// What a route's sockets may offer, for the refusal. ⇄ TypeScript `servedProtocols`.
+pub fn served_protocols(graphql: bool, protocols: Option<&[String]>) -> Vec<&'static str> {
+    let mut out = messaging_protocols(protocols);
+    if graphql {
+        out.push(crate::graphql_ws::SUBPROTOCOL);
+    }
+    out
 }
 
 /// Build the callback URL a backend pushes to.

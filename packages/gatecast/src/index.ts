@@ -321,5 +321,9 @@ export {
 } from './telemetry.js';
 export type { TelemetryOptions, TelemetryClient, Instruments } from './telemetry.js';
 // WebSocket subprotocols (docs/TYPED-STREAMS.md).
-export { GATECAST_JSON, offeredProtocols } from './browser/protocols.js';
+export {
+  GATECAST_JSON, GATECAST_BINARY, MAX_BINARY_HEADER, offeredProtocols,
+  encodeBinaryFrame, decodeBinaryFrame, binaryToMessage, messageToBinary, metadataError,
+} from './browser/protocols.js';
+export type { BinaryMetadata } from './browser/protocols.js';
 export { agreedProtocol } from './ws.js';

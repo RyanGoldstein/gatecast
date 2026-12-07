@@ -1,6 +1,6 @@
-# Typed streams (design, proposed for 0.3.0)
+# Typed streams
 
-**Status: agreed with Ryan 2026-12-06 (phase 1 for 0.3.0, the names below, explicit protocols only — the untyped protocol is removed). Being built.**
+**Status:** `gatecast.json.v1` and `gatecast.binary.v1` are built in both runtimes and both clients for 0.2.0 (Ryan, 2026-12-06); `gatecast.grpc.v1`, byte-native transports and WebTransport are later (see Phases).
 
 A gatecast WebSocket declares what it carries when it opens, through the WebSocket subprotocol, and the gateway never guesses the encoding of a frame again. A client opens one socket per kind of traffic; over HTTP/2 and HTTP/3 (RFC 8441, RFC 9220) those sockets are streams of one connection, so they cost no extra handshake and a large message on one no longer delays the others.
 
@@ -45,9 +45,27 @@ H bytes             header: a UTF-8 JSON object — the envelope without its pay
 the rest            the payload, raw bytes
 ```
 
-- The header is exactly the `gatecast.json.v1` envelope with its payload field removed (`data` for a publish or delivery; `request.body` for an RPC; `response.body` for its answer), plus `contentType` (default `application/octet-stream`) describing the payload.
-- So `publish('room', bytes)` is `{"topic":"room","contentType":"image/png"}` followed by the PNG, and the subscriber receives `{"topic":"room","contentType":"image/png","id":"…"}` followed by the same bytes. An RPC's backend response arrives with its real `content-type` and its body untouched.
-- A header that is not a JSON object, or `H` beyond the frame, closes with `4400`. `H` is capped (64 KiB); the frame as a whole is capped by the existing message limit (`wsMaxMessageBytes`).
+- The header is the `gatecast.json.v1` envelope with its payload left out (a header carrying `data` or `dataBase64` is refused). Every frame the gateway sends is a binary frame too: a message without a payload is a header alone.
+- A header that is not a JSON object, `H` beyond the frame, or malformed metadata closes the socket with `4400`; `H` is capped at 64 KiB, the frame by the message limit (`wsMaxMessageBytes`).
+
+**Metadata** — fields on the message itself, on either protocol, passed through to every subscriber unchanged:
+
+| Field | | |
+|---|---|---|
+| `contentType` | string | The payload's media type. Default `application/octet-stream` when there is a payload. |
+| `filename` | string | A name for the payload. |
+| `correlationId` | string | Ties messages together: a JSON message and the payloads that belong to it carry the same one (or a payload names a delivered message's `id`). |
+| `meta` | object | Anything else the application wants to say about the payload. |
+
+Strings are non-empty, at most 1,024 characters, without control characters. The gateway never reads them to decide anything.
+
+**Routing** — what the header says the frame is:
+
+- **`topic`** — a message in its own right: `subscribe`/`unsubscribe` (no payload), or a publish whose payload is the message. `{"topic":"room","contentType":"image/png","filename":"logo.png","correlationId":"m1"}` then the PNG; every subscriber receives that header (with `id` when the topic is recorded) and the same bytes.
+- **`_ref` + `request`** — an RPC whose body is the payload, sent to the backend untouched with `contentType` as its `content-type`. The answer comes back with its body as the payload and its content type in `response.contentType`.
+- **Neither** — raw bytes for the backend: POSTed with `contentType`, never read as pub-sub or RPC whatever they contain. The backend's reply comes back as a payload.
+
+**An attachment to another message**: publish the JSON message with a `correlationId` (and, say, a list of the attachments' filenames), then each payload on the same topic with the same `correlationId`. Subscribers join them by that id; nothing in the gateway has to know they belong together.
 
 Why a length-prefixed JSON header rather than a fixed binary layout: the operations and their fields stay those of the JSON protocol (one design, one set of rules, one authorization path); only the payload leaves JSON.
 
@@ -70,22 +88,18 @@ This is the larger piece, so it is phase 2 (below).
 
 ## Several sockets per client
 
-- `MessageClient` gains `open(kind, options?)`: another socket of that protocol to the same gateway (`kind`: `'json' | 'binary'`, later `'grpc'`), returning a connection with the same API (`subscribe`, `publish`, `request`, `on`). The main connection stays as it is.
+- `new MessageClient({ protocol: 'binary' })` opens a binary socket; a client wanting both kinds keeps two `MessageClient`s (the shared cross-tab connection stays JSON). On either protocol, `publish(topic, bytes, { contentType, filename, correlationId, meta })` and `request({ body: bytes })` take bytes, and every received message with a payload has `bytes` (`Uint8Array`) beside its metadata — on a JSON socket they travel as `dataBase64`.
 - Each socket is its own gatecast connection (its own connection id, subscriptions and limits). Nothing is shared between them on the server; a client that wants a topic on both subscribes on both. That keeps the server's model as it is, and the per-connection limits mean several sockets do not dodge a cap meant for one client (the existing per-user connection limits apply across them).
 - Over HTTP/2 and HTTP/3 the sockets are streams of one connection (browsers that support RFC 8441 do this by themselves); over HTTP/1.1 each is a TCP connection, as today.
 - Typical split: topic traffic on the main `json` socket, large or binary request/response on a second `binary` socket, so neither waits for the other.
-- React: `useMessageClient({ protocol: 'binary' })` and friends take the kind; the provider keeps one socket per kind.
 
 ## Server design (both runtimes)
 
 - The protocol is chosen once, at accept, from the echoed subprotocol — the same switch that selects `graphql-transport-ws` today (`ws.ts` `handleUpgrade`, Rust `websocket::accept`). Each protocol is a handler of its own; no handler inspects frames to decide what they are.
 - The binary frame codec (split header and payload, and join them) is a pure function in each runtime, held to a shared corpus (`test/fixtures/binary-frames.json`), like the session and GraphQL corpora. The operations behind it (subscribe, publish, RPC) are the existing control-plane calls, with the payload passed as bytes.
-- **Pub-sub transports, by what each can carry.** No temporary encoding; each transport carries a binary message the way its broker allows, and declares which (`binary: true` on the plugin, Rust `PubSubTransport::binary()`):
-  - **Byte-capable brokers** (Redis, NATS, Kafka, MQTT, AMQP, Kinesis, GCP Pub/Sub, multicast): the message crosses as the `gatecast.binary.v1` frame itself — header, then payload — one codec for sockets and transports. A JSON message keeps today's JSON envelope, so existing instances and the mixed-runtime wire format are unchanged for everything that is not binary.
-  - **Text-only brokers** (Postgres `NOTIFY`, SNS, Elasticsearch documents): the payload is base64 inside the JSON envelope (`dataBase64` beside `contentType`). That is not a stopgap: these brokers carry text, so it is the lasting encoding for them.
-- **Delivery to a JSON socket or SSE.** A binary message reaching a subscriber that speaks JSON is base64-wrapped as `{ contentType, data }` — the form RPC answers already use. That is the only way a text protocol can carry bytes, so it stays; a client that wants the bytes subscribes on a binary socket.
-- **Replay** records binary messages too. The shared store's entries stay `{"id","at","frame"}`, with a binary frame base64-encoded in `frame` and marked (`"binary":true`) — the store is JSON in both runtimes and Redis lists are read by both; resuming a binary socket delivers bytes.
-- **Backends:** a binary publish from the publish endpoint (`POST <prefix>/publish/<topic>` with a non-JSON content type) becomes a binary message; a bare client message on a binary socket is POSTed to the backend with its own `content-type` and raw body (today a non-JSON frame is forwarded the same way, without a declared type).
+- **Inside the gateway a payload is `dataBase64`.** A binary socket converts at its own edge only: an incoming frame becomes the same message a JSON client would send (payload as `dataBase64`, an RPC body as `request.bodyBase64`), and every outgoing message is framed back (`dataBase64`, an RPC answer's body, or a raw reply's bytes becoming the payload). So fan-out, topic authorization, rate limits, replay, every pub-sub transport and a mixed TypeScript/Rust fleet carry binary messages unchanged, and a JSON or SSE subscriber receives the payload as `dataBase64` with the same metadata.
+- **Byte-native transports (later, an optimisation):** brokers that carry bytes (Redis, NATS, Kafka, MQTT, AMQP, Kinesis, GCP Pub/Sub, multicast) could carry the binary frame itself and save the base64 on the way across instances; text-only brokers (Postgres `NOTIFY`, SNS, Elasticsearch documents) keep `dataBase64` for good. Nothing a client sees changes.
+- **Any socket may send bytes:** `dataBase64` on a JSON publish and `request.bodyBase64` on a JSON RPC are what the binary protocol becomes inside, so a JSON client sends bytes the same way.
 
 ## Security notes
 
@@ -96,13 +110,15 @@ This is the larger piece, so it is phase 2 (below).
 
 ## Phases
 
-1. **0.3.0, step 1:** explicit protocols — `gatecast.json.v1` (strict), the untyped protocol removed, both clients offering it, both servers refusing a socket without it. **Step 2:** `gatecast.binary.v1`, the route option `protocols`, `MessageClient.open`, the React option; transports carry binary messages natively where the broker can (base64 only for the text-only ones); replay and JSON/SSE delivery as above; corpus and cross-runtime tests; docs. Medium-large, both runtimes.
-2. **Later in 0.3.x or 0.4.0:** `gatecast.grpc.v1` (gRPC calls over a socket, streaming included) on top of the HTTP/2 upstream client.
-3. **Later:** WebTransport over HTTP/3 — one session, many independent streams and datagrams, each stream opened with a short type marker (as HTTP/3 labels its own unidirectional streams). Waits for fd-proxy's UDP path and a check of browser support.
+1. **0.2.0 (built):** explicit protocols — `gatecast.json.v1` (strict), the untyped protocol removed; `gatecast.binary.v1` with its metadata and routing, the route option `protocols`, `MessageClient`'s `protocol` option and bytes in `publish`/`request`; the frame corpus and cross-runtime tests.
+2. **Next:** byte-native carriage on the brokers that take bytes (above); a React option for the protocol.
+3. **Later:** `gatecast.grpc.v1` (gRPC calls over a socket, streaming included) on top of the HTTP/2 upstream client.
+4. **Later:** WebTransport over HTTP/3 — one session, many independent streams and datagrams, each stream opened with a short type marker (as HTTP/3 labels its own unidirectional streams). Waits for fd-proxy's UDP path and a check of browser support.
 
 ## Decisions (Ryan, 2026-12-06)
 
 1. Phase 1 is the scope for 0.3.0; gRPC over a socket after it.
 2. Explicit protocols only: the untyped protocol is removed, and a socket offering no protocol the route serves is refused (400).
 3. Names: `gatecast.json.v1`, `gatecast.binary.v1`, `gatecast.grpc.v1`.
-4. No temporary base64: binary crosses byte-capable transports natively; base64 only where the medium is text (text-only brokers, JSON and SSE subscribers, the JSON replay store).
+4. No temporary base64. In 0.2.0 a payload is `dataBase64` inside the gateway — it is what makes every transport, replay and JSON subscriber carry bytes at once — and byte-native carriage on the brokers that can take bytes is the follow-up optimisation (2026-12-06, for shipping 0.2.0 tonight).
+5. Metadata: `contentType`, `filename`, `correlationId`, `meta`; a frame is routed by `topic`, `_ref` + `request`, or neither (raw to the backend).

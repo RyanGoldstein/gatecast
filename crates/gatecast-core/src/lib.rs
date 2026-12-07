@@ -16,6 +16,7 @@ pub mod forwarded;
 pub mod h3eligible;
 pub mod auth;
 pub mod base64;
+pub mod binary_frame;
 pub mod config;
 pub mod connections;
 pub mod cors;

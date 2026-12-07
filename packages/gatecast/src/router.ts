@@ -145,6 +145,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     transcode: routeTranscode(handler),
     graphql: handler.graphql,
     graphqlGuard: routeGraphql(handler),
+    protocols: handler.protocols,
     // ⚠ Carried here or dropped: a route resolved without it is open to every
     // address it was meant to refuse (this is where onTopicAuth was lost).
     // Compiled once per handler (counters persist); here only if start-up did not.

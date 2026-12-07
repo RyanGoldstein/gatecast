@@ -16,7 +16,7 @@ import {
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import { connectionMetadata } from './auth/connection.js';
-import { GATECAST_JSON, offeredProtocols } from './browser/protocols.js';
+import { GATECAST_BINARY, GATECAST_JSON, binaryToMessage, decodeBinaryFrame, messageToBinary, offeredProtocols } from './browser/protocols.js';
 import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from './graphql/ws-session.js';
 import type { GraphqlGuardPolicy } from './graphql/guard.js';
 import { ProxyConfig } from './config.js';
@@ -75,21 +75,27 @@ function isJsonObject(frame: Buffer): boolean {
 /** The subprotocol each accepted upgrade speaks, decided before the handshake. */
 const agreedProtocols = new WeakMap<IncomingMessage, string>();
 
+/** A route's messaging protocols (its `protocols` option, `['json']` by default), by name. */
+function messagingProtocols(route: { protocols?: readonly string[] }): string[] {
+  const kinds = route.protocols ?? ['json'];
+  return [...(kinds.includes('json') ? [GATECAST_JSON] : []), ...(kinds.includes('binary') ? [GATECAST_BINARY] : [])];
+}
+
 /**
  * The protocol a socket speaks: what the client offers and the route serves —
  * `graphql-transport-ws` on a route with a `graphql` option, else gatecast
- * messaging (`gatecast.json.v1`). Undefined: refused, there is no default.
- * ⇄ Rust `websocket::agreed_protocol`.
+ * messaging (`gatecast.binary.v1` or `gatecast.json.v1`, as the route's
+ * `protocols` allow). Undefined: refused, there is no default.
+ * ⇄ Rust `gatecast_core::messaging::agreed_protocol`.
  */
-export function agreedProtocol(offered: readonly string[], route: { graphqlGuard?: unknown }): string | undefined {
+export function agreedProtocol(offered: readonly string[], route: { graphqlGuard?: unknown; protocols?: readonly string[] }): string | undefined {
   if (route.graphqlGuard && offered.includes(GRAPHQL_WS_SUBPROTOCOL)) return GRAPHQL_WS_SUBPROTOCOL;
-  if (offered.includes(GATECAST_JSON)) return GATECAST_JSON;
-  return undefined;
+  return messagingProtocols(route).find((p) => offered.includes(p));
 }
 
 /** What a route's sockets may offer, for the refusal. */
-function servedProtocols(route: { graphqlGuard?: unknown }): string[] {
-  return route.graphqlGuard ? [GATECAST_JSON, GRAPHQL_WS_SUBPROTOCOL] : [GATECAST_JSON];
+function servedProtocols(route: { graphqlGuard?: unknown; protocols?: readonly string[] }): string[] {
+  return [...messagingProtocols(route), ...(route.graphqlGuard ? [GRAPHQL_WS_SUBPROTOCOL] : [])];
 }
 
 /** How long a GraphQL client has to send `connection_init`. */
@@ -137,10 +143,19 @@ export function handleUpgrade(
       });
       return;
     }
+    // `gatecast.binary.v1`: every frame the gateway sends becomes a binary
+    // frame (header, then any payload); the messages themselves are as for
+    // JSON sockets — a payload travels as `dataBase64` inside the gateway.
+    const binary = ws.protocol === GATECAST_BINARY;
     const push = (data: string) => {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!binary) {
         ws.send(data);
+        return;
       }
+      let message: unknown;
+      try { message = JSON.parse(data); } catch { message = { data }; }
+      ws.send(messageToBinary(message !== null && typeof message === 'object' && !Array.isArray(message) ? message as Record<string, unknown> : { data: message }), { binary: true });
     };
 
     const entry = createConnection(route, reqCtx, push, 'ws', connectionLimits(req, route, config));
@@ -176,15 +191,52 @@ export function handleUpgrade(
         ? rawMessage
         : Buffer.from(rawMessage as ArrayBuffer);
 
-      // `gatecast.json.v1`: JSON objects in text frames, nothing else — never
-      // guessed at. ⇄ Rust `websocket::run`.
-      if (isBinary) {
-        ws.close(1003, 'gatecast.json.v1 carries text frames');
-        return;
-      }
-      if (!isJsonObject(messageBuffer)) {
-        ws.close(4400, 'Invalid message: not a JSON object');
-        return;
+      // The protocol decides what a frame is — never its contents.
+      // `gatecast.json.v1`: JSON objects in text frames. `gatecast.binary.v1`:
+      // binary frames, a JSON header then the payload, made into the same
+      // message (a payload as `dataBase64`, an RPC body as `bodyBase64`); one
+      // with neither `topic` nor `_ref` goes to the backend as raw bytes.
+      // ⇄ Rust `websocket::run`.
+      let inbound = messageBuffer;
+      let bareBytes: { body: Buffer; contentType: string } | undefined;
+      if (binary) {
+        if (!isBinary) {
+          ws.close(1003, 'gatecast.binary.v1 carries binary frames');
+          return;
+        }
+        const decoded = decodeBinaryFrame(messageBuffer);
+        if ('error' in decoded) {
+          ws.close(4400, `Invalid message: ${decoded.error}`);
+          return;
+        }
+        const { header, payload } = decoded;
+        try {
+          if (typeof header._ref === 'string' && header.request && typeof header.request === 'object' && !Array.isArray(header.request)) {
+            const request = { ...(header.request as Record<string, unknown>) };
+            if (payload.length > 0) {
+              request.bodyBase64 = Buffer.from(payload).toString('base64');
+              request.headers = { ...(request.headers as Record<string, string> | undefined), 'content-type': typeof header.contentType === 'string' ? header.contentType : 'application/octet-stream' };
+            }
+            inbound = Buffer.from(JSON.stringify({ ...header, request }));
+          } else if (typeof header.topic === 'string') {
+            inbound = Buffer.from(JSON.stringify(binaryToMessage(header, payload)));
+          } else {
+            binaryToMessage(header, payload); // the metadata is checked all the same
+            bareBytes = { body: Buffer.from(payload), contentType: typeof header.contentType === 'string' ? header.contentType : 'application/octet-stream' };
+          }
+        } catch (err) {
+          ws.close(4400, `Invalid message: ${err instanceof Error ? err.message : 'malformed'}`.slice(0, 123));
+          return;
+        }
+      } else {
+        if (isBinary) {
+          ws.close(1003, 'gatecast.json.v1 carries text frames');
+          return;
+        }
+        if (!isJsonObject(messageBuffer)) {
+          ws.close(4400, 'Invalid message: not a JSON object');
+          return;
+        }
       }
 
       getInstruments().messagesReceived.add(1, { transport: 'ws' });
@@ -210,13 +262,13 @@ export function handleUpgrade(
 
       try {
         // Call onMessage if defined
-        let processedBody = messageBuffer;
-        let processedHeaders: HttpHeaders = { 'content-type': 'application/json' };
+        let processedBody = bareBytes?.body ?? inbound;
+        let processedHeaders: HttpHeaders = { 'content-type': bareBytes?.contentType ?? 'application/json' };
         let overrides: { backend?: string | BackendEntry; path?: string; method?: string } | undefined;
         if (route.onMessage) {
           const msgCtx: ClientMessageContext = {
             id: entry.connectionId,
-            body: messageBuffer,
+            body: processedBody,
             headers: processedHeaders,
           };
           const msgResult = await route.onMessage(msgCtx);
@@ -235,6 +287,12 @@ export function handleUpgrade(
         // way a POST to the message endpoint can, so its principal is the one
         // established when this socket was authorized.
         const caller: PubSubCaller = { origin, principal: entry.principal };
+        // Raw bytes for the backend (a binary frame naming no topic and no
+        // `_ref`): never read as pub-sub or RPC, whatever they contain.
+        if (bareBytes) {
+          await handleClientMessage(entry, processedBody, processedHeaders, config, backends, overrides);
+          return;
+        }
         const pubsubResult = await tryHandlePubSub(
           entry.route, entry.connectionId, processedBody, pubsubHooks, caller,
         );
@@ -289,7 +347,9 @@ export function handleUpgrade(
         await otelContext.with(parentCtx, () =>
           handleClientMessage(
             entry,
-            encodeRpcBody(request.body),
+            // `bodyBase64`: a body as bytes — how a binary frame's payload
+            // reaches the backend untouched (any socket may send one).
+            typeof request.bodyBase64 === 'string' ? Buffer.from(request.bodyBase64, 'base64') : encodeRpcBody(request.body),
             {
               ...processedHeaders,
               ...(request.headers ?? {}),

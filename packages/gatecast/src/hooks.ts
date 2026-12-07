@@ -389,6 +389,13 @@ export interface RouteHandler {
    */
   messaging?: boolean;
 
+  /**
+   * The WebSocket protocols this messaging route serves (`docs/TYPED-STREAMS.md`):
+   * `'json'` (`gatecast.json.v1`) and `'binary'` (`gatecast.binary.v1`).
+   * Default `['json']`: binary is opt-in, as everything realtime is.
+   */
+  protocols?: readonly ('json' | 'binary')[];
+
   /** Backend to forward matched requests to — a named backend string or an inline BackendEntry (default: "default"). */
   backend?: string | BackendEntry;
 

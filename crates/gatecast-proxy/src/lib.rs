@@ -1694,6 +1694,7 @@ async fn admit(
             admission,
             base_url,
             config.graphql.get(&found.name).cloned(),
+            found.protocols.clone(),
         )
     } else {
         let mut response = open_sse(Arc::clone(control), admission, &base_url);

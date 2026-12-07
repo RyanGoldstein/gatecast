@@ -464,7 +464,11 @@ pub(crate) async fn forward(
                 &method,
                 &path,
                 &headers,
-                rpc_body(request.get("body")),
+                // `bodyBase64`: a body as bytes, sent untouched. ⇄ TypeScript.
+                match request.get("bodyBase64") {
+                    Some(Value::String(encoded)) => gatecast_core::base64::decode(encoded).map(Bytes::from).unwrap_or_default(),
+                    _ => rpc_body(request.get("body")),
+                },
                 Some(limits.timeout_ms),
             )
             .await

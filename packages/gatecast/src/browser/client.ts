@@ -15,7 +15,7 @@ declare const __WORKER_HASH__: string | undefined;
 const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : undefined;
 
 
-import { GATECAST_JSON } from './protocols';
+import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
 import { PeerMesh, type MeshOptions } from './peer-mesh';
 
 // ── Logging ─────────────────────────────────────────────────────────────
@@ -68,6 +68,13 @@ interface MessageClientOptions {
   /** Base URL of the proxy server (e.g. "" for same-origin or "https://proxy.example.com"). */
   baseUrl?: string;
   transport?: 'websocket' | 'sse';
+  /**
+   * The WebSocket protocol (`docs/TYPED-STREAMS.md`): `'json'` (default,
+   * `gatecast.json.v1`) or `'binary'` (`gatecast.binary.v1` — payloads as
+   * bytes, no base64; the route must serve it). Either way `publish` and
+   * `request` take bytes, and a received message with a payload has `bytes`.
+   */
+  protocol?: 'json' | 'binary';
   reconnect?: boolean;
   reconnectDelay?: number;
   reconnectMaxDelay?: number;
@@ -164,6 +171,16 @@ function _makeRequest(
   for (const key of ['method', 'path', 'headers', 'body', 'backend'] as const) {
     if (init[key] !== undefined) request[key] = init[key];
   }
+  // A body as bytes rides beside the request (`bytes`, with its content type);
+  // `sendMessage` frames it for the connection's protocol.
+  const bodyBytes = toBytes(init.body);
+  const message: Record<string, unknown> = { _ref: ref, request: request };
+  if (bodyBytes) {
+    delete request.body;
+    const declared = (init.headers as Record<string, string> | undefined)?.['content-type'];
+    message.contentType = declared ?? 'application/octet-stream';
+    message.bytes = bodyBytes;
+  }
 
   return new Promise<RpcResult>(function (resolve, reject) {
     self._pendingRpc[ref] = {
@@ -175,7 +192,7 @@ function _makeRequest(
       }, timeoutMs),
     };
 
-    self.sendMessage({ _ref: ref, request: request }).catch(function (err: Error) {
+    self.sendMessage(message).catch(function (err: Error) {
       const pending = self._pendingRpc[ref];
       if (!pending) return;
       delete self._pendingRpc[ref];
@@ -206,9 +223,60 @@ function _settleRpc(pending: Record<string, PendingRpc>, data: Record<string, un
     error.status = err && err.status;
     entry.reject(error);
   } else {
-    entry.resolve(data.response as RpcResult);
+    // An answer's body as bytes (a binary socket: the frame's payload).
+    const response = data.response as Record<string, unknown>;
+    if (data.bytes instanceof Uint8Array && !('body' in response)) response.body = data.bytes;
+    entry.resolve(response as unknown as RpcResult);
   }
   return true;
+}
+
+/** Bytes, from anything that holds them; undefined for anything else. */
+function toBytes(data: unknown): Uint8Array | undefined {
+  if (data instanceof Uint8Array) return data;
+  if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return undefined;
+}
+
+/** What `publish` takes beside the data: the payload's metadata (docs/TYPED-STREAMS.md). */
+export type PublishOptions = BinaryMetadata;
+
+/** A publish: bytes ride as `bytes` (with a content type), anything else as `data`. */
+function publishMessage(topic: string, data: unknown, options: PublishOptions | undefined): Record<string, unknown> {
+  const bytes = toBytes(data);
+  return bytes
+    ? { topic, ...options, contentType: options?.contentType ?? 'application/octet-stream', bytes }
+    : { topic, ...options, data };
+}
+
+/**
+ * A message as `gatecast.json.v1` takes it: `bytes` become `dataBase64` — on
+ * an RPC, `request.bodyBase64` with its content type. ⇄ the gateway's own
+ * reading of a binary frame.
+ */
+function bytesForJson(message: Record<string, unknown>): Record<string, unknown> {
+  const bytes = toBytes(message.bytes);
+  if (!bytes) return message;
+  const { bytes: _bytes, ...rest } = message;
+  if (typeof rest._ref === 'string' && rest.request && typeof rest.request === 'object') {
+    const request = rest.request as Record<string, unknown>;
+    const { contentType, ...envelope } = rest;
+    return {
+      ...envelope,
+      request: { ...request, bodyBase64: bytesToBase64(bytes), headers: { ...(request.headers as Record<string, string> | undefined), 'content-type': (contentType as string | undefined) ?? 'application/octet-stream' } },
+    };
+  }
+  return { ...rest, dataBase64: bytesToBase64(bytes) };
+}
+
+/** A received message with a payload as `dataBase64` gets it as `bytes` too. */
+function withBytes(message: Record<string, unknown>): Record<string, unknown> {
+  if (message.bytes === undefined && typeof message.dataBase64 === 'string') {
+    const bytes = base64ToBytes(message.dataBase64);
+    if (bytes) return { ...message, bytes };
+  }
+  return message;
 }
 
 interface TabInfo {
@@ -416,6 +484,13 @@ class Message {
   action?: string;
   sender?: string;
   data?: unknown;
+  /** A payload as bytes (`gatecast.binary.v1`, or `dataBase64` decoded). */
+  bytes?: Uint8Array;
+  /** The payload's metadata, as the publisher sent it (docs/TYPED-STREAMS.md). */
+  contentType?: string;
+  filename?: string;
+  correlationId?: string;
+  meta?: Record<string, unknown>;
   _ref?: string;
   /** The gateway's replay id, on a message from a topic it records (docs/REPLAY.md). */
   id?: string;
@@ -451,9 +526,14 @@ class Message {
     return new Message(topic, { data });
   }
 
-  static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string; id?: unknown }): Message {
+  static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string; id?: unknown } & Record<string, unknown>): Message {
     const message = new Message(obj.topic, obj);
     if (typeof obj.id === 'string') message.id = obj.id;
+    if (obj.bytes instanceof Uint8Array) message.bytes = obj.bytes;
+    for (const field of ['contentType', 'filename', 'correlationId'] as const) {
+      if (typeof obj[field] === 'string') message[field] = obj[field] as string;
+    }
+    if (obj.meta && typeof obj.meta === 'object' && !Array.isArray(obj.meta)) message.meta = obj.meta as Record<string, unknown>;
     return message;
   }
 
@@ -471,6 +551,9 @@ class Message {
     if (this.sender !== undefined) obj.sender = this.sender;
     if (this.data !== undefined) obj.data = this.data;
     if (this._ref !== undefined) obj._ref = this._ref;
+    for (const field of ['contentType', 'filename', 'correlationId', 'meta'] as const) {
+      if (this[field] !== undefined) obj[field] = this[field];
+    }
     return obj;
   }
 }
@@ -519,6 +602,7 @@ class MessageClient {
   private _path: string;
   private _prefix: string;
   private _transport: 'websocket' | 'sse';
+  private _protocol: 'json' | 'binary';
   private _reconnect: boolean;
   private _reconnectDelay: number;
   private _reconnectMaxDelay: number;
@@ -563,6 +647,7 @@ class MessageClient {
     this._path = options.path || DEFAULT_PATH;
     this._prefix = '/' + (options.controlPrefix ?? CONTROL_PREFIX).replace(/^\/+|\/+$/g, '');
     this._transport = options.transport || 'websocket';
+    this._protocol = options.protocol === 'binary' ? 'binary' : 'json';
     this._reconnect = options.reconnect !== false;
     this._reconnectDelay = options.reconnectDelay || 1000;
     this._reconnectMaxDelay = options.reconnectMaxDelay || 30000;
@@ -692,7 +777,23 @@ class MessageClient {
    * For SSE: POSTs to /_/message/{connectionId}.
    */
   sendMessage(data: unknown): Promise<void> {
-    const payload = typeof data === 'string' ? data : JSON.stringify(data);
+    // `gatecast.binary.v1`: one binary frame — the message as its header, its
+    // `bytes` (or a string's UTF-8) as the payload.
+    if (this._transport === 'websocket' && this._conn && this._protocol === 'binary') {
+      const plain = data instanceof Message ? data.toJSON() : data;
+      let frame: Uint8Array;
+      if (typeof plain === 'string') {
+        frame = encodeBinaryFrame({ contentType: 'text/plain' }, new TextEncoder().encode(plain));
+      } else {
+        const { bytes, ...header } = (plain ?? {}) as Record<string, unknown>;
+        frame = encodeBinaryFrame(header, toBytes(bytes) ?? new Uint8Array(0));
+      }
+      log.debug('sendMessage (binary)', frame.length);
+      (this._conn as WebSocket).send(frame);
+      return Promise.resolve();
+    }
+    const body = data && typeof data === 'object' && !(data instanceof Message) ? bytesForJson(data as Record<string, unknown>) : data;
+    const payload = typeof body === 'string' ? body : JSON.stringify(body);
     log.debug('sendMessage', payload);
 
     if (this._transport === 'websocket' && this._conn) {
@@ -769,10 +870,15 @@ class MessageClient {
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
   }
 
-  /** Publish a message to a topic. */
-  publish(topic: string, data: unknown): Promise<unknown> {
+  /**
+   * Publish to a topic. `data` may be bytes (`Uint8Array`, `ArrayBuffer`, a
+   * typed array): they travel as bytes on a binary socket, as `dataBase64` on
+   * a JSON one. `options` carry the payload's metadata — `contentType`,
+   * `filename`, `correlationId` (ties messages together), `meta`.
+   */
+  publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
     log.debug('publish', topic);
-    return this._sendPubSub(new Message(topic, { data }));
+    return this._sendPubSub(options || toBytes(data) ? publishMessage(topic, data, options) : new Message(topic, { data }));
   }
 
   /**
@@ -964,7 +1070,7 @@ class MessageClient {
     // The subprotocol keeps the credential out of the URL — and so out of every
     // access log between here and the proxy. Preferred wherever it works.
     // The protocol first (docs/TYPED-STREAMS.md): the gateway refuses a socket without it.
-    const protocols: string[] = [GATECAST_JSON];
+    const protocols: string[] = [this._protocol === 'binary' ? GATECAST_BINARY : GATECAST_JSON];
     if (token && transport === 'subprotocol') {
       protocols.push(this._tokenSubprotocolPrefix + token);
     } else if (token && transport === 'query') {
@@ -979,7 +1085,15 @@ class MessageClient {
       log.debug('WebSocket opened');
     };
 
+    // `gatecast.binary.v1`: frames arrive as bytes, a JSON header then any payload.
+    ws.binaryType = 'arraybuffer';
     ws.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        const decoded = decodeBinaryFrame(new Uint8Array(event.data));
+        if ('error' in decoded) { log.error('malformed binary frame', decoded.error); return; }
+        this._handleMessage(decoded.payload.length > 0 ? { ...decoded.header, bytes: decoded.payload } : decoded.header);
+        return;
+      }
       this._handleMessage(event.data);
     };
 
@@ -1038,13 +1152,18 @@ class MessageClient {
 
   // -- Internal: Shared --
 
-  private _handleMessage(raw: string): void {
+  private _handleMessage(raw: string | Record<string, unknown>): void {
     let data: Record<string, unknown> | string;
-    try {
-      data = JSON.parse(raw);
-    } catch {
+    if (typeof raw === 'string') {
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = raw;
+      }
+    } else {
       data = raw;
     }
+    if (data && typeof data === 'object' && !Array.isArray(data)) data = withBytes(data);
     log.debug('message received', data);
 
     // First message is the init message
@@ -1336,7 +1455,7 @@ class SharedConnection {
             }
             // Incoming topic message
             if (msg.data && typeof msg.data.topic === 'string') {
-              const topicMessage = Message.from(msg.data);
+              const topicMessage = Message.from(withBytes(msg.data as Record<string, unknown>) as { topic: string });
               if (this._cursor.accept(topicMessage.topic, topicMessage.id)) _emitTopicMessage(this._onTopicMessageCbs, topicMessage);
             }
             // on('message') — direct messages only (no topic field)
@@ -1608,8 +1727,9 @@ class SharedConnection {
    * this tab's siblings out too. With `echo` the gateway includes it; the
    * siblings receive the message, and this tab drops its own copy.
    */
-  publish(topic: string, data: unknown): Promise<unknown> {
-    return this._sendPubSub({ topic, data, echo: true }, (ref) => {
+  publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
+    // The shared connection speaks `gatecast.json.v1`: bytes go as `dataBase64`.
+    return this._sendPubSub({ ...bytesForJson(publishMessage(topic, data, options)), echo: true }, (ref) => {
       this._ownPublishes.add(ref);
       // A gateway that ignores `echo` sends none back; do not keep the ref.
       setTimeout(() => this._ownPublishes.delete(ref), 30000);

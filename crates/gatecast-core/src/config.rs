@@ -157,6 +157,18 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         route.messaging = matches!(object.get("messaging"), Some(Value::Bool(true)));
         route.js_only = matches!(object.get("jsOnly"), Some(Value::Bool(true)));
         route.replay = object.get("replay").cloned();
+        route.protocols = match object.get("protocols") {
+            None => None,
+            Some(Value::Array(list)) => Some(
+                list.iter()
+                    .map(|v| match v {
+                        Value::String(kind) if kind == "json" || kind == "binary" => Ok(kind.clone()),
+                        _ => Err(ConfigError(format!("ROUTES[{i}] ({name}): protocols lists \"json\" and \"binary\" only"))),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err(ConfigError(format!("ROUTES[{i}] ({name}): protocols must be a list"))),
+        };
         // ⚠ A route's IP list, here too: a route served natively that dropped
         // it would be open to every address its TypeScript twin refuses.
         let as_serde: serde_json::Value = serde_json::from_str(&Value::Object(object.clone()).to_string()).unwrap_or_default();

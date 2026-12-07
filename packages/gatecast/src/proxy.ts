@@ -47,6 +47,8 @@ export interface ResolvedRoute extends ProxyHooks {
   graphql?: import('./graphql/guard.js').GraphqlGuardOption;
   /** The same, checked and compiled — what the stage runs. */
   graphqlGuard?: import('./graphql/guard.js').GraphqlGuardPolicy;
+  /** The WebSocket protocols the route serves (`RouteHandler.protocols`). */
+  protocols?: readonly ('json' | 'binary')[];
   /** `allowCidrs` / `denyCidrs`, checked and expanded. */
   ipList?: import('./ip-list.js').IpList;
   /** `limits.connections` / `subscriptionsPerConnection`, with this route's open counts. */

@@ -1,0 +1,339 @@
+{
+ "about": "Shared gatecast.binary.v1 frame corpus: test/binary-frames.test.ts (protocols.ts) and crates/gatecast-core/tests/binary_frames.rs (gatecast_core::binary_frame) must produce every expect exactly. Bytes are hex. Written by BINARY_GOLDEN=write, then reviewed.",
+ "cases": [
+  {
+   "fn": "encode",
+   "args": [
+    {
+     "topic": "files",
+     "contentType": "image/png"
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": "0000002b7b22746f706963223a2266696c6573222c22636f6e74656e7454797065223a22696d6167652f706e67227d89504e470d0a1a0a00ff"
+  },
+  {
+   "fn": "encode",
+   "args": [
+    {
+     "10": "numeric key first",
+     "connectionId": "c1",
+     "é": "ü😀"
+    },
+    ""
+   ],
+   "expect": "0000003c7b223130223a226e756d65726963206b6579206669727374222c22636f6e6e656374696f6e4964223a226331222c22c3a9223a22c3bcf09f9880227d"
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "000000027b7d89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "header": {},
+    "payload": "89504e470d0a1a0a00ff"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "0000"
+   ],
+   "expect": {
+    "error": "a binary frame starts with its header length"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "000000097b"
+   ],
+   "expect": {
+    "error": "the header runs past the frame"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "000000035b315d"
+   ],
+   "expect": {
+    "error": "the header is not a JSON object"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "000000037b7b7d"
+   ],
+   "expect": {
+    "error": "the header is not JSON"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "0001000100"
+   ],
+   "expect": {
+    "error": "the header is longer than 65536 bytes"
+   }
+  },
+  {
+   "fn": "decode",
+   "args": [
+    "000000027b7d"
+   ],
+   "expect": {
+    "header": {},
+    "payload": ""
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "filename": "logo.png",
+     "correlationId": "m1",
+     "meta": {
+      "w": 2
+     }
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "message": {
+     "topic": "files",
+     "filename": "logo.png",
+     "correlationId": "m1",
+     "meta": {
+      "w": 2
+     },
+     "contentType": "application/octet-stream",
+     "dataBase64": "iVBORw0KGgoA/w=="
+    }
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "contentType": "image/png"
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "message": {
+     "topic": "files",
+     "contentType": "image/png",
+     "dataBase64": "iVBORw0KGgoA/w=="
+    }
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "action": "subscribe"
+    },
+    ""
+   ],
+   "expect": {
+    "message": {
+     "topic": "files",
+     "action": "subscribe"
+    }
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "contentType": 7
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "error": "contentType must be a non-empty string of at most 1024 characters, without control characters"
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "filename": ""
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "error": "filename must be a non-empty string of at most 1024 characters, without control characters"
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "filename": "a\u0001b"
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "error": "filename must be a non-empty string of at most 1024 characters, without control characters"
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "meta": [
+      1
+     ]
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "error": "meta must be a JSON object"
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "dataBase64": "AA=="
+    },
+    ""
+   ],
+   "expect": {
+    "error": "the payload follows the header; the header carries no data or dataBase64"
+   }
+  },
+  {
+   "fn": "toMessage",
+   "args": [
+    {
+     "topic": "files",
+     "data": 1
+    },
+    "89504e470d0a1a0a00ff"
+   ],
+   "expect": {
+    "error": "the payload follows the header; the header carries no data or dataBase64"
+   }
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "topic": "files",
+     "contentType": "image/png",
+     "dataBase64": "iVBORw0KGgoA/w==",
+     "id": "x-1-y"
+    }
+   ],
+   "expect": "000000387b22746f706963223a2266696c6573222c22636f6e74656e7454797065223a22696d6167652f706e67222c226964223a22782d312d79227d89504e470d0a1a0a00ff"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "topic": "files",
+     "action": "subscribed",
+     "_ref": "s"
+    }
+   ],
+   "expect": "000000327b22746f706963223a2266696c6573222c22616374696f6e223a2273756273637269626564222c225f726566223a2273227d"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "_ref": "r1",
+     "response": {
+      "status": 200,
+      "headers": {
+       "content-type": "application/json"
+      },
+      "body": {
+       "ok": true
+      }
+     }
+    }
+   ],
+   "expect": "000000767b225f726566223a227231222c22726573706f6e7365223a7b22737461747573223a3230302c2268656164657273223a7b22636f6e74656e742d74797065223a226170706c69636174696f6e2f6a736f6e227d2c22636f6e74656e7454797065223a226170706c69636174696f6e2f6a736f6e227d7d7b226f6b223a747275657d"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "_ref": "r2",
+     "response": {
+      "status": 200,
+      "headers": {
+       "content-type": "text/plain"
+      },
+      "body": "hi"
+     }
+    }
+   ],
+   "expect": "0000006a7b225f726566223a227232222c22726573706f6e7365223a7b22737461747573223a3230302c2268656164657273223a7b22636f6e74656e742d74797065223a22746578742f706c61696e227d2c22636f6e74656e7454797065223a22746578742f706c61696e227d7d6869"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "_ref": "r3",
+     "response": {
+      "status": 201,
+      "headers": {},
+      "body": {
+       "contentType": "image/png",
+       "data": "iVBORw0KGgoA/w=="
+      }
+     }
+    }
+   ],
+   "expect": "0000004e7b225f726566223a227233222c22726573706f6e7365223a7b22737461747573223a3230312c2268656164657273223a7b7d2c22636f6e74656e7454797065223a22696d6167652f706e67227d7d89504e470d0a1a0a00ff"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "_ref": "r4",
+     "error": {
+      "status": 504,
+      "message": "timeout"
+     }
+    }
+   ],
+   "expect": "000000387b225f726566223a227234222c226572726f72223a7b22737461747573223a3530342c226d657373616765223a2274696d656f7574227d7d"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "contentType": "application/octet-stream",
+     "data": "AQID"
+    }
+   ],
+   "expect": "0000002a7b22636f6e74656e7454797065223a226170706c69636174696f6e2f6f637465742d73747265616d227d010203"
+  },
+  {
+   "fn": "toBinary",
+   "args": [
+    {
+     "topic": "t",
+     "dataBase64": "not base64!"
+    }
+   ],
+   "expect": "000000287b22746f706963223a2274222c2264617461426173653634223a226e6f742062617365363421227d"
+  }
+ ]
+}

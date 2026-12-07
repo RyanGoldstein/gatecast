@@ -185,6 +185,9 @@ pub struct Route {
     pub js_only: bool,
     /// The route's `replay` setting as written (JSON) — see [`crate::replay`].
     pub replay: Option<crate::json::Value>,
+    /// The WebSocket protocols a messaging route serves (`"json"`,
+    /// `"binary"`; docs/TYPED-STREAMS.md). `None`: `["json"]`.
+    pub protocols: Option<Vec<String>>,
     /// `allowCidrs` / `denyCidrs` (`docs/LIMITS.md` §6), before auth.
     pub ip: Option<crate::ip_list::IpList>,
     /// The route's own `limits` and `session` options, as configured — compiled
@@ -207,6 +210,7 @@ impl Route {
             backend: None,
             js_only: false,
             replay: None,
+            protocols: None,
             ip: None,
             limits: None,
             session: None,
