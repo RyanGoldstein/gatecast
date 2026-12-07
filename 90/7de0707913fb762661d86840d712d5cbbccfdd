@@ -1,0 +1,28 @@
+packages/gatecast/test/client-unavailable-retry.test.ts
+  s_c839e404d51af9::t_43edd41e7805b1 115
+  s_c839e404d51af9::t_1c486a62c7d925 1-114,116-120
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_32980f0623d1dd 7-8
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_1d14fb4564e9dd 60-67,306-332,644,690,896,922,1248,1485,1758,1782,1786
+CHANGELOG.md
+  s_c839e404d51af9::t_2c62d13777ad5e 7
+packages/gatecast/README.md
+  s_c839e404d51af9::t_a6ce92e1798fd7 1274-1275
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "907de0707913fb762661d86840d712d5cbbccfdd",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
