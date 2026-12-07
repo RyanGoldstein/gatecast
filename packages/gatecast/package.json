@@ -32,6 +32,9 @@
     },
     "./package.json": "./package.json"
   },
+  "bin": {
+    "gatecast": "dist/cli/bin.js"
+  },
   "files": [
     "dist",
     "src/browser"
