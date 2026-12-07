@@ -1,0 +1,45 @@
+packages/gatecast/src/schema/annotate.ts
+  s_c839e404d51af9::t_e2197d39db6b1a 39,53,59-60
+crates/gatecast-codec/tests/print.rs
+  s_c839e404d51af9::t_02cf068fd852ea 1-30
+packages/gatecast/test/fixtures/proto-print.json
+  s_c839e404d51af9::t_c8bc5c8e6e144d 1,3-18,20-21,23-26
+  s_c839e404d51af9::t_74ddc3b574ea99 2,19,22
+packages/gatecast/test/proto-print.test.ts
+  s_c839e404d51af9::t_2c6d2833e8ddeb 212-215
+  s_c839e404d51af9::t_74ddc3b574ea99 178-179,206-208
+  s_c839e404d51af9::t_6e9b5f8cd4f210 1-177,180-205,209-211,216-221
+packages/gatecast/src/schema/proto-print.ts
+  s_c839e404d51af9::t_14b9540b20a1d1 13-14,242-268,271,273-279,282-283,301-303,306-307,309
+  s_c839e404d51af9::t_74ddc3b574ea99 141,144-149,272
+  s_c839e404d51af9::t_0a4c61ba345a38 1-12,15-52,54-55,73-140,142-143,150-241,280-281,284-300,304-305,308,310-311
+  s_c839e404d51af9::t_8f7086826958dd 53,56-72,269-270
+crates/gatecast-codec/src/print.rs
+  s_c839e404d51af9::t_0502975f6cd052 1-518
+crates/gatecast-codec/src/lib.rs
+  s_c839e404d51af9::t_02cf068fd852ea 18
+CHANGELOG.md
+  s_c839e404d51af9::t_5fff4679637953 7
+docs/TRANSCODING.md
+  s_c839e404d51af9::t_4c76044d24909c 54-80
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_28b4f8c4e45f8e 22
+packages/gatecast/test/binary-protocol.test.ts
+  s_c839e404d51af9::t_c89e6f2d90cf72 233-235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ec1ad19a0bada27fe43c39b31f9d2f80ea650e54",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
