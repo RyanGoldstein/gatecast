@@ -31,4 +31,6 @@ export type {
   DiagnoseReport,
   DiagnoseCheck,
   IGatecast,
+  GatecastFetchOptions,
+  FetchMatch,
 } from './types';

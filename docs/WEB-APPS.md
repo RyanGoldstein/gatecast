@@ -72,6 +72,50 @@ A page that loads the served script gets everything under one name, `window.gate
 
 **Caching.** Each served file has a versioned URL, `<prefix>/client.<hash>.js` (and `worker.<hash>.js`, `client.<hash>.d.ts`), where the hash is the first 16 hex digits of the SHA-256 of the bytes. A versioned URL is cached for a year (`public, max-age=31536000, immutable`). `<prefix>/client.js` answers 302 to the current versioned URL, cached five minutes, so a page keeps one fixed script URL and picks up a new build within five minutes. The client loads its worker by the worker's versioned URL. A hash the serving process does not have (a page from another build, mid-rollout) gets that process's current bytes with `no-cache`, so nothing wrong is cached. `worker.js` and `client.d.ts` answer directly, cached five minutes, and every bundle carries its hash as its `ETag`.
 
+## Fetch over the socket
+
+The page's existing HTTP calls can travel over its gatecast WebSocket with one line. Code that calls `fetch`, axios with its fetch adapter, and the clients Orval generates all keep working unchanged:
+
+```js
+gatecast.interceptFetch({ match: '/api/', stripPrefix: '/api' });
+```
+
+`gatecast/client` exports the same `interceptFetch`.
+
+**What happens to a call:**
+- **A matching call:** it becomes an RPC on the page's connection (the `MessageClient` singleton, or `client`). The response comes back as an ordinary `Response`, with the backend's status, headers and body: JSON, text or bytes.
+- **Request bodies:** strings, JSON, forms, `Blob`, `ArrayBuffer` and typed arrays are all carried. Text travels as text and anything else as bytes. On a binary socket the bytes travel without base64.
+- **Anything else:** a call that doesn't match goes over the network untouched, and gatecast never reads its body.
+- **No open WebSocket:** a matching call made while the WebSocket isn't open (connecting, reconnecting, or an SSE connection) also goes over the network, unless `whenDisconnected: 'error'` is set.
+
+**Options:**
+
+| Option | |
+|---|---|
+| `match` | Which calls go over the socket: `/path` prefix (on the page's origin), URL prefix, RegExp on the URL, a function of the URL and method, or a list. |
+| `stripPrefix` / `path` | The path the backend is given. Default: the URL's path and query. |
+| `backend` | The gateway backend (a function backend such as `appBackend`, or a URL backend). Default: the route's. |
+| `client` | The connection. Default: the `MessageClient` singleton, looked up on each call. |
+| `timeoutMs` | Default 30 000. |
+| `whenDisconnected` | `network` (default) or `error`. |
+
+**Failures:**
+- A refusal by the gateway (429 too many in flight, 502, 504 timeout) is a `Response` with that status, a JSON `{ error }` body and `x-gatecast-error: 1`.
+- No answer at all (the socket closed, `timeoutMs`) rejects with a `TypeError`, as a network failure does, so existing retry logic treats it the same way.
+- An `AbortSignal` is honoured.
+
+**One axios instance, or Orval with axios:** axios uses `XMLHttpRequest` unless told otherwise, so give it the fetch adapter. Either of these works:
+
+```ts
+export const axios = Axios.create({ baseURL, timeout, adapter: 'fetch' });
+// with interceptFetch, or without patching window.fetch at all:
+export const axios = Axios.create({ baseURL, timeout, adapter: 'fetch', env: { fetch: createFetch({ match: '/api/', stripPrefix: '/api' }) } });
+```
+
+axios's own `timeout` aborts through the signal. Orval's fetch client calls `fetch`, so `interceptFetch` covers it with no change.
+
+**On the server:** the call is a socket RPC, so it reaches the route's backend with the connection's verified principal (`docs/FUNCTIONS.md`), plus the headers the page sent (an `Authorization` header included). With `appBackend(app)` it never leaves the process.
+
 ## React
 
 ```tsx

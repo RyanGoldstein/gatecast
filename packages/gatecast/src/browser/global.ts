@@ -6,6 +6,7 @@
  *   gatecast.session()       the page's session token: minted, handed to each
  *                            host, kept fresh, cleared on sign-out
  *   gatecast.diagnose()      what works between this page and its gateways
+ *   gatecast.interceptFetch() matching fetch calls over the socket (createFetch)
  *   gatecast.served          the gateway that served this script
  *
  * Bundled as an IIFE by `browser-bundle.ts`. `window.MessageClient` stays as
@@ -16,6 +17,7 @@ import { MessageClient, Message, Channel, SharedConnection, type MessageClientOp
 import { servedBase } from './served';
 import { createSession, type Session, type SessionOptions } from './session';
 import { diagnose, type DiagnoseOptions } from './diagnose';
+import { createFetch, interceptFetch } from './fetch';
 
 declare const __CONTROL_PREFIX__: string;
 declare const __DEFAULT_PATH__: string;
@@ -84,6 +86,8 @@ const gatecast = {
       ...options,
       hosts: withServedHost(options?.hosts ?? (pageSession ? Object.keys(pageSession.state.hosts) : undefined)),
     }),
+  createFetch,
+  interceptFetch,
   served,
 };
 

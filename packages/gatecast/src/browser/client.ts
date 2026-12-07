@@ -597,6 +597,10 @@ class MessageClient {
   static publish: (topic: string, data: unknown) => Promise<unknown>;
   static readonly isConnected: boolean;
   static readonly connectionId: string | null;
+  /** The singleton's `request()`. */
+  static request: (init?: RpcRequestInit) => Promise<RpcResult>;
+  /** Whether the singleton can carry a `request()` now (`canRequest`). */
+  static readonly canRequest: boolean;
 
   private _baseUrl: string;
   private _path: string;
@@ -1025,6 +1029,15 @@ class MessageClient {
   /** Whether the connection is currently established. */
   get isConnected(): boolean {
     return this._connected;
+  }
+
+  /**
+   * Whether a `request()` can be carried now: an open WebSocket. The gateway
+   * answers RPCs on a WebSocket only (an SSE client's message is forwarded as
+   * a bare message), so `createFetch` sends anything else over the network.
+   */
+  get canRequest(): boolean {
+    return this._connected && this._transport === 'websocket';
   }
 
   /** The current connectionId (null if not connected). */
@@ -1792,6 +1805,9 @@ class SharedConnection {
   }
 
   get isConnected(): boolean { return this._connected; }
+
+  /** Whether a `request()` can be carried now: the shared connection is a WebSocket and open. */
+  get canRequest(): boolean { return this._connected && (this._options.transport ?? 'websocket') === 'websocket'; }
   get connectionId(): string | null { return this._connectionId; }
   get callbackUrl(): string | null { return this._callbackUrl; }
 }
@@ -2076,6 +2092,16 @@ MessageClient.publish = function(topic: string, data: unknown): Promise<unknown>
 
 Object.defineProperty(MessageClient, 'isConnected', {
   get: () => _singleton?.isConnected ?? false,
+  configurable: true,
+});
+
+MessageClient.request = function(init?: RpcRequestInit): Promise<RpcResult> {
+  if (!_singleton) return Promise.reject(new Error('No MessageClient instance — call MessageClient.init() first'));
+  return _singleton.request(init);
+};
+
+Object.defineProperty(MessageClient, 'canRequest', {
+  get: () => _singleton?.canRequest ?? false,
   configurable: true,
 });
 

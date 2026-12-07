@@ -111,6 +111,8 @@ export interface IMessageClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void;
   readonly isConnected: boolean;
+  /** Whether a `request()` can be carried now (an open WebSocket). */
+  readonly canRequest: boolean;
   readonly connectionId: string | null;
   readonly callbackUrl: string | null;
 }
@@ -165,7 +167,11 @@ export interface IMessageClientConstructor {
   subscribe(topic: string, options?: { since?: string }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
   publish(topic: string, data: unknown): Promise<unknown>;
+  /** The singleton's `request()`. */
+  request(init?: RpcRequestInit): Promise<RpcResult>;
   readonly isConnected: boolean;
+  /** Whether the singleton can carry a `request()` now. */
+  readonly canRequest: boolean;
   readonly connectionId: string | null;
 }
 
@@ -280,6 +286,33 @@ export interface DiagnoseOptions {
   fetch?: typeof fetch;
 }
 
+// ── Fetch over the socket (`createFetch`, `interceptFetch`) ─────────────
+
+/** Which requests go over the socket. */
+export type FetchMatch = string | RegExp | ((url: URL, method: string) => boolean) | readonly (string | RegExp)[];
+
+/** ⇄ `gatecast/client` `GatecastFetchOptions` (docs/WEB-APPS.md, "Fetch over the socket"). */
+export interface GatecastFetchOptions {
+  /** `/path` prefix on the page's origin, URL prefix, RegExp on the URL, or a function of the URL and method. */
+  match: FetchMatch;
+  /** Removed from the start of the path before it is sent. */
+  stripPrefix?: string;
+  /** The path the backend is given. Default: the URL's path (less `stripPrefix`) and query. */
+  path?: (url: URL) => string;
+  /** The gateway backend to send to. Default: the route's. */
+  backend?: string;
+  /** The connection. Default: the `MessageClient` singleton. */
+  client?: { request(init?: RpcRequestInit): Promise<RpcResult>; readonly canRequest: boolean } | (() => { request(init?: RpcRequestInit): Promise<RpcResult>; readonly canRequest: boolean } | null | undefined);
+  /** Default 30000. */
+  timeoutMs?: number;
+  /** No WebSocket open: `network` (default) or `error`. */
+  whenDisconnected?: 'network' | 'error';
+  /** The network `fetch`. */
+  fetch?: typeof fetch;
+  /** The origin `/…` matches are on. Default: the page's. */
+  origin?: string;
+}
+
 // ── The served script's global (`window.gatecast`) ──────────────────────
 
 export interface IGatecast {
@@ -296,6 +329,10 @@ export interface IGatecast {
   createSession(options?: SessionOptions): ISession;
   /** What works between this page and its gateways; prints a table. */
   diagnose(options?: DiagnoseOptions): Promise<DiagnoseReport>;
+  /** A `fetch` that sends matching requests over the socket, the rest over the network. */
+  createFetch(options: GatecastFetchOptions): typeof fetch;
+  /** `createFetch` in place of `window.fetch`; returns the function that undoes it. */
+  interceptFetch(options: GatecastFetchOptions): () => void;
   /** The gateway that served this script. */
   readonly served?: ServedInfo;
 }

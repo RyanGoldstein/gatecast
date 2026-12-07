@@ -20,6 +20,9 @@ export type { Session, SessionOptions, SessionState, SessionStatus, SessionHostS
 export { diagnose } from './diagnose';
 export type { DiagnoseOptions, DiagnoseReport, DiagnoseCheck } from './diagnose';
 export { retryAfterMs } from './retry-after';
+// HTTP calls over the socket (docs/WEB-APPS.md, "Fetch over the socket").
+export { createFetch, interceptFetch } from './fetch';
+export type { GatecastFetchOptions, FetchMatch, RequestCarrier } from './fetch';
 // WebSocket protocols and the binary frame codec (docs/TYPED-STREAMS.md).
 export { GATECAST_JSON, GATECAST_BINARY, encodeBinaryFrame, decodeBinaryFrame } from './protocols';
 export type { BinaryMetadata } from './protocols';
