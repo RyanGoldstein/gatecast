@@ -255,7 +255,13 @@ pub struct ReloadingTls {
     options: TlsOptions,
     current: std::sync::RwLock<ServerTls>,
     fingerprint: std::sync::Mutex<Option<String>>,
+    /// Told the new PEM certificate and key after each reload — the listeners
+    /// that are not this TCP config (the QUIC listener's `set_certificate`).
+    followers: std::sync::Mutex<Vec<ReloadFollower>>,
 }
+
+/// Takes renewed PEM material; an `Err` is logged and leaves that listener's old certificate.
+pub type ReloadFollower = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
 impl ReloadingTls {
     pub fn new(options: TlsOptions) -> Result<Arc<Self>, String> {
@@ -265,7 +271,13 @@ impl ReloadingTls {
             options,
             current: std::sync::RwLock::new(built),
             fingerprint: std::sync::Mutex::new(fingerprint),
+            followers: std::sync::Mutex::new(Vec::new()),
         }))
+    }
+
+    /// Hand each reload's certificate and key (PEM) to `follower` too.
+    pub fn follow(&self, follower: ReloadFollower) {
+        self.followers.lock().expect("tls lock").push(follower);
     }
 
     /// The material new connections get.
@@ -288,6 +300,19 @@ impl ReloadingTls {
             Ok(built) => {
                 *self.current.write().expect("tls lock") = built;
                 *self.fingerprint.lock().expect("tls lock") = Some(next);
+                let followers = self.followers.lock().expect("tls lock");
+                if !followers.is_empty() {
+                    match (read_pem(&self.options.cert), read_pem(&self.options.key)) {
+                        (Ok(cert), Ok(key)) => {
+                            for follower in followers.iter() {
+                                if let Err(why) = follower(&cert, &key) {
+                                    gatecast_core::dp_error!("gatecast-proxy: tls: a listener kept its previous certificate — {why}");
+                                }
+                            }
+                        }
+                        (Err(why), _) | (_, Err(why)) => gatecast_core::dp_error!("gatecast-proxy: tls: the other listeners kept their certificate — {why}"),
+                    }
+                }
                 Ok(())
             }
             // The fingerprint is NOT recorded, so the next tick retries.

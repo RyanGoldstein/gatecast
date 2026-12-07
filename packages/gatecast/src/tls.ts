@@ -302,13 +302,27 @@ export function watchTlsMaterial(
   tls: TlsOptions,
   options: { intervalMs?: number; log?: (message: string) => void } = {},
 ): () => void {
-  const paths = materialPaths(tls);
-  const log = options.log ?? (() => {});
-  // Inline PEM cannot change underneath us, so there is nothing to watch.
-  if (paths.length === 0) return () => {};
-
   const target = server as unknown as TlsServer;
   if (typeof target.setSecureContext !== 'function') return () => {};
+  return watchTlsFiles(tls, () => target.setSecureContext(secureContext(tls)), options);
+}
+
+/**
+ * Call `apply` whenever the certificate files change — how a listener that is
+ * not a Node TLS server takes a renewal (the QUIC listener: its
+ * `setCertificate`). `apply` throwing keeps the previous material and retries
+ * on the next tick, as for TCP. `label` names the listener in the log.
+ */
+export function watchTlsFiles(
+  tls: TlsOptions,
+  apply: () => void,
+  options: { intervalMs?: number; log?: (message: string) => void; label?: string } = {},
+): () => void {
+  const paths = materialPaths(tls);
+  const log = options.log ?? (() => {});
+  const label = options.label ? `tls (${options.label})` : 'tls';
+  // Inline PEM cannot change underneath us, so there is nothing to watch.
+  if (paths.length === 0) return () => {};
 
   let current = fingerprint(paths);
 
@@ -316,14 +330,14 @@ export function watchTlsMaterial(
     const next = fingerprint(paths);
     if (next === undefined || next === current) return;
     try {
-      target.setSecureContext(secureContext(tls));
+      apply();
       current = next;
-      log(`tls: reloaded certificate material — ${describeCertificate(readPem(tls.cert))}`);
+      log(`${label}: reloaded certificate material — ${describeCertificate(readPem(tls.cert))}`);
     } catch (err) {
       // Most likely a half-written pair: a new cert alongside the old key fails
       // to load. Do NOT record the fingerprint — the next tick retries, and
       // meanwhile the server keeps serving the context that works.
-      log(`tls: reload FAILED, keeping the previous certificate — ${
+      log(`${label}: reload FAILED, keeping the previous certificate — ${
         err instanceof Error ? err.message : String(err)
       }`);
     }

@@ -289,6 +289,9 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   altSvc?: { port: number; maxAge: number };
   /** Serve HTTP/3 on this UDP port too, through the same pipeline (needs `tls`). */
   http3Port?: number;
+  /** Behind an AWS NLB: the QUIC server ID every connection ID carries (`ListenerConfig.quicServerId`). */
+  quicServerId?: string;
+  quicConfigRotation?: number;
   preStopMs: number;
   drainTimeoutMs: number;
 }): Promise<NativeTcp> {
@@ -341,6 +344,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       forwarded: settings.forwarded,
       altSvcPort: settings.altSvc?.port,
       http3Port: settings.http3Port,
+      quicServerId: settings.quicServerId,
+      quicConfigRotation: settings.quicConfigRotation,
       altSvcMaxAge: settings.altSvc?.maxAge,
       ...(tls ? {
         tlsCert: readPem(tls.cert),

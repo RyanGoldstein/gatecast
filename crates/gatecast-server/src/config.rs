@@ -514,6 +514,16 @@ pub struct TlsConfig {
     /// UDP port for HTTP/3 over QUIC.
     #[serde(default)]
     pub http3_port: Option<u16>,
+    /// Behind an AWS NLB's QUIC listener: the target's server ID (base64, as
+    /// the Load Balancer Controller injects it, or `0x` + 16 hex); every QUIC
+    /// connection ID then carries it.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "http3"), allow(dead_code))]
+    pub quic_server_id: Option<String>,
+    /// The QUIC-LB config rotation, 0–6. Default 0.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "http3"), allow(dead_code))]
+    pub quic_config_rotation: Option<u8>,
     /// TLS on the TCP listener too (default `true`). `false`: the material
     /// secures only HTTP/3, and TCP stays plaintext — for a TCP listener behind
     /// a load balancer that terminates TLS. Needs `http3Port`; refuses

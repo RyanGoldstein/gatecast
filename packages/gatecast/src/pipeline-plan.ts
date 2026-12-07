@@ -238,6 +238,21 @@ export interface ListenerConfig {
   http3BindPort?: number;
 
   /**
+   * Behind an AWS Network Load Balancer's QUIC (or TCP_QUIC) listener: this
+   * target's QUIC server ID — what the AWS Load Balancer Controller injects as
+   * `AWS_LBC_QUIC_SERVER_ID` (base64 of 8 bytes), or `0x` + 16 hex as target
+   * registration writes it. Every QUIC connection ID then carries it in the
+   * 17-byte layout the NLB routes by (docs/HTTP3.md "Behind an AWS NLB").
+   * Unset: the QUIC library's own connection IDs, which an NLB cannot route.
+   * ⚠ Needs an addon from the same gatecast release: an older one would ignore
+   * it silently, so starting refuses instead.
+   */
+  quicServerId?: string;
+
+  /** The QUIC-LB config rotation (0–6) in each connection ID's first octet. Default 0. */
+  quicConfigRotation?: number;
+
+  /**
    * How long a client may keep using the advertisement, in seconds.
    *
    * ⚠ This is a CACHE lifetime, so it is also how long a client keeps trying

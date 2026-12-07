@@ -63,6 +63,10 @@
 //! dropped an unparseable `DENY_PATHS` would come up green with the rule gone,
 //! and that rule is the kill switch.
 //!   H3_PORT          UDP listener port for HTTP/3. Requires TLS_CERT/TLS_KEY.
+//!   QUIC_SERVER_ID   Behind an AWS NLB's QUIC listener: the target's server ID
+//!                    (base64 or 0x + 16 hex); AWS_LBC_QUIC_SERVER_ID (set by the
+//!                    AWS Load Balancer Controller) when this is unset.
+//!   QUIC_CONFIG_ROTATION  The QUIC-LB config rotation, 0–6 (default 0).
 //!   TLS_CERT         PEM certificate chain (inline, or a path)
 //!   TLS_KEY          PEM private key (PKCS#8; inline, or a path)
 //!   TLS_TCP          true: TLS_CERT/TLS_KEY secure the TCP listener too. Off by
@@ -134,6 +138,50 @@ fn parse_tls(cert_pem: &str, key_pem: &str, source: &str) -> Option<TlsMaterial>
         return None;
     }
     Some((certs, key))
+}
+
+/// The QUIC-LB connection IDs a server ID asks for (`docs/HTTP3.md` "Behind an
+/// AWS NLB"); a bad ID or rotation refuses to start, naming it.
+#[cfg(feature = "http3")]
+fn quic_options(server_id: Option<&str>, rotation: Option<u8>, source: &str) -> gatecast_http3::Http3Options {
+    let Some(id) = server_id.filter(|id| !id.trim().is_empty()) else { return gatecast_http3::Http3Options::default() };
+    match gatecast_http3::QuicLb::parse_server_id(id).and_then(|sid| gatecast_http3::QuicLb::new(sid, rotation.unwrap_or(0))) {
+        Ok(lb) => {
+            gatecast_core::dp_info!("gatecast-server:   QUIC connection IDs carry server ID 0x{} ({source})", lb.server_id.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            gatecast_http3::Http3Options { quic_lb: Some(lb) }
+        }
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {source}: {why}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// A renewed certificate reaches the QUIC listener: through the TCP config's
+/// reload when TCP has TLS, else through a watcher of its own (the material
+/// secures only QUIC). ⇄ TypeScript `watchTlsFiles` for the QUIC listener.
+#[cfg(feature = "http3")]
+fn follow_renewals(tcp: Option<&Arc<gatecast_proxy::tls::ReloadingTls>>, cert: &str, key: &str, h3: &Http3Server) {
+    let reloading = match tcp {
+        Some(reloading) => Arc::clone(reloading),
+        None => match gatecast_proxy::tls::ReloadingTls::new(gatecast_proxy::tls::TlsOptions { cert: cert.to_string(), key: key.to_string(), client_ca: Vec::new(), client_cert: None, alpn: None }) {
+            Ok(reloading) => {
+                reloading.watch(gatecast_proxy::tls::RELOAD_INTERVAL);
+                // Watched for the life of the process: `watch` holds only a weak reference.
+                Box::leak(Box::new(Arc::clone(&reloading)));
+                reloading
+            }
+            Err(why) => {
+                gatecast_core::dp_error!("gatecast-server: HTTP/3 certificate renewals will not be followed — {why}");
+                return;
+            }
+        },
+    };
+    let certificates = h3.certificate_handle();
+    reloading.follow(Box::new(move |cert, key| {
+        let (certs, key) = parse_tls(cert, key, "renewed certificate").ok_or("the renewed certificate is not valid PEM")?;
+        certificates.set(certs, key).map_err(|e| e.to_string())
+    }));
 }
 
 #[cfg_attr(not(feature = "http3"), allow(dead_code))]
@@ -650,9 +698,18 @@ async fn main() {
     if let Some(h3_port) = h3_port {
         match load_tls() {
             Some((certs, key)) => {
-                match Http3Server::bind_any(h3_port, certs, key) {
+                // QUIC_SERVER_ID, or the AWS Load Balancer Controller's own variable.
+                let (id, source) = match env("QUIC_SERVER_ID") {
+                    Some(id) => (Some(id), "QUIC_SERVER_ID"),
+                    None => (env("AWS_LBC_QUIC_SERVER_ID"), "AWS_LBC_QUIC_SERVER_ID"),
+                };
+                let rotation = env("QUIC_CONFIG_ROTATION").and_then(|v| v.trim().parse::<u8>().ok());
+                match Http3Server::bind_any_with(h3_port, certs, key, quic_options(id.as_deref(), rotation, source)) {
                     Ok(server) => {
                         let bound = server.local_addr();
+                        if let (Some(cert), Some(key)) = (env("TLS_CERT"), env("TLS_KEY")) {
+                            follow_renewals(config.tls_reload.as_ref(), &cert, &key, &server);
+                        }
                         // Shares a ProxyConfig with the TCP listener, so a
                         // deployment cannot advertise HTTP/3 that reaches
                         // somewhere else. See H3Proxy for its known gaps —
@@ -1164,9 +1221,10 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         match parse_tls(&gatecast_proxy::tls::read_pem(&tls.cert).unwrap_or_default(), &gatecast_proxy::tls::read_pem(&tls.key).unwrap_or_default(), "tls.cert") {
             Some((certs, key)) => {
                 let h3_port = tls.http3_port.expect("filtered above");
-                match Http3Server::bind_any(h3_port, certs, key) {
+                match Http3Server::bind_any_with(h3_port, certs, key, quic_options(tls.quic_server_id.as_deref(), tls.quic_config_rotation, "tls.quicServerId")) {
                     Ok(h3) => {
                         let bound = h3.local_addr();
+                        follow_renewals(proxy.tls_reload.as_ref(), &tls.cert, &tls.key, &h3);
                         // Shares a ProxyConfig with the TCP listener so a
                         // deployment cannot advertise HTTP/3 that reaches
                         // somewhere else.

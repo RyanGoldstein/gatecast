@@ -760,7 +760,7 @@ startServer({
 
 `tls` falls back to `TLS_CERT` / `TLS_KEY` / `TLS_CLIENT_CA` from the environment, and the certificate files are re-read every five minutes, so a rotated Secret takes effect without a restart. With a client CA, the `mtls` auth method identifies callers by certificate (see [Authentication Plugins](#authentication-plugins)).
 
-HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it with `Alt-Svc` on its HTTP/1.1 and HTTP/2 responses, so a browser discovers and upgrades on its own; `listener.http3Port` sets the UDP port (default: the TCP port — same number, different protocol); `listener.http3BindPort` binds a different one when a load balancer maps ports. Requests over HTTP/3 go through the same routes, path policy and authentication as TCP ones, including WebSockets (RFC 9220). Upstream, the gateway also upgrades to HTTP/3 for backends that advertise it.
+HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it with `Alt-Svc` on its HTTP/1.1 and HTTP/2 responses, so a browser discovers and upgrades on its own; `listener.http3Port` sets the UDP port (default: the TCP port — same number, different protocol); `listener.http3BindPort` binds a different one when a load balancer maps ports. Requests over HTTP/3 go through the same routes, path policy and authentication as TCP ones, including WebSockets (RFC 9220). Upstream, the gateway also upgrades to HTTP/3 for backends that advertise it. A renewed certificate (the files changing, as cert-manager renews them) reaches the QUIC listener as it reaches TCP. Behind an AWS Network Load Balancer's QUIC or TCP_QUIC listener, see `docs/HTTP3.md`.
 
 ## Runtime Reconfiguration
 

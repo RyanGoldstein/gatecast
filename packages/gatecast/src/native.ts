@@ -60,9 +60,17 @@ export interface NativeBindings {
         key: string;
         preStopMs?: number;
         drainTimeoutMs?: number;
+        /** Behind an AWS NLB: the target's QUIC server ID (base64 or 0x hex). Ignored by an addon from before it existed. */
+        quicServerId?: string;
+        quicConfigRotation?: number;
       },
       onConnection: (pipe: import('./h3-socket.js').Http3Pipe, remoteAddress: string, remotePort: number) => void,
-    ): { readonly port: number; stop(): void };
+    ): {
+      readonly port: number;
+      stop(): void;
+      /** A renewal for new handshakes. Absent from an addon that predates it (and that ignores quicServerId). */
+      setCertificate?(cert: string, key: string): void;
+    };
   };
 
   /**

@@ -1,0 +1,54 @@
+# HTTP/3
+
+How a gateway serves HTTP/3 is in the package README ("HTTP/3") and `docs/NATIVE-LISTENER.md`. This page covers running behind a load balancer that passes QUIC through.
+
+## Behind an AWS NLB
+
+An AWS Network Load Balancer's `QUIC` or `TCP_QUIC` listener passes QUIC through to its targets without decrypting it. `TCP_QUIC` carries HTTPS on TCP 443 and QUIC on UDP 443 with one listener. So the gateway terminates TLS itself for both, on one port (`tls`, plus `listener.http3`, with UDP on the TCP port's number). It routes each QUIC packet by the **server ID** inside its destination connection ID. With `listener.quicServerId`, every connection ID the gateway issues carries that ID in the layout the NLB reads:
+
+```
+byte 0       the config rotation (top 3 bits, default 0) and 16, the length of the rest (low 5 bits)
+bytes 1–8    the server ID
+bytes 9–16   8 random bytes
+```
+
+**Configuration.** A gateway without `quicServerId` issues the QUIC library's own connection IDs, which the NLB can't route.
+
+```ts
+startServer({
+  tls: { cert: '/tls/tls.crt', key: '/tls/tls.key' },
+  listener: { http3: true, quicServerId: process.env.AWS_LBC_QUIC_SERVER_ID },
+  …
+});
+```
+
+- **`quicServerId`:** the target's 8-byte server ID, in either of AWS's two spellings:
+  - base64, as the AWS Load Balancer Controller injects it into the pod (`AWS_LBC_QUIC_SERVER_ID`, e.g. `MS59owmI8pk=`);
+  - `0x` and 16 lowercase hex digits, as the target registration API writes it.
+  A value that is neither, or isn't 8 bytes, refuses to start, naming it.
+- **`quicConfigRotation`:** 0–6 (7 means "unroutable" in QUIC-LB). Default 0.
+- **`gatecast-server`:**
+  - env mode: `QUIC_SERVER_ID`, or `AWS_LBC_QUIC_SERVER_ID` when it's unset, plus `QUIC_CONFIG_ROTATION`;
+  - config mode: `tls.quicServerId` and `tls.quicConfigRotation`.
+- **Both TypeScript listeners:** the option works on the JavaScript listener and on the native one (`listener.engine: 'native'`).
+- **Old addons are refused:** an addon from an earlier release would ignore the option, so starting refuses.
+
+**Pinned** by `crates/gatecast-http3/tests/quic_lb.rs`, which checks the connection IDs on the wire. A relay between a real HTTP/3 client and the server reads the destination connection ID of every packet the client sends (handshake and short-header packets alike), and each is 17 bytes carrying the server ID.
+
+### What the NLB requires, and what it costs
+
+- **17 bytes exactly.** The NLB drops a non-Initial long-header packet (Handshake, 0-RTT) whose destination connection ID is any other length, so a handshake stalls silently. It can look fine with small certificates, because the client's Handshake packets then ride inside the Initial-led datagram, which is exempt.
+- **One server ID per target, unchanged while registered.** With IP targets, the AWS Load Balancer Controller assigns and registers them. Its webhook needs the namespace label `elbv2.k8s.aws/quic-server-id-inject: enabled` and the pod annotation `service.beta.kubernetes.io/aws-load-balancer-quic-enabled-containers: <container>`.
+- **No QUIC draining.** Once a target deregisters, packets carrying its server ID are dropped, so every pod replacement (rollout, node drain, spot reclaim) ends its QUIC connections and clients reconnect. The gateway's own drain still sends HTTP/3 GOAWAY and closes connections with CONNECTION_CLOSE, so clients learn of it at once rather than timing out.
+- **QUIC v1 only, IPv4 target groups only, no security groups on the NLB.** TCP health checks reach the TCP listener on the same port.
+- **Watch** the CloudWatch metric `QUIC_Unknown_Server_ID_Packet_Drop_Count`: it rises when packets carry server IDs the NLB doesn't know (stale or wrong ones).
+- **⚠ Byte 0.** AWS documents it as "the config rotation ID". The low five bits here follow the QUIC-LB draft's length self-description. Confirm against a real NLB before production: a handshake with a large certificate chain succeeds, and the drop metric stays at zero.
+
+## Certificate renewals
+
+The QUIC listener reads its certificate when it starts, and (from the release after 0.2.0) also follows renewals: when the certificate files change, new QUIC handshakes get the new certificate, as new TCP connections do, and connections already open keep theirs.
+- **TypeScript:** `watchTlsFiles`.
+- **Rust:** `ReloadingTls::follow`, `CertificateHandle`.
+- **The native addon:** `Http3Listener.setCertificate`.
+
+A pair that fails to load, most likely half-written, keeps the previous certificate and is retried on the next check. Inline PEM can't change, so there's nothing to watch.

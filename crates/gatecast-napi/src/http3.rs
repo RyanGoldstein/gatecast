@@ -42,6 +42,37 @@ pub struct Http3ListenerOptions {
     pub pre_stop_ms: Option<u32>,
     /// Then wait at most this long for in-flight requests.
     pub drain_timeout_ms: Option<u32>,
+    /// Behind an AWS NLB's QUIC listener: this target's server ID, as the
+    /// Load Balancer Controller injects it (`AWS_LBC_QUIC_SERVER_ID`, base64)
+    /// or as `0x` + 16 hex. Every connection ID then carries it
+    /// (`gatecast_http3::QuicLb`). Absent: quinn's own connection IDs.
+    pub quic_server_id: Option<String>,
+    /// The QUIC-LB config rotation (0–6) in each connection ID's first octet. Default 0.
+    pub quic_config_rotation: Option<u32>,
+}
+
+/// The QUIC-LB connection IDs a server ID asks for, or none.
+pub(crate) fn quic_lb(server_id: Option<&str>, rotation: Option<u32>) -> Result<Option<gatecast_http3::QuicLb>> {
+    let Some(id) = server_id else { return Ok(None) };
+    let server_id = gatecast_http3::QuicLb::parse_server_id(id).map_err(Error::from_reason)?;
+    let rotation = u8::try_from(rotation.unwrap_or(0)).unwrap_or(u8::MAX);
+    Ok(Some(gatecast_http3::QuicLb::new(server_id, rotation).map_err(Error::from_reason)?))
+}
+
+type PemPair = (Vec<rustls::pki_types::CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>);
+
+/// A PEM certificate chain and key, or an error naming which is unusable.
+pub(crate) fn parse_pem(cert: &str, key: &str) -> Result<PemPair> {
+    let certs = rustls_pemfile::certs(&mut cert.as_bytes())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|err| Error::from_reason(format!("cert: {err}")))?;
+    if certs.is_empty() {
+        return Err(Error::from_reason("cert: no certificates found in PEM"));
+    }
+    let key = rustls_pemfile::private_key(&mut key.as_bytes())
+        .map_err(|err| Error::from_reason(format!("key: {err}")))?
+        .ok_or_else(|| Error::from_reason("key: no private key found in PEM"))?;
+    Ok((certs, key))
 }
 
 /// One HTTP/3 request's private connection, as JavaScript holds it.
@@ -138,6 +169,7 @@ pub struct Http3Listener {
     /// ⚠ Kept to RELEASE on stop: a thread-safe function is a libuv handle,
     /// and a referenced one holds the Node event loop open (see `HookBridge`).
     on_connection: ThreadsafeFunction<Connection, ErrorStrategy::Fatal>,
+    certificates: gatecast_http3::CertificateHandle,
 }
 
 #[napi]
@@ -157,15 +189,8 @@ impl Http3Listener {
         // rustls refuses to build a config until a provider is installed.
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let certs = rustls_pemfile::certs(&mut options.cert.as_bytes())
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|err| Error::from_reason(format!("cert: {err}")))?;
-        if certs.is_empty() {
-            return Err(Error::from_reason("cert: no certificates found in PEM"));
-        }
-        let key = rustls_pemfile::private_key(&mut options.key.as_bytes())
-            .map_err(|err| Error::from_reason(format!("key: {err}")))?
-            .ok_or_else(|| Error::from_reason("key: no private key found in PEM"))?;
+        let (certs, key) = parse_pem(&options.cert, &options.key)?;
+        let quic_lb = quic_lb(options.quic_server_id.as_deref(), options.quic_config_rotation)?;
 
         let on_connection: ThreadsafeFunction<Connection, ErrorStrategy::Fatal> = on_connection
             .create_threadsafe_function(0, |ctx: ThreadSafeCallContext<Connection>| {
@@ -186,9 +211,10 @@ impl Http3Listener {
             })?;
 
         let port = options.port;
-        let server = gatecast_http3::Http3Server::bind_any(port, certs, key)
+        let server = gatecast_http3::Http3Server::bind_any_with(port, certs, key, gatecast_http3::Http3Options { quic_lb })
             .map_err(|err| Error::from_reason(format!("bind udp/{port}: {err}")))?;
         let port = server.local_addr().port();
+        let certificates = server.certificate_handle();
 
         let drain = gatecast_http3::DrainOptions {
             pre_stop: std::time::Duration::from_millis(u64::from(
@@ -216,7 +242,17 @@ impl Http3Listener {
             port,
             shutdown,
             on_connection,
+            certificates,
         })
+    }
+
+    /// Serve new handshakes with this certificate (a renewal); connections
+    /// already open keep theirs. An unusable certificate is an error and the
+    /// old one stays.
+    #[napi]
+    pub fn set_certificate(&self, cert: String, key: String) -> Result<()> {
+        let (certs, key) = parse_pem(&cert, &key)?;
+        self.certificates.set(certs, key).map_err(|err| Error::from_reason(err.to_string()))
     }
 
     /// The bound UDP port. Meaningful when `0` was requested.

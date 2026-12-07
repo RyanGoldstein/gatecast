@@ -114,6 +114,119 @@ where
     }
 }
 
+// ── QUIC-LB connection IDs (AWS Network Load Balancer) ───────────────
+
+/// Connection IDs an AWS Network Load Balancer can route by (its QUIC and
+/// TCP_QUIC listeners, docs/HTTP3.md "Behind an AWS NLB"): each one 17 bytes —
+/// the first octet (config rotation in its top 3 bits, the length of the rest,
+/// 16, in the low 5, as the QUIC-LB draft lays it out), the target's 8-byte
+/// server ID, 8 random bytes. ⚠ The NLB drops a non-Initial long-header packet
+/// whose destination connection ID is not exactly 17 bytes, so the length is
+/// not a preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicLb {
+    pub server_id: [u8; 8],
+    /// 0–6 (7 is QUIC-LB's "unroutable"). Default 0.
+    pub config_rotation: u8,
+}
+
+impl QuicLb {
+    /// The length of every connection ID issued.
+    pub const CID_LEN: usize = 17;
+
+    /// The server ID as the AWS Load Balancer Controller injects it
+    /// (`AWS_LBC_QUIC_SERVER_ID`, base64 of the 8 bytes) or as the target
+    /// registration API writes it (`0x` + 16 lowercase hex).
+    pub fn parse_server_id(text: &str) -> Result<[u8; 8], String> {
+        let text = text.trim();
+        let bytes = match text.strip_prefix("0x") {
+            Some(hex) if hex.len() == 16 => (0..8)
+                .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16))
+                .collect::<Result<Vec<u8>, _>>()
+                .map_err(|_| format!("QUIC server ID {text:?}: not 16 hex digits after 0x"))?,
+            Some(_) => return Err(format!("QUIC server ID {text:?}: 0x must be followed by 16 hex digits")),
+            None => gatecast_core::base64::decode(text).ok_or_else(|| format!("QUIC server ID {text:?}: neither base64 nor 0x hex"))?,
+        };
+        <[u8; 8]>::try_from(bytes.as_slice()).map_err(|_| format!("QUIC server ID {text:?}: {} bytes, not 8", bytes.len()))
+    }
+
+    pub fn new(server_id: [u8; 8], config_rotation: u8) -> Result<Self, String> {
+        if config_rotation > 6 {
+            return Err(format!("QUIC-LB config rotation {config_rotation}: 0–6 (7 means unroutable)"));
+        }
+        Ok(QuicLb { server_id, config_rotation })
+    }
+
+    /// The first octet of every connection ID.
+    pub fn first_octet(&self) -> u8 {
+        (self.config_rotation << 5) | (Self::CID_LEN as u8 - 1)
+    }
+
+    /// One connection ID: the first octet, the server ID, `nonce`.
+    pub fn connection_id(&self, nonce: [u8; 8]) -> [u8; 17] {
+        let mut cid = [0u8; 17];
+        cid[0] = self.first_octet();
+        cid[1..9].copy_from_slice(&self.server_id);
+        cid[9..].copy_from_slice(&nonce);
+        cid
+    }
+}
+
+struct QuicLbGenerator(QuicLb);
+
+impl quinn::ConnectionIdGenerator for QuicLbGenerator {
+    fn generate_cid(&mut self) -> quinn::ConnectionId {
+        let mut nonce = [0u8; 8];
+        // The process's TLS randomness: connection IDs must not be predictable (RFC 9000 §5.1).
+        rustls::crypto::ring::default_provider()
+            .secure_random
+            .fill(&mut nonce)
+            .expect("the system's random source");
+        quinn::ConnectionId::new(&self.0.connection_id(nonce))
+    }
+
+    fn cid_len(&self) -> usize {
+        QuicLb::CID_LEN
+    }
+
+    fn cid_lifetime(&self) -> Option<std::time::Duration> {
+        None
+    }
+}
+
+/// How a listener binds, beyond its address and certificate.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Http3Options {
+    /// Issue connection IDs an AWS NLB routes by. Without it, quinn's own (random, 8 bytes).
+    pub quic_lb: Option<QuicLb>,
+}
+
+fn endpoint_config(options: &Http3Options) -> quinn::EndpointConfig {
+    let mut config = quinn::EndpointConfig::default();
+    if let Some(lb) = options.quic_lb {
+        config.cid_generator(move || Box::new(QuicLbGenerator(lb)));
+    }
+    config
+}
+
+/// Replaces a running listener's certificate — cert-manager's renewal — for
+/// the handshakes that follow; connections already open keep theirs.
+#[derive(Clone)]
+pub struct CertificateHandle {
+    endpoint: quinn::Endpoint,
+}
+
+impl CertificateHandle {
+    pub fn set(
+        &self,
+        certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.endpoint.set_server_config(Some(server_config(certs, key)?));
+        Ok(())
+    }
+}
+
 /// A bound HTTP/3 listener.
 pub struct Http3Server {
     endpoint: quinn::Endpoint,
@@ -131,7 +244,20 @@ impl Http3Server {
         certs: Vec<rustls::pki_types::CertificateDer<'static>>,
         key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let endpoint = quinn::Endpoint::server(server_config(certs, key)?, addr)?;
+        Self::bind_with(addr, certs, key, Http3Options::default())
+    }
+
+    /// [`bind`](Self::bind) with options (QUIC-LB connection IDs).
+    pub fn bind_with(
+        addr: SocketAddr,
+        certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+        options: Http3Options,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let config = server_config(certs, key)?;
+        let socket = std::net::UdpSocket::bind(addr)?;
+        let runtime = quinn::default_runtime().ok_or("no async runtime for QUIC")?;
+        let endpoint = quinn::Endpoint::new(endpoint_config(&options), Some(config), socket, runtime)?;
         let local_addr = endpoint.local_addr()?;
         Ok(Http3Server {
             endpoint,
@@ -149,6 +275,16 @@ impl Http3Server {
         certs: Vec<rustls::pki_types::CertificateDer<'static>>,
         key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::bind_any_with(port, certs, key, Http3Options::default())
+    }
+
+    /// [`bind_any`](Self::bind_any) with options (QUIC-LB connection IDs).
+    pub fn bind_any_with(
+        port: u16,
+        certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: rustls::pki_types::PrivateKeyDer<'static>,
+        options: Http3Options,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let config = server_config(certs, key)?;
         let socket = match dual_stack_socket(port) {
             Ok(socket) => socket,
@@ -158,7 +294,7 @@ impl Http3Server {
             Err(err) => return Err(err.into()),
         };
         let runtime = quinn::default_runtime().ok_or("no async runtime for QUIC")?;
-        let endpoint = quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(config), socket, runtime)?;
+        let endpoint = quinn::Endpoint::new(endpoint_config(&options), Some(config), socket, runtime)?;
         let local_addr = endpoint.local_addr()?;
         Ok(Http3Server {
             endpoint,
@@ -215,6 +351,11 @@ impl Http3Server {
     /// The address actually bound — resolves port 0 to the assigned port.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// A handle that replaces the certificate while the listener serves.
+    pub fn certificate_handle(&self) -> CertificateHandle {
+        CertificateHandle { endpoint: self.endpoint.clone() }
     }
 
     /// Accept connections until the endpoint closes, serving each concurrently.

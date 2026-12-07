@@ -16,7 +16,7 @@ import { corsAllows, corsResponseHeaders } from './cors-core.js';
 import { expandRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
-import { createListener, resolveTls, describeTls, watchTlsMaterial, readPem, tlsForHttp2 } from './tls.js';
+import { createListener, resolveTls, describeTls, watchTlsMaterial, watchTlsFiles, readPem, tlsForHttp2 } from './tls.js';
 import { compileResponseHeaders, stampResponseHeaders } from './response-headers.js';
 import type { TlsOptions } from './tls.js';
 import { HttpHeaders } from './http.js';
@@ -1116,12 +1116,20 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // it. HTTP/3 is discovered, not negotiated: a client arrives over TCP, reads
   // `Alt-Svc`, and only then tries UDP — so both listeners serve for as long as
   // HTTP/3 is on, and the TCP one is never optional.
-  let http3Listener: { readonly port: number; stop(): void } | undefined;
+  let http3Listener: { readonly port: number; stop(): void; setCertificate?(cert: string, key: string): void } | undefined;
   // The server HTTP/3 connections are served by (assigned once created, below).
   let mainServer: Server | undefined;
   // With the native listener, QUIC is served by it instead (`startNativeTcp`):
   // the same pipeline as its TCP, Rust serving what it can and handing the
   // rest over as data — not every request as HTTP/1.1 over a pipe.
+  // An addon that predates QUIC-LB ignores quicServerId, on either listener:
+  // its connection IDs would be unroutable behind an NLB with nothing saying so.
+  if (options.listener?.http3 === true && options.listener.quicServerId !== undefined) {
+    const quic = nativeBindings()?.Http3Listener as unknown as { prototype?: { setCertificate?: unknown } } | undefined;
+    if (quic !== undefined && typeof quic.prototype?.setCertificate !== 'function') {
+      throw new Error('listener.quicServerId needs the native addon from the same gatecast release (this one ignores it)');
+    }
+  }
   if (options.listener?.http3 === true && nativeTcpBindings && tls === undefined) {
     throw new Error(
       'listener.http3 requires TLS material (cert and key): HTTP/3 mandates TLS and '
@@ -1161,13 +1169,23 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           // has to cover every listener in it.
           preStopMs: readIntEnv('DRAIN_PRE_STOP_MS', DEFAULT_PRE_STOP_DELAY_MS),
           drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
+          ...(options.listener.quicServerId !== undefined ? { quicServerId: options.listener.quicServerId } : {}),
+          ...(options.listener.quicConfigRotation !== undefined ? { quicConfigRotation: options.listener.quicConfigRotation } : {}),
         },
         (pipe: Http3Pipe, remoteAddress: string, remotePort: number) => {
           if (mainServer) serveHttp3Pipe(mainServer, pipe, remoteAddress, remotePort);
           else void pipe.end();
         },
       );
-      logInfo(`${logPrefix()}: HTTP/3 listening on udp/${http3Listener?.port ?? 0}`);
+      const quic = http3Listener;
+      if (typeof quic.setCertificate === 'function') {
+        // A renewal reaches QUIC as it reaches TCP: the same files, polled.
+        watchTlsFiles(tlsMaterial, () => quic.setCertificate!(readPem(tlsMaterial.cert), readPem(tlsMaterial.key)), {
+          label: 'HTTP/3',
+          log: (message) => logInfo(`${logPrefix()}: ${message}`),
+        });
+      }
+      logInfo(`${logPrefix()}: HTTP/3 listening on udp/${quic.port}${options.listener.quicServerId !== undefined ? ' (QUIC-LB connection IDs)' : ''}`);
     }
   }
 
@@ -2163,6 +2181,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       responseHeaders: options.responseHeaders,
       forwarded: options.forwarded,
       http3Port: options.listener?.http3 === true ? options.listener.http3BindPort ?? config.port : undefined,
+      quicServerId: options.listener?.http3 === true ? options.listener.quicServerId : undefined,
+      quicConfigRotation: options.listener?.http3 === true ? options.listener.quicConfigRotation : undefined,
       altSvc: options.listener?.http3 === true && nativeAvailable()
         ? { port: options.listener.http3Port ?? DEFAULT_HTTPS_PORT, maxAge: options.listener.altSvcMaxAge ?? DEFAULT_ALT_SVC_MAX_AGE }
         : undefined,

@@ -66,6 +66,11 @@ pub struct NativeListenerOptions {
     /// (`http3Port()`). ⚠ Advertising it (`altSvcPort`) is separate: the port a
     /// client can reach may differ behind a load balancer.
     pub http3_port: Option<u32>,
+    /// Behind an AWS NLB's QUIC listener: the target's QUIC server ID (base64,
+    /// as `AWS_LBC_QUIC_SERVER_ID`, or `0x` + 16 hex). ⇄ `Http3Listener`'s.
+    pub quic_server_id: Option<String>,
+    /// The QUIC-LB config rotation (0–6). Default 0.
+    pub quic_config_rotation: Option<u32>,
     /// Headers set on every response this listener serves itself — the
     /// TypeScript `responseHeaders`.
     pub response_headers: Option<Vec<crate::forwarder::HeaderPair>>,
@@ -337,13 +342,22 @@ impl NativeListener {
                 let key = rustls_pemfile::private_key(&mut key.as_bytes())
                     .map_err(|err| Error::from_reason(format!("tlsKey: {err}")))?
                     .ok_or_else(|| Error::from_reason("tlsKey: no private key found in PEM"))?;
+                let quic_lb = crate::http3::quic_lb(options.quic_server_id.as_deref(), options.quic_config_rotation)?;
                 Some(
-                    gatecast_http3::Http3Server::bind_any(udp_port, certs, key)
+                    gatecast_http3::Http3Server::bind_any_with(udp_port, certs, key, gatecast_http3::Http3Options { quic_lb })
                         .map_err(|err| Error::from_reason(format!("bind udp/{udp_port}: {err}")))?,
                 )
             }
         };
         let http3_port = quic.as_ref().map(|q| q.local_addr().port());
+        // A renewal reaches QUIC too: the TCP config's reload hands it the new pair.
+        if let (Some(quic), Some(reloading)) = (quic.as_ref(), config.tls_reload.as_ref()) {
+            let certificates = quic.certificate_handle();
+            reloading.follow(Box::new(move |cert, key| {
+                let (certs, key) = crate::http3::parse_pem(cert, key).map_err(|e| e.reason.clone())?;
+                certificates.set(certs, key).map_err(|e| e.to_string())
+            }));
+        }
 
         let tcp_port = u16::try_from(options.port).map_err(|err| Error::from_reason(format!("port: {err}")))?;
         // ONE configuration for TCP and QUIC: the same routes, auth, hand-over
