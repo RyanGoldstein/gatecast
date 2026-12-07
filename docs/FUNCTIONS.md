@@ -1,0 +1,91 @@
+# Function backends
+
+**Status:** built in both runtimes for 0.2.0 (Ryan, 2026-12-06).
+
+A backend can be a function in the gateway's own process. A socket RPC, a bare client message, an SSE client's message or a GraphQL operation over the socket that names one (`request.backend`, or the route's `backend`) calls the function directly. There is no HTTP request and no port, and the answer goes back on the same socket like any backend's answer, through the route's `onResponse`. This is how an app that embeds gatecast (`createServer`, `attachGateway`) answers its clients' socket messages without a loopback hop.
+
+```ts
+import { appBackend, createServer, grpcBackend, GrpcError, GrpcStatus } from 'gatecast';
+
+const server = await createServer({
+  functions: {
+    // The Nest/Express app itself, for REST calls over the socket.
+    api: appBackend(expressInstance),
+    // rpcs of an OpenAPI-described service, bound to functions.
+    pets: grpcBackend({
+      spec: './openapi.json', packageName: 'petstore', serviceName: 'PetStore',
+      methods: {
+        ShowPetById: async ({ petId }, call) => {
+          const pet = await pets.find(String(petId), call.principal);
+          if (!pet) throw new GrpcError(GrpcStatus.NOT_FOUND, 'no such pet');
+          return pet;
+        },
+      },
+    }),
+  },
+  hooks: { name: 'messages', shouldHandle: '/', messaging: true, protocols: ['json', 'binary'], backend: 'api' },
+}, expressInstance);
+```
+
+The browser side is unchanged: `client.request({ backend: 'pets', method: 'GET', path: '/pets/7' })`, or, on a binary socket, `client.request({ backend: 'pets', method: 'POST', path: '/petstore.PetStore/ShowPetById', headers: { 'content-type': 'application/x-protobuf' }, body: bytes })`.
+
+## The option
+
+`functions: Record<string, BackendFunction>` on `ServerOptions` (Rust: `ProxyConfig.functions`).
+
+- A name is a function or a URL backend, never both. A name in both `functions` and `backends` refuses to start.
+- **What a function gets:** `{ method, path, headers, body, principal?, connectionId }`. This is the request an HTTP backend would get:
+  - the headers are lower-case;
+  - the principal header is the gateway's, never the client's;
+  - `principal` is the caller the connection was authorized as, on an RPC (none on a bare message, as an HTTP backend gets no principal header for one).
+- **What it returns:** `{ status?, headers?, body? }`.
+  - The body can be bytes (`application/octet-stream`), a string (`text/plain; charset=utf-8`), nothing, or any other value (JSON).
+  - Rust uses the constructors `FunctionResponse::{bytes, text, json, empty}` for the same three body kinds.
+- **The RPC timeout bounds the call:** past it, the RPC answers 504. A bare message has no timeout, as for an HTTP backend.
+- **A function that throws** (Rust: returns `Err` or panics) answers 500. The error text goes to the log, never to the client.
+- **Function backends serve messages, not proxied HTTP.** A route that proxies HTTP to a function name finds no backend.
+
+## `appBackend(listener)` (TypeScript)
+
+This turns a Node request listener (an Express app, or Nest's `app.getHttpAdapter().getInstance()`) into a function backend.
+
+- Each call is one HTTP/1.1 request over a private in-memory connection into a server that never listens. The app handles it as it handles any request, with its own routing, middleware, guards and validation pipes, and no socket or port is involved.
+- The request comes from `127.0.0.1` with `Host: localhost`, and carries the principal header as an HTTP backend gets it.
+
+Rust has no counterpart: a Rust host calls its own service from a function.
+
+## `grpcBackend({ spec, methods })` (both runtimes)
+
+This binds functions to the rpcs of the service an OpenAPI spec compiles to. It is the same compile `transcode` uses (`docs/TRANSCODING.md`): one operation is one rpc, named by its `operationId`.
+
+**Reaching an rpc:**
+- **By its gRPC path** (`/<package>.<Service>/<Method>`):
+  - with `application/x-protobuf` (or `application/protobuf`), the request is protobuf bytes and so is the answer;
+  - with anything else, the request is the message as JSON and so is the answer.
+- **By its REST method and path:** path parameters, query and body are merged into the message, as `transcode` merges them, and the answer is JSON.
+
+**The function:**
+- It gets the request message as JSON, in the REST spelling, validated against the schema, and a `call` with `{ rpc, principal, headers, connectionId }`.
+- It returns the operation's answer. gatecast does the `<Rpc>Response { result }` wrapping.
+- It throws `GrpcError(code, message)` (Rust: `GrpcError::new`) for a status. Anything else thrown (Rust: `GrpcError::failed`) answers 500 `internal error`.
+
+**Answers:**
+
+| Case | Answer |
+|---|---|
+| Success | 200 with the answer |
+| A `GrpcError` | its HTTP status, with `{ error, code }` |
+| No rpc at the path | 404 |
+| A body that is not JSON, or a message the schema refuses | 400 |
+| A body over `maxBodyBytes` (4 MiB) | 413 |
+| An rpc without a function, or a streaming rpc | 501, `code` 12 |
+| The function returned something its response type does not describe | 500 (logged) |
+
+**At start:** a name in `methods` that is not an rpc of the spec fails, naming the rpcs there are.
+
+Both runtimes are held to the shared corpus `test/fixtures/function-backends.json`, byte for byte for protobuf answers. The corpus is run by `test/function-backends.test.ts` and `crates/gatecast-proxy/tests/function_backends.rs`.
+
+## Not yet
+
+- **Streaming rpcs:** they need `gatecast.grpc.v1` (`docs/TYPED-STREAMS.md`).
+- **gRPC metadata:** request headers reach the function as `call.headers`, but there is no trailer equivalent.

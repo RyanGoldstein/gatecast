@@ -342,6 +342,27 @@ export class Transcoder {
     };
   }
 
+  // ── Whole messages (function backends, `functions.ts`) ──────────────
+
+  /** The rule of an rpc, or undefined. */
+  rule(rpc: string): HttpRule | undefined {
+    return this.byRpc.get(rpc);
+  }
+
+  /** `rpc`'s request message as JSON, from its bytes (unframed). ⇄ Rust `Transcoder::decode_request`. */
+  decodeRequest(rpc: string, message: Buffer): unknown {
+    const rule = this.byRpc.get(rpc);
+    if (!rule) throw new Error(`unknown rpc "${rpc}"`);
+    return this.codec.decode(rule.requestType, message);
+  }
+
+  /** `rpc`'s request message as bytes (unframed), from JSON — validated. ⇄ Rust `Transcoder::encode_request`. */
+  encodeRequest(rpc: string, json: unknown): Buffer {
+    const rule = this.byRpc.get(rpc);
+    if (!rule) throw new Error(`unknown rpc "${rpc}"`);
+    return this.codec.encode(rule.requestType, json);
+  }
+
   /** Frame a REST response as a gRPC one. */
   restToGrpcResponse(rpc: string, json: unknown): Buffer {
     const rule = this.byRpc.get(rpc);

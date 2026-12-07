@@ -1,3 +1,4 @@
+import type { BackendFunction } from './functions.js';
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { closeGrpcSessions } from './grpc-upstream.js';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
@@ -223,6 +224,17 @@ export interface ServerOptions {
    * Keys are backend names, values are URL strings.
    */
   backends?: Record<string, string>;
+
+  /**
+   * Backends that are functions in this process, by name (`docs/FUNCTIONS.md`):
+   * a socket RPC, a bare client message or an SSE client's message naming one
+   * (`request.backend`, or the route's `backend`) calls the function instead of
+   * making an HTTP request. `appBackend(app)` serves an Express or Nest app
+   * this way; `grpcBackend({ spec, methods })` binds functions to the rpcs of
+   * an OpenAPI spec. A name may not also be in `backends`. They serve
+   * messages, not proxied HTTP.
+   */
+  functions?: Record<string, BackendFunction>;
 
   /**
    * Path prefix to strip before forwarding. Overrides STRIP_PREFIX env var.
@@ -1057,6 +1069,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (options.rawBackends !== undefined) configOverrides.rawBackends = options.rawBackends;
 
   const config = await loadConfig(configOverrides);
+  if (options.functions !== undefined) {
+    const clash = Object.keys(options.functions).filter((name) => name in config.backends);
+    if (clash.length > 0) throw new Error(`functions: ${clash.join(', ')} also named in backends — a name is one or the other`);
+    const bad = Object.entries(options.functions).filter(([, fn]) => typeof fn !== 'function').map(([name]) => name);
+    if (bad.length > 0) throw new Error(`functions: ${bad.join(', ')} is not a function`);
+    config.functions = new Map(Object.entries(options.functions));
+  }
   if (options.principalHeader !== undefined) config.principalHeader = options.principalHeader;
   configureConnectionInfo({ headers: options.connectionMetadata?.headers });
   if (options.upstreamTls !== undefined) config.upstreamTls = options.upstreamTls;

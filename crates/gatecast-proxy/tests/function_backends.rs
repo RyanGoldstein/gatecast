@@ -1,0 +1,221 @@
+//! Function backends — TypeScript's `functions.ts` (docs/FUNCTIONS.md).
+//!
+//! - `grpc_backend` against the shared corpus
+//!   (`packages/gatecast/test/fixtures/function-backends.json`, also run by
+//!   `test/function-backends.test.ts`): the same requests, the same answers.
+//! - Socket RPCs and bare messages naming a function backend call it in
+//!   process, with the connection's verified principal; the RPC timeout and a
+//!   failing function answer as a backend's would; a name in both
+//!   `functions` and `backends` refuses to bind.
+
+#![allow(non_snake_case)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use gatecast_codec::grpc::status;
+use gatecast_core::paths::{AuthPathPolicy, PathFilter};
+use gatecast_core::pipeline::PolicySet;
+use gatecast_core::route::{Route, Router, ShouldHandle};
+use gatecast_proxy::control::ControlPlane;
+use gatecast_proxy::functions::{backend_function, grpc_backend, grpc_method, FunctionRequest, FunctionResponse, GrpcBackendOptions, GrpcError, GrpcMethod};
+use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
+use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::Message;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/gatecast/test/fixtures/");
+
+/// What every harness binds (the corpus's `about`).
+fn pets() -> gatecast_proxy::functions::BackendFunction {
+    let corpus: Value = serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}function-backends.json")).unwrap()).unwrap();
+    let spec = std::fs::read_to_string(format!("{FIXTURES}{}", corpus["spec"].as_str().unwrap())).unwrap();
+    let show: GrpcMethod = grpc_method(|message, _call| async move {
+        match message["petId"].as_str() {
+            Some("7") => Ok(json!({ "id": 7, "name": "Rex", "tag": "dog" })),
+            Some("9") => Ok(json!({ "id": 9, "name": "Tom" })),
+            _ => Err(GrpcError::new(status::NOT_FOUND, "no such pet")),
+        }
+    });
+    let create: GrpcMethod = grpc_method(|message, _call| async move {
+        if message["name"] == "boom" {
+            return Err(GrpcError::failed("boom"));
+        }
+        Ok(message)
+    });
+    grpc_backend(GrpcBackendOptions {
+        spec_json: spec,
+        package_name: Some("petstore".into()),
+        service_name: Some("PetStore".into()),
+        methods: HashMap::from([("ShowPetById".to_string(), show), ("CreatePet".to_string(), create)]),
+        max_body_bytes: None,
+    })
+    .unwrap()
+}
+
+fn b64(text: &str) -> Vec<u8> {
+    gatecast_core::base64::decode(text).unwrap()
+}
+
+#[tokio::test]
+async fn grpc_backend_answers_the_SHARED_CORPUS() {
+    let corpus: Value = serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}function-backends.json")).unwrap()).unwrap();
+    let function = pets();
+    for case in corpus["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let r = &case["request"];
+        let body = match r["bodyBase64"].as_str() {
+            Some(encoded) => b64(encoded),
+            None => r["body"].as_str().unwrap_or("").as_bytes().to_vec(),
+        };
+        let headers = r["contentType"].as_str().map(|t| vec![("content-type".to_string(), t.to_string())]).unwrap_or_default();
+        let answer = function(FunctionRequest {
+            method: r["method"].as_str().unwrap().into(),
+            path: r["path"].as_str().unwrap().into(),
+            headers,
+            body: Bytes::from(body),
+            principal: None,
+            connection_id: "c1".into(),
+        })
+        .await
+        .unwrap();
+        let expect = &case["expect"];
+        assert_eq!(u64::from(answer.status), expect["status"].as_u64().unwrap(), "{name}");
+        let content_type = answer.headers.iter().find(|(k, _)| k == "content-type").map(|(_, v)| v.as_str());
+        assert_eq!(content_type, expect["contentType"].as_str(), "{name}");
+        if let Some(encoded) = expect["bodyBase64"].as_str() {
+            assert_eq!(answer.body.to_vec(), b64(encoded), "{name}");
+        } else {
+            let mut got: Value = serde_json::from_slice(&answer.body).unwrap();
+            if case["engineMessage"] == true {
+                assert!(got["error"].is_string(), "{name}");
+                got.as_object_mut().unwrap().remove("error");
+            }
+            assert_eq!(got, expect["body"], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_method_name_that_is_NOT_an_rpc_of_the_spec_is_refused() {
+    let spec = std::fs::read_to_string(format!("{FIXTURES}openapi/petstore.json")).unwrap();
+    let none: GrpcMethod = grpc_method(|_m, _c| async { Ok(Value::Null) });
+    let refused = grpc_backend(GrpcBackendOptions {
+        spec_json: spec,
+        package_name: Some("petstore".into()),
+        service_name: Some("PetStore".into()),
+        methods: HashMap::from([("ShowPet".to_string(), none)]),
+        max_body_bytes: None,
+    });
+    assert!(refused.err().unwrap().contains("not an rpc of the spec: ShowPet"));
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn next_json(socket: &mut Socket) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next()).await.expect("a frame").unwrap().unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+fn config(seen: Arc<Mutex<Vec<FunctionRequest>>>) -> ProxyConfig {
+    let mut rooms = Route::new("rooms", ShouldHandle::path("/rooms"));
+    rooms.messaging = true;
+    rooms.backend = Some("echo".into());
+    // Authenticated by provenance, so the connection HAS a principal.
+    rooms.auth = Some(gatecast_core::auth::AuthSelector::required("internal"));
+    let policy = PolicySet {
+        filter: PathFilter::default(),
+        auth_paths: AuthPathPolicy::default(),
+        router: Router::new(vec![rooms]),
+        surfaces: vec![gatecast_core::surfaces::ResolvedSurface::main("/_proxy", vec!["message".into()])],
+        default_method: None,
+    };
+    let mut config = ProxyConfig::new(Backend::http("127.0.0.1:1"));
+    config.policy = Some(Arc::new(policy));
+    config.control = Some(Arc::new(ControlPlane::new(gatecast_core::messaging::random_secret(), "/_proxy")));
+    config.internal_cidrs = gatecast_core::net::expand_rules(&["private".to_string()]);
+    config.rpc_limits = gatecast_core::rpc::RpcLimits { max_in_flight: 32, timeout_ms: 300 };
+    config.functions = HashMap::from([
+        ("pets".to_string(), pets()),
+        (
+            "echo".to_string(),
+            backend_function(move |request: FunctionRequest| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let answer = json!({ "method": request.method, "path": request.path, "body": String::from_utf8_lossy(&request.body) });
+                    seen.lock().unwrap().push(request);
+                    Ok(FunctionResponse::json(&answer))
+                }
+            }),
+        ),
+        ("slow".to_string(), backend_function(|_r| async { std::future::pending::<Result<FunctionResponse, String>>().await })),
+        ("broken".to_string(), backend_function(|_r| async { Err("secret detail".to_string()) })),
+    ]);
+    config
+}
+
+async fn connect(addr: std::net::SocketAddr) -> Socket {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{addr}/rooms").into_client_request().unwrap();
+    request.headers_mut().insert("x-internal-principal", "alice".parse().unwrap());
+    request.headers_mut().insert("sec-websocket-protocol", "gatecast.json.v1".parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let _hello = socket.next().await.unwrap().unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn socket_RPCs_and_bare_messages_call_function_backends_in_process() {
+    let seen: Arc<Mutex<Vec<FunctionRequest>>> = Arc::default();
+    let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config(Arc::clone(&seen))).await.unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    let mut socket = connect(addr).await;
+
+    // A grpcBackend by REST path, and its GrpcError.
+    socket.send(Message::Text(r#"{"_ref":"a","request":{"backend":"pets","method":"GET","path":"/pets/9"}}"#.into())).await.unwrap();
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["_ref"], "a");
+    assert_eq!(frame["response"]["status"], 200);
+    assert_eq!(frame["response"]["body"], json!({ "id": "9", "name": "Tom" }));
+    socket.send(Message::Text(r#"{"_ref":"b","request":{"backend":"pets","method":"GET","path":"/pets/1"}}"#.into())).await.unwrap();
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["response"]["status"], 404);
+    assert_eq!(frame["response"]["body"], json!({ "error": "no such pet", "code": 5 }));
+
+    // The route's own backend is a function: an RPC carries the verified
+    // principal (never the client's), a bare message none.
+    socket.send(Message::Text(r#"{"_ref":"q","request":{"method":"PUT","path":"/things/1","headers":{"Proxy-Principal-Id":"mallory"},"body":"raw"}}"#.into())).await.unwrap();
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["response"]["body"], json!({ "method": "PUT", "path": "/things/1", "body": "raw" }));
+    socket.send(Message::Text(r#"{"hello":1}"#.into())).await.unwrap();
+    let bare = next_json(&mut socket).await;
+    assert_eq!(bare["path"], "/rooms");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].principal.as_ref().map(|p| p.id.as_str()), Some("alice"));
+        assert_eq!(seen[0].header("proxy-principal-id"), Some("alice"));
+        assert!(seen[1].principal.is_none());
+        assert_eq!(seen[1].header("proxy-principal-id"), None);
+    }
+
+    // The RPC timeout bounds a function; a failure is 500 with its text kept out.
+    socket.send(Message::Text(r#"{"_ref":"t","request":{"backend":"slow","path":"/x"}}"#.into())).await.unwrap();
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["error"]["status"], 504);
+    socket.send(Message::Text(r#"{"_ref":"e","request":{"backend":"broken","path":"/x"}}"#.into())).await.unwrap();
+    let frame = next_json(&mut socket).await;
+    assert_eq!(frame["error"]["status"], 500);
+    assert!(!frame.to_string().contains("secret detail"), "{frame}");
+}
+
+#[tokio::test]
+async fn a_name_in_BOTH_functions_and_backends_refuses_to_bind() {
+    let mut config = config(Arc::default());
+    config.backends = HashMap::from([("pets".to_string(), Backend::http("127.0.0.1:9"))]);
+    let refused = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config).await.err().unwrap();
+    assert!(refused.to_string().contains("pets also named in backends"), "{refused}");
+}

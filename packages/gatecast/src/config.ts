@@ -18,6 +18,11 @@ export interface ProxyConfig {
   port: number;
   /** Named backend URLs (resolved), e.g. { default: "http://localhost:4000" } */
   backends: Record<string, string>;
+  /**
+   * Backends that are functions in this process (`ServerOptions.functions`),
+   * by name. Client messages naming one call it instead of a URL.
+   */
+  functions?: Map<string, import('./functions.js').BackendFunction>;
   /** Optional path prefix to strip before forwarding. e.g. "/proxy" */
   stripPrefix: string;
   /**

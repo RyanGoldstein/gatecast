@@ -6,6 +6,7 @@ import { createLazyBody, forwardRequest, resolveBackend } from './proxy.js';
 import { lazyBody } from './module.js';
 import { ConnectionEntry, formatResponseForPush } from './connections.js';
 import { rpcResponseFrame } from './rpc.js';
+import { callFunction } from './functions.js';
 import { applyPrincipalHeader } from './principal-header.js';
 import { debug } from './debug.js';
 import { getInstruments, getTracer, injectTraceContext, SpanStatusCode } from './telemetry.js';
@@ -43,10 +44,70 @@ export async function handleClientMessage(
       const route = entry.route;
       const originalCtx = entry.requestContext;
 
+      /** The route's `onResponse`, then the answer pushed: an RPC's correlated, a bare message's as it is. */
+      const respondWith = async (
+        statusCode: number,
+        resHeaders: ProxyResponseContext['headers'],
+        body: ProxyResponseContext['body'],
+        reqCtx: Context,
+      ): Promise<void> => {
+        const resCtx: ProxyResponseContext = { statusCode, headers: resHeaders, body };
+        const resResult = await route.onResponse(resCtx, reqCtx);
+        const finalResBody = resResult?.body ?? await body();
+        const finalResHeaders = resResult?.headers ?? resCtx.headers;
+        const contentType = finalResHeaders['content-type'] as string | undefined;
+        entry.push(
+          rpc
+            ? rpcResponseFrame(rpc.ref, resResult?.statusCode ?? resCtx.statusCode, finalResHeaders, finalResBody)
+            : formatResponseForPush(contentType, finalResBody),
+        );
+      };
+
       // Determine method, path, and backend from overrides or stored context
       const finalMethod = overrides?.method ?? 'POST';
       const finalPath = overrides?.path ?? originalCtx.path;
       const backendSpec = overrides?.backend ?? originalCtx.backend;
+
+      const headersOf = (): Record<string, string | string[] | undefined> => {
+        const out: Record<string, string | string[] | undefined> = {};
+        for (const [name, value] of Object.entries(messageHeaders)) out[name.toLowerCase()] = value;
+        out['content-type'] ??= 'application/json';
+        applyPrincipalHeader(out, rpc ? entry.principal : undefined, config.principalHeader);
+        return out;
+      };
+
+      // A function backend (`ServerOptions.functions`): called in process,
+      // its answer handled as any backend's — `onResponse`, then pushed.
+      const fn = typeof backendSpec === 'string' ? config.functions?.get(backendSpec) : undefined;
+      if (fn && typeof backendSpec === 'string') {
+        const headers = headersOf();
+        const reqCtx: Context = { method: finalMethod, path: finalPath, headers, backend: backendSpec, ...lazyBody(async () => messageBody) };
+        const started = performance.now();
+        const answer = await getTracer().startActiveSpan('proxy.clientMessage.forward', { kind: SpanKind.INTERNAL }, async (fwdSpan) => {
+          try {
+            fwdSpan.setAttribute('http.method', finalMethod);
+            fwdSpan.setAttribute('http.url', `function:${backendSpec}${finalPath}`);
+            return await callFunction(backendSpec, fn, {
+              method: finalMethod,
+              path: finalPath,
+              headers,
+              body: messageBody,
+              ...(rpc && entry.principal ? { principal: { id: entry.principal.id, claims: entry.principal.claims } } : {}),
+              connectionId: entry.connectionId,
+            }, rpc?.timeoutMs);
+          } catch (err) {
+            fwdSpan.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
+            throw err;
+          } finally {
+            fwdSpan.end();
+          }
+        });
+        getInstruments().backendRequestDuration.record(performance.now() - started, { backend: backendSpec });
+        getInstruments().messagesForwarded.add(1);
+        await respondWith(answer.statusCode, answer.headers, async () => answer.body, reqCtx);
+        span.end();
+        return;
+      }
 
       // ⚠ `backend` is optional on a Context because a request has none before
       // routing picks one. Here it must be set; saying so explicitly turns what
@@ -67,10 +128,7 @@ export async function handleClientMessage(
       // client chose its own identity for the backend. Lower-cased first so the
       // strip catches `Proxy-Principal-Id` too. An RPC carries the identity
       // established when the connection was authorized; a bare message, none.
-      const headers: Record<string, string | string[] | undefined> = {};
-      for (const [name, value] of Object.entries(messageHeaders)) headers[name.toLowerCase()] = value;
-      headers['content-type'] ??= 'application/json';
-      applyPrincipalHeader(headers, rpc ? entry.principal : undefined, config.principalHeader);
+      const headers = headersOf();
 
       const reqCtx: Context = {
         method: finalMethod,
@@ -109,31 +167,7 @@ export async function handleClientMessage(
 
           // Lazy-load the backend response body
           const lazyRes = createLazyBody(backendResponse);
-
-          // Build ProxyResponseContext
-          const resCtx: ProxyResponseContext = {
-            statusCode: backendResponse.statusCode ?? 502,
-            headers: { ...backendResponse.headers },
-            body: lazyRes.body,
-          };
-
-          // Call onResponse hook
-          const resResult = await route.onResponse(resCtx, reqCtx);
-
-          // Format and push
-          const finalResBody = resResult?.body ?? await lazyRes.body();
-          const finalResHeaders = resResult?.headers ?? resCtx.headers;
-          const contentType = finalResHeaders['content-type'] as string | undefined;
-          entry.push(
-            rpc
-              ? rpcResponseFrame(
-                  rpc.ref,
-                  resResult?.statusCode ?? resCtx.statusCode,
-                  finalResHeaders,
-                  finalResBody,
-                )
-              : formatResponseForPush(contentType, finalResBody),
-          );
+          await respondWith(backendResponse.statusCode ?? 502, { ...backendResponse.headers }, lazyRes.body, reqCtx);
 
           fwdSpan.end();
         } catch (err) {

@@ -1,0 +1,311 @@
+//! Function backends: a backend that is a function in this process —
+//! TypeScript's `functions.ts` (`docs/FUNCTIONS.md`).
+//!
+//! A socket RPC, a bare client message or an SSE client's message naming one
+//! (`ProxyConfig.functions`) calls it directly — no HTTP request — and its
+//! answer goes back like any backend's, through the route's `on_response`.
+//! `grpc_backend` binds functions to the rpcs of the service an OpenAPI spec
+//! compiles to, reached by gRPC path (protobuf bytes or JSON) or REST method
+//! and path, answering as TypeScript's `grpcBackend` does (held to the shared
+//! corpus `test/fixtures/function-backends.json`). A Rust host serving its own
+//! HTTP service calls it from a function, so there is no `appBackend`.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use gatecast_codec::grpc::{grpc_to_http_status, status, unframe_grpc_message, GrpcStatus};
+use gatecast_codec::openapi::{compile_openapi, CompileOptions};
+use gatecast_codec::transcode::Transcoder;
+use serde_json::{json, Value};
+
+use crate::module::Principal;
+
+/// What a function backend is given: the request a backend would get.
+#[derive(Debug, Clone)]
+pub struct FunctionRequest {
+    pub method: String,
+    /// Path and query, as the client gave them.
+    pub path: String,
+    /// Lower-case names. The principal header is the gateway's, as for any backend.
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+    /// The caller the connection was authorized as, on an RPC; none on a bare message.
+    pub principal: Option<Principal>,
+    pub connection_id: String,
+}
+
+impl FunctionRequest {
+    /// A header's value, by name (any case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// A function backend's answer. ⇄ TypeScript `FunctionResponse`, whose body
+/// kinds become these constructors (with the same content types).
+#[derive(Debug, Clone)]
+pub struct FunctionResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+}
+
+impl FunctionResponse {
+    /// No body, 200.
+    pub fn empty() -> Self {
+        FunctionResponse { status: 200, headers: Vec::new(), body: Bytes::new() }
+    }
+    /// Bytes, `application/octet-stream` (set a `content-type` header to say otherwise).
+    pub fn bytes(body: impl Into<Bytes>) -> Self {
+        Self::empty().with_header("content-type", "application/octet-stream").with_body(body)
+    }
+    /// Text, `text/plain; charset=utf-8`.
+    pub fn text(body: impl Into<String>) -> Self {
+        Self::empty().with_header("content-type", "text/plain; charset=utf-8").with_body(body.into())
+    }
+    /// A JSON value, `application/json`.
+    pub fn json(value: &Value) -> Self {
+        Self::empty().with_header("content-type", "application/json").with_body(value.to_string())
+    }
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = status;
+        self
+    }
+    /// Set a header, replacing one of the same name.
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        self.headers.retain(|(k, _)| *k != name);
+        self.headers.push((name, value.to_string()));
+        self
+    }
+    fn with_body(mut self, body: impl Into<Bytes>) -> Self {
+        self.body = body.into();
+        self
+    }
+}
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// A function backend. `Err` is a failure: logged, and answered 500 without its text.
+pub type BackendFunction = Arc<dyn Fn(FunctionRequest) -> BoxFuture<Result<FunctionResponse, String>> + Send + Sync>;
+
+/// Make a `BackendFunction` from an async closure.
+pub fn backend_function<F, Fut>(f: F) -> BackendFunction
+where
+    F: Fn(FunctionRequest) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<FunctionResponse, String>> + Send + 'static,
+{
+    Arc::new(move |request| Box::pin(f(request)))
+}
+
+/// Call a function backend, bounded by `timeout_ms` (the RPC timeout; none for
+/// a bare message): 504 on a timeout, 500 on an `Err` or a panic (logged, its
+/// text kept off the wire). ⇄ TypeScript `callFunction`.
+pub async fn call_function(name: &str, function: &BackendFunction, request: FunctionRequest, timeout_ms: Option<u32>) -> Result<FunctionResponse, (u16, String)> {
+    // Spawned, so a panic is a failed call, not a lost connection task.
+    let task = tokio::spawn(function(request));
+    let abort = task.abort_handle();
+    let joined = match timeout_ms {
+        Some(ms) => match tokio::time::timeout(Duration::from_millis(u64::from(ms)), task).await {
+            Ok(joined) => joined,
+            Err(_) => {
+                abort.abort();
+                return Err((504, format!("backend function \"{name}\" did not respond within {ms}ms")));
+            }
+        },
+        None => task.await,
+    };
+    let failure = match joined {
+        Ok(Ok(response)) => return Ok(response),
+        Ok(Err(why)) => why,
+        Err(join) => format!("panicked: {join}"),
+    };
+    gatecast_core::dp_error!("gatecast-proxy: backend function \"{name}\" failed: {failure}");
+    Err((500, format!("backend function \"{name}\" failed")))
+}
+
+// ── grpc_backend ────────────────────────────────────────────────────
+
+/// A failure with a gRPC status: answered with its HTTP status and
+/// `{ error, code }`. `GrpcError::failed` is any other failure — logged, and
+/// answered 500 `internal error` (TypeScript: anything thrown but a `GrpcError`).
+#[derive(Debug, Clone)]
+pub struct GrpcError {
+    pub code: GrpcStatus,
+    pub message: String,
+    hidden: bool,
+}
+
+impl GrpcError {
+    pub fn new(code: GrpcStatus, message: impl Into<String>) -> Self {
+        GrpcError { code, message: message.into(), hidden: false }
+    }
+    pub fn failed(why: impl Into<String>) -> Self {
+        GrpcError { code: status::INTERNAL, message: why.into(), hidden: true }
+    }
+}
+
+/// Who is calling an rpc.
+#[derive(Debug, Clone)]
+pub struct GrpcCall {
+    pub rpc: String,
+    pub principal: Option<Principal>,
+    pub headers: Vec<(String, String)>,
+    pub connection_id: String,
+}
+
+/// An rpc's function: the request message (JSON, REST spelling) in, the operation's answer out.
+pub type GrpcMethod = Arc<dyn Fn(Value, GrpcCall) -> BoxFuture<Result<Value, GrpcError>> + Send + Sync>;
+
+/// Make a `GrpcMethod` from an async closure.
+pub fn grpc_method<F, Fut>(f: F) -> GrpcMethod
+where
+    F: Fn(Value, GrpcCall) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, GrpcError>> + Send + 'static,
+{
+    Arc::new(move |message, call| Box::pin(f(message, call)))
+}
+
+/// `grpc_backend`'s options. ⇄ TypeScript `GrpcBackendOptions`.
+pub struct GrpcBackendOptions {
+    /// The OpenAPI 3 document, as JSON text.
+    pub spec_json: String,
+    pub package_name: Option<String>,
+    pub service_name: Option<String>,
+    /// Each rpc's function, by rpc name.
+    pub methods: HashMap<String, GrpcMethod>,
+    /// Largest request body. Default 4 MiB.
+    pub max_body_bytes: Option<usize>,
+}
+
+const PROTOBUF: &str = "application/x-protobuf";
+
+fn answer(status: u16, value: Value) -> Result<FunctionResponse, String> {
+    Ok(FunctionResponse::json(&value).with_status(status))
+}
+
+struct Bound {
+    transcoder: Transcoder,
+    by_path: HashMap<String, gatecast_codec::transcode::HttpRule>,
+    methods: HashMap<String, GrpcMethod>,
+    max_body: usize,
+}
+
+/// Bind functions to the rpcs of the service an OpenAPI spec compiles to. ⇄
+/// TypeScript `grpcBackend`: by gRPC path — protobuf in
+/// (`application/x-protobuf`), protobuf out; JSON in, JSON out — or by REST
+/// method and path. A name in `methods` that is not an rpc of the spec is an `Err`.
+pub fn grpc_backend(options: GrpcBackendOptions) -> Result<BackendFunction, String> {
+    let compile = CompileOptions { package_name: options.package_name, service_name: options.service_name, strict: false };
+    let compiled = compile_openapi(&options.spec_json, &compile).map_err(|e| format!("grpc_backend: the spec does not compile: {e}"))?;
+    if !compiled.ok {
+        let errors: Vec<_> = compiled.diagnostics.iter().filter(|d| d.severity == "error").map(|d| d.message.clone()).collect();
+        return Err(format!("grpc_backend: the spec does not compile: {}", errors.join("; ")));
+    }
+    let transcoder = Transcoder::from(&compiled.descriptor_set, &compiled.http_rules).map_err(|e| format!("grpc_backend: {e}"))?;
+    let by_path: HashMap<_, _> = compiled.http_rules.iter().map(|r| (Transcoder::grpc_path(r), r.clone())).collect();
+    let rpcs: Vec<&str> = compiled.http_rules.iter().map(|r| r.rpc.as_str()).collect();
+    let mut unknown: Vec<&str> = options.methods.keys().map(String::as_str).filter(|name| !rpcs.contains(name)).collect();
+    if !unknown.is_empty() {
+        unknown.sort_unstable();
+        return Err(format!("grpc_backend: not an rpc of the spec: {} (rpcs: {})", unknown.join(", "), rpcs.join(", ")));
+    }
+    let bound = Arc::new(Bound {
+        transcoder,
+        by_path,
+        methods: options.methods,
+        max_body: options.max_body_bytes.unwrap_or(crate::transcode::DEFAULT_TRANSCODE_MAX_BODY),
+    });
+    Ok(Arc::new(move |request| {
+        let bound = Arc::clone(&bound);
+        Box::pin(async move { serve(&bound, request).await })
+    }))
+}
+
+async fn serve(bound: &Bound, request: FunctionRequest) -> Result<FunctionResponse, String> {
+    if request.body.len() > bound.max_body {
+        return answer(413, json!({ "error": "request too large" }));
+    }
+    let pathname = request.path.split('?').next().unwrap_or("");
+    let content_type = request.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let parse = |body: &[u8]| serde_json::from_slice::<Value>(body).map_err(|_| ());
+    let mut protobuf = false;
+    let (rule, message) = if let Some(rule) = bound.by_path.get(pathname) {
+        protobuf = content_type == "application/x-protobuf" || content_type == "application/protobuf";
+        let message = if protobuf {
+            bound.transcoder.decode_request(&rule.rpc, &request.body)
+        } else {
+            let json = if request.body.is_empty() {
+                json!({})
+            } else {
+                match parse(&request.body) {
+                    Ok(json) => json,
+                    Err(()) => return answer(400, json!({ "error": "the body is not JSON" })),
+                }
+            };
+            bound.transcoder.encode_request(&rule.rpc, &json).and_then(|bytes| bound.transcoder.decode_request(&rule.rpc, &bytes))
+        };
+        (rule.clone(), message)
+    } else {
+        let matched = match bound.transcoder.match_route(&request.method, &request.path) {
+            Ok(Some(matched)) => matched,
+            Ok(None) => return answer(404, json!({ "error": "Not found" })),
+            Err(e) => return answer(400, json!({ "error": e })),
+        };
+        let body = if request.body.is_empty() {
+            None
+        } else {
+            match parse(&request.body) {
+                Ok(json) => Some(json),
+                Err(()) => return answer(400, json!({ "error": "the body is not JSON" })),
+            }
+        };
+        let message = bound
+            .transcoder
+            .rest_to_grpc(&matched, &crate::transcode::query_of(&request.path), body.as_ref())
+            .and_then(|(_, frame)| {
+                let un = unframe_grpc_message(&frame)?;
+                bound.transcoder.decode_request(&matched.rule.rpc, un.message)
+            });
+        (matched.rule, message)
+    };
+    let message = match message {
+        Ok(message) => message,
+        Err(e) => return answer(400, json!({ "error": e })),
+    };
+    if rule.streaming != "none" {
+        return answer(501, json!({ "error": format!("rpc {} streams: streaming rpcs are not served as messages", rule.rpc), "code": status::UNIMPLEMENTED }));
+    }
+    let Some(method) = bound.methods.get(&rule.rpc) else {
+        return answer(501, json!({ "error": format!("rpc {} is not implemented", rule.rpc), "code": status::UNIMPLEMENTED }));
+    };
+    let call = GrpcCall { rpc: rule.rpc.clone(), principal: request.principal.clone(), headers: request.headers.clone(), connection_id: request.connection_id.clone() };
+    let value = match method(message, call).await {
+        Ok(value) => value,
+        Err(e) if e.hidden => {
+            gatecast_core::dp_error!("gatecast-proxy: rpc {} failed: {}", rule.rpc, e.message);
+            return answer(500, json!({ "error": "internal error", "code": status::INTERNAL }));
+        }
+        Err(e) => return answer(grpc_to_http_status(e.code), json!({ "error": e.message, "code": e.code })),
+    };
+    // The compiler wraps a schema'd answer as `<Rpc>Response { result }`.
+    let wrapped = rule.response_type.ends_with(&format!(".{}Response", rule.rpc));
+    let frame = match bound.transcoder.rest_to_grpc_response(&rule.rpc, &if wrapped { json!({ "result": value }) } else { value }) {
+        Ok(frame) => frame,
+        Err(e) => {
+            gatecast_core::dp_error!("gatecast-proxy: rpc {} answered something its response type does not describe: {e}", rule.rpc);
+            return answer(500, json!({ "error": "internal error", "code": status::INTERNAL }));
+        }
+    };
+    if protobuf {
+        let un = unframe_grpc_message(&frame)?;
+        return Ok(FunctionResponse::bytes(Bytes::copy_from_slice(un.message)).with_header("content-type", PROTOBUF));
+    }
+    let decoded = bound.transcoder.grpc_to_rest(&rule.rpc, &frame)?;
+    let value = if wrapped && decoded.is_object() { decoded.get("result").cloned().unwrap_or(Value::Null) } else { decoded };
+    answer(200, value)
+}

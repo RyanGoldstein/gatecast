@@ -55,6 +55,7 @@ pub(crate) struct Outbound {
 /// Forwards client messages; one per server, shared by its connections.
 pub struct MessageForwarder {
     backends: HashMap<String, Backend>,
+    functions: HashMap<String, crate::functions::BackendFunction>,
     client: Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>,
     limits: RpcLimits,
     principal_header: String,
@@ -87,6 +88,7 @@ impl MessageForwarder {
             .build();
         MessageForwarder {
             backends: config.backends.clone(),
+            functions: config.functions.clone(),
             client: Client::builder(TokioExecutor::new()).build(connector),
             limits: config.rpc_limits,
             principal_header: config.principal_header.to_ascii_lowercase(),
@@ -101,6 +103,64 @@ impl MessageForwarder {
     /// How many RPCs are in flight on a connection (tests).
     pub fn in_flight(&self, id: &str) -> u32 {
         self.in_flight.lock().expect("in-flight lock").count(id)
+    }
+
+    /// Whether `name` is a backend or a function backend.
+    fn knows(&self, name: &str) -> bool {
+        self.functions.contains_key(name) || self.backends.contains_key(name)
+    }
+
+    /// Send to `name`: a function backend is called in process (under an
+    /// INTERNAL span `proxy.clientMessage.forward`, `http.url`
+    /// `function:<name><path>`), anything else over HTTP. ⇄ TypeScript
+    /// `handleClientMessage`. `None`: no such backend.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch(
+        &self,
+        name: &str,
+        parent: &opentelemetry::Context,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Bytes,
+        principal: Option<&Principal>,
+        connection_id: &str,
+        timeout_ms: Option<u32>,
+    ) -> Option<Result<(u16, http::HeaderMap, Bytes), (u16, String)>> {
+        if let Some(function) = self.functions.get(name) {
+            use opentelemetry::trace::{SpanKind, TraceContextExt, Tracer};
+            use opentelemetry::KeyValue;
+            let tracer = crate::telemetry::tracer();
+            let span = tracer
+                .span_builder("proxy.clientMessage.forward")
+                .with_kind(SpanKind::Internal)
+                .with_attributes([
+                    KeyValue::new("http.method", method.to_string()),
+                    KeyValue::new("http.url", format!("function:{name}{path}")),
+                ])
+                .start_with_context(&tracer, parent);
+            let cx = parent.with_span(span);
+            let request = crate::functions::FunctionRequest {
+                method: method.to_string(),
+                path: path.to_string(),
+                headers: headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect(),
+                body,
+                principal: principal.cloned(),
+                connection_id: connection_id.to_string(),
+            };
+            let started = std::time::Instant::now();
+            let result = crate::functions::call_function(name, function, request, timeout_ms).await;
+            if let Err((_, why)) = &result {
+                cx.span().set_status(opentelemetry::trace::Status::error(why.clone()));
+            }
+            cx.span().end();
+            let i = crate::telemetry::instruments();
+            i.backend_request_duration.record(crate::telemetry::ms_since(started), &[KeyValue::new("backend", name.to_string())]);
+            i.messages_forwarded.add(1, &[]);
+            return Some(result.map(|answer| (answer.status, header_map(&answer.headers), answer.body)));
+        }
+        let backend = self.backends.get(name)?;
+        Some(self.send(name, parent, backend, method, path, headers, body, timeout_ms).await)
     }
 
     /// Send one request; the timeout bounds the wait for the response HEAD,
@@ -345,14 +405,19 @@ pub(crate) async fn forward(
             .backend
             .or(route.backend.clone())
             .unwrap_or_else(|| "default".into());
-        let Some(backend) = forwarder.backends.get(&name) else {
+        if !forwarder.knows(&name) {
+            control.push(id, unknown_backend(&name).as_bytes());
+            return Ok(());
+        }
+        let parent = message_span(id, opentelemetry::Context::current());
+        let Some(reply) = forwarder
+            .dispatch(&name, &parent, &method, &path, &headers, message.body, None, id, None)
+            .await
+        else {
             control.push(id, unknown_backend(&name).as_bytes());
             return Ok(());
         };
-        let parent = message_span(id, opentelemetry::Context::current());
-        let reply = forwarder
-            .send(&name, &parent, backend, &method, &path, &headers, message.body, None)
-            .await?;
+        let reply = reply?;
         let (_, reply_headers, body) = on_response(
             route.handler.as_ref(),
             &method,
@@ -453,26 +518,19 @@ pub(crate) async fn forward(
         .or(route.backend.clone())
         .unwrap_or_else(|| "default".into());
     let mut outcome: Result<(), u16> = Ok(());
-    let frame = match forwarder.backends.get(&name) {
+    let body = match request.get("bodyBase64") {
+        // `bodyBase64`: a body as bytes, sent untouched. ⇄ TypeScript.
+        Some(Value::String(encoded)) => gatecast_core::base64::decode(encoded).map(Bytes::from).unwrap_or_default(),
+        _ => rpc_body(request.get("body")),
+    };
+    let principal = route.principal.as_ref().filter(|p| !p.id.contains(['\r', '\n']));
+    let frame = match forwarder
+        .dispatch(&name, &parent, &method, &path, &headers, body, principal, id, Some(limits.timeout_ms))
+        .await
+    {
         // TypeScript pushes the bare "Unknown backend" error here too.
         None => unknown_backend(&name),
-        Some(backend) => match forwarder
-            .send(
-                &name,
-                &parent,
-                backend,
-                &method,
-                &path,
-                &headers,
-                // `bodyBase64`: a body as bytes, sent untouched. ⇄ TypeScript.
-                match request.get("bodyBase64") {
-                    Some(Value::String(encoded)) => gatecast_core::base64::decode(encoded).map(Bytes::from).unwrap_or_default(),
-                    _ => rpc_body(request.get("body")),
-                },
-                Some(limits.timeout_ms),
-            )
-            .await
-        {
+        Some(sent) => match sent {
             Ok(reply) => {
                 let (status, reply_headers, body) = on_response(
                     route.handler.as_ref(),

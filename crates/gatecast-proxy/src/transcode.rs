@@ -282,7 +282,7 @@ fn percent_decode(text: &str) -> String {
 }
 
 /// A query string as the transcoder takes it: a repeated key, a list.
-fn query_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
+pub(crate) fn query_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
     let Some((_, query)) = path.split_once('?') else { return out };
     // `application/x-www-form-urlencoded`, as TypeScript's `URLSearchParams` reads it.

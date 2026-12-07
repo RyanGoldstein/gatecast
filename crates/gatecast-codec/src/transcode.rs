@@ -267,6 +267,24 @@ impl Transcoder {
         Ok((rule.method.clone(), path, (!body.is_empty()).then_some(Value::Object(body))))
     }
 
+    /// The rule of an rpc, if the service has it. ⇄ TypeScript `Transcoder.rule`.
+    pub fn rule(&self, rpc: &str) -> Option<&HttpRule> {
+        self.by_rpc(rpc).ok()
+    }
+
+    /// `rpc`'s request message as JSON, from its bytes (unframed). ⇄ TypeScript `decodeRequest`.
+    pub fn decode_request(&self, rpc: &str, message: &[u8]) -> Result<Value, String> {
+        let rule = self.by_rpc(rpc)?;
+        let text = self.codec.decode(&rule.request_type, message).map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
+    /// `rpc`'s request message as bytes (unframed), from JSON — validated. ⇄ TypeScript `encodeRequest`.
+    pub fn encode_request(&self, rpc: &str, json: &Value) -> Result<Vec<u8>, String> {
+        let rule = self.by_rpc(rpc)?;
+        self.codec.encode(&rule.request_type, &json.to_string()).map_err(|e| e.to_string())
+    }
+
     /// Frame a REST response as a gRPC one.
     pub fn rest_to_grpc_response(&self, rpc: &str, json: &Value) -> Result<Vec<u8>, String> {
         let rule = self.by_rpc(rpc)?;

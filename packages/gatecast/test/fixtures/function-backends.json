@@ -1,0 +1,180 @@
+{
+  "about": "grpcBackend over the petstore spec (packageName petstore, serviceName PetStore), with the functions every harness binds: ShowPetById answers pets 7 { id 7, name Rex, tag dog } and 9 { id 9, name Tom } and throws NOT_FOUND \"no such pet\" for any other; CreatePet throws a plain error when name is \"boom\" and otherwise answers its message. ListPets has no function. engineMessage: the error text is the codec's own, so only the status and the presence of error are compared.",
+  "spec": "openapi/petstore.json",
+  "cases": [
+    {
+      "name": "a REST path parameter",
+      "request": {
+        "method": "GET",
+        "path": "/pets/7"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "id": "7",
+          "name": "Rex",
+          "tag": "dog"
+        }
+      }
+    },
+    {
+      "name": "a GrpcError is its HTTP status with { error, code }",
+      "request": {
+        "method": "GET",
+        "path": "/pets/8"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "no such pet",
+          "code": 5
+        }
+      }
+    },
+    {
+      "name": "the gRPC path with a JSON message",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ShowPetById",
+        "contentType": "application/json",
+        "body": "{\"petId\":\"9\"}"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "id": "9",
+          "name": "Tom"
+        }
+      }
+    },
+    {
+      "name": "the gRPC path with protobuf bytes answers protobuf bytes",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ShowPetById",
+        "contentType": "application/x-protobuf",
+        "bodyBase64": "CgE3"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/x-protobuf",
+        "bodyBase64": "CgwIBxIDUmV4GgNkb2c="
+      }
+    },
+    {
+      "name": "a REST body merged into the message",
+      "request": {
+        "method": "POST",
+        "path": "/pets",
+        "contentType": "application/json",
+        "body": "{\"name\":\"Bo\",\"tag\":\"cat\",\"id\":3}"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "id": "3",
+          "name": "Bo",
+          "tag": "cat"
+        }
+      }
+    },
+    {
+      "name": "anything else thrown is 500, its message kept out of the answer",
+      "request": {
+        "method": "POST",
+        "path": "/pets",
+        "contentType": "application/json",
+        "body": "{\"name\":\"boom\"}"
+      },
+      "expect": {
+        "status": 500,
+        "contentType": "application/json",
+        "body": {
+          "error": "internal error",
+          "code": 13
+        }
+      }
+    },
+    {
+      "name": "an rpc with no function is 501",
+      "request": {
+        "method": "GET",
+        "path": "/pets?limit=1"
+      },
+      "expect": {
+        "status": 501,
+        "contentType": "application/json",
+        "body": {
+          "error": "rpc ListPets is not implemented",
+          "code": 12
+        }
+      }
+    },
+    {
+      "name": "a streaming rpc is 501",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/WatchPets",
+        "contentType": "application/json",
+        "body": "{}"
+      },
+      "expect": {
+        "status": 501,
+        "contentType": "application/json",
+        "body": {
+          "error": "rpc WatchPets streams: streaming rpcs are not served as messages",
+          "code": 12
+        }
+      }
+    },
+    {
+      "name": "no rpc at that path is 404",
+      "request": {
+        "method": "GET",
+        "path": "/nothing"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "Not found"
+        }
+      }
+    },
+    {
+      "name": "a body that is not JSON is 400",
+      "request": {
+        "method": "POST",
+        "path": "/pets",
+        "contentType": "application/json",
+        "body": "{"
+      },
+      "expect": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {
+          "error": "the body is not JSON"
+        }
+      }
+    },
+    {
+      "name": "a message the schema refuses is 400 (the codec words it)",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ShowPetById",
+        "contentType": "application/json",
+        "body": "{\"petId\":{\"x\":1}}"
+      },
+      "engineMessage": true,
+      "expect": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {}
+      }
+    }
+  ]
+}

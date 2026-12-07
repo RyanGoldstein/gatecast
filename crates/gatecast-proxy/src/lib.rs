@@ -33,6 +33,7 @@ pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
 pub mod exchange;
+pub mod functions;
 pub mod graphql;
 pub(crate) mod grpc_upstream;
 pub mod replay;
@@ -177,6 +178,11 @@ pub struct ProxyConfig {
     /// Backends a route may name. The `backend` field above is the fallback for
     /// a route naming none.
     pub backends: std::collections::HashMap<String, Backend>,
+    /// Backends that are functions in this process, by name
+    /// (`functions::BackendFunction`): client messages naming one call it
+    /// instead of a URL. A name may not also be in `backends`. ⇄ TypeScript
+    /// `ServerOptions.functions`.
+    pub functions: std::collections::HashMap<String, functions::BackendFunction>,
     /// Live connections and the control endpoints that reach them.
     ///
     /// `None` means the control endpoints answer 501 — which is the honest
@@ -423,6 +429,7 @@ impl ProxyConfig {
             backend,
             policy: None,
             backends: std::collections::HashMap::new(),
+            functions: std::collections::HashMap::new(),
             control: None,
             internal_cidrs: Vec::new(),
             webhooks: None,
@@ -3244,6 +3251,15 @@ impl HttpServer {
 
     fn serve_on(listener: TcpListener, config: Arc<ProxyConfig>) -> std::io::Result<Self> {
         let local_addr = listener.local_addr()?;
+        // A name is a function backend or a URL backend, never both. ⇄ TypeScript.
+        let mut clash: Vec<&str> = config.functions.keys().filter(|name| config.backends.contains_key(*name)).map(String::as_str).collect();
+        if !clash.is_empty() {
+            clash.sort_unstable();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("functions: {} also named in backends — a name is one or the other", clash.join(", ")),
+            ));
+        }
         // A refreshed credential (`{action:"auth"}`) is verified exactly as
         // admission verified the first: same OIDC settings, same key cache.
         if let Some(control) = &config.control {

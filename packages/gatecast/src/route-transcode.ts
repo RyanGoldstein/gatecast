@@ -213,7 +213,7 @@ function percentDecode(text: string): string {
 }
 
 /** A query string as the transcoder takes it: a repeated key, a list. */
-function queryOf(path: string): Record<string, string | string[]> {
+export function queryOf(path: string): Record<string, string | string[]> {
   const at = path.indexOf('?');
   const out: Record<string, string | string[]> = {};
   if (at < 0) return out;
