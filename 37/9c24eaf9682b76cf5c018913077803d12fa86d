@@ -1,0 +1,37 @@
+packages/gatecast/src/browser/index.ts
+  s_c839e404d51af9::t_dd6d8ab0b3bea9 23-25
+packages/gatecast/src/react/index.ts
+  s_c839e404d51af9::t_f36ca98447e799 34-35
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_dd6d8ab0b3bea9 114-115,170-171,173-174,289-315,332-335
+packages/gatecast/test/fetch-over-socket.test.ts
+  s_c839e404d51af9::t_b6234d60071a06 1-174
+packages/gatecast/src/browser/global.ts
+  s_c839e404d51af9::t_dd6d8ab0b3bea9 9,20,89-90
+packages/gatecast/src/browser/fetch.ts
+  s_c839e404d51af9::t_28860741d5bfcd 1-24,26-31,34-63,65-142,146-150,152-210
+  s_c839e404d51af9::t_890b8c50d4a8bf 25,32-33,64,143-145,151
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_eaf884194e3d5f 600-603,1034-1042,1808-1810,2098-2104
+  s_c839e404d51af9::t_b31c761d30be03 2105-2107
+CHANGELOG.md
+  s_c839e404d51af9::t_5c3041710dc398 7
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_e897734cfc36db 75-118
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "379c24eaf9682b76cf5c018913077803d12fa86d",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
