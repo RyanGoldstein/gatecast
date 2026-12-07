@@ -18,11 +18,12 @@
  * (`server-ports.ts`): `listen()` then binds them all.
  *
  *   const server = await createServer({ https: { key, cert }, ports: { 443: ['1.1', '2', '3'] } }, app);
- *   server.listen(() => console.log(server.gatecast.addresses()));
+ *   server.listen(() => logInfo(server.gatecast.addresses()));
  *
  * `attachGateway` underneath; use it directly to add gatecast to a server you
  * create yourself.
  */
+import { logError, logInfo } from './log.js';
 import { createServer as createHttpServer, type RequestListener, type Server } from 'node:http';
 import { createServer as createHttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https';
 import { attachGateway, type AttachOptions } from './attach.js';
@@ -113,7 +114,7 @@ class Listeners {
   }
 
   private failed(event: string, err: unknown): void {
-    console.error(`${this.logPrefix}: gatecast '${event}' listener failed (ignored):`, err);
+    logError(`${this.logPrefix}: gatecast '${event}' listener failed (ignored):`, err);
   }
 }
 

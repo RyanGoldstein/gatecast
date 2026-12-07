@@ -1,3 +1,4 @@
+import { logError } from './log.js';
 import { createMatcher } from './topics.js';
 
 export type TopicHandler = (topic: string, message: Record<string, unknown>) => void | Promise<void>;
@@ -34,7 +35,7 @@ export async function dispatchToTopicHandlers(topic: string, message: Record<str
       try {
         await entry.handler(topic, message);
       } catch (err) {
-        console.error('topic handler error:', err);
+        logError('topic handler error:', err);
       }
     }
   }

@@ -10,7 +10,7 @@ import type { LoadedHandler } from './router.js';
 import type { AuthPathPolicy, PathFilter } from './paths.js';
 import type { OriginPolicy } from './origins.js';
 import type { ResolvedSurface } from './surfaces.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logInfo } from './log.js';
 
 /**
  * A one-shot report, at startup, of what the proxy will and will not serve.
@@ -302,5 +302,5 @@ export function describePolicy(input: PolicySummaryInput): string[] {
 /** Print the summary, one console line per entry so it survives log collection. */
 export function logPolicy(input: PolicySummaryInput): void {
   const pfx = logPrefix();
-  for (const line of describePolicy(input)) console.log(`${pfx}: ${line}`);
+  for (const line of describePolicy(input)) logInfo(`${pfx}: ${line}`);
 }

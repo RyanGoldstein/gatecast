@@ -3,7 +3,7 @@ import { EXPIRED_MESSAGE, expiresAtMs } from './messaging-rules.js';
 import { HttpHeaders } from './http.js';
 import { ConnectionInfo, Context } from './hooks.js';
 import { ResolvedRoute } from './proxy.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
 import { getInstruments } from './telemetry.js';
 import type { TopicSubscription } from './topics.js';
@@ -143,7 +143,7 @@ export function removeConnection(connectionId: string): void {
       try {
         listener(entry);
       } catch (err) {
-        console.error(`${logPrefix()}: connection close listener error:`, err);
+        logError(`${logPrefix()}: connection close listener error:`, err);
       }
     }
     entry.subscriptions.length = 0;
@@ -235,7 +235,7 @@ export function scheduleDisconnect(entry: ConnectionEntry): void {
       const noop = () => {};
       const info: ConnectionInfo = { connectionId, callbackUrl, subscribe: noop, unsubscribe: noop, principal };
       Promise.resolve(route.onDisconnected(info, requestContext)).catch((err) => {
-        console.error(`${logPrefix()}: onDisconnected error (ignored):`, err);
+        logError(`${logPrefix()}: onDisconnected error (ignored):`, err);
       });
     }
   };

@@ -1,5 +1,5 @@
-import protobuf from 'protobufjs';
-import descriptorExt from 'protobufjs/ext/descriptor/index.js';
+import type protobuf from 'protobufjs';
+import { descriptorExt as loadDescriptorExt, pb } from './protobuf.js';
 
 /**
  * Converting between REST JSON and protobuf wire bytes, driven by a descriptor
@@ -72,11 +72,11 @@ export class DescriptorCodec {
 
   /** Build a codec from an encoded `FileDescriptorSet`. */
   static fromDescriptorSet(descriptorSet: Buffer): DescriptorCodec {
-    const ext = descriptorExt as unknown as {
+    const ext = loadDescriptorExt() as unknown as {
       FileDescriptorSet: { decode(buf: Uint8Array): unknown };
     };
     const decoded = ext.FileDescriptorSet.decode(descriptorSet);
-    const root = (protobuf.Root as unknown as DescriptorRootStatic).fromDescriptor(decoded);
+    const root = (pb().Root as unknown as DescriptorRootStatic).fromDescriptor(decoded);
 
     const names = new Map<string, NameMap>();
     const mapEntries = new Set<string>();
@@ -170,7 +170,7 @@ export class DescriptorCodec {
   private mapEntry(field: protobuf.Field): { key: protobuf.Field; value: protobuf.Field } | undefined {
     field.resolve();
     const entry = field.resolvedType;
-    if (!field.repeated || !(entry instanceof protobuf.Type)) return undefined;
+    if (!field.repeated || !(entry instanceof pb().Type)) return undefined;
     if (!this.mapEntries.has(entry.fullName.replace(/^\./, ''))) return undefined;
     const key = entry.fieldsArray.find((f) => f.id === 1);
     const value = entry.fieldsArray.find((f) => f.id === 2);
@@ -193,7 +193,7 @@ export class DescriptorCodec {
     if (!entry || !Array.isArray(value)) return undefined;
     entry.value.resolve();
     const fallback = (): unknown => {
-      if (entry.value.resolvedType instanceof protobuf.Type) return this.convert(entry.value, {}, 'toJson');
+      if (entry.value.resolvedType instanceof pb().Type) return this.convert(entry.value, {}, 'toJson');
       if (SIXTY_FOUR_BIT.has(entry.value.type)) return '0';
       if (entry.value.type === 'bytes') return '';
       return entry.value.typeDefault;
@@ -356,7 +356,7 @@ export class DescriptorCodec {
         if (!/^-?\d+$/.test(value)) refuse('an integer');
         // `protobuf.util.Long` is typed as a constructor; its static
         // `fromString` is present at runtime but absent from the typings.
-        const Long = protobuf.util.Long as unknown as
+        const Long = pb().util.Long as unknown as
           | { fromString(value: string, unsigned?: boolean): unknown }
           | undefined;
         return Long ? Long.fromString(value, type.startsWith('u')) : Number(value);
@@ -390,7 +390,7 @@ export class DescriptorCodec {
   private convert(field: protobuf.Field, value: unknown, direction: 'toProto' | 'toJson'): unknown {
     field.resolve();
     const nested = field.resolvedType;
-    if (!(nested instanceof protobuf.Type)) {
+    if (!(nested instanceof pb().Type)) {
       // Canonical JSON spells a non-finite float as a STRING — JSON has no
       // NaN or Infinity, so the bare number would serialise as `null`.
       if (direction === 'toJson' && (field.type === 'double' || field.type === 'float')) {
@@ -513,11 +513,11 @@ function canonical(type: protobuf.Type, bytes: Buffer): Buffer {
       at = from + Number(len);
       // A map: a MapField, or — as a descriptor set loads one — a repeated
       // field of a nested entry message marked `map_entry`.
-      const entryType = field?.resolvedType instanceof protobuf.Type
+      const entryType = field?.resolvedType instanceof pb().Type
         && (field.resolvedType.options as Record<string, unknown> | undefined)?.map_entry === true
         ? field.resolvedType
         : undefined;
-      const mapField = field instanceof protobuf.MapField ? field : undefined;
+      const mapField = field instanceof pb().MapField ? field : undefined;
       if (mapField || entryType) {
         const entry = entryType ? canonical(entryType, payload) : canonicalEntry(mapField!, payload);
         const keyType = entryType ? entryType.fieldsById[1].type : mapField!.keyType;
@@ -527,7 +527,7 @@ function canonical(type: protobuf.Type, bytes: Buffer): Buffer {
         continue;
       }
       // A message field, singular or repeated (one element per occurrence).
-      if (field && field.resolvedType instanceof protobuf.Type) {
+      if (field && field.resolvedType instanceof pb().Type) {
         flush();
         const inner = canonical(field.resolvedType, payload);
         out.push(writeVarint(tag), writeVarint(BigInt(inner.length)), inner);
@@ -551,7 +551,7 @@ function canonical(type: protobuf.Type, bytes: Buffer): Buffer {
 
 /** A map entry with its message value (if any) canonicalized. */
 function canonicalEntry(field: protobuf.MapField, entry: Buffer): Buffer {
-  const valueType = field.resolvedType instanceof protobuf.Type ? field.resolvedType : undefined;
+  const valueType = field.resolvedType instanceof pb().Type ? field.resolvedType : undefined;
   if (!valueType) return entry;
   const out: Buffer[] = [];
   for (let at = 0; at < entry.length;) {

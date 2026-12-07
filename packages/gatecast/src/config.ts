@@ -1,5 +1,5 @@
 import { resolveSrv } from 'node:dns/promises';
-import { logPrefix } from './log.js';
+import { logPrefix, logInfo } from './log.js';
 import { readEnv, readIntEnv } from './env.js';
 
 export interface BackendEntry {
@@ -62,6 +62,8 @@ export interface ProxyConfig {
   sessionCookie?: string;
   /** Longest wait for a backend's response headers (`timeouts.backendHeadersMs`); 0 or unset: forever. */
   backendTimeoutMs?: number;
+  /** How often an idle SSE stream gets a keep-alive comment (`timeouts.sseKeepAliveMs`); 0: never. */
+  sseKeepAliveMs?: number;
   /** Largest WebSocket message accepted (`websocket.maxMessageBytes`). */
   wsMaxMessageBytes?: number;
   /** `limits.rate` (`docs/LIMITS.md` §2); undefined: none. */
@@ -148,7 +150,7 @@ export async function resolveBackendUrl(name: string, entry: BackendEntry): Prom
       const records = await resolveSrv(`_${protocol}._tcp.${entry.service}`);
       if (records.length > 0) {
         port = records[0].port;
-        console.log(`${logPrefix()}: SRV lookup for "${name}" (${entry.service}): port ${port}`);
+        logInfo(`${logPrefix()}: SRV lookup for "${name}" (${entry.service}): port ${port}`);
       }
     } catch {
       // SRV lookup failed — fall through to protocol default

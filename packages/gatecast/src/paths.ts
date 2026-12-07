@@ -1,5 +1,5 @@
 import { globMatch } from './router.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logWarn } from './log.js';
 
 /**
  * Path allow/deny filtering — a kill switch for parts of the proxy's surface.
@@ -290,7 +290,7 @@ export function warnIfControlPathsExcluded(
   const locked = controlPrefixes.filter((prefix) => !filter.allows(`${prefix}/callback/x/y`));
   if (locked.length === 0) return;
 
-  console.warn(
+  logWarn(
     `${logPrefix()}: ALLOW_PATHS does not cover the control endpoints ${locked.join(', ')} — ` +
       `callbacks, publishes and the browser client will return ${filter.status}. ` +
       `Add "${locked[0]}/**" if that is not intended.`,

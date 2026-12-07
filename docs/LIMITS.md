@@ -167,6 +167,12 @@ that leaves SSE alone, and hyper has none. `keepAlive` stays Node's 5 s.
 against it. Off (0) means no limit in Rust; in Node the header timeout falls
 back to Node's own 60 s.
 
+**SSE keep-alive (0.2.0):** `timeouts.sseKeepAliveMs`, default 25 000, writes a
+`: keepalive` comment to every open SSE stream on that interval, so an
+intermediary that closes idle reads (CloudFront's origin read timeout is 30 s by
+default) does not cut a quiet stream. 0 turns it off. Rust:
+`ProxyConfig.sse_keep_alive`; `gatecast-server`: `timeouts.sseKeepAliveMs`.
+
 ⚠ **Two of these change behaviour by default:**
 - `headers` 10 s;
 - `backendHeaders` 60 s (a slow backend answers `504` instead of holding the

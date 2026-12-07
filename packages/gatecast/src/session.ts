@@ -4,6 +4,7 @@
  * calls the signer and the verifier, and answers.
  * ⇄ Rust `gatecast_proxy::session`.
  */
+import { logError } from './log.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createPrivateKey, createPublicKey, randomUUID, sign as cryptoSign } from 'node:crypto';
 import {
@@ -220,7 +221,7 @@ export async function handleSession(
       const signature = Buffer.from(await mint.sign(Buffer.from(input)));
       const token = sessionAssemble(input, signature);
       if (token.length > MAX_SESSION_TOKEN_BYTES) {
-        console.error(`session: a ${token.length}-byte token would exceed the cookie limit (${MAX_SESSION_TOKEN_BYTES}); copy fewer claims (session.mint.claims)`);
+        logError(`session: a ${token.length}-byte token would exceed the cookie limit (${MAX_SESSION_TOKEN_BYTES}); copy fewer claims (session.mint.claims)`);
         return send(res, 500, { 'content-type': 'application/json' }, json('Session token too large'));
       }
       return send(res, 200, { 'content-type': 'application/json' }, sessionMintBody(token, exp));

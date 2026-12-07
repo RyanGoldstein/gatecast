@@ -9,7 +9,7 @@ import { globMatch } from './glob.js';
 import { timeStageAsync } from './telemetry.js';
 import { nativeBindings } from './native.js';
 import { ResolvedRoute } from './proxy.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logInfo, logWarn } from './log.js';
 import { routeTranscode } from './route-transcode.js';
 import { routeGraphql } from './graphql/stage.js';
 import { compileRouteOptions, routeOptions } from './route-options.js';
@@ -259,13 +259,13 @@ export async function loadHandlerEntries(dir: string, prefix?: string): Promise<
     const mod = await import(modulePath);
     const handler: RouteHandler = mod.default;
     if (!handler || handler.shouldHandle === undefined) {
-      console.warn(`${pfx}: skipping ${file} — no default export with shouldHandle`);
+      logWarn(`${pfx}: skipping ${file} — no default export with shouldHandle`);
       continue;
     }
     // Default the name from the file so `DENY_PATHS=messages:/x` works without
     // every handler declaring one.
     if (handler.name === undefined) handler.name = file.replace(/\.[^.]+$/, '');
-    console.log(`${pfx}: loaded handler ${file}`);
+    logInfo(`${pfx}: loaded handler ${file}`);
     entries.push({ file, handler });
   }
 

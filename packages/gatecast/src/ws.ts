@@ -21,7 +21,7 @@ import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from '
 import type { GraphqlGuardPolicy } from './graphql/guard.js';
 import { ProxyConfig } from './config.js';
 import type { BackendEntry } from './config.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
 import { connectionLimits, limitedAction } from './limits.js';
 import { getInstruments, getTracer, extractTraceContext, recordBytes } from './telemetry.js';
@@ -182,7 +182,7 @@ export function handleUpgrade(
     };
     if (route.onConnected) {
       Promise.resolve(route.onConnected(info, reqCtx)).catch((err) => {
-        console.error(`${logPrefix()}: onConnected error (ignored):`, err);
+        logError(`${logPrefix()}: onConnected error (ignored):`, err);
       });
     }
 
@@ -369,7 +369,7 @@ export function handleUpgrade(
         getInstruments().rpcRequests.add(1, { outcome: 'ok' });
       } catch (err) {
         getInstruments().errors.add(1, { source: 'ws' });
-        console.error(`${logPrefix()}: WS message handling error:`, err);
+        logError(`${logPrefix()}: WS message handling error:`, err);
         const status = (err as { statusCode?: number }).statusCode ?? 502;
         const message = err instanceof Error ? err.message : 'Internal proxy error';
         if (ref) {
@@ -459,7 +459,7 @@ function serveGraphqlWs(
   // Frames handled strictly in order: a subscribe awaits its authorization.
   let queue: Promise<void> = Promise.resolve();
   const enqueue = (work: () => Promise<void> | void) => {
-    queue = queue.then(work).catch((err) => console.error(`${logPrefix()}: graphql-ws error:`, err));
+    queue = queue.then(work).catch((err) => logError(`${logPrefix()}: graphql-ws error:`, err));
   };
   const pubsub = (action: 'subscribe' | 'unsubscribe', topic: string) =>
     tryHandlePubSub(route, entry.connectionId, Buffer.from(JSON.stringify({ action, topic })), pubsubHooks, { origin: caller.origin, principal: entry.principal });

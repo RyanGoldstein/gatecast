@@ -1,5 +1,5 @@
-import protobuf from 'protobufjs';
-import descriptorExt from 'protobufjs/ext/descriptor/index.js';
+import type protobuf from 'protobufjs';
+import { descriptorExt as loadDescriptorExt, pb } from './protobuf.js';
 import { annotateHttpRules } from './annotate.js';
 
 /**
@@ -78,13 +78,13 @@ export function compileOpenApi(
     diagnostics.push({ severity: effective, code, pointer, message });
   };
 
-  const root = new protobuf.Root();
+  const root = new (pb().Root)();
 
   // `google.protobuf.Struct` is the landing place for every construct protobuf
   // cannot express exactly (anyOf, free-form objects), so it has to be resolvable
   // — a field referencing an undefined type makes the whole descriptor fail to
   // build, not just that field.
-  const wellKnown = protobuf.common.get('google/protobuf/struct.proto') as { nested: Record<string, protobuf.AnyNestedObject> };
+  const wellKnown = pb().common.get('google/protobuf/struct.proto') as { nested: Record<string, protobuf.AnyNestedObject> };
   root.addJSON(wellKnown.nested);
 
   const ns = root.define(packageName);
@@ -134,7 +134,7 @@ export function compileOpenApi(
     const existing = built.get(name);
     if (existing) return existing;
 
-    const type = new protobuf.Type(messageName(name));
+    const type = new (pb().Type)(messageName(name));
     // Registered BEFORE its fields are built, so a schema referring to itself
     // resolves to this instance instead of recursing forever.
     built.set(name, type);
@@ -162,7 +162,7 @@ export function compileOpenApi(
       const resolved = resolveType(prop, propPointer, `${type.name}_${pascal(propName)}`);
 
       const fieldName = snake(propName);
-      const field = new protobuf.Field(fieldName, index++, resolved.type, resolved.rule);
+      const field = new (pb().Field)(fieldName, index++, resolved.type, resolved.rule);
       // proto field names are snake_case by convention; the JSON name keeps the
       // spelling the REST side actually sends.
       recordJsonName(type.name, fieldName, propName);
@@ -184,7 +184,7 @@ export function compileOpenApi(
         `${pointer}/additionalProperties`,
         `${type.name}_Value`,
       );
-      const mapField = new protobuf.MapField(snake('additional'), index++, 'string', valueType.type);
+      const mapField = new (pb().MapField)(snake('additional'), index++, 'string', valueType.type);
       type.add(mapField);
       report(
         'warning',
@@ -318,7 +318,7 @@ export function compileOpenApi(
     }
 
     if (type === 'object' || schema.properties) {
-      const inline = new protobuf.Type(inlineName);
+      const inline = new (pb().Type)(inlineName);
       ns.add(inline);
       populate(inline, schema, pointer);
       return { type: `${packageName}.${inlineName}` };
@@ -345,7 +345,7 @@ export function compileOpenApi(
 
   // ── Operations → rpcs ─────────────────────────────────────────────
 
-  const service = new protobuf.Service(serviceName);
+  const service = new (pb().Service)(serviceName);
   ns.add(service);
   const httpRules: HttpRule[] = [];
   const seenRpc = new Set<string>();
@@ -380,7 +380,7 @@ export function compileOpenApi(
 
       // Request: path params + query params + body, merged into one message —
       // mirroring gRPC-Gateway's `body: "*"` rule.
-      const requestType = new protobuf.Type(`${rpcName}Request`);
+      const requestType = new (pb().Type)(`${rpcName}Request`);
       ns.add(requestType);
       let index = 1;
       const pathParams: string[] = [];
@@ -403,7 +403,7 @@ export function compileOpenApi(
         const schema = (param.schema ?? { type: 'string' }) as Record<string, unknown>;
         const resolved = resolveType(schema, `${pointer}/parameters/${name}`, `${rpcName}_${pascal(name)}`);
         const fieldName = snake(name);
-        const field = new protobuf.Field(fieldName, index++, resolved.type, resolved.rule);
+        const field = new (pb().Field)(fieldName, index++, resolved.type, resolved.rule);
         recordJsonName(requestType.name, fieldName, name);
         requestType.add(field);
         if (param.in === 'path') pathParams.push(name);
@@ -436,7 +436,7 @@ export function compileOpenApi(
               `${pointer}/requestBody/properties/${propName}`,
               `${rpcName}_${pascal(propName)}`,
             );
-            const field = new protobuf.Field(fieldName, index++, resolved.type, resolved.rule);
+            const field = new (pb().Field)(fieldName, index++, resolved.type, resolved.rule);
             recordJsonName(requestType.name, fieldName, propName);
             requestType.add(field);
             if (!bodyRequired.has(propName) && resolved.rule !== 'repeated') {
@@ -448,7 +448,7 @@ export function compileOpenApi(
           // A non-object body — an array, or a bare scalar — has nothing to
           // flatten, so it keeps a field of its own.
           const resolved = resolveType(bodySchema, `${pointer}/requestBody`, `${rpcName}Body`);
-          requestType.add(new protobuf.Field('body', index++, resolved.type, resolved.rule));
+          requestType.add(new (pb().Field)('body', index++, resolved.type, resolved.rule));
           recordJsonName(requestType.name, 'body', 'body');
           bodyField = 'body';
         }
@@ -463,10 +463,10 @@ export function compileOpenApi(
           | Record<string, unknown>
           | undefined;
         if (schema) {
-          const wrapper = new protobuf.Type(`${rpcName}Response`);
+          const wrapper = new (pb().Type)(`${rpcName}Response`);
           ns.add(wrapper);
           const resolved = resolveType(schema, `${pointer}/responses/${successCode}`, `${rpcName}Result`);
-          wrapper.add(new protobuf.Field('result', 1, resolved.type, resolved.rule));
+          wrapper.add(new (pb().Field)('result', 1, resolved.type, resolved.rule));
           recordJsonName(wrapper.name, 'result', 'result');
           responseTypeName = `${packageName}.${rpcName}Response`;
         }
@@ -487,7 +487,7 @@ export function compileOpenApi(
           : 'none';
 
       service.add(
-        new protobuf.Method(
+        new (pb().Method)(
           rpcName,
           'rpc',
           `${packageName}.${rpcName}Request`,
@@ -525,7 +525,7 @@ export function compileOpenApi(
   // The rules as `google.api.http` options too, so other tools can read them
   // (`annotate.ts`; byte-identical to Rust's `annotate_http_rules`).
   const descriptorSet = annotateHttpRules(
-    (descriptorExt as unknown as DescriptorExtension).FileDescriptorSet.encode(fds).finish(),
+    (loadDescriptorExt() as unknown as DescriptorExtension).FileDescriptorSet.encode(fds).finish(),
     httpRules,
   );
 

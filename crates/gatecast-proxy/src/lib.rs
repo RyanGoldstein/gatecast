@@ -289,6 +289,10 @@ pub struct ProxyConfig {
     /// starts — TypeScript's `timeouts.backendHeadersMs`. Past it: 504, not
     /// retried. `None`: wait forever. Default 60 s.
     pub backend_timeout: Option<std::time::Duration>,
+    /// How often an idle SSE stream gets a `: keepalive` comment — TypeScript's
+    /// `timeouts.sseKeepAliveMs`. `None`: never. Default 25 s, under CloudFront's
+    /// origin read timeout (at most 60 s).
+    pub sse_keep_alive: Option<std::time::Duration>,
     /// Longest wait for a client's request headers (slowloris) — TypeScript's
     /// `timeouts.headersMs`. HTTP/1.1. `None`: wait forever. Default 10 s.
     pub header_timeout: Option<std::time::Duration>,
@@ -442,6 +446,7 @@ impl ProxyConfig {
             session_handover_path: None,
             client_address: Default::default(),
             backend_timeout: Some(DEFAULT_BACKEND_TIMEOUT),
+            sse_keep_alive: Some(DEFAULT_SSE_KEEPALIVE),
             header_timeout: Some(DEFAULT_HEADER_TIMEOUT),
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
             limiter: None,
@@ -722,6 +727,9 @@ pub fn failure_response(err: &hyper_util::client::legacy::Error) -> Response<Pro
 
 /// `ProxyConfig.backend_timeout`'s default (`docs/LIMITS.md` §4).
 pub const DEFAULT_BACKEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `ProxyConfig.sse_keep_alive`'s default. ⇄ TypeScript `DEFAULT_SSE_KEEPALIVE_MS`.
+pub const DEFAULT_SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
 /// `ProxyConfig.header_timeout`'s default.
 pub const DEFAULT_HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// `ProxyConfig.max_header_bytes`'s default: Node's `maxHeaderSize`.
@@ -1697,7 +1705,7 @@ async fn admit(
             found.protocols.clone(),
         )
     } else {
-        let mut response = open_sse(Arc::clone(control), admission, &base_url);
+        let mut response = open_sse(Arc::clone(control), admission, &base_url, config.sse_keep_alive);
         // A cross-origin EventSource (with credentials) reads the stream only
         // with the route's CORS headers on it. ⇄ TypeScript.
         if let (Some(policy), Some(origin)) = (found.cors.as_ref(), sse_origin) {
@@ -1810,6 +1818,7 @@ fn open_sse(
     control: Arc<crate::control::ControlPlane>,
     admission: crate::control::Admission,
     base_url: &str,
+    keep_alive: Option<std::time::Duration>,
 ) -> Response<ProxyBody> {
     let id = gatecast_core::messaging::random_connection_id();
     let callback_base = admission.callback_base.clone();
@@ -1834,9 +1843,26 @@ fn open_sse(
         id: id.clone(),
     };
     let span = crate::telemetry::connection_span("sse", &id);
-    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(move |chunk| {
+    let messages = tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(|chunk| crate::control::sse_frame(&chunk));
+    // `: keepalive` comments: EventSource ignores them, and a proxy in front
+    // (CloudFront's origin read timeout) sees bytes instead of a silent
+    // stream. The stream ends with the messages, never on the timer. ⇄ TypeScript.
+    let ticks = keep_alive.filter(|d| !d.is_zero()).map(|every| {
+        tokio_stream::wrappers::IntervalStream::new(tokio::time::interval_at(tokio::time::Instant::now() + every, every))
+            .map(|_| Bytes::from_static(b": keepalive\n\n"))
+    });
+    let merged: std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Bytes> + Send + Sync>> = match ticks {
+        Some(ticks) => {
+            use tokio_stream::StreamExt as _;
+            // `None` marks the messages' end; the merge stops there.
+            let messages = messages.map(Some).chain(tokio_stream::once(None));
+            Box::pin(messages.merge(ticks.map(Some)).take_while(Option::is_some).map(|chunk| chunk.unwrap_or_default()))
+        }
+        None => Box::pin(messages),
+    };
+    let stream = merged.map(move |chunk| {
         let _alive = (&guard, &span);
-        Ok::<_, hyper::Error>(hyper::body::Frame::data(crate::control::sse_frame(&chunk)))
+        Ok::<_, hyper::Error>(hyper::body::Frame::data(chunk))
     });
 
     Response::builder()

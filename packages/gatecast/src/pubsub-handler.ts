@@ -23,7 +23,7 @@ import type { ConnectionEntry } from './connections.js';
 import { addSubscription, removeSubscription, findSubscribers } from './topics.js';
 import { PubSubMessage, isPubSubMessage } from './pubsub-message.js';
 import { dispatchToTopicHandlers } from './topic-handlers.js';
-import { logPrefix } from './log.js';
+import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
 import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './telemetry.js';
 import { limitedAction } from './limits.js';
@@ -289,7 +289,7 @@ async function handleSubscribe(
       // Notify server hook (fire-and-forget)
       if (serverHooks.onClientSubscribe) {
         Promise.resolve(serverHooks.onClientSubscribe(topic, info)).catch((err) => {
-          console.error(`${logPrefix()}: onClientSubscribe error:`, err);
+          logError(`${logPrefix()}: onClientSubscribe error:`, err);
         });
       }
 
@@ -345,7 +345,7 @@ async function handleUnsubscribe(
       // Notify server hook (fire-and-forget)
       if (serverHooks.onClientUnsubscribe) {
         Promise.resolve(serverHooks.onClientUnsubscribe(topic, info)).catch((err) => {
-          console.error(`${logPrefix()}: onClientUnsubscribe error:`, err);
+          logError(`${logPrefix()}: onClientUnsubscribe error:`, err);
         });
       }
 
@@ -459,20 +459,20 @@ async function handlePublish(
       if (serverHooks.onClientPublish) {
         const pubsubMsg = PubSubMessage.from(parsed);
         Promise.resolve(serverHooks.onClientPublish(pubsubMsg, info)).catch((err) => {
-          console.error(`${logPrefix()}: onClientPublish error:`, err);
+          logError(`${logPrefix()}: onClientPublish error:`, err);
         });
       }
 
       // Forward to external pub-sub system (fire-and-forget)
       if (serverHooks.onPublish) {
         Promise.resolve(serverHooks.onPublish(topic, message)).catch((err) => {
-          console.error(`${logPrefix()}: onPublish error:`, err);
+          logError(`${logPrefix()}: onPublish error:`, err);
         });
       }
 
       // Dispatch to server-side topic handlers (fire-and-forget)
       dispatchToTopicHandlers(topic, message).catch((err) => {
-        console.error(`${logPrefix()}: topic handler error:`, err);
+        logError(`${logPrefix()}: topic handler error:`, err);
       });
 
       span.end();

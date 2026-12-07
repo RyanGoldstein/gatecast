@@ -3,6 +3,7 @@
  * for the whole fleet (`limits.store: 'redis'`), falling back to this process
  * when Redis cannot answer in time. ⇄ Rust `gatecast_proxy::rate_store`.
  */
+import { logError } from './log.js';
 import type { Decision } from './rate-limit-core.js';
 import { getInstruments } from './telemetry.js';
 
@@ -89,7 +90,7 @@ export class FleetStore {
 
   private down(err: unknown): void {
     if (Date.now() >= this.downUntil) {
-      console.error(`gatecast: rate-limit store: ${err instanceof Error ? err.message : String(err)}; local buckets answer for ${FLEET_RETRY_MS / 1000}s`);
+      logError(`gatecast: rate-limit store: ${err instanceof Error ? err.message : String(err)}; local buckets answer for ${FLEET_RETRY_MS / 1000}s`);
       getInstruments().limitsStoreErrors.add(1);
     }
     this.downUntil = Date.now() + FLEET_RETRY_MS;

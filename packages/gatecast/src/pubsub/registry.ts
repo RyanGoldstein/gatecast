@@ -1,7 +1,7 @@
 import { nativePubSubAvailable, withNativeTransport } from './native-plugin.js';
 import type { HttpHeaders } from '../http.js';
 import { publishToSubscribers } from '../publish.js';
-import { logPrefix } from '../log.js';
+import { logPrefix, logError, logInfo, logWarn } from '../log.js';
 import { debug } from '../debug.js';
 import {
   loadPluginDirs,
@@ -45,9 +45,9 @@ function validatePubSubPlugin(candidate: unknown): string | null {
 function pluginLogger(name: string): PluginLogger {
   const tag = () => `${logPrefix()} [pubsub:${name}]:`;
   return {
-    info: (message, ...args) => console.log(tag(), message, ...args),
-    warn: (message, ...args) => console.warn(tag(), message, ...args),
-    error: (message, ...args) => console.error(tag(), message, ...args),
+    info: (message, ...args) => logInfo(tag(), message, ...args),
+    warn: (message, ...args) => logWarn(tag(), message, ...args),
+    error: (message, ...args) => logError(tag(), message, ...args),
   };
 }
 
@@ -210,7 +210,7 @@ export async function createPubSubRuntime(
   const active = await selectPlugins(discovered, options.select, contextFor);
 
   if (active.length > 0) {
-    console.log(
+    logInfo(
       `${pfx}: pub-sub transport: ${active.map((entry) => entry.name).join(', ')}`,
     );
   } else if (discovered.length > 0) {
@@ -237,7 +237,7 @@ export async function createPubSubRuntime(
       try {
         await call(entry.plugin, contextFor(entry.name));
       } catch (err) {
-        console.error(`${pfx}: pub-sub plugin "${entry.name}" ${label} failed:`, err);
+        logError(`${pfx}: pub-sub plugin "${entry.name}" ${label} failed:`, err);
       }
     }
   };
@@ -256,7 +256,7 @@ export async function createPubSubRuntime(
         } catch (err) {
           // A transport that cannot start leaves the proxy serving local
           // subscribers correctly but silently single-instance. Loud, not fatal.
-          console.error(`${pfx}: pub-sub plugin "${entry.name}" failed to start:`, err);
+          logError(`${pfx}: pub-sub plugin "${entry.name}" failed to start:`, err);
         }
       }
     },
@@ -267,7 +267,7 @@ export async function createPubSubRuntime(
         try {
           await entry.plugin.stop(contextFor(entry.name));
         } catch (err) {
-          console.error(`${pfx}: pub-sub plugin "${entry.name}" failed to stop:`, err);
+          logError(`${pfx}: pub-sub plugin "${entry.name}" failed to stop:`, err);
         }
       }
     },
@@ -278,7 +278,7 @@ export async function createPubSubRuntime(
         try {
           await entry.plugin.publish(topic, message, contextFor(entry.name));
         } catch (err) {
-          console.error(`${pfx}: pub-sub plugin "${entry.name}" publish failed:`, err);
+          logError(`${pfx}: pub-sub plugin "${entry.name}" publish failed:`, err);
         }
       }
     },

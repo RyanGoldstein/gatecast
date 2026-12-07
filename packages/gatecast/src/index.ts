@@ -327,3 +327,6 @@ export {
 } from './browser/protocols.js';
 export type { BinaryMetadata } from './browser/protocols.js';
 export { agreedProtocol } from './ws.js';
+// gatecast's own lines, to the application's logger (ServerOptions.logger).
+export { setLogger } from './log.js';
+export type { GatecastLogger } from './log.js';

@@ -96,6 +96,13 @@ interface ServerOptions {
   logPrefix?: string;
 
   /**
+   * Receives every line gatecast logs, in place of the console — for hosts
+   * that log structured (JSON) lines: `{ info, warn, error }`, e.g. a pino or
+   * Nest logger. `setLogger(logger)` does the same outside `startServer`.
+   */
+  logger?: GatecastLogger;
+
+  /**
    * Called once the server is listening, with the publish endpoint path.
    * An observer — runs alongside the active transport's start(), not instead.
    * Renamed from `onSubscribe` in 3.0.0.

@@ -33,11 +33,25 @@ pub fn set_sink(sink: Option<Sink>) -> Option<Sink> {
     std::mem::replace(&mut *SINK.write().unwrap_or_else(|e| e.into_inner()), sink)
 }
 
-/// Print `message` at `level`, then pass it to the sink.
+/// Takes the place of printing: a host that logs structured lines (JSON)
+/// hands gatecast's own lines to its logger. ⇄ TypeScript `ServerOptions.logger`.
+pub type Logger = Arc<dyn Fn(Level, &str) + Send + Sync>;
+
+static LOGGER: RwLock<Option<Logger>> = RwLock::new(None);
+
+/// Install (or, with `None`, remove) the logger. Returns the previous one.
+pub fn set_logger(logger: Option<Logger>) -> Option<Logger> {
+    std::mem::replace(&mut *LOGGER.write().unwrap_or_else(|e| e.into_inner()), logger)
+}
+
+/// Print `message` at `level` — or hand it to the logger, when one is
+/// installed — then pass it to the sink.
 pub fn emit(level: Level, message: &str) {
-    match level {
-        Level::Info => println!("{message}"),
-        Level::Warn | Level::Error => eprintln!("{message}"),
+    let logger = LOGGER.read().unwrap_or_else(|e| e.into_inner()).clone();
+    match (logger, level) {
+        (Some(logger), level) => logger(level, message),
+        (None, Level::Info) => println!("{message}"),
+        (None, Level::Warn | Level::Error) => eprintln!("{message}"),
     }
     let sink = SINK.read().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(sink) = sink {
@@ -68,8 +82,12 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// The sink and logger are process-wide: the tests that swap them take turns.
+    static SWAPPING: Mutex<()> = Mutex::new(());
+
     #[test]
     fn every_line_reaches_the_sink_with_its_level_and_none_after_removal() {
+        let _turn = SWAPPING.lock().unwrap_or_else(|e| e.into_inner());
         let seen: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
         let sink = Arc::clone(&seen);
         let before = set_sink(Some(Arc::new(move |level, line: &str| sink.lock().unwrap().push((level, line.to_string())))));
@@ -82,5 +100,22 @@ mod tests {
         // Other tests may log concurrently; ours arrive in order.
         let ours: Vec<_> = seen.into_iter().filter(|(_, l)| ["a 1", "b", "c", "after"].contains(&l.as_str())).collect();
         assert_eq!(ours, vec![(Level::Info, "a 1".into()), (Level::Warn, "b".into()), (Level::Error, "c".into())]);
+    }
+
+    #[test]
+    fn a_logger_takes_the_place_of_printing_and_the_sink_still_sees_each_line() {
+        let _turn = SWAPPING.lock().unwrap_or_else(|e| e.into_inner());
+        let logged: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
+        let into = Arc::clone(&logged);
+        let seen: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
+        let sink = Arc::clone(&seen);
+        let before_sink = set_sink(Some(Arc::new(move |level, line: &str| sink.lock().unwrap().push((level, line.to_string())))));
+        let before = set_logger(Some(Arc::new(move |level, line: &str| into.lock().unwrap().push((level, line.to_string())))));
+        crate::dp_warn!("logged {}", 3);
+        set_logger(before);
+        set_sink(before_sink);
+        let mine = |v: &Arc<Mutex<Vec<(Level, String)>>>| v.lock().unwrap().iter().filter(|(_, l)| l == "logged 3").cloned().collect::<Vec<_>>();
+        assert_eq!(mine(&logged), vec![(Level::Warn, "logged 3".to_string())]);
+        assert_eq!(mine(&seen), vec![(Level::Warn, "logged 3".to_string())]);
     }
 }

@@ -202,6 +202,9 @@ pub struct TimeoutsConfig {
     /// Longest wait for a backend's response headers. Default 60 000.
     #[serde(default)]
     pub backend_headers_ms: Option<u64>,
+    /// How often an idle SSE stream gets a keep-alive comment. Default 25 000.
+    #[serde(default)]
+    pub sse_keep_alive_ms: Option<u64>,
 }
 
 impl TimeoutsConfig {
@@ -217,6 +220,9 @@ impl TimeoutsConfig {
     }
     pub fn backend_headers(&self) -> Option<std::time::Duration> {
         Self::duration(self.backend_headers_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT)
+    }
+    pub fn sse_keep_alive(&self) -> Option<std::time::Duration> {
+        Self::duration(self.sse_keep_alive_ms, gatecast_proxy::DEFAULT_SSE_KEEPALIVE)
     }
 }
 

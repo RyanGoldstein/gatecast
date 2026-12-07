@@ -83,7 +83,7 @@ import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
 import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUNDLE_SHORT_CACHE, type BrowserBundles } from './browser-bundle.js';
-import { setLogPrefix, logPrefix } from './log.js';
+import { setLogPrefix, logPrefix, logError, logInfo, logWarn, setLogger } from './log.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
 import { createReadyCheck, type ReadyCheck } from './ready.js';
@@ -234,6 +234,14 @@ export interface ServerOptions {
    * Default: "gatecast"
    */
   logPrefix?: string;
+
+  /**
+   * Where gatecast's own lines go — the startup summary, drains, errors: an
+   * application logging JSON (Powertools, pino, …) passes its logger
+   * (`{ info, warn, error }`) and they join its stream. Default: the console.
+   * Process-wide, as `logPrefix` is.
+   */
+  logger?: import('./log.js').GatecastLogger;
 
   /**
    * OpenTelemetry configuration.
@@ -420,7 +428,7 @@ export interface ServerOptions {
    * - `backendHeadersMs`: longest wait for a backend's response headers, from
    *   when the request starts. Past it: 504, not retried. Default 60 000.
    */
-  timeouts?: { headersMs?: number; backendHeadersMs?: number };
+  timeouts?: { headersMs?: number; backendHeadersMs?: number; sseKeepAliveMs?: number };
   /** Largest request head (request line and headers). Default 16 KiB; larger is 431. HTTP/1.1. */
   maxHeaderBytes?: number;
   /**
@@ -986,6 +994,8 @@ export const ATTACH_TARGET = Symbol('gatecast.attachTarget');
 export const DEFAULT_HEADERS_TIMEOUT_MS = 10_000;
 /** `timeouts.backendHeadersMs`'s default. ⇄ Rust `DEFAULT_BACKEND_TIMEOUT`. */
 export const DEFAULT_BACKEND_HEADERS_TIMEOUT_MS = 60_000;
+/** `timeouts.sseKeepAliveMs`' default. ⇄ Rust `DEFAULT_SSE_KEEPALIVE`. */
+export const DEFAULT_SSE_KEEPALIVE_MS = 25_000;
 /** `maxHeaderBytes`' default: Node's. ⇄ Rust `DEFAULT_MAX_HEADER_BYTES`. */
 export const DEFAULT_MAX_HEADER_BYTES = 16 * 1024;
 
@@ -993,6 +1003,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const attachTarget = (options as { [ATTACH_TARGET]?: Server })[ATTACH_TARGET];
   const pfx = options.logPrefix ?? 'gatecast';
   setLogPrefix(pfx);
+  setLogger(options.logger);
   const responseHeaders = compileResponseHeaders(options.responseHeaders);
 
   // Initialize telemetry
@@ -1069,7 +1080,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (options.http3Upstream !== undefined) {
     const bindings = nativeBindings();
     if (bindings?.Http3Client === undefined) {
-      console.warn(`${logPrefix()}: http3Upstream configured but the native addon provides no QUIC client — staying on HTTP/1.1 upstream`);
+      logWarn(`${logPrefix()}: http3Upstream configured but the native addon provides no QUIC client — staying on HTTP/1.1 upstream`);
     } else {
       config.http3Client = bindings.Http3Client.create({ caPem: readPem(options.http3Upstream.ca) });
     }
@@ -1137,7 +1148,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           else void pipe.end();
         },
       );
-      console.log(`${logPrefix()}: HTTP/3 listening on udp/${http3Listener?.port ?? 0}`);
+      logInfo(`${logPrefix()}: HTTP/3 listening on udp/${http3Listener?.port ?? 0}`);
     }
   }
 
@@ -1161,7 +1172,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     // A bound port other than 443 means something in front is remapping, which
     // is exactly the case where 443 may not be what the client sees.
     if (options.listener.http3Port === undefined && config.port !== DEFAULT_HTTPS_PORT) {
-      console.warn(
+      logWarn(
         `${logPrefix()}: advertising HTTP/3 on :${DEFAULT_HTTPS_PORT} (the default) while `
           + `listening on :${config.port}. Alt-Svc carries the port CLIENTS connect to, not the `
           + 'one this process binds, so this is right behind a load balancer publishing 443 and '
@@ -1256,7 +1267,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       .filter((name): name is string => typeof name === 'string');
 
     if (routeEntries.length > 0) {
-      console.log(`${pfx}: ${routeEntries.length} handler(s) loaded`);
+      logInfo(`${pfx}: ${routeEntries.length} handler(s) loaded`);
       hooksInput = createRouter(routeEntries.map((entry) => entry.handler), fallbackRoute, resolvePrincipal);
     } else {
       hooksInput = fallbackRoute ? resolveRoute(fallbackRoute) : defaultHooks;
@@ -1376,18 +1387,18 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // consumer's `onPublish`, which is for content, and may store or index it.
   configurePeerMesh(options.peerMesh, (topic, message) => {
     void Promise.resolve(pubsub.publish(topic, { ...message })).catch((err) => {
-      console.error(`${logPrefix()}: peer signal forward error:`, err);
+      logError(`${logPrefix()}: peer signal forward error:`, err);
     });
   });
   if (options.peerMesh) {
     const ice = options.peerMesh.iceServers?.length ?? 0;
-    console.log(`${logPrefix()}: peer mesh: on (candidates=${options.peerMesh.candidates ?? 'all'}, ${ice} ICE server${ice === 1 ? '' : 's'})`);
+    logInfo(`${logPrefix()}: peer mesh: on (candidates=${options.peerMesh.candidates ?? 'all'}, ${ice} ICE server${ice === 1 ? '' : 's'})`);
   }
 
   let stunServer: StunServer | undefined;
   if (options.stun) {
     stunServer = await startStunServer(options.stun);
-    console.log(`${logPrefix()}: STUN listening on udp/${stunServer.port}`);
+    logInfo(`${logPrefix()}: STUN listening on udp/${stunServer.port}`);
   }
 
   const publishAuth = options.publishAuth === false || options.publishAuth === '' ? undefined : options.publishAuth;
@@ -1531,7 +1542,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   if (wantsNativeForwarder) {
     const bindings = nativeBindings();
     if (bindings?.NativeForwarder === undefined) {
-      console.warn(`${logPrefix()}: forwarder: "native" requested but the addon provides no forwarder — forwarding from JavaScript`);
+      logWarn(`${logPrefix()}: forwarder: "native" requested but the addon provides no forwarder — forwarding from JavaScript`);
     } else {
       const clientCert = config.upstreamTls?.clientCert;
       const ca = clientCert?.ca;
@@ -1592,6 +1603,9 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const backendHeadersMs = options.timeouts?.backendHeadersMs ?? DEFAULT_BACKEND_HEADERS_TIMEOUT_MS;
   const maxHeaderBytes = options.maxHeaderBytes ?? DEFAULT_MAX_HEADER_BYTES;
   config.backendTimeoutMs = backendHeadersMs > 0 ? backendHeadersMs : undefined;
+  // A comment line on every SSE stream this often, so a proxy that cuts a
+  // silent response (CloudFront's origin read timeout, at most 60 s) does not.
+  config.sseKeepAliveMs = options.timeouts?.sseKeepAliveMs ?? DEFAULT_SSE_KEEPALIVE_MS;
   const listenerLimits = { headersMs, maxHeaderBytes };
   config.wsMaxMessageBytes = options.websocket?.maxMessageBytes;
   // Rate limits and connection caps (docs/LIMITS.md §2, §3): checked at
@@ -1652,13 +1666,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const recorded = recordForReplay(topic, { ...message, topic });
     publishToSubscribers(topic, recorded);
     if (pubsub.active.length > 0) {
-      pubsub.publish(topic, recorded).catch((err) => console.error(`${logPrefix()}: webhook publish to the transport failed:`, err));
+      pubsub.publish(topic, recorded).catch((err) => logError(`${logPrefix()}: webhook publish to the transport failed:`, err));
     }
     return recorded;
   };
   const deliverWebhook = options.onWebhook
     ? (webhook: Webhook): void => {
-      Promise.resolve(options.onWebhook!(webhook)).catch((err) => console.error(`${logPrefix()}: onWebhook error (ignored):`, err));
+      Promise.resolve(options.onWebhook!(webhook)).catch((err) => logError(`${logPrefix()}: onWebhook error (ignored):`, err));
     }
     : undefined;
 
@@ -1857,7 +1871,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             }
 
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
-            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, route, config));
+            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, route, config), config.sseKeepAliveMs);
             statusCode = 200;
             end();
             return;
@@ -1872,7 +1886,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           end();
         } catch (err) {
           getInstruments().errors.add(1, { source: 'server' });
-          console.error(`${logPrefix()}: unhandled error:`, err);
+          logError(`${logPrefix()}: unhandled error:`, err);
           if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Internal server error' }));
@@ -1969,7 +1983,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       );
     } catch (err) {
       getInstruments().errors.add(1, { source: 'server' });
-      console.error(`${logPrefix()}: upgrade error:`, err);
+      logError(`${logPrefix()}: upgrade error:`, err);
       rejectUpgrade(socket);
     }
   });
@@ -1979,7 +1993,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // files that Node has already read. Without this the pod serves whatever it
   // started with until something restarts it.
   // Under the native listener, Rust holds the certificate and reloads it.
-  if (tls && !nativeTcpBindings && !attachTarget) watchTlsMaterial(server, tls, { log: (message) => console.log(`${logPrefix()}: ${message}`) });
+  if (tls && !nativeTcpBindings && !attachTarget) watchTlsMaterial(server, tls, { log: (message) => logInfo(`${logPrefix()}: ${message}`) });
 
   const onListening = (): void => {
     const backendNames = Object.keys(config.backends).join(', ');
@@ -1987,7 +2001,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const appAddress = attachTarget?.address();
     const listeningOn = !attachTarget ? `:${config.port}`
       : appAddress && typeof appAddress === 'object' ? `:${appAddress.port}` : "the app's server";
-    console.log(`${logPrefix()} listening on ${listeningOn} -> [${backendNames}]`);
+    logInfo(`${logPrefix()} listening on ${listeningOn} -> [${backendNames}]`);
 
     if (options.logPolicySummary !== false) {
       logPolicy({
@@ -2066,27 +2080,27 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       }
     }
     for (const line of describeRoutePipelines(planInputs, planOptions)) {
-      console.log(line);
+      logInfo(line);
     }
 
-    for (const warning of engine.warnings) console.warn(`${logPrefix()}: ${warning}`);
+    for (const warning of engine.warnings) logWarn(`${logPrefix()}: ${warning}`);
     // The cost warning needs the loaded handlers, not just the config: a Rust
     // listener is only expensive in proportion to how many hooks the matched
     // routes actually declare.
     for (const warning of warnAboutEngineCost(engine, routeEntries)) {
-      console.warn(`${logPrefix()}: ${warning}`);
+      logWarn(`${logPrefix()}: ${warning}`);
     }
-    for (const warning of warnAboutSurfaces(surfaces, pathFilter)) console.warn(warning);
+    for (const warning of warnAboutSurfaces(surfaces, pathFilter)) logWarn(warning);
     warnIfControlPathsExcluded(pathFilter, surfaces.map((surface) => surface.prefix));
 
     if (options.onListening) {
       Promise.resolve(options.onListening(publishPath)).catch((err) => {
-        console.error(`${logPrefix()}: onListening error:`, err);
+        logError(`${logPrefix()}: onListening error:`, err);
       });
     }
 
     pubsub.start().catch((err) => {
-      console.error(`${logPrefix()}: pub-sub start error:`, err);
+      logError(`${logPrefix()}: pub-sub start error:`, err);
     });
   };
 
@@ -2137,13 +2151,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       preStopMs: 0,
       drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
     });
-    console.log(`${logPrefix()}: native listener on tcp/${nativeTcp.port}${tls ? ' (TLS)' : ''} — `
+    logInfo(`${logPrefix()}: native listener on tcp/${nativeTcp.port}${tls ? ' (TLS)' : ''} — `
       + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
         : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`)
       + `; spans: ${nativeTcp.traces}`);
-    if (nativeTcp.http3Port !== undefined) console.log(`${logPrefix()}: HTTP/3 listening on udp/${nativeTcp.http3Port} (native listener: served in Rust, or handed to JavaScript as data)`);
+    if (nativeTcp.http3Port !== undefined) logInfo(`${logPrefix()}: HTTP/3 listening on udp/${nativeTcp.http3Port} (native listener: served in Rust, or handed to JavaScript as data)`);
     if (nativeTcp.traces === 'flattened') {
-      console.warn(`${logPrefix()}: native listener: this OpenTelemetry SDK cannot take span ids, so a backend's spans are parented to the caller's span, not the proxy's (docs/NATIVE-LISTENER.md)`);
+      logWarn(`${logPrefix()}: native listener: this OpenTelemetry SDK cannot take span ids, so a backend's spans are parented to the caller's span, not the proxy's (docs/NATIVE-LISTENER.md)`);
     }
     onListening();
   } else if (attachTarget) {
@@ -2174,7 +2188,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
         refuseRelocated(res);
       } catch (err) {
-        console.error(`${logPrefix()}: surface server on :${port} error:`, err);
+        logError(`${logPrefix()}: surface server on :${port} error:`, err);
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Internal server error' }));
@@ -2183,7 +2197,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     }, surfaceTls, http2, listenerLimits);
     if (surfaceTls) {
       watchTlsMaterial(extra, surfaceTls, {
-        log: (message) => console.log(`${logPrefix()}: :${port} ${message}`),
+        log: (message) => logInfo(`${logPrefix()}: :${port} ${message}`),
       });
     }
 
@@ -2199,17 +2213,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     closeGrpcSessions();
     if (options.onShutdown) {
       Promise.resolve(options.onShutdown()).catch((err) => {
-        console.error(`${logPrefix()}: onShutdown error:`, err);
+        logError(`${logPrefix()}: onShutdown error:`, err);
       });
     }
 
     stopWatchingConnections();
     stopWatchingRevocations();
     pubsub.stop().catch((err) => {
-      console.error(`${logPrefix()}: pub-sub stop error:`, err);
+      logError(`${logPrefix()}: pub-sub stop error:`, err);
     });
     auth.stop().catch((err) => {
-      console.error(`${logPrefix()}: auth stop error:`, err);
+      logError(`${logPrefix()}: auth stop error:`, err);
     });
   });
 
@@ -2289,7 +2303,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         await drainServer([server, ...extraServers.values()], {
           preStopDelayMs: readIntEnv('DRAIN_PRE_STOP_MS', DEFAULT_PRE_STOP_DELAY_MS),
           drainTimeoutMs: readIntEnv('DRAIN_TIMEOUT_MS', DEFAULT_DRAIN_TIMEOUT_MS),
-          log: (message) => console.log(`${logPrefix()}: ${message}`),
+          log: (message) => logInfo(`${logPrefix()}: ${message}`),
           ...stopOptions,
         });
         await nativeStopped;
@@ -2368,7 +2382,7 @@ async function handleCallback(
 
   // A refusal. ⚠ `reason` is for the LOG, never the response — see proxy.ts.
   if (flow.kind === 'reject') {
-    console.warn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
+    logWarn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
     res.writeHead(flow.status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Forbidden' }));
     return;
@@ -2525,7 +2539,7 @@ async function handleMessage(
 
   // A refusal. ⚠ `reason` is for the LOG, never the response — see proxy.ts.
   if (flow.kind === 'reject') {
-    console.warn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
+    logWarn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
     res.writeHead(flow.status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Forbidden' }));
     return;
@@ -2705,7 +2719,7 @@ async function handlePublishMessage(
 
   // Dispatch to server-side topic handlers (fire-and-forget)
   dispatchToTopicHandlers(effectiveTopic, message).catch((err) => {
-    console.error(`${logPrefix()}: topic handler error:`, err);
+    logError(`${logPrefix()}: topic handler error:`, err);
   });
 
   res.writeHead(202, { 'Content-Type': 'application/json' });
@@ -2836,7 +2850,7 @@ async function tryControlSurface(
         upstreamAltSvc: ctx.upstreamAltSvc,
         nativeForwarder: ctx.nativeForwarder,
         knownBackends: Object.keys(ctx.config.backends),
-        log: (message) => console.warn(`${logPrefix()}: ${message}`),
+        log: (message) => logWarn(`${logPrefix()}: ${message}`),
       },
       ctx.overrides,
     );

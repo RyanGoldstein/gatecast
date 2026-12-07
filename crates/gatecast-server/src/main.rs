@@ -904,6 +904,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     proxy.header_timeout = config.timeouts.headers();
     proxy.backend_timeout = config.timeouts.backend_headers();
+    proxy.sse_keep_alive = config.timeouts.sse_keep_alive();
     proxy.max_header_bytes = config.max_header_bytes.unwrap_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES);
     proxy.rpc_limits = gatecast_core::rpc::RpcLimits {
         max_in_flight: config.rpc.max_in_flight.unwrap_or(gatecast_core::rpc::RPC_DEFAULTS.max_in_flight),

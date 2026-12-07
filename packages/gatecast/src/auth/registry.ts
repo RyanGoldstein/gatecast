@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { dirname } from 'node:path';
-import { logPrefix } from '../log.js';
+import { logPrefix, logError, logInfo, logWarn } from '../log.js';
 import { debug } from '../debug.js';
 import {
   loadPluginDirs,
@@ -30,9 +30,9 @@ function validateAuthPlugin(candidate: unknown): string | null {
 function pluginLogger(name: string): PluginLogger {
   const tag = () => `${logPrefix()} [auth:${name}]:`;
   return {
-    info: (message, ...args) => console.log(tag(), message, ...args),
-    warn: (message, ...args) => console.warn(tag(), message, ...args),
-    error: (message, ...args) => console.error(tag(), message, ...args),
+    info: (message, ...args) => logInfo(tag(), message, ...args),
+    warn: (message, ...args) => logWarn(tag(), message, ...args),
+    error: (message, ...args) => logError(tag(), message, ...args),
   };
 }
 
@@ -276,7 +276,7 @@ export async function createAuthRuntime(
   }
 
   if (inUse.length > 0) {
-    console.log(
+    logInfo(
       `${pfx}: auth plugins in use: ${inUse.map((entry) => entry.name).join(', ')}` +
         (defaultPlugin ? ` (default: ${defaultPlugin})` : ''),
     );
@@ -320,7 +320,7 @@ export async function createAuthRuntime(
           // Unreachable via startServer, which validates names up front, but a
           // programmatic caller could still get here. Skip rather than pass —
           // a missing method must never silently become "no authentication".
-          console.error(`${pfx}: auth plugin "${name}" is not loaded — skipping it`);
+          logError(`${pfx}: auth plugin "${name}" is not loaded — skipping it`);
           continue;
         }
 
@@ -337,7 +337,7 @@ export async function createAuthRuntime(
           // methods configured that must not block the others, so it is logged
           // and the next one is tried; if none verifies, the refusal is 503.
           unavailable = true;
-          console.error(`${pfx}: auth plugin "${name}" threw — trying the next method:`, err);
+          logError(`${pfx}: auth plugin "${name}" threw — trying the next method:`, err);
         }
       }
 
@@ -360,7 +360,7 @@ export async function createAuthRuntime(
         try {
           await entry.plugin.start(contextFor(entry.name, LIFECYCLE_CONNECTION));
         } catch (err) {
-          console.error(`${pfx}: auth plugin "${entry.name}" failed to start:`, err);
+          logError(`${pfx}: auth plugin "${entry.name}" failed to start:`, err);
         }
       }
     },
@@ -371,7 +371,7 @@ export async function createAuthRuntime(
         try {
           await entry.plugin.stop(contextFor(entry.name, LIFECYCLE_CONNECTION));
         } catch (err) {
-          console.error(`${pfx}: auth plugin "${entry.name}" failed to stop:`, err);
+          logError(`${pfx}: auth plugin "${entry.name}" failed to stop:`, err);
         }
       }
     },

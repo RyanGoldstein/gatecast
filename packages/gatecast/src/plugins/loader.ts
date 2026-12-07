@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { logPrefix } from '../log.js';
+import { logPrefix, logWarn } from '../log.js';
 
 /**
  * Generic plugin autoloader.
@@ -89,7 +89,7 @@ export async function loadPluginDir<T extends { name?: string }>(
 
     const reason = options.validate(candidate);
     if (reason !== null) {
-      console.warn(`${pfx}: skipping ${options.kind} plugin ${file} — ${reason}`);
+      logWarn(`${pfx}: skipping ${options.kind} plugin ${file} — ${reason}`);
       continue;
     }
 

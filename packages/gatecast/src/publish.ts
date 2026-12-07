@@ -1,3 +1,4 @@
+import { logError } from './log.js';
 import { recordForReplay } from './replay.js';
 import { findSubscribers } from './topics.js';
 import { deliverSignal, isSignal } from './peer-mesh.js';
@@ -29,7 +30,7 @@ export function publishToSubscribers(topic: string, message: Record<string, unkn
 
   // Dispatch to server-side topic handlers (fire-and-forget)
   dispatchToTopicHandlers(topic, { ...message, topic }).catch((err) => {
-    console.error('[publish] topic handler error:', err);
+    logError('[publish] topic handler error:', err);
   });
 
   return subscribers.length;
