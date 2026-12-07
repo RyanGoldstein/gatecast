@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-mqtt",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The mqtt transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, mqtt runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-mqtt-darwin-arm64": "0.2.0",
-    "@gatecast/native-mqtt-darwin-x64": "0.2.0",
-    "@gatecast/native-mqtt-linux-arm64-gnu": "0.2.0",
-    "@gatecast/native-mqtt-linux-arm64-musl": "0.2.0",
-    "@gatecast/native-mqtt-linux-x64-gnu": "0.2.0",
-    "@gatecast/native-mqtt-linux-x64-musl": "0.2.0"
+    "@gatecast/native-mqtt-darwin-arm64": "0.2.1",
+    "@gatecast/native-mqtt-darwin-x64": "0.2.1",
+    "@gatecast/native-mqtt-linux-arm64-gnu": "0.2.1",
+    "@gatecast/native-mqtt-linux-arm64-musl": "0.2.1",
+    "@gatecast/native-mqtt-linux-x64-gnu": "0.2.1",
+    "@gatecast/native-mqtt-linux-x64-musl": "0.2.1"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "866851ccfe22f8b93e1520aa5bcdf3dcefd4c85165a1de7fd4a99d1dcf60b960"
+  "gatecastSource": "2e777c79dc220ec9bee2b912d72459198f3184b2e5f0c8241c6f99e824941294"
 }

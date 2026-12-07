@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-gcp-pubsub",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The gcp-pubsub transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, gcp-pubsub runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-gcp-pubsub-darwin-arm64": "0.2.0",
-    "@gatecast/native-gcp-pubsub-darwin-x64": "0.2.0",
-    "@gatecast/native-gcp-pubsub-linux-arm64-gnu": "0.2.0",
-    "@gatecast/native-gcp-pubsub-linux-arm64-musl": "0.2.0",
-    "@gatecast/native-gcp-pubsub-linux-x64-gnu": "0.2.0",
-    "@gatecast/native-gcp-pubsub-linux-x64-musl": "0.2.0"
+    "@gatecast/native-gcp-pubsub-darwin-arm64": "0.2.1",
+    "@gatecast/native-gcp-pubsub-darwin-x64": "0.2.1",
+    "@gatecast/native-gcp-pubsub-linux-arm64-gnu": "0.2.1",
+    "@gatecast/native-gcp-pubsub-linux-arm64-musl": "0.2.1",
+    "@gatecast/native-gcp-pubsub-linux-x64-gnu": "0.2.1",
+    "@gatecast/native-gcp-pubsub-linux-x64-musl": "0.2.1"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "fe09cf9dac397b2ffc848078f835791e420e149483181bbb62c5589063e40bf5"
+  "gatecastSource": "a4e9baa410aa9b6d8e3cb9acba3d710d3944409f82407435286dd339b6972e53"
 }

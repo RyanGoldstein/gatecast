@@ -1,6 +1,6 @@
 {
   "name": "gatecast",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Realtime edge gateway: routing, authentication, pub/sub messaging and peer mesh in one process",
   "license": "MIT OR Apache-2.0",
   "type": "module",
@@ -141,7 +141,7 @@
     "directory": "packages/gatecast"
   },
   "optionalDependencies": {
-    "@gatecast/native": "^0.2.0"
+    "@gatecast/native": "^0.2.1"
   },
   "author": "Xylin"
 }
