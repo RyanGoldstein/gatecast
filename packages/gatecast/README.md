@@ -1271,6 +1271,8 @@ Any JSON message with a string `topic` property is treated as a pub-sub message.
 { "topic": "user.42", "action": "error", "_ref": "abc123", "data": "Forbidden" }
 ```
 
+`Forbidden` is the answer. `Unavailable` (with `retryAfterMs`) means the topic authorizer could not answer — a backend timing out, often a cold one — and is worth asking again: the browser client does so by itself for `subscribe` and `publish`, after `retryAfterMs` (capped at 30 s), up to `unavailableRetries` times (default 3, `0` to hand the refusal straight back). A refusal reaching the caller is an `Error` whose message is the reason and which carries `retryAfterMs` when the gateway sent one.
+
 **Server to client (incoming topic message):**
 
 ```json

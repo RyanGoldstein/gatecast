@@ -57,6 +57,14 @@ let _singleton: SharedConnection | MessageClient | null = null;
 type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none';
 
 interface MessageClientOptions {
+  /**
+   * How many times `subscribe` and `publish` try again when the gateway answers
+   * `Unavailable` — its topic authorizer could not answer, often a cold
+   * backend — each after the `retryAfterMs` the refusal carries (capped at
+   * 30 s). Default 3; 0 passes the refusal straight to the caller. A
+   * `Forbidden` is never retried.
+   */
+  unavailableRetries?: number;
   /** Connection path (SSE/WebSocket endpoint). Default: injected by server or '/'. */
   path?: string;
   /**
@@ -294,6 +302,33 @@ interface TopicCallbackEntry {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
+
+/** A pub-sub refusal as an Error: its message the reason (`Forbidden`, `Unavailable`), and the wait the gateway asked for. */
+function pubSubError(data: Record<string, unknown>): Error & { retryAfterMs?: number } {
+  const error = new Error(typeof data.data === 'string' ? data.data : 'Pub-sub error') as Error & { retryAfterMs?: number };
+  if (typeof data.retryAfterMs === 'number' && data.retryAfterMs >= 0) error.retryAfterMs = data.retryAfterMs;
+  return error;
+}
+
+/** Longest wait between retries, whatever the gateway asks. */
+const MAX_UNAVAILABLE_WAIT_MS = 30000;
+
+/**
+ * `operation`, tried again up to `retries` times while the gateway answers
+ * `Unavailable`, each after the refusal's `retryAfterMs` (default 2 s).
+ * Anything else — `Forbidden`, a timeout, a closed connection — is the
+ * caller's at once.
+ */
+export function retryUnavailable<T>(operation: () => Promise<T>, retries: number): Promise<T> {
+  return operation().catch((err: Error & { retryAfterMs?: number }) => {
+    if (retries <= 0 || !(err instanceof Error) || err.message !== 'Unavailable') throw err;
+    const wait = Math.min(err.retryAfterMs ?? 2000, MAX_UNAVAILABLE_WAIT_MS);
+    log.debug('Unavailable; retrying in', wait, 'ms');
+    return new Promise<T>((resolve, reject) => {
+      setTimeout(() => { retryUnavailable(operation, retries - 1).then(resolve, reject); }, wait);
+    });
+  });
+}
 
 function _generateRef(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -606,6 +641,7 @@ class MessageClient {
   private _path: string;
   private _prefix: string;
   private _transport: 'websocket' | 'sse';
+  private _unavailableRetries: number;
   private _protocol: 'json' | 'binary';
   private _reconnect: boolean;
   private _reconnectDelay: number;
@@ -651,6 +687,7 @@ class MessageClient {
     this._path = options.path || DEFAULT_PATH;
     this._prefix = '/' + (options.controlPrefix ?? CONTROL_PREFIX).replace(/^\/+|\/+$/g, '');
     this._transport = options.transport || 'websocket';
+    this._unavailableRetries = Math.max(0, options.unavailableRetries ?? 3);
     this._protocol = options.protocol === 'binary' ? 'binary' : 'json';
     this._reconnect = options.reconnect !== false;
     this._reconnectDelay = options.reconnectDelay || 1000;
@@ -856,7 +893,7 @@ class MessageClient {
   /** Subscribe to a topic. Returns a Promise that resolves when the server acknowledges. */
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     log.debug('subscribe', topic);
-    return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
+    return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), this._unavailableRetries).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
@@ -882,7 +919,7 @@ class MessageClient {
    */
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
     log.debug('publish', topic);
-    return this._sendPubSub(options || toBytes(data) ? publishMessage(topic, data, options) : new Message(topic, { data }));
+    return retryUnavailable(() => this._sendPubSub(options || toBytes(data) ? publishMessage(topic, data, options) : new Message(topic, { data })), this._unavailableRetries);
   }
 
   /**
@@ -1208,7 +1245,7 @@ class MessageClient {
         delete this._pendingPubSub[ref];
         clearTimeout(pending.timer);
         if (data.action === 'error') {
-          pending.reject(new Error(typeof data.data === 'string' ? data.data : 'Pub-sub error'));
+          pending.reject(pubSubError(data));
         } else {
           pending.resolve(data);
         }
@@ -1445,7 +1482,7 @@ class SharedConnection {
               delete this._pendingPubSub[msg.data._ref];
               clearTimeout(pending.timer);
               if (msg.data.action === 'error') {
-                pending.reject(new Error(typeof msg.data.data === 'string' ? msg.data.data : 'Pub-sub error'));
+                pending.reject(pubSubError(msg.data));
               } else {
                 pending.resolve(msg.data);
               }
@@ -1718,7 +1755,7 @@ class SharedConnection {
   addEventListener = this.on.bind(this);
 
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
-    return this._sendPubSub(subscribeFrame(topic, this._cursor, options)).then((ack) => {
+    return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), Math.max(0, this._options.unavailableRetries ?? 3)).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
@@ -1742,11 +1779,11 @@ class SharedConnection {
    */
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
     // The shared connection speaks `gatecast.json.v1`: bytes go as `dataBase64`.
-    return this._sendPubSub({ ...bytesForJson(publishMessage(topic, data, options)), echo: true }, (ref) => {
+    return retryUnavailable(() => this._sendPubSub({ ...bytesForJson(publishMessage(topic, data, options)), echo: true }, (ref) => {
       this._ownPublishes.add(ref);
       // A gateway that ignores `echo` sends none back; do not keep the ref.
       setTimeout(() => this._ownPublishes.delete(ref), 30000);
-    });
+    }), Math.max(0, this._options.unavailableRetries ?? 3));
   }
 
   /**

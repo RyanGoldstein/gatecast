@@ -4,6 +4,8 @@
 export type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none';
 
 export interface MessageClientOptions {
+  /** Retries of `subscribe`/`publish` answered `Unavailable`, each after its `retryAfterMs`. Default 3; 0 none. */
+  unavailableRetries?: number;
   path?: string;
   baseUrl?: string;
   /** The gateway's control prefix, e.g. `_proxy` (`gatecast/client` only; the served script has it built in). */
