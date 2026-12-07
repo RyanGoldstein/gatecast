@@ -1,0 +1,43 @@
+packages/gatecast/test/fixtures/function-backends.json
+  s_c839e404d51af9::t_a98d114d832179 180,194-201,217-223,225,245-251,253,269-276,278,291-297,299,313-319,321,334-340,342,359-360
+  s_c839e404d51af9::t_671a807d018b27 179,181-193,202-216,224,226-244,252,254-268,277,279-290,298,300-312,320,322-333,341,343-358,361
+crates/gatecast-proxy/tests/function_backends.rs
+  s_c839e404d51af9::t_c74b07f135e3d2 57,115,296-369,371
+  s_c839e404d51af9::t_67b2a92049b622 370
+packages/gatecast/test/helpers/fake-rest.ts
+  s_c839e404d51af9::t_671a807d018b27 1-16
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_db2eb8ac123419 333-334
+crates/gatecast-proxy/src/functions.rs
+  s_c839e404d51af9::t_7cddc69ecece50 183-186,200,227,242-251,300-303,324-328,330,333,338-372
+  s_c839e404d51af9::t_03e9dfac4d9f5a 373
+packages/gatecast/src/functions.ts
+  s_c839e404d51af9::t_5f14851ff2eaf4 27,240-250,285-287,295-300,329-330,350-354,358-389
+  s_c839e404d51af9::t_db2eb8ac123419 25,128-152,160-161,164-169,174-184
+packages/gatecast/test/function-backends.test.ts
+  s_c839e404d51af9::t_a98d114d832179 22,32,73-100
+  s_c839e404d51af9::t_105f04b3e0250f 18-21,101,223-286
+  s_c839e404d51af9::t_a219b67b7123ca 102-103,287
+CHANGELOG.md
+  s_c839e404d51af9::t_03dcc7726ef3bb 7-8
+docs/FUNCTIONS.md
+  s_c839e404d51af9::t_3fe4f430df012c 88-131
+scripts/build-release
+  s_c839e404d51af9::t_bf2c95ef459930 32-39,41-53,55-58,62,66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7fe65ddcc1525e4cec813ece6c2b3d7a0c81061f",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
