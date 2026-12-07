@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-sns",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The sns transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, sns runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-sns-darwin-arm64": "0.1.0",
-    "@gatecast/native-sns-darwin-x64": "0.1.0",
-    "@gatecast/native-sns-linux-arm64-gnu": "0.1.0",
-    "@gatecast/native-sns-linux-arm64-musl": "0.1.0",
-    "@gatecast/native-sns-linux-x64-gnu": "0.1.0",
-    "@gatecast/native-sns-linux-x64-musl": "0.1.0"
+    "@gatecast/native-sns-darwin-arm64": "0.2.0",
+    "@gatecast/native-sns-darwin-x64": "0.2.0",
+    "@gatecast/native-sns-linux-arm64-gnu": "0.2.0",
+    "@gatecast/native-sns-linux-arm64-musl": "0.2.0",
+    "@gatecast/native-sns-linux-x64-gnu": "0.2.0",
+    "@gatecast/native-sns-linux-x64-musl": "0.2.0"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "ff48a140de2a4bd1e243dbac4478b2a4cda24b7ba52de8fef928259a07d17cb8"
+  "gatecastSource": "8aab01b0dab018629b18a9752b639be7de66929112468554a6e68f4d9dc42435"
 }
