@@ -1,0 +1,19 @@
+package-lock.json
+  s_c839e404d51af9::t_15bab9c182420a 937-1076,1081-1188,1193-1673,1675-1692,1694-1711,1717-1824,1829-1936,1941-2048
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4c71fb3b8da8b8be1cd43028da1eefb1758f4d1e",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
