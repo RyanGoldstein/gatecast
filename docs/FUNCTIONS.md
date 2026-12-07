@@ -85,6 +85,75 @@ This binds functions to the rpcs of the service an OpenAPI spec compiles to. It 
 
 Both runtimes are held to the shared corpus `test/fixtures/function-backends.json`, byte for byte for protobuf answers. The corpus is run by `test/function-backends.test.ts` and `crates/gatecast-proxy/tests/function_backends.rs`.
 
+## Annotations (TypeScript)
+
+Function backends can also be classes whose methods are annotated. `functionBackend(instance)` reads the annotations and returns the `BackendFunction`:
+
+```ts
+import { functionBackend, GrpcService, HttpError, MessageController, MessageGet, MessagePost, MessageRpc, reply } from 'gatecast';
+
+@MessageController('/v1/notes')
+class Notes {
+  @MessageGet('/{id}')
+  show({ params }: RestRequest) {
+    return notes.get(params.id) ?? (() => { throw new HttpError(404, 'no such note'); })();
+  }
+  @MessagePost()
+  create({ body, principal }: RestRequest) {
+    return reply(201, notes.add(body, principal), { location: '…' });
+  }
+}
+
+@GrpcService({ spec: './openapi.json', packageName: 'petstore', serviceName: 'PetStore' })
+class PetStore {
+  @MessageRpc() ShowPetById(message, call) { … }      // the rpc named like the method
+  @MessageRpc('CreatePet') create(message, call) { … }
+}
+
+createServer({ functions: { notes: functionBackend(new Notes()), pets: functionBackend(new PetStore()) }, … });
+```
+
+**REST routes**
+- **Decorators:** `@MessageGet`, `@MessagePost`, `@MessagePut`, `@MessagePatch`, `@MessageDelete` and `@MessageAll` (any method) take a path under the class's `@MessageController(prefix)`.
+- **Matching:**
+  - `{name}` matches one path segment and is percent-decoded into `params.name`;
+  - slashes collapse, and a trailing slash doesn't count;
+  - the first route in declaration order wins (declare `/pets/watch` before `/pets/{id}`);
+  - a method can carry several marks.
+- **The `RestRequest`** gives `params`, `query` (a repeated key is a list), `body` (JSON for a JSON content type, text for `text/…`, bytes otherwise, `undefined` when empty), `rawBody`, `headers`, `principal` and `connectionId`.
+- **The return value is the body:**
+  - an object is JSON, a string is text, bytes are bytes;
+  - nothing at all is 204;
+  - `reply(status, body, headers)` sets the status and headers.
+- **Errors:**
+  - `HttpError(status, message)` answers `{ error }`;
+  - `GrpcError(code, message)` answers with its HTTP status and `{ error, code }`;
+  - anything else thrown is 500 `internal error`;
+  - a body that isn't JSON under a JSON content type is 400;
+  - no route at the path is 404, and a path served only for other methods is 405 with `allow`.
+
+**gRPC**
+- `@GrpcService({ spec, packageName, serviceName })` takes `grpcBackend`'s options without `methods`; each `@MessageRpc(name?)` method becomes one of them. Everything else behaves as `grpcBackend` does.
+- A class can have both REST routes and rpcs. Its REST routes are tried first, and anything they don't answer goes to its gRPC service.
+
+**Wiring**
+- Methods are called on the instance (`this` works).
+- `functionBackend` fails at start when there is:
+  - no annotated method;
+  - a `@MessageRpc` without `@GrpcService`;
+  - an rpc bound twice;
+  - an rpc name the spec doesn't have.
+- **Both decorator kinds work.** These are standard (TC39) decorators, and also TypeScript's `experimentalDecorators` as Nest projects compile them. The names start with `Message…` so they can sit beside Nest's `@Get` and `@Controller` in one file.
+- **Without decorators:** `restBackend(routes)` takes the routes as data (`{ method, path, handler }`).
+
+**Rust** has the same routing as a builder, without annotations:
+
+```rust
+rest_backend(vec![RestRoute::get("/v1/notes/{id}", |req| async move { … })], None)
+```
+
+The handler returns `FunctionResponse`, or `RestError::{Http, Grpc, Failed}` for a failure. Both runtimes are held to the shared corpus `test/fixtures/rest-routes.json`. A Rust attribute macro could come later.
+
 ## Not yet
 
 - **Streaming rpcs:** they need `gatecast.grpc.v1` (`docs/TYPED-STREAMS.md`).

@@ -309,3 +309,203 @@ async fn serve(bound: &Bound, request: FunctionRequest) -> Result<FunctionRespon
     let value = if wrapped && decoded.is_object() { decoded.get("result").cloned().unwrap_or(Value::Null) } else { decoded };
     answer(200, value)
 }
+
+// ── rest_backend ────────────────────────────────────────────────────
+
+/// What a REST route's handler is given. ⇄ TypeScript `RestRequest`.
+#[derive(Debug, Clone)]
+pub struct RestRequest {
+    pub method: String,
+    /// Path and query, as sent.
+    pub path: String,
+    /// `{name}` placeholders, percent-decoded.
+    pub params: serde_json::Map<String, Value>,
+    /// The query: one string per key, or a list for a repeated key.
+    pub query: serde_json::Map<String, Value>,
+    /// JSON (a JSON content type) or text (`text/…`); `None` when empty or bytes (see `raw_body`).
+    pub body: Option<Value>,
+    pub raw_body: Bytes,
+    pub headers: Vec<(String, String)>,
+    pub principal: Option<Principal>,
+    pub connection_id: String,
+}
+
+/// A REST handler's failure. ⇄ TypeScript `HttpError`, `GrpcError`, anything else thrown.
+#[derive(Debug, Clone)]
+pub enum RestError {
+    /// Its status, with `{ error: message }` (or `body`).
+    Http { status: u16, message: String, body: Option<Value> },
+    /// Its HTTP status, with `{ error, code }`.
+    Grpc(GrpcError),
+    /// Logged; answered 500 `internal error`.
+    Failed(String),
+}
+
+impl RestError {
+    pub fn http(status: u16, message: impl Into<String>) -> Self {
+        RestError::Http { status, message: message.into(), body: None }
+    }
+}
+
+/// A REST route's handler: the answer (`FunctionResponse::json`, `::text`, …;
+/// `FunctionResponse::empty().with_status(204)` for nothing) or a failure.
+pub type RestHandler = Arc<dyn Fn(RestRequest) -> BoxFuture<Result<FunctionResponse, RestError>> + Send + Sync>;
+
+/// A route: method (or `*`), path template (`{name}` is one segment), handler. ⇄ TypeScript `RestRoute`.
+#[derive(Clone)]
+pub struct RestRoute {
+    pub method: String,
+    pub path: String,
+    pub handler: RestHandler,
+}
+
+impl RestRoute {
+    pub fn new<F, Fut>(method: &str, path: &str, handler: F) -> Self
+    where
+        F: Fn(RestRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<FunctionResponse, RestError>> + Send + 'static,
+    {
+        RestRoute { method: method.to_ascii_uppercase(), path: path.to_string(), handler: Arc::new(move |r| Box::pin(handler(r))) }
+    }
+    pub fn get<F, Fut>(path: &str, handler: F) -> Self
+    where
+        F: Fn(RestRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<FunctionResponse, RestError>> + Send + 'static,
+    {
+        Self::new("GET", path, handler)
+    }
+    pub fn post<F, Fut>(path: &str, handler: F) -> Self
+    where
+        F: Fn(RestRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<FunctionResponse, RestError>> + Send + 'static,
+    {
+        Self::new("POST", path, handler)
+    }
+}
+
+/// `/a/` + `/b` → `/a/b`; `''` → `/`: slashes collapse, a trailing one is not significant.
+fn join_path(prefix: &str, path: &str) -> String {
+    let joined = format!("/{prefix}/{path}");
+    let mut out = String::with_capacity(joined.len());
+    for c in joined.chars() {
+        if c == '/' && out.ends_with('/') {
+            continue;
+        }
+        out.push(c);
+    }
+    if out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
+/// `decodeURIComponent`: `None` on a malformed escape or bytes that are not UTF-8.
+fn decode_component(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn match_template(template: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
+    let parts: Vec<&str> = template.split('/').collect();
+    let segments: Vec<&str> = path.split('/').collect();
+    if parts.len() != segments.len() {
+        return None;
+    }
+    let mut params = serde_json::Map::new();
+    for (part, segment) in parts.iter().zip(&segments) {
+        match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')).filter(|n| !n.is_empty() && !n.contains(['{', '}'])) {
+            Some(name) => {
+                if segment.is_empty() {
+                    return None;
+                }
+                params.insert(name.to_string(), Value::String(decode_component(segment)?));
+            }
+            None if part != segment => return None,
+            None => {}
+        }
+    }
+    Some(params)
+}
+
+/// A function backend answering by REST method and path — the first route (in
+/// order) whose method and template match. No path match: 404 `Not found`; a
+/// path served for other methods: 405 with `allow`; with `fallthrough`,
+/// anything no route answers goes to it instead. ⇄ TypeScript `restBackend`.
+pub fn rest_backend(routes: Vec<RestRoute>, fallthrough: Option<BackendFunction>) -> BackendFunction {
+    let routes: Arc<Vec<(RestRoute, String)>> = Arc::new(routes.into_iter().map(|r| {
+        let template = join_path("", &r.path);
+        (r, template)
+    }).collect());
+    Arc::new(move |request| {
+        let routes = Arc::clone(&routes);
+        let fallthrough = fallthrough.clone();
+        Box::pin(async move { route_rest(&routes, fallthrough.as_ref(), request).await })
+    })
+}
+
+async fn route_rest(routes: &[(RestRoute, String)], fallthrough: Option<&BackendFunction>, request: FunctionRequest) -> Result<FunctionResponse, String> {
+    let pathname = join_path("", request.path.split('?').next().unwrap_or(""));
+    let method = request.method.to_ascii_uppercase();
+    let mut allowed: Vec<String> = Vec::new();
+    for (route, template) in routes {
+        let Some(params) = match_template(template, &pathname) else { continue };
+        if route.method != "*" && route.method != method {
+            if !allowed.contains(&route.method) {
+                allowed.push(route.method.clone());
+            }
+            continue;
+        }
+        let content_type = request.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let body = if request.body.is_empty() {
+            None
+        } else if content_type == "application/json" || content_type.ends_with("+json") {
+            match serde_json::from_slice::<Value>(&request.body) {
+                Ok(value) => Some(value),
+                Err(_) => return answer(400, json!({ "error": "the body is not JSON" })),
+            }
+        } else if content_type.starts_with("text/") {
+            Some(Value::String(String::from_utf8_lossy(&request.body).into_owned()))
+        } else {
+            None
+        };
+        let rest = RestRequest {
+            method: method.clone(),
+            path: request.path.clone(),
+            params,
+            query: crate::transcode::query_of(&request.path),
+            body,
+            raw_body: request.body.clone(),
+            headers: request.headers.clone(),
+            principal: request.principal.clone(),
+            connection_id: request.connection_id.clone(),
+        };
+        return match (route.handler)(rest).await {
+            Ok(response) => Ok(response),
+            Err(RestError::Http { status, message, body }) => answer(status, body.unwrap_or_else(|| json!({ "error": message }))),
+            Err(RestError::Grpc(e)) if !e.hidden => answer(grpc_to_http_status(e.code), json!({ "error": e.message, "code": e.code })),
+            Err(RestError::Grpc(GrpcError { message: why, .. })) | Err(RestError::Failed(why)) => {
+                gatecast_core::dp_error!("gatecast-proxy: {method} {} failed: {why}", route.path);
+                answer(500, json!({ "error": "internal error" }))
+            }
+        };
+    }
+    if let Some(next) = fallthrough {
+        return next(request).await;
+    }
+    if !allowed.is_empty() {
+        return Ok(FunctionResponse::json(&json!({ "error": "Method not allowed" })).with_status(405).with_header("allow", &allowed.join(", ")));
+    }
+    answer(404, json!({ "error": "Not found" }))
+}

@@ -3,6 +3,9 @@
 //! - `grpc_backend` against the shared corpus
 //!   (`packages/gatecast/test/fixtures/function-backends.json`, also run by
 //!   `test/function-backends.test.ts`): the same requests, the same answers.
+//! - `rest_backend` against the shared REST corpus
+//!   (`packages/gatecast/test/fixtures/rest-routes.json`, also run by
+//!   `test/function-decorators.test.ts`).
 //! - Socket RPCs and bare messages naming a function backend call it in
 //!   process, with the connection's verified principal; the RPC timeout and a
 //!   failing function answer as a backend's would; a name in both
@@ -21,7 +24,7 @@ use gatecast_core::paths::{AuthPathPolicy, PathFilter};
 use gatecast_core::pipeline::PolicySet;
 use gatecast_core::route::{Route, Router, ShouldHandle};
 use gatecast_proxy::control::ControlPlane;
-use gatecast_proxy::functions::{backend_function, grpc_backend, grpc_method, FunctionRequest, FunctionResponse, GrpcBackendOptions, GrpcError, GrpcMethod};
+use gatecast_proxy::functions::{backend_function, grpc_backend, grpc_method, rest_backend, FunctionRequest, FunctionResponse, GrpcBackendOptions, GrpcError, GrpcMethod, RestError, RestRoute};
 use gatecast_proxy::{Backend, HttpServer, ProxyConfig};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -218,4 +221,73 @@ async fn a_name_in_BOTH_functions_and_backends_refuses_to_bind() {
     config.backends = HashMap::from([("pets".to_string(), Backend::http("127.0.0.1:9"))]);
     let refused = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config).await.err().unwrap();
     assert!(refused.to_string().contains("pets also named in backends"), "{refused}");
+}
+
+/// The corpus's answers, as handlers.
+fn corpus_route(spec: &Value) -> RestRoute {
+    let name = spec["name"].as_str().unwrap().to_string();
+    let answer = spec["answer"].clone();
+    RestRoute::new(spec["method"].as_str().unwrap(), spec["path"].as_str().unwrap(), move |req| {
+        let (name, answer) = (name.clone(), answer.clone());
+        async move {
+            match answer.as_str() {
+                Some("echo") => return Ok(FunctionResponse::json(&json!({ "route": name, "params": req.params, "query": req.query, "body": req.body.unwrap_or(Value::Null) }))),
+                Some("empty") => return Ok(FunctionResponse::empty().with_status(204)),
+                Some("throw") => return Err(RestError::Failed("boom".into())),
+                _ => {}
+            }
+            if let Some(reply) = answer.get("reply") {
+                let mut r = FunctionResponse::json(&reply["body"]).with_status(reply["status"].as_u64().unwrap() as u16);
+                for (k, v) in reply["headers"].as_object().unwrap() {
+                    r = r.with_header(k, v.as_str().unwrap());
+                }
+                return Ok(r);
+            }
+            if let Some(e) = answer.get("httpError") {
+                return Err(RestError::http(e[0].as_u64().unwrap() as u16, e[1].as_str().unwrap()));
+            }
+            if let Some(e) = answer.get("grpcError") {
+                return Err(RestError::Grpc(GrpcError::new(e[0].as_u64().unwrap() as u32, e[1].as_str().unwrap())));
+            }
+            Ok(FunctionResponse::text(answer["text"].as_str().unwrap()))
+        }
+    })
+}
+
+#[tokio::test]
+async fn rest_backend_answers_the_SHARED_REST_CORPUS() {
+    let corpus: Value = serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}rest-routes.json")).unwrap()).unwrap();
+    let function = rest_backend(corpus["routes"].as_array().unwrap().iter().map(corpus_route).collect(), None);
+    for case in corpus["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let r = &case["request"];
+        let headers = r["contentType"].as_str().map(|t| vec![("content-type".to_string(), t.to_string())]).unwrap_or_default();
+        let answer = function(FunctionRequest {
+            method: r["method"].as_str().unwrap().into(),
+            path: r["path"].as_str().unwrap().into(),
+            headers,
+            body: Bytes::from(r["body"].as_str().unwrap_or("").to_string()),
+            principal: None,
+            connection_id: "c1".into(),
+        })
+        .await
+        .unwrap();
+        let expect = &case["expect"];
+        assert_eq!(u64::from(answer.status), expect["status"].as_u64().unwrap(), "{name}");
+        let header = |k: &str| answer.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        if let Some(ct) = expect["contentType"].as_str() {
+            assert_eq!(header("content-type"), Some(ct), "{name}");
+        }
+        for (k, v) in expect["headers"].as_object().into_iter().flatten() {
+            assert_eq!(header(k), v.as_str(), "{name}: {k}");
+        }
+        if let Some(text) = expect["text"].as_str() {
+            assert_eq!(String::from_utf8_lossy(&answer.body), text, "{name}");
+        } else if !expect["body"].is_null() {
+            let got: Value = serde_json::from_slice(&answer.body).unwrap();
+            assert_eq!(got, expect["body"], "{name}");
+        } else {
+            assert!(answer.body.is_empty(), "{name}");
+        }
+    }
 }

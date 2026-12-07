@@ -331,4 +331,9 @@ export { agreedProtocol } from './ws.js';
 export { setLogger } from './log.js';
 export { appBackend, grpcBackend, GrpcError, callFunction, normaliseAnswer } from './functions.js';
 export type { BackendFunction, FunctionRequest, FunctionResponse, FunctionAnswer, GrpcBackendOptions, GrpcCall, GrpcMethod } from './functions.js';
+export {
+  MessageController, MessageGet, MessagePost, MessagePut, MessagePatch, MessageDelete, MessageAll, GrpcService, MessageRpc,
+  functionBackend, restBackend, reply, HttpError,
+} from './decorators.js';
+export type { RestRequest, RestRoute, RestHandler, Reply } from './decorators.js';
 export type { GatecastLogger } from './log.js';

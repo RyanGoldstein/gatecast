@@ -1,0 +1,367 @@
+{
+  "about": "A REST function backend (TypeScript restBackend / functionBackend's routes, Rust rest_backend) with these routes, in this order. Each route's answer: echo returns { route, params, query, body } (body: the JSON or text body, null when empty); reply answers with the given status, body and headers; httpError and grpcError throw those; throw throws a plain error; empty returns nothing; text returns the string. expect.headers lists headers that must be present.",
+  "routes": [
+    {
+      "name": "list",
+      "method": "GET",
+      "path": "/pets",
+      "answer": "echo"
+    },
+    {
+      "name": "show",
+      "method": "GET",
+      "path": "/pets/{petId}",
+      "answer": "echo"
+    },
+    {
+      "name": "watch",
+      "method": "GET",
+      "path": "/pets/watch",
+      "answer": "echo"
+    },
+    {
+      "name": "create",
+      "method": "POST",
+      "path": "/pets",
+      "answer": {
+        "reply": {
+          "status": 201,
+          "body": {
+            "created": true
+          },
+          "headers": {
+            "location": "/pets/1"
+          }
+        }
+      }
+    },
+    {
+      "name": "remove",
+      "method": "DELETE",
+      "path": "/pets/{petId}",
+      "answer": "empty"
+    },
+    {
+      "name": "gone",
+      "method": "GET",
+      "path": "/gone",
+      "answer": {
+        "httpError": [
+          410,
+          "gone for good"
+        ]
+      }
+    },
+    {
+      "name": "grpc",
+      "method": "GET",
+      "path": "/grpc",
+      "answer": {
+        "grpcError": [
+          5,
+          "no such thing"
+        ]
+      }
+    },
+    {
+      "name": "boom",
+      "method": "GET",
+      "path": "/boom",
+      "answer": "throw"
+    },
+    {
+      "name": "any",
+      "method": "*",
+      "path": "/any",
+      "answer": "echo"
+    },
+    {
+      "name": "text",
+      "method": "GET",
+      "path": "/text",
+      "answer": {
+        "text": "hello"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "name": "a literal path",
+      "request": {
+        "method": "GET",
+        "path": "/pets"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "list",
+          "params": {},
+          "query": {},
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "a placeholder, and the query (a repeated key is a list)",
+      "request": {
+        "method": "GET",
+        "path": "/pets/7?verbose=true&tag=a&tag=b"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "show",
+          "params": {
+            "petId": "7"
+          },
+          "query": {
+            "verbose": "true",
+            "tag": [
+              "a",
+              "b"
+            ]
+          },
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "the first route in order wins: /pets/{petId} before /pets/watch",
+      "request": {
+        "method": "GET",
+        "path": "/pets/watch"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "show",
+          "params": {
+            "petId": "watch"
+          },
+          "query": {},
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "a placeholder is percent-decoded",
+      "request": {
+        "method": "GET",
+        "path": "/pets/a%20b"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "show",
+          "params": {
+            "petId": "a b"
+          },
+          "query": {},
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "a malformed escape matches nothing",
+      "request": {
+        "method": "GET",
+        "path": "/pets/%E0%A4%A"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "Not found"
+        }
+      }
+    },
+    {
+      "name": "a trailing slash is not significant",
+      "request": {
+        "method": "GET",
+        "path": "/pets/"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "list",
+          "params": {},
+          "query": {},
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "doubled slashes collapse",
+      "request": {
+        "method": "GET",
+        "path": "//pets"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "list",
+          "params": {},
+          "query": {},
+          "body": null
+        }
+      }
+    },
+    {
+      "name": "reply: its status, headers and body",
+      "request": {
+        "method": "POST",
+        "path": "/pets",
+        "contentType": "application/json",
+        "body": "{\"name\":\"Bo\"}"
+      },
+      "expect": {
+        "status": 201,
+        "contentType": "application/json",
+        "headers": {
+          "location": "/pets/1"
+        },
+        "body": {
+          "created": true
+        }
+      }
+    },
+    {
+      "name": "a JSON content type with a body that is not JSON is 400",
+      "request": {
+        "method": "POST",
+        "path": "/pets",
+        "contentType": "application/json",
+        "body": "{"
+      },
+      "expect": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {
+          "error": "the body is not JSON"
+        }
+      }
+    },
+    {
+      "name": "a path served for other methods is 405 with allow",
+      "request": {
+        "method": "PUT",
+        "path": "/pets"
+      },
+      "expect": {
+        "status": 405,
+        "contentType": "application/json",
+        "headers": {
+          "allow": "GET, POST"
+        },
+        "body": {
+          "error": "Method not allowed"
+        }
+      }
+    },
+    {
+      "name": "HttpError: its status and { error }",
+      "request": {
+        "method": "GET",
+        "path": "/gone"
+      },
+      "expect": {
+        "status": 410,
+        "contentType": "application/json",
+        "body": {
+          "error": "gone for good"
+        }
+      }
+    },
+    {
+      "name": "GrpcError: its HTTP status and { error, code }",
+      "request": {
+        "method": "GET",
+        "path": "/grpc"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "no such thing",
+          "code": 5
+        }
+      }
+    },
+    {
+      "name": "anything else thrown is 500, its message kept out",
+      "request": {
+        "method": "GET",
+        "path": "/boom"
+      },
+      "expect": {
+        "status": 500,
+        "contentType": "application/json",
+        "body": {
+          "error": "internal error"
+        }
+      }
+    },
+    {
+      "name": "nothing returned is 204",
+      "request": {
+        "method": "DELETE",
+        "path": "/pets/3"
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "* takes any method; a text body arrives as text",
+      "request": {
+        "method": "PATCH",
+        "path": "/any",
+        "contentType": "text/plain",
+        "body": "hi"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "route": "any",
+          "params": {},
+          "query": {},
+          "body": "hi"
+        }
+      }
+    },
+    {
+      "name": "a string returned is text",
+      "request": {
+        "method": "GET",
+        "path": "/text"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "text/plain; charset=utf-8",
+        "text": "hello"
+      }
+    },
+    {
+      "name": "no route at the path is 404",
+      "request": {
+        "method": "GET",
+        "path": "/nothing"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "Not found"
+        }
+      }
+    }
+  ]
+}
