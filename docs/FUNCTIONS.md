@@ -85,6 +85,50 @@ This binds functions to the rpcs of the service an OpenAPI spec compiles to. It 
 
 Both runtimes are held to the shared corpus `test/fixtures/function-backends.json`, byte for byte for protobuf answers. The corpus is run by `test/function-backends.test.ts` and `crates/gatecast-proxy/tests/function_backends.rs`.
 
+## gRPC to the app's own endpoints: `grpcBackend({ rest })`
+
+With `rest`, an rpc with no function becomes the REST call its OpenAPI operation describes, sent to that backend. Usually that's `appBackend(app)`, so a gRPC client reaches the app's existing endpoints with no code per rpc. The OpenAPI document becomes the one declaration:
+- REST over HTTP and over the socket;
+- gRPC over the socket;
+- the `.proto` source (`descriptorSetToProto`, `docs/TRANSCODING.md`).
+
+```ts
+const spec = buildOpenApi();   // fd-web-api: from its @openapi comments
+createServer({
+  functions: { api: grpcBackend({ spec, packageName: 'fdweb.v1', serviceName: 'Api', rest: appBackend(instance) }) },
+  hooks: { name: 'messages', shouldHandle: '/', messaging: true, protocols: ['json', 'binary'], backend: 'api' },
+}, instance);
+```
+
+**A gRPC-path message** (`/<package>.<Service>/<Method>`, protobuf with `application/x-protobuf`, or JSON) is transcoded:
+- its message becomes the operation's method and path, with path parameters filled in, query fields in the query and the rest as a JSON body; the caller's headers and principal go with it;
+- a 2xx JSON answer becomes the rpc's response, as protobuf or JSON to match the request;
+- a status of 300 or more becomes that status with `{ error, code }`. The text is the answer's `message` or `error`, and the code is the HTTP status's gRPC code;
+- an answer that isn't JSON, or that doesn't fit the response type, is 502;
+- streaming rpcs are 501.
+
+**Everything else passes to `rest` unchanged:** REST paths, inside the spec or not. Nest's own validation answers for them, as over HTTP.
+
+**Precedence:** a function in `methods` still wins for its rpc, by gRPC path or REST path. `@GrpcService({ spec, rest })` takes `rest` as well.
+
+Both runtimes are held to the corpus's `restCases`, including the exact REST call each rpc makes.
+
+## The caller's connection inside the app: `gatecastContext(req)` (TypeScript)
+
+A request that `appBackend` hands the app carries its gatecast connection. `gatecastContext(req)` returns `{ connectionId, principal?, push(message) }`, or `undefined` for a request that came over HTTP. `push` sends a message (JSON, or a string as it is) to the caller's connection: a progress update, a second answer, a topic message for that one client. On a binary socket the message arrives framed as usual. The context lives on the request object, never in a header, so HTTP traffic can't claim one.
+
+Under Nest:
+
+```ts
+export const Gatecast = createParamDecorator((_: unknown, ctx: ExecutionContext) => gatecastContext(ctx.switchToHttp().getRequest()));
+
+@Post('documents/:id/export')
+export(@Param('id') id: string, @Gatecast() socket?: GatecastRequestContext) {
+  socket?.push({ topic: 'export.progress', data: { id, percent: 0 } });
+  …
+}
+```
+
 ## Annotations (TypeScript)
 
 Function backends can also be classes whose methods are annotated. `functionBackend(instance)` reads the annotations and returns the `BackendFunction`:

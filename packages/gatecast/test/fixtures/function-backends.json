@@ -176,5 +176,188 @@
         "body": {}
       }
     }
+  ],
+  "restAbout": "grpcBackend over the petstore spec with no functions and rest: a fake REST app every harness implements: GET /pets/{id} answers 404 {\"message\":\"no such pet\"} for 8 and otherwise 200 {\"id\": <id as a number>, \"name\": \"Pet <id>\"}; GET /pets answers 200 {\"pets\":[{\"id\":1,\"name\":\"limit <the limit query, or none>\"}]}; POST /pets answers 201 with its JSON body; GET /health answers 200 {\"ok\":true}; anything else 404 {\"error\":\"no route\"}. Every answer is application/json. restSaw: the calls the fake app received (type: their content type, where one was sent).",
+  "restCases": [
+    {
+      "name": "an rpc with no function, from protobuf: its REST call, answered as protobuf",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ShowPetById",
+        "contentType": "application/x-protobuf",
+        "bodyBase64": "CgE5"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/x-protobuf",
+        "bodyBase64": "CgkICRIFUGV0IDk="
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/pets/9",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "a REST error status is its { error, code }",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ShowPetById",
+        "contentType": "application/json",
+        "body": "{\"petId\":\"8\"}"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "no such pet",
+          "code": 5
+        }
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/pets/8",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "query fields go in the query",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/ListPets",
+        "contentType": "application/json",
+        "body": "{\"limit\":1}"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "pets": [
+            {
+              "id": "1",
+              "name": "limit 1"
+            }
+          ]
+        }
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/pets?limit=1",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "body fields go in the body; a 201 is success",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/CreatePet",
+        "contentType": "application/json",
+        "body": "{\"name\":\"Bo\",\"tag\":\"cat\"}"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "name": "Bo",
+          "tag": "cat"
+        }
+      },
+      "restSaw": [
+        {
+          "method": "POST",
+          "path": "/pets",
+          "body": "{\"name\":\"Bo\",\"tag\":\"cat\"}",
+          "type": "application/json"
+        }
+      ]
+    },
+    {
+      "name": "a REST path outside the spec passes through unchanged",
+      "request": {
+        "method": "GET",
+        "path": "/health"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "ok": true
+        }
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/health",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "a REST path of the spec passes through unchanged",
+      "request": {
+        "method": "GET",
+        "path": "/pets/7"
+      },
+      "expect": {
+        "status": 200,
+        "contentType": "application/json",
+        "body": {
+          "id": 7,
+          "name": "Pet 7"
+        }
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/pets/7",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "a REST path the app does not serve: its answer",
+      "request": {
+        "method": "GET",
+        "path": "/nope"
+      },
+      "expect": {
+        "status": 404,
+        "contentType": "application/json",
+        "body": {
+          "error": "no route"
+        }
+      },
+      "restSaw": [
+        {
+          "method": "GET",
+          "path": "/nope",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "name": "a streaming rpc is still 501",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/WatchPets",
+        "contentType": "application/json",
+        "body": "{}"
+      },
+      "expect": {
+        "status": 501,
+        "contentType": "application/json",
+        "body": {
+          "error": "rpc WatchPets streams: streaming rpcs are not served as messages",
+          "code": 12
+        }
+      },
+      "restSaw": []
+    }
   ]
 }

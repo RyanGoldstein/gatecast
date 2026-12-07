@@ -180,6 +180,10 @@ pub struct GrpcBackendOptions {
     pub methods: HashMap<String, GrpcMethod>,
     /// Largest request body. Default 4 MiB.
     pub max_body_bytes: Option<usize>,
+    /// Where an rpc without a function goes, as the REST call its operation
+    /// describes; REST paths it does not serve itself pass to it unchanged.
+    /// ⇄ TypeScript `GrpcBackendOptions.rest`.
+    pub rest: Option<BackendFunction>,
 }
 
 const PROTOBUF: &str = "application/x-protobuf";
@@ -193,6 +197,7 @@ struct Bound {
     by_path: HashMap<String, gatecast_codec::transcode::HttpRule>,
     methods: HashMap<String, GrpcMethod>,
     max_body: usize,
+    rest: Option<BackendFunction>,
 }
 
 /// Bind functions to the rpcs of the service an OpenAPI spec compiles to. ⇄
@@ -219,6 +224,7 @@ pub fn grpc_backend(options: GrpcBackendOptions) -> Result<BackendFunction, Stri
         by_path,
         methods: options.methods,
         max_body: options.max_body_bytes.unwrap_or(crate::transcode::DEFAULT_TRANSCODE_MAX_BODY),
+        rest: options.rest,
     });
     Ok(Arc::new(move |request| {
         let bound = Arc::clone(&bound);
@@ -233,6 +239,16 @@ async fn serve(bound: &Bound, request: FunctionRequest) -> Result<FunctionRespon
     let pathname = request.path.split('?').next().unwrap_or("");
     let content_type = request.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let parse = |body: &[u8]| serde_json::from_slice::<Value>(body).map_err(|_| ());
+    // A REST path whose rpc has no function, or no rpc at all: the REST
+    // backend's, unchanged (its own validation answers for it).
+    if let Some(rest) = &bound.rest {
+        if !bound.by_path.contains_key(pathname) {
+            let served = matches!(bound.transcoder.match_route(&request.method, &request.path), Ok(Some(m)) if bound.methods.contains_key(&m.rule.rpc));
+            if !served {
+                return rest(request).await;
+            }
+        }
+    }
     let mut protobuf = false;
     let (rule, message) = if let Some(rule) = bound.by_path.get(pathname) {
         protobuf = content_type == "application/x-protobuf" || content_type == "application/protobuf";
@@ -281,6 +297,10 @@ async fn serve(bound: &Bound, request: FunctionRequest) -> Result<FunctionRespon
         return answer(501, json!({ "error": format!("rpc {} streams: streaming rpcs are not served as messages", rule.rpc), "code": status::UNIMPLEMENTED }));
     }
     let Some(method) = bound.methods.get(&rule.rpc) else {
+        if let Some(rest) = &bound.rest {
+            let bytes = if protobuf { request.body.to_vec() } else { bound.transcoder.encode_request(&rule.rpc, &message)? };
+            return via_rest(bound, rest, &rule, &bytes, protobuf, request).await;
+        }
         return answer(501, json!({ "error": format!("rpc {} is not implemented", rule.rpc), "code": status::UNIMPLEMENTED }));
     };
     let call = GrpcCall { rpc: rule.rpc.clone(), principal: request.principal.clone(), headers: request.headers.clone(), connection_id: request.connection_id.clone() };
@@ -301,13 +321,54 @@ async fn serve(bound: &Bound, request: FunctionRequest) -> Result<FunctionRespon
             return answer(500, json!({ "error": "internal error", "code": status::INTERNAL }));
         }
     };
+    respond(bound, &rule, &frame, protobuf, wrapped)
+}
+
+/// A successful rpc's answer: protobuf bytes, or the operation's JSON (unwrapped).
+fn respond(bound: &Bound, rule: &gatecast_codec::transcode::HttpRule, frame: &[u8], protobuf: bool, wrapped: bool) -> Result<FunctionResponse, String> {
     if protobuf {
-        let un = unframe_grpc_message(&frame)?;
+        let un = unframe_grpc_message(frame)?;
         return Ok(FunctionResponse::bytes(Bytes::copy_from_slice(un.message)).with_header("content-type", PROTOBUF));
     }
-    let decoded = bound.transcoder.grpc_to_rest(&rule.rpc, &frame)?;
+    let decoded = bound.transcoder.grpc_to_rest(&rule.rpc, frame)?;
     let value = if wrapped && decoded.is_object() { decoded.get("result").cloned().unwrap_or(Value::Null) } else { decoded };
     answer(200, value)
+}
+
+/// An rpc as the REST call its operation describes, to `rest`; its answer back as the rpc's. ⇄ TypeScript `viaRest`.
+async fn via_rest(bound: &Bound, rest: &BackendFunction, rule: &gatecast_codec::transcode::HttpRule, message: &[u8], protobuf: bool, request: FunctionRequest) -> Result<FunctionResponse, String> {
+    let (method, path, body) = bound.transcoder.grpc_to_rest_request(&rule.rpc, &gatecast_codec::grpc::frame_grpc_message(message))?;
+    let mut headers: Vec<(String, String)> = request.headers.iter().filter(|(k, _)| k != "content-type" && k != "content-length").cloned().collect();
+    let body = body.map(|b| Bytes::from(b.to_string())).unwrap_or_default();
+    if !body.is_empty() {
+        headers.push(("content-type".into(), "application/json".into()));
+    }
+    let answered = rest(FunctionRequest { method: method.clone(), path: path.clone(), headers, body, ..request }).await?;
+    let content_type = answered.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase()).unwrap_or_default();
+    let mut value = Value::Null;
+    if !answered.body.is_empty() {
+        if content_type != "application/json" && !content_type.ends_with("+json") {
+            return answer(502, json!({ "error": format!("{method} {path} did not answer JSON (HTTP {})", answered.status), "code": status::INTERNAL }));
+        }
+        value = match serde_json::from_slice(&answered.body) {
+            Ok(v) => v,
+            Err(_) => return answer(502, json!({ "error": format!("{method} {path} answered malformed JSON"), "code": status::INTERNAL })),
+        };
+    }
+    if !(200..300).contains(&answered.status) {
+        let text = match (value.get("message"), value.get("error")) {
+            (Some(Value::String(m)), _) => m.clone(),
+            (_, Some(Value::String(e))) => e.clone(),
+            _ => format!("HTTP {}", answered.status),
+        };
+        return answer(answered.status, json!({ "error": text, "code": gatecast_codec::grpc::http_to_grpc_status(answered.status) }));
+    }
+    let wrapped = rule.response_type.ends_with(&format!(".{}Response", rule.rpc));
+    let frame = match bound.transcoder.rest_to_grpc_response(&rule.rpc, &if wrapped { json!({ "result": value }) } else { value }) {
+        Ok(frame) => frame,
+        Err(e) => return answer(502, json!({ "error": format!("{method} {path} answered something the rpc's response type does not describe: {e}"), "code": status::INTERNAL })),
+    };
+    respond(bound, rule, &frame, protobuf, wrapped)
 }
 
 // ── rest_backend ────────────────────────────────────────────────────

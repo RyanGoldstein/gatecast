@@ -29,18 +29,41 @@ done
 
 [ -d node_modules ] || { echo "✖ install first: npm install --package-lock=false (npm ci once the lockfile has the platform packages)" >&2; exit 1; }
 
-started=$(date +%s)
+# One step per addon per platform, then each loader, then the TypeScript
+# package — numbered, with the time so far and a rough estimate of what is left
+# (the average step so far, times the steps left).
+platforms_of() { for d in "packages/$1"/npm/*/; do basename "$d"; done; }
+total=1
 for name in "${addons[@]}"; do
-  printf '\n══ %s: every platform ══\n' "$name"
-  "packages/$name/scripts/build-all"
+  total=$(( total + $(platforms_of "$name" | wc -l) + 1 ))
+done
+started=$(date +%s)
+done_steps=0
+step() {
+  local now elapsed left=''
+  now=$(date +%s)
+  elapsed=$(( now - started ))
+  if [ "$done_steps" -gt 0 ]; then
+    left=$(( elapsed * (total - done_steps) / done_steps / 60 ))
+    left=", about ${left} min left"
+  fi
+  done_steps=$(( done_steps + 1 ))
+  printf '\n══ [%d of %d] %s  (%d min so far%s) ══\n' "$done_steps" "$total" "$1" $(( elapsed / 60 )) "$left"
+}
+
+for name in "${addons[@]}"; do
+  for platform in $(platforms_of "$name"); do
+    step "$name for $platform"
+    "packages/$name/scripts/build-all" "$platform"
+  done
 done
 
 for name in "${addons[@]}"; do
-  printf '\n══ %s: loader (index.js, index.d.ts) ══\n' "$name"
+  step "$name: loader (index.js, index.d.ts)"
   npm run build:debug -w "@gatecast/$name"
 done
 
-printf '\n══ gatecast (TypeScript) ══\n'
+step "gatecast (TypeScript)"
 # From a clean dist: tsc never deletes the output of a moved or removed
 # source, and the whole of dist/ is published.
 rm -rf packages/gatecast/dist

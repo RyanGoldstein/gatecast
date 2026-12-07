@@ -15,7 +15,11 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { startServer, type StartServerResult } from '../src/server.js';
-import { appBackend, grpcBackend, GrpcError, type FunctionRequest } from '../src/functions.js';
+import { appBackend, gatecastContext, grpcBackend, GrpcError, normaliseAnswer, type FunctionRequest } from '../src/functions.js';
+import { createServer as createHttpServer } from 'node:http';
+import { DescriptorCodec } from '../src/schema/codec.js';
+import { compileOpenApi } from '../src/schema/openapi.js';
+import { fakeRest, restSeen } from './helpers/fake-rest.js';
 import { GrpcStatus } from '../src/schema/transcode.js';
 import { decodeBinaryFrame, encodeBinaryFrame, GATECAST_BINARY, GATECAST_JSON } from '../src/browser/protocols.js';
 
@@ -25,7 +29,7 @@ interface Case {
   expect: { status: number; contentType: string; body?: Record<string, unknown>; bodyBase64?: string };
   engineMessage?: boolean;
 }
-const corpus = JSON.parse(readFileSync(new URL('./fixtures/function-backends.json', import.meta.url), 'utf8')) as { spec: string; cases: Case[] };
+const corpus = JSON.parse(readFileSync(new URL('./fixtures/function-backends.json', import.meta.url), 'utf8')) as { spec: string; cases: Case[]; restCases: (Case & { restSaw: { method: string; path: string; body: string; type?: string }[] })[] };
 const SPEC = new URL(`./fixtures/${corpus.spec}`, import.meta.url).pathname;
 
 const PETS: Record<string, unknown> = { '7': { id: 7, name: 'Rex', tag: 'dog' }, '9': { id: 9, name: 'Tom' } };
@@ -63,6 +67,37 @@ describe('grpcBackend: the shared corpus', () => {
   it('a function name that is not an rpc of the spec fails at once', () => {
     expect(() => grpcBackend({ spec: SPEC, packageName: 'petstore', serviceName: 'PetStore', methods: { ShowPet: () => ({}) } }))
       .toThrow(/not an rpc of the spec: ShowPet/);
+  });
+});
+
+describe('grpcBackend with rest: rpcs without a function become REST calls (the shared corpus)', () => {
+  const fn = grpcBackend({ spec: SPEC, packageName: 'petstore', serviceName: 'PetStore', rest: fakeRest });
+  for (const c of corpus.restCases) {
+    it(c.name, async () => {
+      restSeen.length = 0;
+      const r = c.request;
+      const body = r.bodyBase64 ? Buffer.from(r.bodyBase64, 'base64') : Buffer.from(r.body ?? '', 'utf8');
+      const a = normaliseAnswer(await fn({ method: r.method, path: r.path, headers: r.contentType ? { 'content-type': r.contentType } : {}, body, connectionId: 'c1' }));
+      expect(a.statusCode).toBe(c.expect.status);
+      expect(a.headers['content-type']).toBe(c.expect.contentType);
+      if (c.expect.bodyBase64 !== undefined) expect(a.body.toString('base64')).toBe(c.expect.bodyBase64);
+      else expect(JSON.parse(a.body.toString('utf8'))).toEqual(c.expect.body);
+      expect(restSeen.map((x) => ({ method: x.method, path: x.path, body: x.body, ...(x.type ? { type: x.type } : {}) }))).toEqual(c.restSaw);
+    });
+  }
+
+  it('a function bound to an rpc wins over rest; the REST path of that rpc reaches the function too', async () => {
+    restSeen.length = 0;
+    const both = grpcBackend({ spec: SPEC, packageName: 'petstore', serviceName: 'PetStore', rest: fakeRest, methods: { ShowPetById: () => ({ id: 1, name: 'bound' }) } });
+    const call = (path: string) => Promise.resolve(both({ method: 'GET', path, headers: {}, body: Buffer.alloc(0), connectionId: 'c' })).then(normaliseAnswer);
+    expect(JSON.parse((await call('/pets/5')).body.toString())).toEqual({ id: '1', name: 'bound' });
+    expect(restSeen).toEqual([]);
+  });
+
+  it('a REST answer that is not JSON is 502', async () => {
+    const text = grpcBackend({ spec: SPEC, packageName: 'petstore', serviceName: 'PetStore', rest: () => ({ status: 200, body: 'plain' }) });
+    const a = normaliseAnswer(await text({ method: 'POST', path: '/petstore.PetStore/ShowPetById', headers: { 'content-type': 'application/json' }, body: Buffer.from('{"petId":"1"}'), connectionId: 'c' }));
+    expect(a.statusCode).toBe(502);
   });
 });
 
@@ -183,5 +218,70 @@ describe('function backends, end to end', () => {
   it('a name in both functions and backends refuses to start', async () => {
     await expect(startServer({ port: 0, handlersDir: false, backends: { api: 'http://127.0.0.1:9' }, functions: { api: () => ({}) } }))
       .rejects.toThrow(/api also named in backends/);
+  });
+});
+
+describe('gRPC to the app, and the caller\'s connection inside it', () => {
+  let server: StartServerResult;
+  let base: string;
+  const contexts: unknown[] = [];
+  // A plain Node app (what Nest's adapter hands Node): REST only, no gRPC code.
+  const app = (req: IncomingMessage, res: ServerResponse) => {
+    const context = gatecastContext(req);
+    contexts.push(context ? { connectionId: context.connectionId, principal: context.principal } : undefined);
+    const pet = /^\/pets\/([^/?]+)/.exec(req.url ?? '');
+    if (pet) {
+      // A follow-up message to the caller, beside the answer.
+      context?.push({ topic: 'pets.viewed', data: { id: pet[1] } });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: Number(pet[1]), name: `Pet ${pet[1]}` }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' }).end('{"message":"no route"}');
+  };
+  const codec = DescriptorCodec.fromDescriptorSet(compileOpenApi(JSON.parse(readFileSync(SPEC, 'utf8')) as Record<string, unknown>, { packageName: 'petstore', serviceName: 'PetStore' }).descriptorSet);
+
+  beforeAll(async () => {
+    server = await startServer({
+      port: 0, logPrefix: 'grpc-app', handlersDir: false,
+      backends: { default: 'http://127.0.0.1:9' },
+      functions: { api: grpcBackend({ spec: SPEC, packageName: 'petstore', serviceName: 'PetStore', rest: appBackend(app) }) },
+      hooks: { name: 'messages', shouldHandle: '/', auth: false, backend: 'api', messaging: true, protocols: ['json', 'binary'] },
+    });
+    base = `127.0.0.1:${(server.server.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => { await server.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 }); });
+
+  it('a protobuf rpc over a binary socket reaches the app as its REST call; the app pushes to the caller', async () => {
+    const ws = new WebSocket(`ws://${base}/`, GATECAST_BINARY);
+    const frames: { header: Record<string, unknown>; payload: Uint8Array }[] = [];
+    ws.on('message', (d: Buffer) => frames.push(decodeBinaryFrame(new Uint8Array(d)) as never));
+    await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject); });
+    const next = async () => { for (let i = 0; i < 300 && frames.length === 0; i++) await new Promise((r) => setTimeout(r, 10)); return frames.shift()!; };
+    const hello = (await next()).header as { connectionId: string };
+    contexts.length = 0;
+    ws.send(Buffer.from(encodeBinaryFrame(
+      { _ref: 'g', contentType: 'application/x-protobuf', request: { method: 'POST', path: '/petstore.PetStore/ShowPetById' } },
+      codec.encode('petstore.ShowPetByIdRequest', { petId: '7' }),
+    )));
+    const pushed = await next();
+    expect(pushed.header).toMatchObject({ topic: 'pets.viewed', data: { id: '7' } });
+    const answer = await next();
+    expect(answer.header).toMatchObject({ _ref: 'g', response: { status: 200, contentType: 'application/x-protobuf' } });
+    expect(codec.decode('petstore.ShowPetByIdResponse', Buffer.from(answer.payload))).toEqual({ result: { id: '7', name: 'Pet 7' } });
+    expect(contexts).toEqual([{ connectionId: hello.connectionId, principal: undefined }]);
+    ws.close();
+  });
+
+  it('a request that came over HTTP has no gatecast context, whatever its headers say', async () => {
+    const plain = createHttpServer(app);
+    await new Promise<void>((r) => plain.listen(0, '127.0.0.1', r));
+    contexts.length = 0;
+    try {
+      const res = await fetch(`http://127.0.0.1:${(plain.address() as AddressInfo).port}/pets/3`, { headers: { 'x-gatecast-connection': 'forged' } });
+      expect(res.status).toBe(200);
+      expect(contexts).toEqual([undefined]);
+    } finally {
+      await new Promise<void>((r) => plain.close(() => r()));
+    }
   });
 });

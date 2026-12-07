@@ -54,6 +54,7 @@ fn pets() -> gatecast_proxy::functions::BackendFunction {
         service_name: Some("PetStore".into()),
         methods: HashMap::from([("ShowPetById".to_string(), show), ("CreatePet".to_string(), create)]),
         max_body_bytes: None,
+        rest: None,
     })
     .unwrap()
 }
@@ -111,6 +112,7 @@ fn a_method_name_that_is_NOT_an_rpc_of_the_spec_is_refused() {
         service_name: Some("PetStore".into()),
         methods: HashMap::from([("ShowPet".to_string(), none)]),
         max_body_bytes: None,
+        rest: None,
     });
     assert!(refused.err().unwrap().contains("not an rpc of the spec: ShowPet"));
 }
@@ -289,5 +291,81 @@ async fn rest_backend_answers_the_SHARED_REST_CORPUS() {
         } else {
             assert!(answer.body.is_empty(), "{name}");
         }
+    }
+}
+
+type Seen = Arc<Mutex<Vec<Value>>>;
+
+/// The corpus's fake REST app (`restAbout`). ⇄ TypeScript `test/helpers/fake-rest.ts`.
+fn fake_rest(seen: Seen) -> gatecast_proxy::functions::BackendFunction {
+    backend_function(move |req: FunctionRequest| {
+        let seen = Arc::clone(&seen);
+        async move {
+            let mut call = json!({ "method": req.method, "path": req.path, "body": String::from_utf8_lossy(&req.body) });
+            if let Some(t) = req.header("content-type") {
+                call["type"] = json!(t);
+            }
+            seen.lock().unwrap().push(call);
+            let answer = |status: u16, body: Value| Ok(FunctionResponse::json(&body).with_status(status));
+            let (pathname, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
+            if let (Some(id), "GET") = (pathname.strip_prefix("/pets/").filter(|id| !id.contains('/')), req.method.as_str()) {
+                return if id == "8" { answer(404, json!({ "message": "no such pet" })) } else { answer(200, json!({ "id": id.parse::<i64>().unwrap(), "name": format!("Pet {id}") })) };
+            }
+            match (req.method.as_str(), pathname) {
+                ("GET", "/pets") => {
+                    let limit = query.split('&').find_map(|kv| kv.strip_prefix("limit=")).unwrap_or("none");
+                    answer(200, json!({ "pets": [{ "id": 1, "name": format!("limit {limit}") }] }))
+                }
+                ("POST", "/pets") => answer(201, serde_json::from_slice(&req.body).unwrap()),
+                ("GET", "/health") => answer(200, json!({ "ok": true })),
+                _ => answer(404, json!({ "error": "no route" })),
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn grpc_backend_with_REST_turns_rpcs_into_REST_calls_as_the_SHARED_CORPUS_says() {
+    let corpus: Value = serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}function-backends.json")).unwrap()).unwrap();
+    let spec = std::fs::read_to_string(format!("{FIXTURES}openapi/petstore.json")).unwrap();
+    let seen: Seen = Arc::default();
+    let function = grpc_backend(GrpcBackendOptions {
+        spec_json: spec,
+        package_name: Some("petstore".into()),
+        service_name: Some("PetStore".into()),
+        methods: HashMap::new(),
+        max_body_bytes: None,
+        rest: Some(fake_rest(Arc::clone(&seen))),
+    })
+    .unwrap();
+    for case in corpus["restCases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        seen.lock().unwrap().clear();
+        let r = &case["request"];
+        let body = match r["bodyBase64"].as_str() {
+            Some(encoded) => b64(encoded),
+            None => r["body"].as_str().unwrap_or("").as_bytes().to_vec(),
+        };
+        let headers = r["contentType"].as_str().map(|t| vec![("content-type".to_string(), t.to_string())]).unwrap_or_default();
+        let answer = function(FunctionRequest {
+            method: r["method"].as_str().unwrap().into(),
+            path: r["path"].as_str().unwrap().into(),
+            headers,
+            body: Bytes::from(body),
+            principal: None,
+            connection_id: "c1".into(),
+        })
+        .await
+        .unwrap();
+        let expect = &case["expect"];
+        assert_eq!(u64::from(answer.status), expect["status"].as_u64().unwrap(), "{name}");
+        let content_type = answer.headers.iter().find(|(k, _)| k == "content-type").map(|(_, v)| v.as_str());
+        assert_eq!(content_type, expect["contentType"].as_str(), "{name}");
+        if let Some(encoded) = expect["bodyBase64"].as_str() {
+            assert_eq!(answer.body.to_vec(), b64(encoded), "{name}");
+        } else {
+            assert_eq!(serde_json::from_slice::<Value>(&answer.body).unwrap(), expect["body"], "{name}");
+        }
+        assert_eq!(Value::Array(seen.lock().unwrap().clone()), case["restSaw"], "{name}: the REST calls");
     }
 }

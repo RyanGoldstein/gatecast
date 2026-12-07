@@ -22,8 +22,9 @@ import { request as httpRequest, createServer as createHttpServer, type Incoming
 import { readFileSync } from 'node:fs';
 import { duplexPair, type Duplex } from 'node:stream';
 import { logError, logPrefix } from './log.js';
+import { getConnection } from './connections.js';
 import { compileOpenApi } from './schema/openapi.js';
-import { GrpcStatus, grpcToHttpStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
+import { frameGrpcMessage, GrpcStatus, grpcToHttpStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import type { HttpRule } from './schema/types.js';
 import { DEFAULT_TRANSCODE_MAX_BODY, queryOf } from './route-transcode.js';
 
@@ -125,20 +126,62 @@ function inMemory(socket: Duplex): Duplex {
 }
 
 /**
+ * The gatecast connection an in-process request came from (`appBackend`):
+ * the caller's connection id, the principal it was authorized as (on an RPC),
+ * and `push`, which sends a message to that connection — to answer later, or
+ * more than once. Undefined for a request that came over HTTP.
+ */
+export interface GatecastRequestContext {
+  connectionId: string;
+  principal?: FunctionRequest['principal'];
+  /** Send a message (JSON; a string as is) to the caller's connection. False when it has closed. */
+  push(message: unknown): boolean;
+}
+
+/** Each `appBackend` request's context: kept on the request object, never in a header, so HTTP traffic cannot claim one. */
+const requestContexts = new WeakMap<object, GatecastRequestContext>();
+
+/**
+ * The gatecast connection a request handled by `appBackend` came from; undefined
+ * for any other request. Under Nest:
+ * `createParamDecorator((_, ctx) => gatecastContext(ctx.switchToHttp().getRequest()))`.
+ */
+export function gatecastContext(req: object): GatecastRequestContext | undefined {
+  return requestContexts.get(req);
+}
+
+/**
  * A Node request listener — an Express app, `app.getHttpAdapter().getInstance()`
  * under Nest — as a function backend. Each call is one HTTP/1.1 request over
  * a private in-memory connection into a server that never listens, so the app
  * handles it exactly as it handles any request (its own routing, middleware,
  * guards and validation), and nothing goes over the network. The request
  * comes from 127.0.0.1, with the gateway's principal header as an HTTP
- * backend gets it.
+ * backend gets it; `gatecastContext(req)` gives the handler the caller's
+ * connection.
  */
 export function appBackend(listener: RequestListener): BackendFunction {
-  const server = createHttpServer(listener);
+  const bySocket = new WeakMap<object, GatecastRequestContext>();
+  const server = createHttpServer((req, res) => {
+    const context = bySocket.get(req.socket);
+    if (context) requestContexts.set(req, context);
+    listener(req, res);
+  });
   return (req) => new Promise<FunctionResponse>((resolve, reject) => {
     const [inner, outer] = duplexPair();
     inMemory(inner);
     inMemory(outer);
+    const connectionId = req.connectionId;
+    bySocket.set(inner, {
+      connectionId,
+      ...(req.principal ? { principal: req.principal } : {}),
+      push: (message) => {
+        const entry = getConnection(connectionId);
+        if (!entry) return false;
+        entry.push(typeof message === 'string' ? message : JSON.stringify(message));
+        return true;
+      },
+    });
     const headers: Record<string, string | string[]> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (value !== undefined && !HOP_BY_HOP.has(name)) headers[name] = value;
@@ -194,7 +237,17 @@ export interface GrpcBackendOptions {
   /** Service name. Default: `Api`. */
   serviceName?: string;
   /** Each rpc's function, by rpc name (the operation's `operationId`). */
-  methods: Record<string, GrpcMethod>;
+  methods?: Record<string, GrpcMethod>;
+  /**
+   * Where an rpc without a function goes, as the REST call its operation
+   * describes — `appBackend(app)`, so a gRPC client reaches the app's own
+   * endpoints with no code per rpc. A gRPC-path message is transcoded (its
+   * message becomes the method, path, query and body; the JSON answer becomes
+   * the rpc's response, protobuf or JSON as asked; a status ≥ 300 its `{ error,
+   * code }`); anything else — REST paths, inside the spec or not — is passed
+   * to it unchanged.
+   */
+  rest?: BackendFunction;
   /** Largest request body, in bytes. Default 4 MiB. */
   maxBodyBytes?: number;
 }
@@ -229,7 +282,9 @@ export function grpcBackend(options: GrpcBackendOptions): BackendFunction {
   const transcoder = Transcoder.from(compiled.descriptorSet, compiled.httpRules);
   const byPath = new Map(compiled.httpRules.map((rule) => [transcoder.grpcPath(rule), rule] as const));
   const rpcs = new Set(compiled.httpRules.map((rule) => rule.rpc));
-  const unknown = Object.keys(options.methods).filter((name) => !rpcs.has(name));
+  const methods = options.methods ?? {};
+  const rest = options.rest;
+  const unknown = Object.keys(methods).filter((name) => !rpcs.has(name));
   if (unknown.length > 0) throw new Error(`grpcBackend: not an rpc of the spec: ${unknown.join(', ')} (rpcs: ${[...rpcs].join(', ')})`);
   const maxBody = options.maxBodyBytes ?? DEFAULT_TRANSCODE_MAX_BODY;
 
@@ -237,6 +292,12 @@ export function grpcBackend(options: GrpcBackendOptions): BackendFunction {
     if (req.body.length > maxBody) return answer(413, { error: 'request too large' });
     const pathname = req.path.split('?')[0];
     let rule: HttpRule | undefined = byPath.get(pathname);
+    // A REST path whose rpc has no function, or no rpc at all: the REST
+    // backend's, unchanged (its own validation answers for it).
+    if (!rule && rest) {
+      const matched = transcoder.match(req.method, req.path);
+      if (!matched || !methods[matched.rule.rpc]) return rest(req);
+    }
     let message: unknown;
     let protobuf = false;
     try {
@@ -265,7 +326,8 @@ export function grpcBackend(options: GrpcBackendOptions): BackendFunction {
       return answer(400, { error: err instanceof Error ? err.message : 'invalid request' });
     }
     if (rule.streaming !== 'none') return answer(501, { error: `rpc ${rule.rpc} streams: streaming rpcs are not served as messages`, code: GrpcStatus.UNIMPLEMENTED });
-    const method = options.methods[rule.rpc];
+    const method = methods[rule.rpc];
+    if (!method && rest) return viaRest(rule, protobuf ? req.body : transcoder.encodeRequest(rule.rpc, message), protobuf, req);
     if (!method) return answer(501, { error: `rpc ${rule.rpc} is not implemented`, code: GrpcStatus.UNIMPLEMENTED });
 
     let value: unknown;
@@ -285,8 +347,44 @@ export function grpcBackend(options: GrpcBackendOptions): BackendFunction {
       logError(`${logPrefix()}: rpc ${rule.rpc} answered something its response type does not describe:`, err);
       return answer(500, { error: 'internal error', code: GrpcStatus.INTERNAL });
     }
+    return respond(rule, frame, protobuf, wrapped);
+  };
+
+  /** A successful rpc's answer: protobuf bytes, or the operation's JSON (unwrapped). */
+  function respond(rule: HttpRule, frame: Buffer, protobuf: boolean, wrapped: boolean): FunctionResponse {
     if (protobuf) return { status: 200, headers: { 'content-type': PROTOBUF }, body: unframeGrpcMessage(frame).message };
     const decoded = transcoder.grpcToRest(rule.rpc, frame);
     return answer(200, wrapped && decoded !== null && typeof decoded === 'object' ? ((decoded as { result?: unknown }).result ?? null) : decoded);
-  };
+  }
+
+  /** An rpc as the REST call its operation describes, to `rest`; its answer back as the rpc's. ⇄ Rust `via_rest`. */
+  async function viaRest(rule: HttpRule, message: Buffer, protobuf: boolean, req: FunctionRequest): Promise<FunctionResponse> {
+    const call = transcoder.grpcToRest_request(rule.rpc, frameGrpcMessage(message));
+    const headers: FunctionRequest['headers'] = {};
+    for (const [name, value] of Object.entries(req.headers)) if (name !== 'content-type' && name !== 'content-length') headers[name] = value;
+    const body = call.body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(call.body));
+    if (body.length > 0) headers['content-type'] = 'application/json';
+    const answered = normaliseAnswer(await rest!({ ...req, method: call.method, path: call.path, headers, body }));
+    const type = String(answered.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    let value: unknown = null;
+    if (answered.body.length > 0) {
+      if (type !== 'application/json' && !type.endsWith('+json')) {
+        return answer(502, { error: `${call.method} ${call.path} did not answer JSON (HTTP ${answered.statusCode})`, code: GrpcStatus.INTERNAL });
+      }
+      try { value = JSON.parse(answered.body.toString('utf8')); } catch { return answer(502, { error: `${call.method} ${call.path} answered malformed JSON`, code: GrpcStatus.INTERNAL }); }
+    }
+    if (answered.statusCode < 200 || answered.statusCode >= 300) {
+      const said = value !== null && typeof value === 'object' ? (value as { message?: unknown; error?: unknown }) : {};
+      const text = typeof said.message === 'string' ? said.message : typeof said.error === 'string' ? said.error : `HTTP ${answered.statusCode}`;
+      return answer(answered.statusCode, { error: text, code: httpToGrpcStatus(answered.statusCode) });
+    }
+    const wrapped = rule.responseType.endsWith(`.${rule.rpc}Response`);
+    let frame: Buffer;
+    try {
+      frame = transcoder.restToGrpcResponse(rule.rpc, wrapped ? { result: value } : value);
+    } catch (err) {
+      return answer(502, { error: `${call.method} ${call.path} answered something the rpc's response type does not describe: ${err instanceof Error ? err.message : String(err)}`, code: GrpcStatus.INTERNAL });
+    }
+    return respond(rule, frame, protobuf, wrapped);
+  }
 }
