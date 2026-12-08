@@ -1,0 +1,55 @@
+crates/gatecast-core/src/surfaces.rs
+  s_c839e404d51af9::t_c99fc08f751474 415-417,427-431,434,443,447,452-496,498-509
+  s_c839e404d51af9::t_240bb9c1b40a10 497
+  s_c839e404d51af9::t_a7f94deac7c9f0 510
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_f599bd98feb58d 2342-2363,2463
+packages/gatecast/src/browser/shared/strategies.ts
+  s_c839e404d51af9::t_fcf9cff071e53b 8,45-97,198
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_1594843159618b 116-117
+  s_c839e404d51af9::t_c72d052993ffde 1630,2675-2676
+  s_c839e404d51af9::t_662ad02e3d3db2 2939-2957
+packages/gatecast/test/browser/shared-connection.spec.ts
+  s_c839e404d51af9::t_1fc6c3a37458e0 79-80
+  s_c839e404d51af9::t_5d76a9ce6b263f 70-78,81-89
+packages/gatecast/test/browser/server.mjs
+  s_c839e404d51af9::t_5d76a9ce6b263f 6-8,27,39,46-48
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_22e90cb2b785b5 310-335
+  s_c839e404d51af9::t_d0331bd07666db 309
+packages/gatecast/test/frame.test.ts
+  s_c839e404d51af9::t_5d76a9ce6b263f 1-21,23-26,28-62
+  s_c839e404d51af9::t_ff944eb24144f1 27
+  s_c839e404d51af9::t_f9712954ef2b4b 22
+packages/gatecast/src/browser/shared/index.ts
+  s_c839e404d51af9::t_fcf9cff071e53b 14,16
+docs/SHARED-CONNECTION.md
+  s_c839e404d51af9::t_a45d88dd4eb201 3,30-33,35-36,67-72,147-155
+packages/gatecast/src/browser/shared/shared-client.ts
+  s_c839e404d51af9::t_1fc6c3a37458e0 213-214
+packages/gatecast/src/browser/shared/links.ts
+  s_c839e404d51af9::t_fcf9cff071e53b 71-98
+packages/gatecast/test/fixtures/frame.json
+  s_c839e404d51af9::t_2eb6c5fc7bcb00 1-37
+crates/gatecast-core/tests/frame.rs
+  s_c839e404d51af9::t_0e130b681f225d 1-35
+packages/gatecast/src/surfaces.ts
+  s_c839e404d51af9::t_662ad02e3d3db2 486-516,532-535
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d57de4cd10b0ab343383493e42a923e313d890de",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
