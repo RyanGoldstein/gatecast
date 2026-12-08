@@ -852,7 +852,7 @@ export default handler;
 
 ### `shouldHandle` Predicate
 
-The `shouldHandle` property determines whether a handler processes a given request. It can be one of four types:
+The `shouldHandle` property determines whether a handler processes a given request. It can be one of five types:
 
 #### String — Path Prefix
 
@@ -898,6 +898,22 @@ An object whose keys are header names and values are glob strings or RegExps. **
 // Multiple headers — all must match
 { shouldHandle: { 'content-type': 'application/*', 'x-api-key': 'sk-*' } }
 ```
+
+#### List — Several Ways In
+
+An array of entries, any of which admits the request. Each entry names a `host`, a `path` (the string and RegExp rules above) and/or `headers`, and everything it names must match. An entry may take its own `stripPrefix` off the path when it is the one that matched, so a route reachable on its own host and under a path on another host sees the same paths either way:
+
+```typescript
+{
+  shouldHandle: [
+    { host: 'messages.example.com' },
+    { host: 'example.com', path: '/_/messages', stripPrefix: '/_/messages' },
+  ],
+}
+// messages.example.com/socket and example.com/_/messages/socket both reach the route as /socket
+```
+
+The prefix comes off at a segment boundary only (`/_/messages/x`, `/_/messages?q`, `/_/messages`, never `/_/messagesx`). A request is routed once: after its prefix is stripped, it keeps the route it was given. The Rust router has the same form (`ShouldHandle::any_of` with `RouteMatch::host(..).with_path(..).stripping(..)`); a TypeScript route using it is matched by the TypeScript pipeline only on the native listener.
 
 #### Function — Custom Logic
 

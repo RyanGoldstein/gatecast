@@ -1,4 +1,4 @@
-import type { RouteHandler, ShouldHandle } from './hooks.js';
+import type { HeaderMatcher, RouteHandler, RouteMatch, ShouldHandle } from './hooks.js';
 import { describeEngine } from './engine.js';
 import { describeTls } from './tls.js';
 import { describeTelemetry } from './telemetry.js';
@@ -78,7 +78,17 @@ export function describeShouldHandle(shouldHandle: ShouldHandle): string {
   if (typeof shouldHandle === 'function') return '<predicate>';
   if (shouldHandle instanceof RegExp) return `path ${String(shouldHandle)}`;
   if (typeof shouldHandle === 'string') return `path ${shouldHandle}`;
-  const parts = Object.entries(shouldHandle).map(
+  if (Array.isArray(shouldHandle)) {
+    return (shouldHandle as readonly RouteMatch[]).map((entry) => {
+      const parts: string[] = [];
+      if (entry.host !== undefined) parts.push(`host=${entry.host instanceof RegExp ? String(entry.host) : entry.host}`);
+      if (entry.path !== undefined) parts.push(`path ${String(entry.path)}`);
+      if (entry.headers) parts.push(describeShouldHandle(entry.headers));
+      if (entry.stripPrefix) parts.push(`(strips ${entry.stripPrefix})`);
+      return parts.join(' ');
+    }).join(' | ');
+  }
+  const parts = Object.entries(shouldHandle as HeaderMatcher).map(
     ([name, value]) => `${name}=${value instanceof RegExp ? String(value) : value}`,
   );
   return parts.join(' ');

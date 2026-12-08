@@ -301,7 +301,35 @@ export type ShouldHandle =
   | string
   | RegExp
   | HeaderMatcher
+  | readonly RouteMatch[]
   | ((req: IncomingMessage) => boolean | Promise<boolean>);
+
+/**
+ * One way into a route, in a `shouldHandle` list: everything given must
+ * match, and any entry of the list admits the request. A route can then be
+ * reached both on its own host and under a path on another, e.g.
+ *
+ * ```ts
+ * shouldHandle: [
+ *   { host: 'messages.example.com' },
+ *   { host: 'example.com', path: '/_/messages/**', stripPrefix: '/_/messages' },
+ * ]
+ * ```
+ *
+ * `stripPrefix` takes that prefix off the path when the entry is the one that
+ * matched, before the route sees it — so both forms reach the route with the
+ * same paths. It must be a prefix of what `path` matches.
+ */
+export interface RouteMatch {
+  /** Host patterns, with `shouldHandle: { host }`'s semantics. */
+  host?: string | RegExp | readonly string[];
+  /** A path prefix, or a glob when it has `*`, or a RegExp — as the string and RegExp forms. */
+  path?: string | RegExp;
+  /** Other headers, as a `HeaderMatcher`: all must match. */
+  headers?: HeaderMatcher;
+  /** Removed from the path when this entry matched. */
+  stripPrefix?: string;
+}
 
 /**
  * A route handler is a set of proxy hooks combined with a `shouldHandle`

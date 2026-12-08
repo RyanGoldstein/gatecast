@@ -1,7 +1,7 @@
 import { IncomingMessage } from 'node:http';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { defaultHooks, hookMaskOf, RouteHandler, ShouldHandle, HeaderMatcher } from './hooks.js';
+import { defaultHooks, hookMaskOf, RouteHandler, ShouldHandle, HeaderMatcher, type RouteMatch } from './hooks.js';
 import { createPrincipalLookup, type PrincipalResolver } from './match-context.js';
 import { activeEngine } from './engine.js';
 import { hostMatchesAny } from './host.js';
@@ -49,6 +49,11 @@ export async function matchRequest(
 ): Promise<boolean> {
   const path = req.url ?? '/';
 
+  // A list — any entry admits it (see `matchRequestDetail` for which)
+  if (Array.isArray(shouldHandle)) {
+    return (shouldHandle as readonly RouteMatch[]).some((entry) => matchEntry(entry, req));
+  }
+
   // Function — delegate entirely
   if (typeof shouldHandle === 'function') {
     return shouldHandle(req);
@@ -68,7 +73,59 @@ export async function matchRequest(
   }
 
   // Object — header matcher (all entries must match)
-  return matchHeaders(shouldHandle, req);
+  return matchHeaders(shouldHandle as HeaderMatcher, req);
+}
+
+/** Which way a request matched: the `stripPrefix` of the list entry that admitted it, if any. */
+export interface RouteMatchResult {
+  stripPrefix?: string;
+}
+
+/**
+ * `matchRequest`, saying which way: null for no match; for a list, the first
+ * entry that matches decides the `stripPrefix`.
+ */
+export async function matchRequestDetail(shouldHandle: ShouldHandle, req: IncomingMessage): Promise<RouteMatchResult | null> {
+  if (Array.isArray(shouldHandle)) {
+    for (const entry of shouldHandle as readonly RouteMatch[]) {
+      if (matchEntry(entry, req)) return entry.stripPrefix ? { stripPrefix: entry.stripPrefix } : {};
+    }
+    return null;
+  }
+  return (await matchRequest(shouldHandle, req)) ? {} : null;
+}
+
+/** A path pattern with the string and RegExp forms' rules: a prefix, or a glob with `*`, or a RegExp. */
+function matchPath(pattern: string | RegExp, path: string): boolean {
+  if (pattern instanceof RegExp) return pattern.test(path);
+  return pattern.includes('*') ? routerGlob(pattern, path) : path.startsWith(pattern);
+}
+
+/** One list entry: everything it names must match. An entry naming nothing matches nothing. */
+function matchEntry(entry: RouteMatch, req: IncomingMessage): boolean {
+  if (entry.path === undefined && entry.host === undefined && entry.headers === undefined) return false;
+  if (entry.path !== undefined && !matchPath(entry.path, req.url ?? '/')) return false;
+  if (entry.host !== undefined && !matchHeaders({ host: entry.host as string | readonly string[] }, req)) return false;
+  if (entry.headers !== undefined && !matchHeaders(entry.headers, req)) return false;
+  return true;
+}
+
+/** Where the request's URL was before a route's `stripPrefix` took its prefix off. */
+export const ORIGINAL_URL = Symbol.for('gatecast.originalUrl');
+
+/**
+ * Take `prefix` off the request's path, at a segment boundary only
+ * (`/_/messages` strips from `/_/messages/x` and `/_/messages?q`, never from
+ * `/_/messagesx`). The URL before is kept at `ORIGINAL_URL`.
+ */
+export function stripRoutePrefix(req: IncomingMessage, prefix: string): void {
+  const url = req.url ?? '/';
+  if (!url.startsWith(prefix)) return;
+  const rest = url.slice(prefix.length);
+  if (rest !== '' && !rest.startsWith('/') && !rest.startsWith('?')) return;
+  const holder = req as IncomingMessage & { [ORIGINAL_URL]?: string };
+  holder[ORIGINAL_URL] ??= url;
+  req.url = rest.startsWith('/') ? rest : `/${rest}`;
 }
 
 function matchHeaders(matcher: HeaderMatcher, req: IncomingMessage): boolean {
@@ -174,7 +231,25 @@ export function createRouter(
   // all. Known once, at construction, so the common deployment pays nothing.
   const anyClaims = handlers.some((handler) => handler.matchPrincipal !== undefined);
 
-  return async (req: IncomingMessage): Promise<ResolvedRoute> =>
+  // A request is routed once. Choosing a route may strip a prefix from its URL
+  // (a list entry's `stripPrefix`), after which matching again could choose
+  // another route — so a request asked about twice gets its first answer.
+  const chosen = new WeakMap<IncomingMessage, ResolvedRoute>();
+  const select = (req: IncomingMessage, handler: RouteHandler, match: RouteMatchResult | null | undefined): ResolvedRoute => {
+    if (match?.stripPrefix) stripRoutePrefix(req, match.stripPrefix);
+    const route = resolveRoute(handler);
+    chosen.set(req, route);
+    return route;
+  };
+
+  return async (req: IncomingMessage): Promise<ResolvedRoute> => {
+    const already = chosen.get(req);
+    if (already) return already;
+    return route(req);
+  };
+
+  async function route(req: IncomingMessage): Promise<ResolvedRoute> {
+    return (
     // Timed HERE, at the whole-stage boundary, and deliberately NOT around
     // `routerGlob`. A single glob match is ~19ns; a `performance.now()` pair
     // costs more than the work it would measure, so timing the inner call would
@@ -187,20 +262,24 @@ export function createRouter(
       if (!anyClaims) {
         // Fast path, byte-for-byte the pre-3.0 behaviour.
         for (const handler of handlers) {
-          if (await matchRequest(handler.shouldHandle, req)) return resolveRoute(handler);
+          const match = await matchRequestDetail(handler.shouldHandle, req);
+          if (match) return select(req, handler, match);
         }
         return fallback ? resolveRoute(fallback) : defaultHooks;
       }
 
       const candidates: RouteHandler[] = [];
+      const matches = new Map<RouteHandler, RouteMatchResult>();
       for (const handler of handlers) {
-        if (await matchRequest(handler.shouldHandle, req)) {
+        const match = await matchRequestDetail(handler.shouldHandle, req);
+        if (match) {
+          matches.set(handler, match);
           // A candidate with no claim condition accepts anyone phase 1 admitted,
           // so nothing after it can be reached and there is no point resolving
           // identity for the rest. Stop here — this is also why a
           // claim-conditioned route must be ordered BEFORE its catch-all.
           if (handler.matchPrincipal === undefined) {
-            if (candidates.length === 0) return resolveRoute(handler);
+            if (candidates.length === 0) return select(req, handler, match);
             candidates.push(handler);
             break;
           }
@@ -214,10 +293,10 @@ export function createRouter(
       // scheme, so two routes naming `oidc` verify once between them.
       const principalFor = createPrincipalLookup(req, resolvePrincipal);
       for (const handler of candidates) {
-        if (handler.matchPrincipal === undefined) return resolveRoute(handler);
+        if (handler.matchPrincipal === undefined) return select(req, handler, matches.get(handler));
         try {
           if (await handler.matchPrincipal(await principalFor(handler.auth, handler.authConfig))) {
-            return resolveRoute(handler);
+            return select(req, handler, matches.get(handler));
           }
         } catch {
           // A condition that throws is "not this route" — it must not decide the
@@ -225,7 +304,9 @@ export function createRouter(
         }
       }
       return fallback ? resolveRoute(fallback) : defaultHooks;
-    });
+    })
+    );
+  }
 }
 
 /** A route handler together with the file it came from. */

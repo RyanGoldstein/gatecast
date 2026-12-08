@@ -1242,6 +1242,29 @@ async fn forward(
                 }
             }
         }
+        // A route reached through a list entry with a `strip_prefix` sees the
+        // path without it from here on — TypeScript's router strips when it
+        // chooses the route. Only for a route served here: a delegated request
+        // is routed (and stripped) again by the pipeline it is handed to.
+        if let gatecast_core::pipeline::Decision::Proceed { route, .. } = &decision {
+            let head = gatecast_core::route::RequestHead { path: &path, headers: &headers };
+            let stripped = policy
+                .route(*route)
+                .and_then(|r| r.should_handle.strip_for(&head))
+                .and_then(|prefix| gatecast_core::route::strip_route_prefix(&path, prefix));
+            if let Some(stripped) = stripped {
+                let mut builder = http::Uri::builder();
+                if let Some(scheme) = parts.uri.scheme() {
+                    builder = builder.scheme(scheme.clone());
+                }
+                if let Some(authority) = parts.uri.authority() {
+                    builder = builder.authority(authority.clone());
+                }
+                if let Ok(uri) = builder.path_and_query(stripped.as_str()).build() {
+                    parts.uri = uri;
+                }
+            }
+        }
         match decision {
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);

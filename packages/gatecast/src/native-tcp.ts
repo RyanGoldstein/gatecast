@@ -74,7 +74,9 @@ export interface NativeRoutePlan {
 function matcher(should: ShouldHandle | undefined): { path: string } | { host: string[] } | undefined {
   if (typeof should === 'string') return { path: should };
   if (!should || typeof should === 'function' || should instanceof RegExp) return undefined;
-  const entries = Object.entries(should);
+  // A list (`RouteMatch[]`, with per-entry `stripPrefix`): matched by this pipeline only.
+  if (Array.isArray(should)) return undefined;
+  const entries = Object.entries(should as Record<string, unknown>);
   if (entries.length !== 1 || entries[0][0].toLowerCase() !== 'host') return undefined;
   const value = entries[0][1] as unknown;
   if (typeof value === 'string') return { host: [value] };

@@ -66,6 +66,76 @@ pub enum ShouldHandle {
     Path { pattern: String, compiled: Option<Pattern> },
     /// Every named header must match. `host` is compiled with host semantics.
     Headers(Vec<(String, HeaderMatch)>),
+    /// Any entry admits the request — TypeScript's `RouteMatch[]`. An entry may
+    /// combine a path and headers (host among them) and strip its own prefix.
+    AnyOf(Vec<RouteMatch>),
+}
+
+/// One way into a route, in [`ShouldHandle::AnyOf`]: everything it names must
+/// match. ⇄ TypeScript's `RouteMatch`.
+#[derive(Debug, Clone, Default)]
+pub struct RouteMatch {
+    /// A path prefix, or a glob with `*` — [`ShouldHandle::path`]'s rules.
+    pub path: Option<ShouldHandle>,
+    /// Headers, `host` with host semantics; all must match.
+    pub headers: Vec<(String, HeaderMatch)>,
+    /// Taken off the path when this entry is the one that matched.
+    pub strip_prefix: Option<String>,
+}
+
+impl RouteMatch {
+    /// An entry matching hosts (any of `patterns`).
+    pub fn host(patterns: &[&str]) -> Self {
+        RouteMatch {
+            headers: vec![("host".to_string(), HeaderMatch::Host(patterns.iter().map(|p| HostPattern::compile(p)).collect()))],
+            ..RouteMatch::default()
+        }
+    }
+
+    /// Also require this path (a prefix, or a glob with `*`).
+    pub fn with_path(mut self, pattern: &str) -> Self {
+        self.path = Some(ShouldHandle::path(pattern));
+        self
+    }
+
+    /// Also require this header (a glob; `host` gets host semantics).
+    pub fn with_header(mut self, name: &str, pattern: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        let matcher = if lower == "host" { HeaderMatch::Host(vec![HostPattern::compile(pattern)]) } else { HeaderMatch::Glob(Pattern::compile(pattern)) };
+        self.headers.push((lower, matcher));
+        self
+    }
+
+    /// Strip `prefix` from the path when this entry matched.
+    pub fn stripping(mut self, prefix: &str) -> Self {
+        self.strip_prefix = Some(prefix.to_string());
+        self
+    }
+
+    /// An entry naming nothing matches nothing. ⇄ TypeScript `matchEntry`.
+    fn matches(&self, request: &RequestHead) -> bool {
+        if self.path.is_none() && self.headers.is_empty() {
+            return false;
+        }
+        if let Some(path) = &self.path {
+            if !path.matches(request) {
+                return false;
+            }
+        }
+        ShouldHandle::headers_match(&self.headers, request)
+    }
+}
+
+/// Take `prefix` off `path_and_query` at a segment boundary only: `/_/m`
+/// strips from `/_/m/x` and `/_/m?q` (to `/x`, `/?q`) and from `/_/m` (to
+/// `/`), never from `/_/mx`. `None` when it does not apply. ⇄ TypeScript
+/// `stripRoutePrefix`.
+pub fn strip_route_prefix(path_and_query: &str, prefix: &str) -> Option<String> {
+    let rest = path_and_query.strip_prefix(prefix)?;
+    if !(rest.is_empty() || rest.starts_with('/') || rest.starts_with('?')) {
+        return None;
+    }
+    Some(if rest.starts_with('/') { rest.to_string() } else { format!("/{rest}") })
 }
 
 impl ShouldHandle {
@@ -129,21 +199,41 @@ impl ShouldHandle {
         )])
     }
 
+    /// Any of several entries. ⇄ TypeScript's `shouldHandle: RouteMatch[]`.
+    pub fn any_of(entries: Vec<RouteMatch>) -> Self {
+        ShouldHandle::AnyOf(entries)
+    }
+
+    /// The prefix to strip for this request: the `strip_prefix` of the first
+    /// [`ShouldHandle::AnyOf`] entry that matches it. ⇄ TypeScript
+    /// `matchRequestDetail`.
+    pub fn strip_for(&self, request: &RequestHead) -> Option<&str> {
+        match self {
+            ShouldHandle::AnyOf(entries) => entries.iter().find(|e| e.matches(request)).and_then(|e| e.strip_prefix.as_deref()),
+            _ => None,
+        }
+    }
+
+    fn headers_match(entries: &[(String, HeaderMatch)], request: &RequestHead) -> bool {
+        entries.iter().all(|(name, matcher)| {
+            match request.header(name) {
+                // An ABSENT header is a mismatch, never a pass. A matcher
+                // that ignored absence would make `{ host: … }` match a
+                // request carrying no Host at all.
+                None => false,
+                Some(value) => matcher.matches(value),
+            }
+        })
+    }
+
     fn matches(&self, request: &RequestHead) -> bool {
         match self {
             ShouldHandle::Path { pattern, compiled } => match compiled {
                 Some(p) => p.matches(request.path),
                 None => request.path.starts_with(pattern.as_str()),
             },
-            ShouldHandle::Headers(entries) => entries.iter().all(|(name, matcher)| {
-                match request.header(name) {
-                    // An ABSENT header is a mismatch, never a pass. A matcher
-                    // that ignored absence would make `{ host: … }` match a
-                    // request carrying no Host at all.
-                    None => false,
-                    Some(value) => matcher.matches(value),
-                }
-            }),
+            ShouldHandle::Headers(entries) => ShouldHandle::headers_match(entries, request),
+            ShouldHandle::AnyOf(entries) => entries.iter().any(|e| e.matches(request)),
         }
     }
 }
@@ -266,6 +356,63 @@ impl Router {
             }
         }
         Decision::NoMatch
+    }
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod any_of_tests {
+    use super::*;
+
+    fn messages() -> Router {
+        Router::new(vec![
+            Route::new(
+                "messages",
+                ShouldHandle::any_of(vec![
+                    RouteMatch::host(&["messages.example.com"]),
+                    RouteMatch::host(&["example.com"]).with_path("/_/messages").stripping("/_/messages"),
+                ]),
+            ),
+            Route::new("site", ShouldHandle::host_any(&["example.com"])),
+        ])
+    }
+
+    fn decide(router: &Router, host: &str, path: &str) -> (Decision, Option<String>) {
+        let headers = vec![("host".to_string(), host.to_string())];
+        let head = RequestHead { path, headers: &headers };
+        let decision = router.resolve(&head);
+        let strip = match decision {
+            Decision::Route(i) => router.routes()[i].should_handle.strip_for(&head).map(str::to_string),
+            _ => None,
+        };
+        (decision, strip)
+    }
+
+    #[test]
+    fn its_own_host_or_a_path_on_another_and_only_the_second_strips() {
+        let router = messages();
+        assert_eq!(decide(&router, "messages.example.com", "/socket"), (Decision::Route(0), None));
+        assert_eq!(decide(&router, "example.com:443", "/_/messages/socket"), (Decision::Route(0), Some("/_/messages".into())));
+        assert_eq!(decide(&router, "example.com", "/docs"), (Decision::Route(1), None));
+    }
+
+    #[test]
+    fn the_strip_is_at_a_segment_boundary_as_TypeScript_does() {
+        assert_eq!(strip_route_prefix("/_/messages/socket?x=1", "/_/messages").as_deref(), Some("/socket?x=1"));
+        assert_eq!(strip_route_prefix("/_/messages", "/_/messages").as_deref(), Some("/"));
+        assert_eq!(strip_route_prefix("/_/messages?x=1", "/_/messages").as_deref(), Some("/?x=1"));
+        assert_eq!(strip_route_prefix("/_/messagesx", "/_/messages"), None);
+        assert_eq!(strip_route_prefix("/other", "/_/messages"), None);
+    }
+
+    #[test]
+    fn an_entry_naming_nothing_matches_nothing_and_headers_all_must_match() {
+        let headers = vec![("host".to_string(), "h".to_string()), ("x-tenant".to_string(), "acme".to_string())];
+        let head = RequestHead { path: "/api/1", headers: &headers };
+        assert!(!ShouldHandle::any_of(vec![RouteMatch::default()]).matches(&head));
+        let tenant = |p: &str| ShouldHandle::any_of(vec![RouteMatch { path: Some(ShouldHandle::path("/api")), ..RouteMatch::default() }.with_header("x-tenant", p)]);
+        assert!(tenant("a*").matches(&head));
+        assert!(!tenant("z*").matches(&head));
     }
 }
 
