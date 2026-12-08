@@ -49,6 +49,7 @@ jobs:
       - run: cargo test --workspace
       - run: npm run build:debug -w @gatecast/native
       - run: cargo build -p gatecast-server
+      - run: npx -w gatecast playwright install --with-deps chromium
       - run: npm run checks -w gatecast
 
   addon:

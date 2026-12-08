@@ -8,3 +8,5 @@ packages/native/index.d.ts
 .idea/
 *.log
 .npmrc
+test-results/
+playwright-report/
