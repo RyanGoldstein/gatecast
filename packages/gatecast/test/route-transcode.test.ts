@@ -62,6 +62,8 @@ beforeAll(async () => {
     transcode: { spec: ${JSON.stringify(SPEC)}, expose: 'grpc', packageName: 'petstore', serviceName: 'PetStore' },
   };`);
   proxy = await startServer({
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    h2c: true,
     port: 0, logPrefix: 'route-transcode', handlersDir, builtinPlugins: false,
     backends: { pets: `http://127.0.0.1:${backendPort}` },
   });

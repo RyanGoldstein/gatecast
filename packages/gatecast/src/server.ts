@@ -329,12 +329,20 @@ export interface ServerOptions {
   tls?: TlsOptions;
 
   /**
-   * HTTP/2 beside HTTP/1.1 on every listener (default `true`): by ALPN over
-   * TLS, and with prior knowledge (the HTTP/2 preface — what gRPC clients
-   * send) over plaintext. WebSockets stay on HTTP/1.1. `false` serves HTTP/1.1
-   * only. See `http2.ts`.
+   * HTTP/2 beside HTTP/1.1 on TLS listeners, by ALPN (default `true`).
+   * WebSockets stay on HTTP/1.1. `false` serves HTTP/1.1 only. See `http2.ts`.
    */
   http2?: boolean;
+
+  /**
+   * HTTP/2 with prior knowledge on PLAINTEXT listeners too (default `false`):
+   * each new connection's first bytes are read to tell the HTTP/2 preface
+   * (what a gRPC client sends without TLS) from HTTP/1.1. Off by default: the
+   * load balancer in front of a plaintext gateway speaks HTTP/1.1, and reading
+   * ahead on every connection is work most deployments never need. Needs
+   * `http2` (not `false`).
+   */
+  h2c?: boolean;
 
   /**
    * Serve the browser files (`<prefix>/client.js`, its types and worker) even
@@ -1944,13 +1952,18 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       },
     );
-  }, nativeTcpBindings || attachTarget ? undefined : tls, http2 && !attachTarget, listenerLimits);
+  }, nativeTcpBindings || attachTarget ? undefined : tls, http2 && !attachTarget, listenerLimits, options.h2c === true);
 
   // 6. WebSocket upgrade handling
   // HTTP/3 connections are served here (see the QUIC listener above).
   mainServer = server;
 
   server.on('upgrade', async (req: IncomingMessage, socket, head) => {
+    // ⚠ Node takes its own 'error' handler off a socket before emitting
+    // 'upgrade', and this handler awaits (auth, limits) before the WebSocket
+    // takes it: a reset in between would end the PROCESS. Destroying is
+    // the whole answer — there is nothing to say to a peer that is gone.
+    socket.on('error', () => socket.destroy());
     try {
       debug('[server] WS upgrade %s', req.url);
 
@@ -2170,6 +2183,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       headerTimeoutMs: headersMs,
       backendTimeoutMs: backendHeadersMs,
       maxHeaderBytes,
+      h2c: options.h2c === true,
       wsMaxMessageBytes: options.websocket?.maxMessageBytes,
       // The server's limits with every route's own (scoped) — Rust compiles its own.
       limits: options.limits === undefined && rateLimits.length === 0 ? undefined
@@ -2236,7 +2250,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           res.end(JSON.stringify({ error: 'Internal server error' }));
         }
       }
-    }, surfaceTls, http2, listenerLimits);
+    }, surfaceTls, http2, listenerLimits, options.h2c === true);
     if (surfaceTls) {
       watchTlsMaterial(extra, surfaceTls, {
         log: (message) => logInfo(`${logPrefix()}: :${port} ${message}`),

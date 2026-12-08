@@ -77,6 +77,8 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
     const echoPort = await new Promise<number>((r) => echo.listen(0, '127.0.0.1', () => r((echo.address() as { port: number }).port)));
 
     ts = await startServer({
+      // Plaintext HTTP/2 (prior knowledge) is opt-in, in both runtimes.
+      h2c: true,
       port: 0,
       logPrefix: 'h2-parity-ts',
       handlersDir: false,
@@ -90,7 +92,7 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
     const port = await freePort();
     dir = mkdtempSync(join(tmpdir(), 'gatecast-h2-parity-'));
     const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({ port, backend: `127.0.0.1:${echoPort}` }));
+    writeFileSync(config, JSON.stringify({ port, backend: `127.0.0.1:${echoPort}`, h2c: true }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);

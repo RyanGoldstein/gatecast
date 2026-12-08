@@ -99,6 +99,8 @@ describe.runIf(nativeAvailable())('the native listener in front of startServer',
       'c-rooms.js': `export default { name: 'rooms', shouldHandle: '/rooms', backend: 'web', auth: false, messaging: true };`,
     });
     proxy = await startServer({
+      // The HTTP/2 case speaks plaintext prior knowledge, which is opt-in.
+      h2c: true,
       port: 0,
       logPrefix: 'native-listener',
       handlersDir: routes,

@@ -93,6 +93,8 @@ async fn start_proxy(backend: SocketAddr) -> SocketAddr {
         default_method: None,
     };
     let mut config = ProxyConfig::new(Backend::http(backend.to_string()));
+    // Native gRPC tests speak plaintext HTTP/2 (prior knowledge), which is opt-in.
+    config.h2c = true;
     config.policy = Some(Arc::new(set));
     config.backends = HashMap::from([("pets".to_string(), Backend::http(backend.to_string()))]);
     let compiled = gatecast_proxy::transcode::compile_transcode("petstore", SPEC, Some("petstore".into()), Some("PetStore".into()), None).unwrap();

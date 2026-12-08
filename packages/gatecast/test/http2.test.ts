@@ -43,6 +43,8 @@ afterAll(async () => {
 
 async function gateway(extra: Record<string, unknown> = {}): Promise<{ proxy: StartServerResult; port: number }> {
   const proxy = await startServer({
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    h2c: true,
     port: 0,
     logPrefix: 'http2',
     handlersDir: false,

@@ -135,7 +135,10 @@ async fn HTTP2_is_2_and_HTTP3_is_3() {
     let backend = start_backend().await;
 
     // HTTP/2 (prior knowledge) on the TCP listener.
-    let tcp = HttpServer::bind("127.0.0.1:0".parse().unwrap(), ProxyConfig::new(Backend::http(backend.to_string()))).await.unwrap();
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    let mut h2c = ProxyConfig::new(Backend::http(backend.to_string()));
+    h2c.h2c = true;
+    let tcp = HttpServer::bind("127.0.0.1:0".parse().unwrap(), h2c).await.unwrap();
     let tcp_addr = tcp.local_addr();
     tokio::spawn(tcp.serve());
     let client: Client<HttpConnector, Full<Bytes>> = Client::builder(TokioExecutor::new()).http2_only(true).build(HttpConnector::new());

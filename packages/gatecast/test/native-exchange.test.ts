@@ -55,7 +55,8 @@ describe.runIf(nativeAvailable())('the exchange bridge: Rust owns the port, Node
     });
     const native = createRequire(import.meta.url)('@gatecast/native') as Native;
     handler = new native.ExchangeHandler((exchange) => serveExchange(server, exchange));
-    listener = await native.NativeListener.start({ port: 0, delegate: '127.0.0.1:9', routes: '[]', exchangeHandler: handler.id, preStopMs: 0, drainTimeoutMs: 100 });
+    // `h2c`: the HTTP/2 case below speaks plaintext prior knowledge, which is opt-in.
+    listener = await native.NativeListener.start({ port: 0, delegate: '127.0.0.1:9', routes: '[]', exchangeHandler: handler.id, preStopMs: 0, drainTimeoutMs: 100, h2c: true });
     port = listener.port;
   });
 

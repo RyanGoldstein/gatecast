@@ -62,6 +62,8 @@ beforeAll(async () => {
   writeFileSync(join(routesDir, 'a-chat.js'), `export default { name: 'chat', shouldHandle: '/chat', auth: false, messaging: true };`);
   writeFileSync(join(routesDir, 'b-echo.js'), `export default { name: 'echo', shouldHandle: '/echo', auth: false };`);
   server = await startServer({
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    h2c: true,
     port: 0, logPrefix: 'h2-ws', handlersDir: routesDir, backends: { default: 'http://127.0.0.1:9' },
     denyPaths: ['/blocked'],
   });
@@ -136,7 +138,7 @@ describe.skipIf(!existsSync(RUST_BIN))('WebSockets over HTTP/2 — gatecast-serv
     dir = mkdtempSync(join(tmpdir(), 'gc-h2ws-'));
     const config = join(dir, 'proxy.json');
     writeFileSync(config, JSON.stringify({
-      port, backend: '127.0.0.1:9',
+      port, backend: '127.0.0.1:9', h2c: true,
       routes: [{ name: 'chat', path: '/chat', messaging: true, auth: false }, { name: 'echo', path: '/echo', auth: false }],
       control: { prefix: '/_', endpoints: ['callback', 'message'] },
     }));

@@ -97,6 +97,8 @@ async fn start_proxy() -> (SocketAddr, Seen) {
     };
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let mut config = ProxyConfig::new(Backend::http(backend.to_string()));
+    // `over_HTTP2_…` speaks plaintext HTTP/2 (prior knowledge), which is opt-in.
+    config.h2c = true;
     config.policy = Some(Arc::new(set));
     config.backends = HashMap::from([("primary".to_string(), Backend::http(backend.to_string()))]);
     config.delegate_exchange = Some(Arc::new(Recording(Arc::clone(&seen))));

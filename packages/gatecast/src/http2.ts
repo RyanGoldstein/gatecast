@@ -96,6 +96,8 @@ export function sniff(socket: Socket, http1: (socket: Socket) => void, http2: (s
   const decide = (to: (socket: Socket) => void): void => {
     socket.off('data', onData);
     socket.off('end', onEnd);
+    // The receiving server attaches its own 'error' handler as it takes the socket.
+    socket.off('error', onError);
     socket.setTimeout(0);
     socket.pause();
     if (seen.length > 0) socket.unshift(seen);
@@ -111,8 +113,18 @@ export function sniff(socket: Socket, http1: (socket: Socket) => void, http2: (s
   };
   // Ended before deciding: HTTP/1.1 answers whatever arrived (or nothing).
   const onEnd = (): void => decide(http1);
+  // ⚠ Until a server takes the socket, nothing else listens for its errors —
+  // and an 'error' with no listener ends the PROCESS. A connection reset
+  // before its first byte (a load balancer's TCP health check, a client that
+  // gave up) did exactly that in production (fd-proxy 3.2.0, 2026-12-08).
+  const onError = (): void => {
+    socket.off('data', onData);
+    socket.off('end', onEnd);
+    socket.destroy();
+  };
   socket.on('data', onData);
   socket.on('end', onEnd);
+  socket.on('error', onError);
   socket.setTimeout(SNIFF_TIMEOUT_MS, () => socket.destroy());
 }
 

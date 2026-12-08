@@ -59,6 +59,9 @@ pub struct ServerConfig {
     /// Largest request head — TypeScript's `maxHeaderBytes`. Default 16 KiB.
     #[serde(default, rename = "maxHeaderBytes")]
     pub max_header_bytes: Option<usize>,
+    /// HTTP/2 with prior knowledge on plaintext — TypeScript's `h2c`. Default false.
+    #[serde(default)]
+    pub h2c: bool,
     /// Request/response over a connection — TypeScript's `rpc`.
     #[serde(default)]
     pub rpc: RpcFileConfig,
@@ -659,6 +662,9 @@ mod tests {
         assert_eq!(config.timeouts.headers(), Some(std::time::Duration::from_millis(5000)));
         assert_eq!(config.timeouts.backend_headers(), None, "0 turns it off");
         assert_eq!(config.max_header_bytes, Some(32768));
+        assert!(!config.h2c, "plaintext HTTP/2 is opt-in");
+        let h2c: ServerConfig = serde_json::from_str(r#"{"backend":"x","h2c":true}"#).unwrap();
+        assert!(h2c.h2c);
         assert_eq!((config.rpc.max_in_flight, config.rpc.timeout_ms), (Some(4), Some(1000)));
         let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
         assert_eq!(defaults.timeouts.headers(), Some(gatecast_proxy::DEFAULT_HEADER_TIMEOUT));

@@ -274,6 +274,8 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
   headerTimeoutMs?: number;
   backendTimeoutMs?: number;
   maxHeaderBytes?: number;
+  /** `h2c`: HTTP/2 with prior knowledge on a plaintext listener. */
+  h2c?: boolean;
   wsMaxMessageBytes?: number;
   /** `limits`, as JSON. */
   limits?: string;
@@ -333,6 +335,7 @@ export async function startNativeTcp(bindings: NativeTcpBindings, server: Server
       headerTimeoutMs: settings.headerTimeoutMs,
       backendTimeoutMs: settings.backendTimeoutMs,
       maxHeaderBytes: settings.maxHeaderBytes,
+      h2c: settings.h2c,
       wsMaxMessageBytes: settings.wsMaxMessageBytes,
       limits: settings.limits,
       ipLists: settings.ipLists,

@@ -45,6 +45,8 @@ beforeAll(async () => {
   backend = createServer((_req, res) => res.end('ok'));
   await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
   proxy = await startServer({
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    h2c: true,
     port: 0,
     logPrefix: 'protocol-telemetry',
     handlersDir: false,

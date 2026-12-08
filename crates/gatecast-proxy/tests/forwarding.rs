@@ -223,7 +223,10 @@ async fn accepts_http2_inbound_and_forwards_it() {
     // HTTP/1.1 backend client. Every other test here uses an HTTP/1.1 client,
     // which is exactly why it went unnoticed until the binary met real traffic.
     let backend = start_backend().await;
-    let proxy = start_proxy(ProxyConfig::new(Backend::http(backend.to_string()))).await;
+    // Plaintext HTTP/2 (prior knowledge) is opt-in.
+    let mut config = ProxyConfig::new(Backend::http(backend.to_string()));
+    config.h2c = true;
+    let proxy = start_proxy(config).await;
 
     let client: Client<HttpConnector, Full<Bytes>> = Client::builder(TokioExecutor::new())
         .http2_only(true)

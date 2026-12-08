@@ -305,6 +305,10 @@ pub struct ProxyConfig {
     /// Largest request head (request line and headers) — TypeScript's
     /// `maxHeaderBytes`. HTTP/1.1; larger is 431. Default 16 KiB, Node's.
     pub max_header_bytes: usize,
+    /// HTTP/2 with prior knowledge on the PLAINTEXT listener too — TypeScript's
+    /// `h2c`. Default false: plaintext connections are HTTP/1.1 only, and
+    /// HTTP/2 is offered by ALPN over TLS.
+    pub h2c: bool,
     /// `limits.rate` (`docs/LIMITS.md` §2). `None`: no rate limits.
     pub limiter: Option<Arc<crate::rate_store::RateLimiter>>,
     /// `limits.connections` and `limits.subscriptionsPerConnection` (§3).
@@ -456,6 +460,7 @@ impl ProxyConfig {
             sse_keep_alive: Some(DEFAULT_SSE_KEEPALIVE),
             header_timeout: Some(DEFAULT_HEADER_TIMEOUT),
             max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
+            h2c: false,
             limiter: None,
             connection_caps: Default::default(),
             ip_list: None,
@@ -789,6 +794,17 @@ fn connection_builder(config: &ProxyConfig) -> auto::Builder<TokioExecutor> {
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(config.header_timeout)
         // hyper refuses a buffer under 8 KiB.
+        .max_buf_size(config.max_header_bytes.max(8 * 1024));
+    builder
+}
+
+/// The HTTP/1.1-only connection builder, with `connection_builder`'s HTTP/1.1
+/// limits: a plaintext listener without `h2c`.
+fn http1_builder(config: &ProxyConfig) -> hyper::server::conn::http1::Builder {
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(config.header_timeout)
         .max_buf_size(config.max_header_bytes.max(8 * 1024));
     builder
 }
@@ -3509,11 +3525,21 @@ impl HttpServer {
                     // request extensions. Without it the handshake returns 101
                     // and the socket is then closed, which looks like a
                     // network fault.
-                    None => {
+                    // Plaintext: HTTP/1.1 only unless `h2c` — no reading ahead for
+                    // the HTTP/2 preface otherwise. ⇄ TypeScript's `createListener`.
+                    // ⚠ hyper's own HTTP/1.1 builder, not `auto`'s `http1_only()`:
+                    // `serve_connection_with_upgrades` reads the version off the
+                    // wire whatever the builder says (hyper-util 0.1.20).
+                    None if config.h2c => {
                         connection_builder(&config)
                             .serve_connection_with_upgrades(TokioIo::new(stream), service_for(None, None))
                             .await
                     }
+                    None => http1_builder(&config)
+                        .serve_connection(TokioIo::new(stream), service_for(None, None))
+                        .with_upgrades()
+                        .await
+                        .map_err(Into::into),
                 };
                 if let Err(err) = served {
                     // A client that hangs up mid-request is ordinary, not an

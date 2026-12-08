@@ -248,13 +248,16 @@ function nodeLimits(limits: ListenerLimits): { headersTimeout?: number; requestT
   return out;
 }
 
-/** The listener: HTTP/1.1, plus HTTP/2 unless `http2` is false (see `http2.ts`). */
-export function createListener(handler: RequestListener, tls?: TlsOptions, http2 = true, limits: ListenerLimits = {}): Server {
+/**
+ * The listener: HTTP/1.1, plus HTTP/2 unless `http2` is false — by ALPN over
+ * TLS, and over plaintext only with `h2c` (prior knowledge, `http2.ts`).
+ */
+export function createListener(handler: RequestListener, tls?: TlsOptions, http2 = true, limits: ListenerLimits = {}, h2c = false): Server {
   const node = nodeLimits(limits);
   const server = tls
     ? (createHttpsServer({ ...secureContext(tls), ...node }, handler) as unknown as Server)
     : createHttpServer(node, handler);
-  if (http2) attachHttp2(server, handler);
+  if (http2 && (tls !== undefined || h2c)) attachHttp2(server, handler);
   return server;
 }
 

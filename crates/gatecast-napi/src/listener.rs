@@ -119,6 +119,10 @@ pub struct NativeListenerOptions {
     pub backend_timeout_ms: Option<f64>,
     /// `maxHeaderBytes`. Default 16 KiB.
     pub max_header_bytes: Option<u32>,
+    /// `h2c`: HTTP/2 with prior knowledge on a plaintext listener. Default false.
+    /// Named explicitly: napi-rs would camel-case it to `h2C`.
+    #[napi(js_name = "h2c")]
+    pub h2c: Option<bool>,
     /// `websocket.maxMessageBytes`. Default 8 MiB.
     pub ws_max_message_bytes: Option<u32>,
     /// `limits` (`docs/LIMITS.md` §2, §3), as JSON.
@@ -277,6 +281,7 @@ impl NativeListener {
         config.header_timeout = duration_ms(options.header_timeout_ms, gatecast_proxy::DEFAULT_HEADER_TIMEOUT);
         config.backend_timeout = duration_ms(options.backend_timeout_ms, gatecast_proxy::DEFAULT_BACKEND_TIMEOUT);
         config.max_header_bytes = options.max_header_bytes.map_or(gatecast_proxy::DEFAULT_MAX_HEADER_BYTES, |b| b as usize);
+        config.h2c = options.h2c.unwrap_or(false);
         if let Some(limits) = options.limits.as_deref() {
             let value: serde_json::Value = serde_json::from_str(limits).map_err(|e| napi::Error::from_reason(format!("limits: {e}")))?;
             let (limiter, caps, store) = gatecast_core::rate_limit::limits_from_json(&value).map_err(napi::Error::from_reason)?;

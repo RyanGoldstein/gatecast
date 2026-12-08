@@ -94,13 +94,15 @@ describe.skipIf(!rustBuilt)('route transcoding — the same calls against TypeSc
       shouldHandle: '/', backend: 'pets', auth: false,
       transcode: { spec: ${JSON.stringify(SPEC)}, expose: 'grpc', packageName: 'petstore', serviceName: 'PetStore' },
     };`);
-    ts = await startServer({ port: 0, logPrefix: 'transcode-parity-ts', handlersDir: dir, builtinPlugins: false, backends: { pets: `http://127.0.0.1:${backendPort}` } });
+    // Native gRPC clients speak plaintext HTTP/2 (prior knowledge), opt-in in both runtimes.
+    ts = await startServer({ h2c: true, port: 0, logPrefix: 'transcode-parity-ts', handlersDir: dir, builtinPlugins: false, backends: { pets: `http://127.0.0.1:${backendPort}` } });
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
 
     const port = await freePort();
     const config = join(dir, 'proxy.json');
     writeFileSync(config, JSON.stringify({
       port,
+      h2c: true,
       backend: `127.0.0.1:${backendPort}`,
       backends: { pets: `127.0.0.1:${backendPort}` },
       routes: [{ name: 'petstore', path: '/', backend: 'pets', transcode: { spec: SPEC, expose: 'grpc', packageName: 'petstore', serviceName: 'PetStore' } }],
@@ -183,12 +185,12 @@ describe.skipIf(!rustBuilt)('route transcoding — what the backend receives, bo
     const backendPort = await new Promise<number>((r) => backend.listen(0, '127.0.0.1', () => r((backend.address() as { port: number }).port)));
     dir = mkdtempSync(join(tmpdir(), 'gatecast-transcode-backend-'));
     writeFileSync(join(dir, 'golden.js'), `export default { shouldHandle: '/', backend: 'items', auth: false, transcode: ${JSON.stringify(transcode)} };`);
-    ts = await startServer({ port: 0, logPrefix: 'transcode-backend-ts', handlersDir: dir, builtinPlugins: false, backends: { items: `http://127.0.0.1:${backendPort}` } });
+    ts = await startServer({ h2c: true, port: 0, logPrefix: 'transcode-backend-ts', handlersDir: dir, builtinPlugins: false, backends: { items: `http://127.0.0.1:${backendPort}` } });
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
     const port = await freePort();
     const config = join(dir, 'proxy.json');
     writeFileSync(config, JSON.stringify({
-      port, backend: `127.0.0.1:${backendPort}`, backends: { items: `127.0.0.1:${backendPort}` },
+      port, h2c: true, backend: `127.0.0.1:${backendPort}`, backends: { items: `127.0.0.1:${backendPort}` },
       routes: [{ name: 'golden', path: '/', backend: 'items', transcode }],
     }));
     rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });

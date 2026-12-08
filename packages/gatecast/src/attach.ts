@@ -91,6 +91,8 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
   // could not complete either).
   const unclaimedUpgrade = (_req: IncomingMessage, socket: Duplex): void => {
     if (target.listenerCount('upgrade') > 1) return; // the app's own listener answers
+    // Node took its own 'error' handler off before 'upgrade': a reset must not end the process.
+    socket.on('error', () => socket.destroy());
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
   };
   target.on('upgrade', unclaimedUpgrade);
