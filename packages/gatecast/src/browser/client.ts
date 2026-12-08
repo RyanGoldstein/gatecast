@@ -2152,6 +2152,8 @@ Object.defineProperty(MessageClient, 'connectionId', {
 // render. The served script installs `window.MessageClient` (global.ts).
 
 export { MessageClient, Message, Channel, SharedConnection, PeerMesh };
+/** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
+export { _createMatcher as createTopicMatcher };
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
 };

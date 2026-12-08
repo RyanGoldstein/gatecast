@@ -1,0 +1,200 @@
+# One connection per browser (design, for approval)
+
+**Status:** approved by Ryan 2026-12-07; being built. Target: gatecast 0.4.0.
+
+**Goal:** a browser holds one gateway connection, however many tabs of the
+site are open. The served `client.js` chooses how, and the app does not
+change: `MessageClient.init({ session })` and `useMessageClient()` return a
+client with today's API, backed by a shared connection.
+
+## Why today's code gives one socket per tab
+
+`SharedConnection.create` (`src/browser/client.ts`) falls back to a per-tab
+`MessageClient` in either of these cases:
+- **a `session` is given.** A session's functions cannot be passed to a worker;
+- **the gateway is on another origin.** A SharedWorker script must be
+  same-origin with the page.
+
+fd-web has both: it passes a session, and the gateway is
+`messages.<env>.cloud.finaldraft.com` while the page is
+`<env>.cloud.finaldraft.com`. Each tab therefore counts against the
+per-user connection limit.
+
+## The choice `client.js` makes
+
+The first of these that works:
+
+1. **SharedWorker, same origin.** The gateway is the page's origin. The
+   worker loads from `<prefix>/worker.js`, as it does today.
+2. **SharedWorker, through a frame.** The gateway is on another origin. A
+   hidden 1×1 iframe loads `<gateway><prefix>/frame`, a small page served by
+   the gateway. The frame starts the SharedWorker, which is same-origin with
+   it, and relays between the tab and the worker over `postMessage`.
+3. **Leader tab.** No SharedWorker is available (Chrome for Android before
+   148, some other mobile browsers), or the frame did not load within 3 s.
+   The tabs elect one leader with Web Locks. The leader holds the socket, and
+   the other tabs talk to it over a BroadcastChannel on the page's origin. No
+   frame is needed.
+4. **One socket per tab:** today's behaviour, kept as the last resort.
+
+### Choosing a mode from JavaScript (tests)
+
+- **The option:** `shared: 'auto' | 'worker' | 'frame' | 'leader' | false`,
+  default `'auto'`.
+  - A named mode forces that path. If the browser can't run it, the client
+    connects one socket per tab and says so in `diagnose()`.
+  - `false` is one socket per tab.
+- **A page-wide override that beats the app's option:**
+  `localStorage['gatecast.shared']`, or `window.gatecastShared` set before
+  `client.js` loads. The Verifier sets it in a Playwright `addInitScript` and
+  runs each mode against the unchanged fd-web build.
+- **Reading which mode is active:** `client.sharedMode` (`'worker'`,
+  `'frame'`, `'leader'` or `'tab'`), `client.isLeader` in leader mode, and the
+  same in `gatecast.diagnose()`.
+
+### Why the frame works
+
+- **Storage partitioning doesn't split the tabs.** Browsers key a frame's
+  SharedWorker, locks and BroadcastChannel by (frame origin, top-level site).
+  The top-level site is the same for every tab of the app, so every tab's
+  frame reaches the same worker.
+- **The handshake carries the cookie.** The frame and the page are the same
+  site. The worker's handshake to the gateway is same-origin and carries the
+  gateway's host-only session cookie, which `session` already hands over with
+  its `PUT`.
+- **Messages are checked both ways.** The tab accepts messages only from the
+  gateway's origin. The frame accepts messages only from origins on the
+  gateway's allowed origins. Which configured list that is (CORS origins or
+  the session's `accept.origins`) is settled during the build.
+
+## The hub
+
+One module, the hub, holds the socket. It runs in the SharedWorker (cases 1
+and 2) or in the leader tab (case 3). Tabs reach it over a port: a
+MessagePort for the worker, or the BroadcastChannel with tab ids for the
+leader.
+
+Today's worker relays raw frames to every port. The hub has to do more,
+because tabs now share one connection's state:
+- **Subscriptions are counted.** The hub subscribes a topic when its first
+  tab asks and unsubscribes when its last tab leaves or closes, so one tab
+  cannot drop another tab's subscription. Topic messages go only to the tabs
+  subscribed to that topic.
+- **Replies go to the tab that asked.** `_ref` values (pub-sub acks,
+  `request()`) carry a per-tab prefix, and the hub routes each reply to its
+  tab. Today's refs (`r<seq>-<time>`) can collide between tabs.
+- **One `connectionId` per browser.** A directed message reaches every tab,
+  and each tab passes it to its own handlers. Presence counts one browser,
+  not one tab per user.
+- **Reconnect is the hub's job.** It resubscribes the counted topics itself,
+  and tabs see `disconnect` / `connect` as they do now.
+- **Closed tabs are noticed.** A tab that closes without saying so (crash,
+  discard) is found by a port that throws, or by the leader's heartbeat for
+  the BroadcastChannel. Its subscriptions are released.
+
+## As an SDK
+
+Every piece is exported from `gatecast/client`, and `MessageClient.init`
+puts them together with defaults. An app can use the defaults, replace one
+piece, or assemble its own:
+
+| Piece | Default | What it is |
+|---|---|---|
+| `createHub(options)` | — | The connection owner: one `MessageClient` plus the tab registry. Runs anywhere: a worker, a leader tab, a test. |
+| `HubLink` | — | How a tab and the hub exchange messages: `{ post, onMessage, close }`. Built in: `messagePortLink(port)` and `broadcastLink(channel, tabId)`. |
+| `SharedClient` | — | A tab's client over a link, with `MessageClient`'s API. |
+| `SharedStrategy` | `worker`, `frame`, `leader`, `tab` | `{ name, available(options), open(options) }`, where `open` answers a client. `shared` takes a name, `false`, or a strategy object. |
+| `chooseStrategy(options)` | the order above | Picks the first available strategy; an app can supply its own list. |
+| `SessionLike` | the tab's `session`, or a no-op | `{ ready(), refresh() }`. In the hub it is a stand-in that asks a tab. fd-web passes its own cookie refresh here. |
+| `LockProvider` | `navigator.locks` | Leader election. Replaceable, so the election can be tested without a browser. |
+
+## The session, without crossing into the worker
+
+The hub never holds the session. Before it connects, and after a handshake
+refused before opening, it asks any one tab to make the session ready:
+- the tab runs `session.ready()`, or `refresh()` after a refusal, and
+  answers;
+- the hub then connects, and the cookie does the rest;
+- with a `token` instead of a session, the tab resolves the token and sends
+  it along, as `connect` does today.
+
+A tab's own session work (renewal, the other-tab broadcasts) is unchanged.
+
+## The leader tab in detail
+
+- **Election.** `navigator.locks.request('gatecast-hub:<gateway>', ...)`: the
+  holder is the leader. When it closes or crashes the browser frees the
+  lock, the next waiting tab becomes leader, connects and resubscribes, and
+  every follower announces its subscriptions again.
+- **Frozen or background leaders.**
+  - A leader in a hidden tab gives up the lock on the Page Lifecycle
+    `freeze` event, and rejoins as a follower on `resume`.
+  - A leader that stops sending its beacon (every 5 s) for three intervals is
+    replaced: a follower takes the lock with `steal: true`.
+  - Still to check in Chrome on Android: whether a frozen tab keeps its lock.
+  - A browser's own WebSocket ping/pong does not depend on page timers, so
+    timer throttling in background tabs does not drop the socket.
+- **Handover gap.** Requests sent during a handover are held and replayed
+  for up to 10 s, then rejected `Unavailable`. Callers already retry
+  `Unavailable` (`unavailableRetries`).
+
+## What the gateway serves (TS and Rust)
+
+- **`<prefix>/frame` (new control endpoint).** A small HTML page that loads
+  the worker and relays to it.
+  - `Content-Security-Policy: frame-ancestors` lists the allowed origins, and
+    the page sends no `X-Frame-Options`.
+  - Added to `CONTROL_ENDPOINTS` in `surfaces.ts` / `surfaces.rs` and served
+    by `gatecast-proxy`, with a parity test.
+- **`worker.js`** gains the hub.
+- **`client.js`** gains the choice and the follower side.
+
+## What an app does
+
+Nothing, unless it sets `frame-src` in its own Content-Security-Policy. In
+that case it adds the gateway's origin there. If the frame is blocked,
+`client.js` falls back to the leader tab, and `diagnose()` says why.
+
+## For fd-web
+
+- **Routing: `/_/*` from both domains.** The main site's CloudFront behaviour
+  and the fd-proxy Ingress widen from `/_/session` to `/_/*`.
+  - That's fd-infra work for the DevOps Engineer.
+  - fd-web serves nothing under `/_/`, so nothing in it is shadowed.
+  - Then `client.js`, `worker.js` and the socket are all same-origin, and fd-web
+    gets case 1. The frame (case 2) stays in gatecast for other apps, and
+    can be built after cases 1, 3 and 4.
+- **Authentication on the main site uses fd-web's own cookie.** fd-web-lambda
+  sets `access_token` as `HttpOnly; Secure; SameSite=Strict; Path=/`, so the
+  browser sends it with a same-origin handshake from the worker or the
+  leader.
+  - fd-proxy verifies it as fd-web-lambda's authorizer does: Okta JWKS plus
+    the Redis jti revocation list.
+  - No token passes through script, and no mint is needed for the socket.
+  - The cookie lasts 30 minutes. When a reconnect is refused, the hub asks a
+    tab to renew it through fd-web's own refresh, which the app supplies as a
+    callback, then reconnects.
+  - The mint stays for the hosts on other domains (APM, metrics).
+- **fd-proxy:** it serves gatecast 0.1.1's `client.js`. This needs fd-proxy
+  on gatecast 0.4.x, which belongs to fd-proxy 3.3.x, not to the 1.4.x
+  releases.
+- **fd-web:** no code change for the connection. The Verifier's
+  `__fdMessaging.connectionId` becomes per browser, and each test user
+  already has its own browser context.
+
+## Tests
+
+- **Unit tests** for the hub, with fake ports and channels: counted
+  subscriptions, reply routing, closed tabs, resubscribing after a reconnect.
+- **Browser tests** with several tabs:
+  - one socket per browser in each of cases 1–3, each forced through
+    `shared`;
+  - a leader closing and a new one taking over;
+  - the frame blocked by CSP falling back to the leader tab;
+  - a session-backed connection refused once, then renewed and connected.
+- **A parity test** for `<prefix>/frame` between the TS and Rust servers.
+
+## Not in scope
+
+- Sign-out closing the connection.
+- Sharing across browser profiles or across sites.

@@ -1,0 +1,299 @@
+/**
+ * The hub: the one connection a browser holds, shared by its tabs
+ * (docs/SHARED-CONNECTION.md, "The hub").
+ *
+ * It runs a real `MessageClient` (so replay, gaps, retries and both socket
+ * protocols are the client's own) plus a registry of tabs:
+ * - subscriptions are counted per topic, so one tab cannot drop another's;
+ * - topic messages, `revoked` and `gap` go only to the tabs subscribed;
+ * - each call's reply goes to the tab that made it;
+ * - after a reconnect the hub resubscribes every counted topic itself;
+ * - a tab that leaves (its `bye`, or its Web Lock freed) releases its topics.
+ *
+ * It never holds a credential: before connecting it asks a tab to make the
+ * session ready, or for a token, and the tab answers.
+ */
+import { MessageClient, createTopicMatcher, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
+import type { HubLink, LockProvider } from './links';
+import { tabLiveness } from './links';
+import { toWireError, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type TabToHub } from './protocol';
+
+/** What the hub needs of a client: `MessageClient`'s API, or a test double. */
+export type HubClient = Pick<MessageClient,
+  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl'> & { logLevel: string };
+
+export interface HubOptions {
+  /** Reported to tabs (`client.sharedMode`): `'worker'`, `'frame'`, `'leader'`, or an app's own name. */
+  mode: string;
+  /** Makes the connection. Default: `new MessageClient(options)`. */
+  createClient?: (options: MessageClientOptions) => HubClient;
+  /** Finds tabs that ended without a `bye`. Default: none (a `bye` only). */
+  locks?: LockProvider;
+  /** How often to look for ended tabs. Default 15 s. */
+  livenessIntervalMs?: number;
+  /** How long a tab has to answer a session request before the next is asked. Default 15 s. */
+  authTimeoutMs?: number;
+}
+
+export interface Hub {
+  /** Listen on a link: one tab (a MessagePort) or many (a BroadcastChannel). Answers a detach. */
+  attach(link: HubLink): () => void;
+  /** The tabs it serves now. */
+  readonly tabs: string[];
+  /** The topics subscribed, with how many tabs hold each. */
+  readonly topics: Record<string, number>;
+  /** Disconnect, forget every tab, stop. */
+  close(): void;
+}
+
+interface TabRecord {
+  link: HubLink;
+  options: HubClientOptions;
+  topics: Set<string>;
+  connected: boolean;
+  since: number;
+}
+
+interface TopicRecord {
+  tabs: Set<string>;
+  match: (topic: string) => boolean;
+  /** The subscribe in flight (first, or after a reconnect); null once acknowledged. */
+  pending: Promise<unknown> | null;
+  ack: unknown;
+}
+
+export function createHub(hubOptions: HubOptions): Hub {
+  const createClient = hubOptions.createClient ?? ((o: MessageClientOptions) => new MessageClient(o) as unknown as HubClient);
+  const authTimeoutMs = hubOptions.authTimeoutMs ?? 15_000;
+  const tabs = new Map<string, TabRecord>();
+  const topics = new Map<string, TopicRecord>();
+  const links = new Map<HubLink, () => void>();
+  const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  let authSeq = 0;
+  let client: HubClient | null = null;
+  let started = false;
+  let everConnected = false;
+  let closed = false;
+
+  const post = (message: HubToTab) => {
+    if (message.tab !== null) { tabs.get(message.tab)?.link.post(message); return; }
+    for (const link of links.keys()) link.post(message);
+  };
+  const event = (tab: string | null, name: HubEventName, payload?: unknown) => post({ t: 'event', tab, name, payload });
+
+  /** Ask the tabs, newest first, until one answers. */
+  async function askTab(kind: 'ready' | 'refresh' | 'token'): Promise<unknown> {
+    const able = [...tabs.entries()]
+      .filter(([, r]) => (kind === 'token' ? r.options.token : r.options.session))
+      .sort((a, b) => b[1].since - a[1].since);
+    for (const [tab] of able) {
+      if (!tabs.has(tab)) continue;
+      const id = ++authSeq;
+      try {
+        return await new Promise<unknown>((resolve, reject) => {
+          const timer = setTimeout(() => { auths.delete(id); reject(new Error('no answer')); }, authTimeoutMs);
+          auths.set(id, {
+            resolve: (v) => { clearTimeout(timer); resolve(v); },
+            reject: (e) => { clearTimeout(timer); reject(e); },
+          });
+          post({ t: 'auth', tab, id, kind });
+        });
+      } catch { /* the next tab */ }
+    }
+    return kind === 'token' ? null : undefined;
+  }
+
+  function makeClient(options: HubClientOptions): HubClient {
+    const { session, token, ...rest } = options;
+    const clientOptions: MessageClientOptions = { ...rest };
+    if (session) {
+      const stand: SessionLike = { ready: () => askTab('ready'), refresh: () => askTab('refresh') };
+      clientOptions.session = stand;
+    }
+    if (token) clientOptions.token = () => askTab('token') as Promise<string | null>;
+    const c = createClient(clientOptions);
+
+    c.on('connect', (info: ConnectInfo) => {
+      const reconnect = everConnected;
+      everConnected = true;
+      post({ t: 'event', tab: null, name: 'connect', payload: info });
+      if (reconnect) for (const [topic, record] of topics) resubscribe(topic, record);
+    });
+    c.on('disconnect', () => event(null, 'disconnect'));
+    c.on('error', (err: unknown) => event(null, 'error', toWireError(err)));
+    c.on('topic', (msg) => {
+      const payload = (msg as { toJSON?: () => unknown }).toJSON ? withExtras(msg as unknown as Record<string, unknown>) : msg;
+      const targets = [...tabs.entries()].filter(([, r]) => [...r.topics].some((t) => topics.get(t)?.match(msg.topic)));
+      // A message no tab subscribed to was sent to this connection itself: every tab gets it.
+      if (targets.length === 0) { event(null, 'topic', payload); return; }
+      for (const [tab] of targets) event(tab, 'topic', payload);
+    });
+    c.on('message', (data: unknown) => event(null, 'direct', data));
+    c.on('expired', () => event(null, 'expired'));
+    c.on('revoked', (topic: string) => {
+      const record = topics.get(topic);
+      topics.delete(topic);
+      for (const tab of record?.tabs ?? []) { tabs.get(tab)?.topics.delete(topic); event(tab, 'revoked', topic); }
+    });
+    c.on('gap', (topic: string) => { for (const tab of topics.get(topic)?.tabs ?? []) event(tab, 'gap', topic); });
+    return c;
+  }
+
+  function resubscribe(topic: string, record: TopicRecord): void {
+    if (!client) return;
+    const pending = client.subscribe(topic).then((ack) => {
+      if (record.pending === pending) { record.ack = ack; record.pending = null; }
+      return ack;
+    });
+    record.pending = pending;
+    pending.catch((err) => {
+      if (record.pending === pending) record.pending = null;
+      for (const tab of record.tabs) event(tab, 'error', toWireError(err));
+    });
+  }
+
+  async function subscribe(tab: string, topic: string, options: unknown): Promise<unknown> {
+    const record = topics.get(topic);
+    tabs.get(tab)?.topics.add(topic);
+    if (record) {
+      record.tabs.add(tab);
+      return record.pending ?? record.ack;
+    }
+    const fresh: TopicRecord = { tabs: new Set([tab]), match: createTopicMatcher(topic), pending: null, ack: undefined };
+    topics.set(topic, fresh);
+    const pending = client!.subscribe(topic, options as never);
+    fresh.pending = pending;
+    try {
+      const ack = await pending;
+      if (fresh.pending === pending) { fresh.ack = ack; fresh.pending = null; }
+      return ack;
+    } catch (err) {
+      if (topics.get(topic) === fresh) topics.delete(topic);
+      for (const t of fresh.tabs) tabs.get(t)?.topics.delete(topic);
+      throw err;
+    }
+  }
+
+  function unsubscribe(tab: string, topic: string): Promise<unknown> {
+    tabs.get(tab)?.topics.delete(topic);
+    const record = topics.get(topic);
+    if (!record || !record.tabs.delete(tab)) return Promise.resolve({ topic, action: 'unsubscribed' });
+    if (record.tabs.size > 0) return Promise.resolve({ topic, action: 'unsubscribed' });
+    topics.delete(topic);
+    return client ? client.unsubscribe(topic) : Promise.resolve({ topic, action: 'unsubscribed' });
+  }
+
+  function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
+    if (!client) return Promise.reject(new Error('Not connected'));
+    switch (method) {
+      case 'subscribe': return subscribe(tab, args[0] as string, args[1]);
+      case 'unsubscribe': return unsubscribe(tab, args[0] as string);
+      case 'publish': return client.publish(args[0] as string, args[1], args[2] as never);
+      case 'request': return client.request(args[0] as never);
+      case 'send': return client.send(args[0]);
+      case 'sendMessage': return client.sendMessage(args[0]);
+      case 'refreshToken': return client.refreshToken(args[0] as string);
+      case 'logLevel': client.logLevel = String(args[0]); return Promise.resolve(undefined);
+    }
+  }
+
+  /** A tab is gone: its topics are released, and the connection with the last tab. */
+  function release(tab: string): void {
+    const record = tabs.get(tab);
+    if (!record) return;
+    for (const topic of [...record.topics]) void unsubscribe(tab, topic).catch(() => { /* the connection may be closing */ });
+    tabs.delete(tab);
+    if (![...tabs.values()].some((r) => r.connected) && client && started) {
+      started = false;
+      everConnected = false;
+      topics.clear();
+      client.disconnect();
+    }
+  }
+
+  function handle(link: HubLink, message: TabToHub): void {
+    if (closed) return;
+    switch (message.t) {
+      case 'hello': {
+        tabs.set(message.tab, { link, options: message.options, topics: new Set(), connected: false, since: Date.now() });
+        if (!client) client = makeClient(message.options);
+        post({ t: 'state', tab: message.tab, connected: client.isConnected, connectionId: client.connectionId, callbackUrl: client.callbackUrl, mode: hubOptions.mode });
+        return;
+      }
+      case 'connect': {
+        const record = tabs.get(message.tab);
+        if (!record || !client) return;
+        record.connected = true;
+        if (!started) { started = true; client.connect(); }
+        return;
+      }
+      case 'call': {
+        const { tab, id } = message;
+        call(tab, message.method, message.args).then(
+          (value) => post({ t: 'result', tab, id, ok: true, value: clonable(value) }),
+          (err) => post({ t: 'result', tab, id, ok: false, error: toWireError(err) }),
+        );
+        return;
+      }
+      case 'auth-result': {
+        const pending = auths.get(message.id);
+        if (!pending) return;
+        auths.delete(message.id);
+        if (message.ok) pending.resolve(message.value); else pending.reject(new Error(message.error?.message ?? 'refused'));
+        return;
+      }
+      case 'bye': release(message.tab); return;
+    }
+  }
+
+  const tabMessages = new Set(['hello', 'connect', 'call', 'auth-result', 'bye']);
+  let sweep: ReturnType<typeof setInterval> | null = null;
+  if (hubOptions.locks) {
+    const locks = hubOptions.locks;
+    sweep = setInterval(() => {
+      void tabLiveness.alive(locks).then((alive) => {
+        // A tab's lock may not be granted yet in its first seconds.
+        for (const [tab, r] of tabs) if (!alive.has(tab) && Date.now() - r.since > 5_000) release(tab);
+      }).catch(() => { /* query refused: try again next time */ });
+    }, hubOptions.livenessIntervalMs ?? 15_000);
+    (sweep as { unref?: () => void }).unref?.();
+  }
+
+  return {
+    attach(link) {
+      const off = link.onMessage((m) => { if (m && tabMessages.has((m as { t: string }).t)) handle(link, m as TabToHub); });
+      links.set(link, off);
+      return () => {
+        off();
+        links.delete(link);
+        for (const [tab, r] of [...tabs]) if (r.link === link) release(tab);
+      };
+    },
+    get tabs() { return [...tabs.keys()]; },
+    get topics() { return Object.fromEntries([...topics].map(([t, r]) => [t, r.tabs.size])); },
+    close() {
+      closed = true;
+      if (sweep) clearInterval(sweep);
+      for (const off of links.values()) off();
+      links.clear();
+      tabs.clear();
+      topics.clear();
+      if (client && started) client.disconnect();
+      started = false;
+    },
+  };
+}
+
+/** A Message as a plain object, keeping the fields `toJSON` leaves out (`id`, `bytes`). */
+function withExtras(msg: Record<string, unknown>): Record<string, unknown> {
+  const plain = (msg as { toJSON: () => Record<string, unknown> }).toJSON();
+  if (msg.id !== undefined) plain.id = msg.id;
+  if (msg.bytes !== undefined) plain.bytes = msg.bytes;
+  return plain;
+}
+
+/** What a call answers, made safe to post: a value with functions or class instances becomes plain JSON. */
+function clonable(value: unknown): unknown {
+  if (value === undefined || value === null || typeof value !== 'object') return value;
+  try { return structuredClone(value); } catch { return JSON.parse(JSON.stringify(value)); }
+}
