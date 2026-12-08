@@ -1,0 +1,24 @@
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_ceda4a9309b268 284
+packages/gatecast/src/browser/shared/hub.ts
+  s_c839e404d51af9::t_ceda4a9309b268 16,210-218,227-232
+  s_c839e404d51af9::t_f4c6b3ec478281 233-235
+packages/gatecast/test/shared-hub.test.ts
+  s_c839e404d51af9::t_d70f9b6693e66e 93-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5b7726223a2eaece6b6531b616a83773c5612891",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
