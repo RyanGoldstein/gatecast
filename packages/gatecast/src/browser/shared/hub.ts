@@ -13,7 +13,7 @@
  * It never holds a credential: before connecting it asks a tab to make the
  * session ready, or for a token, and the tab answers.
  */
-import { MessageClient, createTopicMatcher, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
+import { MessageClient, createTopicMatcher, publishMessage, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
 import { toWireError, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type TabToHub } from './protocol';
@@ -207,12 +207,29 @@ export function createHub(hubOptions: HubOptions): Hub {
     switch (method) {
       case 'subscribe': return subscribe(tab, args[0] as string, args[1]);
       case 'unsubscribe': return unsubscribe(tab, args[0] as string);
-      case 'publish': return client.publish(args[0] as string, args[1], args[2] as never);
+      case 'publish': {
+        const [topic, data, options] = args as [string, unknown, Record<string, unknown> | undefined];
+        const ack = await client.publish(topic, data, options as never);
+        // The gateway never sends a publish back to the connection it came
+        // from — and every tab shares this one, so the hub delivers it to the
+        // other tabs subscribed, as their own sockets once received it.
+        deliverLocally(tab, publishMessage(topic, data, options as never));
+        return ack;
+      }
       case 'request': return client.request(args[0] as never);
       case 'send': return client.send(args[0]);
       case 'sendMessage': return client.sendMessage(args[0]);
       case 'refreshToken': return client.refreshToken(args[0] as string);
       case 'logLevel': client.logLevel = String(args[0]); return undefined;
+    }
+  }
+
+  /** A publish from `from`, to every other tab subscribed to a matching topic. */
+  function deliverLocally(from: string, message: Record<string, unknown>): void {
+    const topic = message.topic as string;
+    for (const [tab, record] of tabs) {
+      if (tab === from) continue;
+      if ([...record.topics].some((t) => topics.get(t)?.match(topic))) event(tab, 'topic', message);
     }
   }
 

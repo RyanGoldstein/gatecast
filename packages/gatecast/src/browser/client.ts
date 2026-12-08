@@ -281,7 +281,7 @@ function toBytes(data: unknown): Uint8Array | undefined {
 export type PublishOptions = BinaryMetadata;
 
 /** A publish: bytes ride as `bytes` (with a content type), anything else as `data`. */
-function publishMessage(topic: string, data: unknown, options: PublishOptions | undefined): Record<string, unknown> {
+export function publishMessage(topic: string, data: unknown, options: PublishOptions | undefined): Record<string, unknown> {
   const bytes = toBytes(data);
   return bytes
     ? { topic, ...options, contentType: options?.contentType ?? 'application/octet-stream', bytes }

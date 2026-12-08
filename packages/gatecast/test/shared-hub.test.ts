@@ -90,6 +90,20 @@ describe('one connection for every tab', () => {
     expect(gotB).toEqual(['doc.b']);
   });
 
+  it('a tab\'s publish reaches the other tabs subscribed — the gateway never echoes it to the shared connection', async () => {
+    const h = hub();
+    const a = await tab(h);
+    const b = await tab(h);
+    const gotA = received(a);
+    const gotB = received(b);
+    await a.subscribe('room.x');
+    await b.subscribe('room.x');
+    await b.publish('room.x', { from: 'b' });
+    await settle();
+    expect(gotA).toEqual(['room.x']);
+    expect(gotB).toEqual([]);
+  });
+
   it('subscriptions are counted: one tab leaving a topic does not drop it for another', async () => {
     const h = hub();
     const a = await tab(h);
