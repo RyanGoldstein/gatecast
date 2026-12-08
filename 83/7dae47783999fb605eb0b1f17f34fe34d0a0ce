@@ -1,0 +1,25 @@
+packages/gatecast/src/browser/shared/shared-client.ts
+  s_c839e404d51af9::t_2c2019cee1d4f0 50-53,99,133-146,214
+packages/gatecast/src/browser/shared/strategies.ts
+  s_c839e404d51af9::t_3b16f1050c1351 14-21,28-40,56-61,63-94,96,98-108,110-122,124-126,128-135
+packages/gatecast/src/browser/shared/index.ts
+  s_c839e404d51af9::t_1ac81cf13be1cd 16
+packages/gatecast/test/shared-connection.test.ts
+  s_c839e404d51af9::t_1ac81cf13be1cd 171-233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "837dae47783999fb605eb0b1f17f34fe34d0a0ce",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
