@@ -1,0 +1,36 @@
+packages/gatecast/src/browser/shared/protocol.ts
+  s_c839e404d51af9::t_56983b2cc81d41 1-75
+packages/gatecast/src/browser/shared/links.ts
+  s_c839e404d51af9::t_3e4d6187d2782a 1-105
+packages/gatecast/src/browser/shared/shared-client.ts
+  s_c839e404d51af9::t_e277839cbf4152 1-140,143-144,146-282
+  s_c839e404d51af9::t_5cc2fd2ae0b5a8 141-142,145
+docs/SHARED-CONNECTION.md
+  s_c839e404d51af9::t_8321705593d980 3,94-109
+  s_c839e404d51af9::t_7f761683f7e637 40-53,160-177,181-183,190-191
+  s_c839e404d51af9::t_85e8c6e33599fd 67-68
+  s_c839e404d51af9::t_11658e52575b2d 1-2,4-39,54-66,69-93,110-159,178-180,184-189,192-200
+packages/gatecast/test/shared-hub.test.ts
+  s_c839e404d51af9::t_e781c8a9866cb4 120,123-130
+  s_c839e404d51af9::t_7b141b3e2d3851 1-119,121-122,131-189
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_35ceec7e4169fd 2155-2156
+packages/gatecast/src/browser/shared/hub.ts
+  s_c839e404d51af9::t_dc63d1a837061f 1-299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f93fc383a8341ba0ad72960bf28f9cb1c9c3c6bf",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
