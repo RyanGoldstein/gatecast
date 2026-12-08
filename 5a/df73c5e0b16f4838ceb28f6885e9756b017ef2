@@ -1,0 +1,72 @@
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_fb8d122c229f05 277-278,338
+crates/gatecast-proxy/tests/protocol_telemetry.rs
+  s_c839e404d51af9::t_047da9de6d002b 138-141
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_fb8d122c229f05 2186
+  s_c839e404d51af9::t_9075db3f94cf49 332-333,337-346,1955,1962-1966,2253
+packages/gatecast/src/http2.ts
+  s_c839e404d51af9::t_9075db3f94cf49 99-100,116-124,127
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_95d9068d2fe638 966
+packages/gatecast/test/route-transcode.test.ts
+  s_c839e404d51af9::t_85458cdf3383d5 65-66
+packages/gatecast/test/http2.test.ts
+  s_c839e404d51af9::t_85458cdf3383d5 46-47
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_63bb6fbbbb73e5 801-811,3530-3533,3538-3542
+  s_c839e404d51af9::t_95d9068d2fe638 308-311,463,3528-3529
+crates/gatecast-proxy/tests/h2c_opt_in.rs
+  s_c839e404d51af9::t_0610f7c48eb0d6 1-32,34,36-43
+  s_c839e404d51af9::t_2ed94d0e64347f 33,35
+crates/gatecast-proxy/tests/exchange.rs
+  s_c839e404d51af9::t_fdbc83bb420955 100-101
+crates/gatecast-proxy/tests/forwarding.rs
+  s_c839e404d51af9::t_047da9de6d002b 226-229
+crates/gatecast-proxy/tests/route_transcode.rs
+  s_c839e404d51af9::t_047da9de6d002b 96-97
+docs/TRANSCODING.md
+  s_c839e404d51af9::t_836835eeaccd1b 39-40
+crates/gatecast-napi/src/listener.rs
+  s_c839e404d51af9::t_991072ddb4124e 123-124
+  s_c839e404d51af9::t_fb8d122c229f05 122,125,284
+packages/gatecast/test/cross-runtime/http2.parity.test.ts
+  s_c839e404d51af9::t_0755b6f7d47def 80-81,95
+packages/gatecast/test/cross-runtime/transcode.parity.test.ts
+  s_c839e404d51af9::t_0755b6f7d47def 97-98,105,188,193
+packages/gatecast/test/socket-reset.test.ts
+  s_c839e404d51af9::t_c3b9107c3d81a2 1-79
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_95d9068d2fe638 62-64,665-667
+packages/gatecast/test/native-exchange.test.ts
+  s_c839e404d51af9::t_38d3d72450ea70 58-59
+packages/gatecast/test/native-listener.test.ts
+  s_c839e404d51af9::t_42d8c98e2b4c3b 102-103
+packages/gatecast/test/protocol-telemetry.test.ts
+  s_c839e404d51af9::t_85458cdf3383d5 48-49
+packages/gatecast/src/tls.ts
+  s_c839e404d51af9::t_b3c9aae5c241b7 251-255,260
+packages/gatecast/test/http2-websocket.test.ts
+  s_c839e404d51af9::t_85458cdf3383d5 65-66
+  s_c839e404d51af9::t_0755b6f7d47def 141
+docs/WEB-APPS.md
+  s_c839e404d51af9::t_836835eeaccd1b 42
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_9075db3f94cf49 94-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5adf73c5e0b16f4838ceb28f6885e9756b017ef2",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
