@@ -1,0 +1,41 @@
+crates/gatecast-proxy/tests/route_match_list.rs
+  s_c839e404d51af9::t_634f2fc3ade0de 1-102
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_656d8eefaceb1a 1245-1267
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_fbcd872cd61876 304,307-332
+  s_c839e404d51af9::t_3e9b679bf407bf 333
+packages/gatecast/src/policy-summary.ts
+  s_c839e404d51af9::t_b27ff9a8913511 1
+  s_c839e404d51af9::t_7ddf1717c8da12 81-91
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_51627607b77d77 380
+  s_c839e404d51af9::t_1b067feeb0b3c7 69-138,202-228,235-236,362-379,381-417
+  s_c839e404d51af9::t_614f216d8edd93 418
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_00ac44ec884f01 77-79
+packages/gatecast/README.md
+  s_c839e404d51af9::t_17b5b6d81d9d49 855,902-916
+  s_c839e404d51af9::t_63bfec77bf43ce 917
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_7f307076f77ef2 4,52-56,76-128,234-252,265-266,272,274-276,282,296,299,307-309
+packages/gatecast/test/route-match-list.test.ts
+  s_c839e404d51af9::t_ab264a8e7ef444 1-104,106,118-119,123-126,129-130
+  s_c839e404d51af9::t_455babf6d93f31 105,107-117,120-122,127-128,131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "66e22cabae90dd73ee164af7497371741e3a6274",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
