@@ -16,6 +16,8 @@ const esCalls: EsCall[] = [];
 let storedHits: Array<{ _id: string; _source: Record<string, unknown> }> = [];
 const delivered: Array<{ path: string; body: unknown }> = [];
 const callbackStatus = new Map<string, number>();
+/** What the stub answers a `_delete_by_query`. */
+let deleteByQueryAnswer: { status: number; body: unknown } = { status: 200, body: { deleted: 0, failures: [] } };
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
@@ -33,7 +35,11 @@ const es: Server = createServer(async (req, res) => {
   esCalls.push({ method: req.method ?? '', path, body });
   res.setHeader('content-type', 'application/json');
   if (path.includes('_search')) { res.end(JSON.stringify({ hits: { hits: storedHits } })); return; }
-  if (path.includes('_delete_by_query')) { res.end(JSON.stringify({ deleted: 0 })); return; }
+  if (path.includes('_delete_by_query')) {
+    res.statusCode = deleteByQueryAnswer.status;
+    res.end(JSON.stringify(deleteByQueryAnswer.body));
+    return;
+  }
   res.end(JSON.stringify({ result: 'ok' }));
 });
 
@@ -66,9 +72,9 @@ function context(overrides: Record<string, unknown> = {}): PubSubPluginContext<n
     instanceId: 'instance-A',
     config: config as never,
     log: {
-      info: (m) => logged.push(String(m)),
-      warn: (m) => logged.push(String(m)),
-      error: (m) => logged.push(String(m)),
+      info: (...m: unknown[]) => logged.push(m.map(String).join(' ')),
+      warn: (...m: unknown[]) => logged.push(m.map(String).join(' ')),
+      error: (...m: unknown[]) => logged.push(m.map(String).join(' ')),
     },
   };
 }
@@ -104,6 +110,7 @@ beforeEach(() => {
   storedHits = [];
   callbackStatus.clear();
   logged.length = 0;
+  deleteByQueryAnswer = { status: 200, body: { deleted: 0, failures: [] } };
 });
 
 const find = (fragment: string) => esCalls.find((c) => c.path.includes(fragment));
@@ -217,17 +224,45 @@ describe('elasticsearch plugin — directed delivery', () => {
     expect(delivered).toEqual([]);
   });
 
-  it('prunes a subscription whose owning pod reports the connection is gone', async () => {
+  it('prunes every subscription of a connection its owning pod reports gone, on any topic', async () => {
     storedHits = [doc('conn-dead', {})];
     callbackStatus.set('/cb/conn-dead', 404);
+    deleteByQueryAnswer = { status: 200, body: { deleted: 3, failures: [] } };
     await plugin.publish!('user.alice', {}, context());
-    expect(JSON.stringify(esCalls.find((c) => c.path.includes('_bulk'))?.body)).toContain('conn-dead');
+    const prune = find('_delete_by_query');
+    expect(prune?.body).toEqual({ query: { terms: { connectionId: ['conn-dead'] } } });
+    expect(prune?.path).toContain('conflicts=proceed');
+    expect(logged.join(' ')).toContain('pruned 3 subscription(s) of 1 undeliverable connection(s): conn-dead');
   });
 
-  it('prunes a subscription whose pod is unreachable', async () => {
-    storedHits = [doc('conn-gone', { callbackUrl: 'http://127.0.0.1:1/cb/gone' })];
+  it('prunes the connections of a pod that is unreachable, each once', async () => {
+    storedHits = [
+      doc('conn-gone:user.alice', { connectionId: 'conn-gone', callbackUrl: 'http://127.0.0.1:1/cb/gone' }),
+      doc('conn-gone:user.%2A', { connectionId: 'conn-gone', topic: 'user.*', exact: null, callbackUrl: 'http://127.0.0.1:1/cb/gone' }),
+    ];
     await plugin.publish!('user.alice', {}, context());
-    expect(JSON.stringify(esCalls.find((c) => c.path.includes('_bulk'))?.body)).toContain('conn-gone');
+    expect(find('_delete_by_query')?.body).toEqual({ query: { terms: { connectionId: ['conn-gone'] } } });
+  });
+
+  it('a prune Elasticsearch refuses is an error with its reason, never "pruned"', async () => {
+    storedHits = [doc('conn-dead', {})];
+    callbackStatus.set('/cb/conn-dead', 404);
+    deleteByQueryAnswer = { status: 403, body: { error: { type: 'security_exception', reason: 'action [indices:data/write/delete/byquery] is unauthorized' } } };
+    await plugin.publish!('user.alice', {}, context());
+    const text = logged.join(' ');
+    expect(text).toContain('prune of conn-dead failed');
+    expect(text).toContain('HTTP 403');
+    expect(text).not.toContain('pruned');
+  });
+
+  it('documents Elasticsearch could not delete are an error too', async () => {
+    storedHits = [doc('conn-dead', {})];
+    callbackStatus.set('/cb/conn-dead', 404);
+    deleteByQueryAnswer = { status: 200, body: { deleted: 0, failures: [{ index: 'subs-test', id: 'conn-dead:user.alice', cause: { type: 'x', reason: 'shard refused' } }] } };
+    await plugin.publish!('user.alice', {}, context());
+    const text = logged.join(' ');
+    expect(text).toContain('prune of conn-dead failed');
+    expect(text).toContain('shard refused');
   });
 
   it('one failing subscriber does not stop the others', async () => {
@@ -271,9 +306,20 @@ describe('elasticsearch plugin — lifecycle', () => {
   });
 
   it('removes this instance’s subscriptions on shutdown', async () => {
+    deleteByQueryAnswer = { status: 200, body: { deleted: 4, failures: [] } };
     await plugin.stop!(context());
     expect(find('_delete_by_query')?.body)
       .toMatchObject({ query: { term: { instanceId: 'instance-A' } } });
+    expect(find('_delete_by_query')?.path).toContain('conflicts=proceed');
+    expect(logged.join(' ')).toContain('removed this instance’s 4 subscription(s)');
+  });
+
+  it('a shutdown cleanup Elasticsearch refuses is reported, not taken for done', async () => {
+    deleteByQueryAnswer = { status: 409, body: { failures: [{ cause: { type: 'version_conflict_engine_exception' } }] } };
+    await plugin.stop!(context());
+    const text = logged.join(' ');
+    expect(text).toContain('shutdown cleanup failed');
+    expect(text).not.toContain('removed this instance');
   });
 });
 

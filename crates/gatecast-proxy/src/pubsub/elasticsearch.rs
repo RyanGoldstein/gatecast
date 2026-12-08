@@ -275,6 +275,48 @@ fn term_query(field: &str, value: &str) -> Value {
     )])
 }
 
+/// `{ query: { terms: { <field>: [values] } } }` — the prune of several connections.
+pub fn terms_query(field: &str, values: &[String]) -> Value {
+    obj(vec![(
+        "query",
+        obj(vec![(
+            "terms",
+            obj(vec![(field, Value::Array(values.iter().map(|v| s(v)).collect()))]),
+        )]),
+    )])
+}
+
+/// How many documents a `_delete_by_query` deleted — or, when its 200 still
+/// carries per-document `failures`, an error with the first one's reason.
+/// ⇄ `deleteByQuery`.
+pub fn deleted_count(response: &Value) -> Result<u64, String> {
+    let o = response.as_object();
+    if let Some(Value::Array(failures)) = o.and_then(|o| o.get("failures")) {
+        if let Some(first) = failures.first() {
+            let detail: String = first.to_string().chars().take(300).collect();
+            return Err(format!(
+                "ES _delete_by_query: {} document(s) not deleted: {detail}",
+                failures.len()
+            ));
+        }
+    }
+    Ok(match o.and_then(|o| o.get("deleted")) {
+        Some(Value::Number(n)) => n.parse().unwrap_or(0),
+        _ => 0,
+    })
+}
+
+/// Each connection id once, in first-seen order.
+fn unique(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 
 impl ElasticsearchTransport {
     pub fn new(config: ElasticsearchConfig) -> Result<Self, String> {
@@ -408,47 +450,35 @@ impl ElasticsearchTransport {
         Ok(())
     }
 
-    async fn delete_by_query(&self, query: Value) -> Result<Value, String> {
-        self.es(
-            "POST",
-            &format!("/{}/_delete_by_query?refresh=true", self.index()),
-            Some(query),
-        )
-        .await
+    /// `deleteByQuery`: `conflicts=proceed`, so a document written while the
+    /// query runs (a re-subscribe, another pod pruning the same connection)
+    /// does not fail the whole call with 409; per-document `failures` in a 200
+    /// are an error too. Answers how many went.
+    async fn delete_by_query(&self, query: Value) -> Result<u64, String> {
+        let response = self
+            .es(
+                "POST",
+                &format!("/{}/_delete_by_query?refresh=true&conflicts=proceed", self.index()),
+                Some(query),
+            )
+            .await?;
+        deleted_count(&response)
     }
 
-    async fn prune(&self, ids: &[String]) {
-        let index = self.index();
-        let mut body = String::new();
-        for id in ids {
-            body.push_str(
-                &obj(vec![(
-                    "delete",
-                    obj(vec![("_index", s(index)), ("_id", s(id))]),
-                )])
-                .to_string(),
-            );
-            body.push('\n');
-        }
-        let headers: Vec<(String, String)> = self
-            .auth()
-            .map(|a| vec![("authorization".to_string(), a)])
-            .unwrap_or_default();
+    /// Every subscription of connections that proved undeliverable, on any
+    /// topic. Reports what Elasticsearch did: a refusal is an error with its
+    /// reason, never a "pruned". ⇄ `pruneConnections`.
+    async fn prune(&self, connection_ids: &[String]) {
+        let ids = connection_ids.join(", ");
         match self
-            .send(
-                "POST",
-                &format!("{}/_bulk?refresh=true", self.base()),
-                "application/x-ndjson",
-                &headers,
-                Some(body),
-            )
+            .delete_by_query(terms_query("connectionId", connection_ids))
             .await
         {
-            Ok(_) => gatecast_core::dp_error!(
-                "gatecast-proxy [elasticsearch]: pruned {} undeliverable subscription(s)",
-                ids.len()
+            Ok(deleted) => gatecast_core::dp_error!(
+                "gatecast-proxy [elasticsearch]: pruned {deleted} subscription(s) of {} undeliverable connection(s): {ids}",
+                connection_ids.len()
             ),
-            Err(e) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: prune failed: {e}"),
+            Err(e) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: prune of {ids} failed: {e}"),
         }
     }
 }
@@ -478,16 +508,8 @@ impl PubSubTransport for ElasticsearchTransport {
             )]))
             .await
         {
-            Ok(result) => {
-                let deleted = result
-                    .as_object()
-                    .and_then(|o| o.get("deleted"))
-                    .map(Value::to_string)
-                    .unwrap_or_default();
-                if deleted != "0" && !deleted.is_empty() {
-                    gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: swept {deleted} expired subscription(s)");
-                }
-            }
+            Ok(0) => {}
+            Ok(deleted) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: swept {deleted} expired subscription(s)"),
             Err(e) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: expiry sweep failed: {e}"),
         }
         gatecast_core::dp_error!(
@@ -503,7 +525,7 @@ impl PubSubTransport for ElasticsearchTransport {
             .delete_by_query(term_query("instanceId", &ctx.instance_id))
             .await
         {
-            Ok(_) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: removed this instance's subscriptions"),
+            Ok(deleted) => gatecast_core::dp_error!("gatecast-proxy [elasticsearch]: removed this instance's {deleted} subscription(s)"),
             Err(e) => gatecast_core::dp_error!(
                 "gatecast-proxy [elasticsearch]: shutdown cleanup failed (TTL sweep will reclaim): {e}"
             ),
@@ -610,8 +632,9 @@ impl PubSubTransport for ElasticsearchTransport {
                     )
                     .await
                 {
-                    // The owning pod no longer knows this connection — prune.
-                    Ok((404 | 410, _)) => Some(hit.id.clone()),
+                    // The owning pod no longer knows this connection — prune
+                    // the connection: it holds none of its subscriptions.
+                    Ok((404 | 410, _)) => Some(hit.connection_id.clone()),
                     Ok((status, _)) if !(200..300).contains(&status) => {
                         gatecast_core::dp_error!(
                             "gatecast-proxy [elasticsearch]: delivery to {} failed: HTTP {status}",
@@ -626,12 +649,12 @@ impl PubSubTransport for ElasticsearchTransport {
                             "gatecast-proxy [elasticsearch]: delivery to {} failed: {e}",
                             hit.connection_id
                         );
-                        Some(hit.id.clone())
+                        Some(hit.connection_id.clone())
                     }
                 }
             }
         });
-        let stale: Vec<String> = join_all(deliveries).await.into_iter().flatten().collect();
+        let stale = unique(join_all(deliveries).await.into_iter().flatten());
         if !stale.is_empty() {
             self.prune(&stale).await;
         }
@@ -701,6 +724,25 @@ mod tests {
             "c1%3Adoc.1%252Fx"
         );
         assert_eq!(gatecast_core::base64::encode(b"elastic:pw"), "ZWxhc3RpYzpwdw==");
+    }
+
+    #[test]
+    fn a_prune_names_connections_and_deletes_by_terms() {
+        let q = terms_query("connectionId", &["c1".into(), "c2".into()]);
+        assert_eq!(q.to_string(), r#"{"query":{"terms":{"connectionId":["c1","c2"]}}}"#);
+        assert_eq!(unique(["a".to_string(), "b".into(), "a".into()]), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_delete_by_query_with_failures_is_an_error_not_a_count() {
+        let ok = gatecast_core::json::parse(r#"{"deleted":3,"failures":[]}"#).unwrap();
+        assert_eq!(deleted_count(&ok), Ok(3));
+        let failed = gatecast_core::json::parse(
+            r#"{"deleted":0,"failures":[{"id":"c1:doc.1","cause":{"reason":"shard refused"}}]}"#,
+        )
+        .unwrap();
+        let err = deleted_count(&failed).unwrap_err();
+        assert!(err.contains("1 document(s) not deleted") && err.contains("shard refused"), "{err}");
     }
 
     #[test]

@@ -29,7 +29,7 @@ export interface ElasticsearchConfig {
  * ElasticSearch subscription registry — a *directed* pub-sub transport.
  *
  * Requires no client library: it speaks four HTTP APIs (index, delete, search,
- * bulk) over `fetch`, so it adds no dependency to a package most consumers will
+ * delete-by-query) over `fetch`, so it adds no dependency to a package most consumers will
  * never point at ElasticSearch.
  *
  * Every other transport here is a broadcast: publish once, every instance
@@ -69,7 +69,7 @@ export interface ElasticsearchConfig {
  *                     unadorned POST, and the symptom is silent non-delivery.
  *
  * Works against OpenSearch unchanged: the four APIs used here (index, delete,
- * search, bulk) are identical, and the mapping uses no Elastic-only types.
+ * search, delete-by-query) are identical, and the mapping uses no Elastic-only types.
  */
 
 const DEFAULT_INDEX = 'proxy-subscriptions';
@@ -99,7 +99,7 @@ let indexReady = false;
 // ── ElasticSearch access ─────────────────────────────────────────────
 // Plain fetch rather than @elastic/elasticsearch: this uses four endpoints, and
 // the official client is a large dependency to carry into every proxy pod for
-// index/delete/search/bulk.
+// index/delete/search/delete-by-query.
 
 function baseUrl(ctx: PubSubPluginContext<ElasticsearchConfig>): string {
   return (ctx.config.url ?? '').replace(/\/$/, '');
@@ -143,6 +143,27 @@ async function esRequest(
     throw new Error(`ES ${method} ${path} failed: HTTP ${response.status} ${detail.slice(0, 300)}`);
   }
   return (await response.json()) as Record<string, unknown>;
+}
+
+/**
+ * `_delete_by_query`, answering how many documents went.
+ *
+ * `conflicts=proceed`: without it, one document written while the query runs
+ * (a re-subscribe, another pod pruning the same connection) fails the whole
+ * call with 409 and deletes nothing more. A 200 can still carry per-document
+ * `failures` (a shard refusing, a missing privilege), so those throw too,
+ * with Elasticsearch's reason.
+ */
+async function deleteByQuery(
+  ctx: PubSubPluginContext<ElasticsearchConfig>,
+  query: Record<string, unknown>,
+): Promise<number> {
+  const result = await esRequest(ctx, 'POST', `/${indexName(ctx)}/_delete_by_query?refresh=true&conflicts=proceed`, { query });
+  const failures = Array.isArray(result.failures) ? result.failures : [];
+  if (failures.length > 0) {
+    throw new Error(`ES _delete_by_query: ${failures.length} document(s) not deleted: ${JSON.stringify(failures[0]).slice(0, 300)}`);
+  }
+  return Number(result.deleted ?? 0);
 }
 
 /**
@@ -237,10 +258,8 @@ const plugin: PubSubPlugin<ElasticsearchConfig> = {
     // Drop everything this instance owned. The TTL is the backstop for a crash;
     // this is the clean path, and it keeps the index small in normal operation.
     try {
-      await esRequest(ctx, 'POST', `/${indexName(ctx)}/_delete_by_query?refresh=true`, {
-        query: { term: { instanceId: ctx.instanceId } },
-      });
-      ctx.log.info('removed this instance’s subscriptions');
+      const deleted = await deleteByQuery(ctx, { term: { instanceId: ctx.instanceId } });
+      ctx.log.info(`removed this instance’s ${deleted} subscription(s)`);
     } catch (err) {
       ctx.log.error('shutdown cleanup failed (TTL sweep will reclaim):', err);
     }
@@ -291,9 +310,7 @@ const plugin: PubSubPlugin<ElasticsearchConfig> = {
 
   /** Drop every subscription belonging to a closed connection. */
   async onConnectionClosed(subscriber, ctx): Promise<void> {
-    await esRequest(ctx, 'POST', `/${indexName(ctx)}/_delete_by_query?refresh=true`, {
-      query: { term: { connectionId: subscriber.connectionId } },
-    });
+    await deleteByQuery(ctx, { term: { connectionId: subscriber.connectionId } });
   },
 
   /**
@@ -319,7 +336,9 @@ const plugin: PubSubPlugin<ElasticsearchConfig> = {
 
     const payload = JSON.stringify({ ...message, topic });
     const headers = { 'content-type': 'application/json', ...callbackHeaders(ctx) };
-    const stale: string[] = [];
+    // Connections, not documents: a pod that no longer knows a connection, or
+    // is gone, holds none of its subscriptions, on any topic.
+    const stale = new Set<string>();
 
     // Concurrent: a slow pod must not hold up delivery to the others.
     await Promise.all(
@@ -333,19 +352,19 @@ const plugin: PubSubPlugin<ElasticsearchConfig> = {
           // 404 means the owning pod no longer knows this connection — the
           // registry is stale, so prune rather than retry forever.
           if (response.status === 404 || response.status === 410) {
-            stale.push(hit._id);
+            stale.add(hit._source.connectionId);
           } else if (!response.ok) {
             ctx.log.error(`delivery to ${hit._source.connectionId} failed: HTTP ${response.status}`);
           }
         } catch (err) {
           // The pod is unreachable — most likely gone. Prune it.
           ctx.log.error(`delivery to ${hit._source.connectionId} failed:`, err);
-          stale.push(hit._id);
+          stale.add(hit._source.connectionId);
         }
       }),
     );
 
-    if (stale.length > 0) await pruneDocs(ctx, stale);
+    if (stale.size > 0) await pruneConnections(ctx, [...stale]);
   },
 };
 
@@ -394,29 +413,24 @@ async function findSubscribers(
   });
 }
 
-/** Remove subscriptions that proved undeliverable. */
-async function pruneDocs(ctx: PubSubPluginContext<ElasticsearchConfig>, ids: string[]): Promise<void> {
-  const index = indexName(ctx);
-  const body = ids.map((id) => JSON.stringify({ delete: { _index: index, _id: id } })).join('\n');
+/**
+ * Remove every subscription of connections that proved undeliverable. Reports
+ * what Elasticsearch actually did: a refusal is an error with its reason, never
+ * a "pruned".
+ */
+async function pruneConnections(ctx: PubSubPluginContext<ElasticsearchConfig>, connectionIds: string[]): Promise<void> {
   try {
-    await fetch(`${baseUrl(ctx)}/_bulk?refresh=true`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-ndjson', ...authHeaders(ctx) },
-      body: `${body}\n`,
-    });
-    ctx.log.info(`pruned ${ids.length} undeliverable subscription(s)`);
+    const deleted = await deleteByQuery(ctx, { terms: { connectionId: connectionIds } });
+    ctx.log.info(`pruned ${deleted} subscription(s) of ${connectionIds.length} undeliverable connection(s): ${connectionIds.join(', ')}`);
   } catch (err) {
-    ctx.log.error('prune failed:', err);
+    ctx.log.error(`prune of ${connectionIds.join(', ')} failed:`, err);
   }
 }
 
 /** Delete subscriptions past their TTL — the backstop for pods that died hard. */
 async function sweepExpired(ctx: PubSubPluginContext<ElasticsearchConfig>): Promise<void> {
   try {
-    const result = await esRequest(ctx, 'POST', `/${indexName(ctx)}/_delete_by_query?refresh=true`, {
-      query: { range: { expiresAt: { lte: new Date().toISOString() } } },
-    });
-    const deleted = Number(result.deleted ?? 0);
+    const deleted = await deleteByQuery(ctx, { range: { expiresAt: { lte: new Date().toISOString() } } });
     if (deleted > 0) ctx.log.info(`swept ${deleted} expired subscription(s)`);
   } catch (err) {
     ctx.log.error('expiry sweep failed:', err);
