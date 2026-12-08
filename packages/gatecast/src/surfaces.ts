@@ -483,6 +483,37 @@ export interface BundlePath {
   types: boolean;
   /** The content hash in a versioned path (`client.<hash>.js`), when it has one. */
   hash?: string;
+  /** `frame.html` (or `frame`): the page a cross-origin app embeds to reach the worker (`frameHtml`). */
+  frame?: boolean;
+}
+
+/**
+ * The frame page (docs/SHARED-CONNECTION.md, case 2): a page on another
+ * origin embeds it hidden as `<prefix>/frame.html?origin=<its origin>`; it
+ * starts the gateway's SharedWorker (`workerFile`, beside it) and hands the
+ * worker's port to the parent, posting ONLY to the origin named — a parent
+ * that is not that origin never receives it. `frame-ancestors` (`frameCsp`)
+ * keeps any origin off the allowlist from embedding it at all. Rust twin:
+ * `gatecast_core::surfaces::frame_html`, held to `test/fixtures/frame.json`.
+ */
+export function frameHtml(workerFile: string): string {
+  return '<!doctype html><meta charset="utf-8"><title>gatecast</title><script>'
+    + '(function(){var o=new URLSearchParams(location.search).get("origin");'
+    + 'if(!o||parent===window)return;'
+    + `var w=new SharedWorker(${JSON.stringify('./' + workerFile)},{name:"gatecast"});`
+    + 'parent.postMessage({gatecast:"frame-port"},o,[w.port]);})();'
+    + '</script>';
+}
+
+/**
+ * The frame's Content-Security-Policy: only the allowlisted origins may embed
+ * it, it runs only its own inline script and its own worker. Undefined — the
+ * frame is not served — when there is no allowlist, or it admits any origin
+ * (`*`): a frame any site could embed would lend it the user's connection.
+ */
+export function frameCsp(allowedOrigins: readonly string[]): string | undefined {
+  if (allowedOrigins.length === 0 || allowedOrigins.includes('*')) return undefined;
+  return `default-src 'none'; script-src 'unsafe-inline'; worker-src 'self'; frame-ancestors ${allowedOrigins.join(' ')}`;
 }
 
 /** A versioned bundle's hash: 16 lowercase hex digits (`bundleHash`). */
@@ -498,6 +529,10 @@ const BUNDLE_HASH = /^[0-9a-f]{16}$/;
 export function bundlePath(url: string, prefix: string): BundlePath | undefined {
   if (!url.startsWith(prefix + '/')) return undefined;
   const file = url.slice(prefix.length + 1);
+  // The frame is the worker's, for a page on another origin: hosted with it.
+  if (file === 'frame' || file === 'frame.html' || file.startsWith('frame.html?') || file.startsWith('frame?')) {
+    return { endpoint: 'worker', types: false, frame: true };
+  }
   for (const endpoint of ['client', 'worker'] as const) {
     if (file === endpoint) return { endpoint, types: false };
     if (!file.startsWith(endpoint + '.')) continue;

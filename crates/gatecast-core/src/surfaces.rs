@@ -412,6 +412,9 @@ pub struct BundlePath {
     pub types: bool,
     /// The content hash in a versioned path (`client.<hash>.js`).
     pub hash: Option<String>,
+    /// `frame.html` (or `frame`): the page a cross-origin app embeds to reach
+    /// the worker ([`frame_html`]). Hosted with the worker.
+    pub frame: bool,
 }
 
 /// Which browser bundle a path names, the WHOLE url (no query): `<prefix>/client`,
@@ -421,9 +424,14 @@ pub struct BundlePath {
 /// `test/fixtures/bundle-paths.json`.
 pub fn bundle_path(path: &str, prefix: &str) -> Option<BundlePath> {
     let file = path.strip_prefix(prefix)?.strip_prefix('/')?;
+    // The frame is the worker's, for a page on another origin. ⇄ TypeScript.
+    let page = file.split('?').next().unwrap_or("");
+    if (page == "frame" || page == "frame.html") && (file == page || file[page.len()..].starts_with('?')) {
+        return Some(BundlePath { endpoint: "worker", types: false, hash: None, frame: true });
+    }
     for endpoint in ["client", "worker"] {
         if file == endpoint {
-            return Some(BundlePath { endpoint, types: false, hash: None });
+            return Some(BundlePath { endpoint, types: false, hash: None, frame: false });
         }
         let Some(rest) = file.strip_prefix(endpoint).and_then(|r| r.strip_prefix('.')) else { continue };
         let (rest, types) = if endpoint == "client" && rest.ends_with("d.ts") {
@@ -432,13 +440,72 @@ pub fn bundle_path(path: &str, prefix: &str) -> Option<BundlePath> {
             (rest.strip_suffix("js")?, false)
         };
         if rest.is_empty() {
-            return Some(BundlePath { endpoint, types, hash: None });
+            return Some(BundlePath { endpoint, types, hash: None, frame: false });
         }
         let hash = rest.strip_suffix('.')?;
         let valid = hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        return valid.then(|| BundlePath { endpoint, types, hash: Some(hash.to_string()) });
+        return valid.then(|| BundlePath { endpoint, types, hash: Some(hash.to_string()), frame: false });
     }
     None
+}
+
+/// The frame page: starts the gateway's SharedWorker (`worker_file`, beside
+/// it) and hands the worker's port to the parent, posting only to the origin
+/// the page named. ⇄ TypeScript `frameHtml`, byte for byte
+/// (`test/fixtures/frame.json`).
+pub fn frame_html(worker_file: &str) -> String {
+    let worker = crate::json::Value::String(format!("./{worker_file}")).to_string();
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>gatecast</title><script>\
+         (function(){{var o=new URLSearchParams(location.search).get(\"origin\");\
+         if(!o||parent===window)return;\
+         var w=new SharedWorker({worker},{{name:\"gatecast\"}});\
+         parent.postMessage({{gatecast:\"frame-port\"}},o,[w.port]);}})();\
+         </script>"
+    )
+}
+
+/// The frame's Content-Security-Policy, or `None` — not served — with no
+/// allowlist or one admitting any origin. ⇄ TypeScript `frameCsp`.
+pub fn frame_csp(allowed_origins: &[String]) -> Option<String> {
+    if allowed_origins.is_empty() || allowed_origins.iter().any(|o| o == "*") {
+        return None;
+    }
+    Some(format!(
+        "default-src 'none'; script-src 'unsafe-inline'; worker-src 'self'; frame-ancestors {}",
+        allowed_origins.join(" ")
+    ))
+}
+
+/// The `origin` the frame page was asked for (`?origin=`, form-decoded), as
+/// `URLSearchParams` reads it.
+pub fn frame_origin(path_and_query: &str) -> Option<String> {
+    let query = path_and_query.split_once('?')?.1;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (form_decode(k) == "origin").then(|| form_decode(v))
+    })
+}
+
+fn form_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => match u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                Ok(b) => {
+                    out.push(b);
+                    i += 2;
+                }
+                Err(_) => out.push(b'%'),
+            },
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A control path belonging to a surface bound to ANOTHER port — refused

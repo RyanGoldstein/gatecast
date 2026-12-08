@@ -2339,6 +2339,28 @@ const BUNDLE_IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const BUNDLE_SHORT_CACHE: &str = "public, max-age=300";
 
 /// One browser bundle by its path ([`gatecast_core::surfaces::bundle_path`]).
+/// The frame page (docs/SHARED-CONNECTION.md, case 2): only with an origin
+/// allowlist that does not admit everyone, only to a page naming an allowed
+/// origin, `frame-ancestors` naming exactly the allowlist. ⇄ TypeScript.
+fn serve_frame(control: &crate::control::ControlPlane, config: &ProxyConfig, path: &str) -> Response<ProxyBody> {
+    let csp = gatecast_core::surfaces::frame_csp(config.origin_policy.rules());
+    let origin = gatecast_core::surfaces::frame_origin(path).unwrap_or_default();
+    let (Some(csp), Some(worker)) = (csp, control.bundle_hash("worker")) else {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    if origin.is_empty() || !config.origin_policy.allows(Some(&origin)) {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("content-security-policy", csp)
+        .header("cache-control", BUNDLE_SHORT_CACHE)
+        .header("referrer-policy", "no-referrer")
+        .body(Full::new(Bytes::from(gatecast_core::surfaces::frame_html(&format!("worker.{worker}.js")))).map_err(|never| match never {}).boxed())
+        .expect("frame response builds")
+}
+
 fn serve_bundle(control: &crate::control::ControlPlane, bundle: &gatecast_core::surfaces::BundlePath) -> Response<ProxyBody> {
     let file = if bundle.types { "types" } else { bundle.endpoint };
     let body = if bundle.types { control.client_types() } else { control.browser_bundle(bundle.endpoint) };
@@ -2438,6 +2460,7 @@ async fn serve_control(
         // versioned URL, cached five minutes; `worker.js` and `client.d.ts` are
         // served as they are, five minutes. ⇄ TypeScript's control dispatcher.
         "client" | "worker" => Ok(match gatecast_core::surfaces::bundle_path(path, control_prefix) {
+            Some(bundle) if bundle.frame => serve_frame(&control, config, path),
             Some(bundle) => serve_bundle(&control, &bundle),
             None => error_response(StatusCode::NOT_FOUND, "Not found"),
         }),

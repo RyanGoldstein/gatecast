@@ -307,6 +307,33 @@ async fn the_total_cap_is_503_and_frees_on_close() {
 }
 
 #[tokio::test]
+async fn the_frame_is_served_only_to_an_allowed_origin_as_typescript_serves_it() {
+    use gatecast_core::surfaces::{bundle_hash, frame_html};
+    let get = |url: String| async move {
+        let response = client().request(Request::builder().uri(url).body(Full::new(Bytes::new())).unwrap()).await.unwrap();
+        let (parts, body) = response.into_parts();
+        (parts.status, parts.headers, body.collect().await.unwrap().to_bytes())
+    };
+    let app = "https%3A%2F%2Fapp.example.com";
+    let allowed = start_with(true, &["https://app.example.com", "https://*.example.org"]).await;
+    let (status, headers, body) = get(format!("http://{allowed}/_proxy/frame.html?origin={app}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers["content-security-policy"],
+        "default-src 'none'; script-src 'unsafe-inline'; worker-src 'self'; frame-ancestors https://app.example.com https://*.example.org"
+    );
+    assert_eq!(body, frame_html(&format!("worker.{}.js", bundle_hash(b"/* worker */"))).as_bytes());
+    // An origin off the allowlist, or none named: not served.
+    assert_eq!(get(format!("http://{allowed}/_proxy/frame.html?origin=https%3A%2F%2Fevil.example")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(format!("http://{allowed}/_proxy/frame.html")).await.0, StatusCode::NOT_FOUND);
+    // No allowlist, or one admitting anyone: not served at all.
+    for origins in [&[][..], &["*"][..]] {
+        let open = start_with(true, origins).await;
+        assert_eq!(get(format!("http://{open}/_proxy/frame.html?origin={app}")).await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
 async fn the_bundles_are_served_by_version_as_typescript_serves_them() {
     use gatecast_core::surfaces::bundle_hash;
     let get = |url: String| async move {

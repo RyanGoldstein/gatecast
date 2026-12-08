@@ -5,7 +5,7 @@
  */
 import { MessageClient, _connectionKey, _workerUrl, type ConnectionLike, type MessageClientOptions, type SharedStrategy } from '../client';
 import { createHub, type Hub } from './hub';
-import { broadcastLink, browserLocks, localLinkPair, messagePortLink } from './links';
+import { broadcastLink, browserLocks, deferredLink, localLinkPair, messagePortLink } from './links';
 import { SharedClient } from './shared-client';
 
 const sameOrigin = (url: string): boolean =>
@@ -38,6 +38,59 @@ export const workerStrategy: SharedStrategy = {
     worker.addEventListener('error', () => fallBack('did not start'));
     client.onHub(() => { if (!settled) { settled = true; clearTimeout(timer); } });
     client.onClosed(() => clearTimeout(timer));
+    return client as unknown as ConnectionLike;
+  },
+};
+
+/** The frame page beside the worker, for these options. */
+function frameUrl(options: MessageClientOptions): string {
+  return _workerUrl(options).replace(/\/worker(?:\.[0-9a-f]{16})?\.js$/, '/frame.html');
+}
+
+/**
+ * The gateway is on another origin: a hidden 1×1 iframe from the gateway
+ * (`<prefix>/frame.html`) starts the SharedWorker there and hands this tab
+ * the worker's port. The gateway serves the frame only to origins on its
+ * allowlist. No port within 5 s (the frame refused, blocked by the app's own
+ * CSP, or no such endpoint): the same client falls back, as a worker does.
+ */
+export const frameStrategy: SharedStrategy = {
+  name: 'frame',
+  available: (options) =>
+    typeof SharedWorker !== 'undefined' && typeof document !== 'undefined' && typeof location !== 'undefined'
+    && !sameOrigin(_workerUrl(options)),
+  open(options) {
+    const deferred = deferredLink();
+    const client = new SharedClient(deferred.link, 'frame', { ...options, locks: browserLocks() });
+    const gateway = new URL(frameUrl(options), location.href);
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.tabIndex = -1;
+    frame.style.cssText = 'position:absolute;width:1px;height:1px;border:0;left:-9999px;top:-9999px';
+    gateway.searchParams.set('origin', location.origin);
+    frame.src = gateway.href;
+
+    let settled = false;
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== gateway.origin || e.source !== frame.contentWindow) return;
+      if ((e.data as { gatecast?: unknown } | null)?.gatecast !== 'frame-port' || !e.ports[0]) return;
+      settled = true;
+      clearTimeout(timer);
+      removeEventListener('message', onMessage);
+      deferred.connect(e.ports[0]);
+    };
+    const timer = setTimeout(() => {
+      if (settled || client.closed) return;
+      settled = true;
+      removeEventListener('message', onMessage);
+      console.warn(`[MessageClient] the frame ${gateway.origin}${gateway.pathname} did not answer within ${WORKER_START_TIMEOUT_MS} ms; falling back`);
+      frame.remove();
+      if (leaderStrategy.available(options)) elect(client, options);
+      else ownHub(client);
+    }, WORKER_START_TIMEOUT_MS);
+    addEventListener('message', onMessage);
+    client.onClosed(() => { clearTimeout(timer); removeEventListener('message', onMessage); frame.remove(); });
+    (document.body ?? document.documentElement).appendChild(frame);
     return client as unknown as ConnectionLike;
   },
 };
@@ -142,7 +195,7 @@ export const tabStrategy: SharedStrategy = {
 };
 
 /** The built-in strategies, in the order `'auto'` tries them. */
-export const defaultStrategies: readonly SharedStrategy[] = [workerStrategy, leaderStrategy];
+export const defaultStrategies: readonly SharedStrategy[] = [workerStrategy, frameStrategy, leaderStrategy];
 
 /**
  * The page-wide override, for tests: `window.gatecastShared` or

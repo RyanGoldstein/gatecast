@@ -67,6 +67,26 @@ test.describe('worker: a same-origin SharedWorker', () => {
   });
 });
 
+test.describe('frame: the gateway on another origin', () => {
+  const CROSS = 'http://127.0.0.1:4792/page';
+
+  test('tabs share one connection through the gateway\'s frame, with delivery between them', async ({ context }) => {
+    const a = await context.newPage();
+    const b = await context.newPage();
+    await a.goto(CROSS);
+    await b.goto(CROSS);
+    for (const p of [a, b]) await expect.poll(() => p.evaluate(() => window.demo?.client.isConnected)).toBe(true);
+    expect((await state(a)).mode).toBe('frame');
+    expect(await a.evaluate(() => document.querySelectorAll('iframe[src*="/_/frame.html"]').length)).toBe(1);
+    expect((await state(a)).id).toBe((await state(b)).id);
+    expect(await a.evaluate(() => location.origin)).toBe('http://127.0.0.1:4792');
+
+    await subscribe(a, 'room.f');
+    await publish(b, 'room.f', { from: 'b' });
+    await expect.poll(() => got(a)).toEqual(['room.f:{"from":"b"}']);
+  });
+});
+
 test.describe('leader: one tab holds the socket', () => {
   test('one leader, one connection, delivery both ways', async ({ context }) => {
     const a = await open(await context.newPage(), '?shared=leader');

@@ -210,7 +210,8 @@ export class SharedClient {
     if (m.tab !== null && m.tab !== this.tabId) return;
     switch (m.t) {
       case 'state':
-        this.sharedMode = m.mode;
+        // A worker reached through the frame still reports `frame`: the way in, not the hub.
+        if (!(this.sharedMode === 'frame' && m.mode === 'worker')) this.sharedMode = m.mode;
         if (!this._hubSeen) { this._hubSeen = true; for (const cb of this._hubSeenCbs.splice(0)) cb(); }
         if (m.connected && !this._connected && m.connectionId) this._connected_(m.connectionId, m.callbackUrl ?? '');
         return;

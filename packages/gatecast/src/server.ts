@@ -113,6 +113,8 @@ import {
   surfacesOn,
   isControlPathElsewhere,
   bundlePath,
+  frameCsp,
+  frameHtml,
   warnAboutSurfaces,
   DEFAULT_PREFIX,
   type ControlEndpoint,
@@ -1625,6 +1627,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     decodePublish,
     bundlesFor,
     ready: readyCheck,
+    originPolicy,
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -2669,6 +2672,8 @@ interface ControlContext {
   overrides: Overrides;
   /** Readiness: the loopback echo probe and the drain flag (`ready.ts`). */
   ready: ReadyCheck;
+  /** The origin allowlist: who may embed the frame (`frameCsp`). */
+  originPolicy: OriginPolicy;
 }
 
 type PublishDecoder = (
@@ -2931,6 +2936,25 @@ async function tryControlSurface(
   if (bundle && surface.endpoints.has(bundle.endpoint)) {
     if (!(await surfaceAllows('http'))) return true;
     const bundles = ctx.bundlesFor(prefix);
+    if (bundle.frame) {
+      // Only for the allowlisted origins (`frameCsp`), and only to a page
+      // naming one of them: anything else is not served.
+      const csp = frameCsp(ctx.originPolicy.rules);
+      const origin = new URL(url, 'http://frame.invalid').searchParams.get('origin') ?? '';
+      if (!csp || !ctx.originPolicy.allows(origin) || origin === '') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Not found' }));
+        return true;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': csp,
+        'Cache-Control': BUNDLE_SHORT_CACHE,
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end(frameHtml(`worker.${bundles.hashes.worker}.js`));
+      return true;
+    }
     const current = bundle.types ? bundles.hashes.types : bundles.hashes[bundle.endpoint];
     if (bundle.endpoint === 'client' && !bundle.types && bundle.hash === undefined) {
       res.writeHead(302, { Location: `client.${current}.js`, 'Cache-Control': BUNDLE_REDIRECT_CACHE });

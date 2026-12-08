@@ -68,6 +68,34 @@ export function localLinkPair(): [HubLink, HubLink] {
   return [end(0), end(1)];
 }
 
+/**
+ * A link whose port arrives later (the frame hands over its worker's port):
+ * posts are queued, and handlers attached, until `connect(port)`.
+ */
+export function deferredLink(): { link: HubLink; connect(port: MessagePort): void } {
+  const queue: HubMessage[] = [];
+  const handlers = new Set<(m: HubMessage) => void>();
+  let inner: HubLink | null = null;
+  const offs = new Map<(m: HubMessage) => void, () => void>();
+  return {
+    link: {
+      post(message) { if (inner) inner.post(message); else queue.push(message); },
+      onMessage(handler) {
+        handlers.add(handler);
+        if (inner) offs.set(handler, inner.onMessage(handler));
+        return () => { handlers.delete(handler); offs.get(handler)?.(); offs.delete(handler); };
+      },
+      close() { inner?.close(); },
+    },
+    connect(port) {
+      if (inner) return;
+      inner = messagePortLink(port);
+      for (const handler of handlers) offs.set(handler, inner.onMessage(handler));
+      for (const message of queue.splice(0)) inner.post(message);
+    },
+  };
+}
+
 /** The part of the Web Locks API the shared connection uses (`navigator.locks`). */
 export interface LockProvider {
   request(name: string, options: { ifAvailable?: boolean; steal?: boolean; signal?: AbortSignal }, callback: (lock: unknown) => Promise<unknown>): Promise<unknown>;
