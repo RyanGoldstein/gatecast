@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-nats",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "The nats transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, nats runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-nats-darwin-arm64": "0.2.1",
-    "@gatecast/native-nats-darwin-x64": "0.2.1",
-    "@gatecast/native-nats-linux-arm64-gnu": "0.2.1",
-    "@gatecast/native-nats-linux-arm64-musl": "0.2.1",
-    "@gatecast/native-nats-linux-x64-gnu": "0.2.1",
-    "@gatecast/native-nats-linux-x64-musl": "0.2.1"
+    "@gatecast/native-nats-darwin-arm64": "0.2.2",
+    "@gatecast/native-nats-darwin-x64": "0.2.2",
+    "@gatecast/native-nats-linux-arm64-gnu": "0.2.2",
+    "@gatecast/native-nats-linux-arm64-musl": "0.2.2",
+    "@gatecast/native-nats-linux-x64-gnu": "0.2.2",
+    "@gatecast/native-nats-linux-x64-musl": "0.2.2"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "7e2e1b0cf5af51f3290b520e8555fe64350af55a13d50a2a8d7c7e44d71c96ce"
+  "gatecastSource": "1067eea89a3c1e05487777eabad6df042499fa3d43fdf89ff313c5ddad638d5d"
 }

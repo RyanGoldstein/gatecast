@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-multicast",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "The multicast transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, multicast runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-multicast-darwin-arm64": "0.2.1",
-    "@gatecast/native-multicast-darwin-x64": "0.2.1",
-    "@gatecast/native-multicast-linux-arm64-gnu": "0.2.1",
-    "@gatecast/native-multicast-linux-arm64-musl": "0.2.1",
-    "@gatecast/native-multicast-linux-x64-gnu": "0.2.1",
-    "@gatecast/native-multicast-linux-x64-musl": "0.2.1"
+    "@gatecast/native-multicast-darwin-arm64": "0.2.2",
+    "@gatecast/native-multicast-darwin-x64": "0.2.2",
+    "@gatecast/native-multicast-linux-arm64-gnu": "0.2.2",
+    "@gatecast/native-multicast-linux-arm64-musl": "0.2.2",
+    "@gatecast/native-multicast-linux-x64-gnu": "0.2.2",
+    "@gatecast/native-multicast-linux-x64-musl": "0.2.2"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "cf2024d1320ce58a175c342d30f1f44e5793f0d506c0dc69a5504397e7d0bb86"
+  "gatecastSource": "d8226cac22739ba8a4fc3b1ca62a76d4a0d2e4546fa0c46946beb5c1d5f3138c"
 }
