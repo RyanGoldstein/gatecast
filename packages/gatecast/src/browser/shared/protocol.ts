@@ -44,7 +44,9 @@ export type TabToHub =
   | { t: 'bye'; tab: string };
 
 /** Events the hub passes on. `topic`, `revoked` and `gap` go only to the tabs subscribed. */
-export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direct' | 'expired' | 'revoked' | 'gap';
+export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direct' | 'expired' | 'revoked' | 'gap'
+  /** A new hub is up (a leader was elected): every tab announces itself to it again. */
+  | 'hub';
 
 export type HubToTab =
   | { t: 'state'; tab: string; connected: boolean; connectionId: string | null; callbackUrl: string | null; mode: string }

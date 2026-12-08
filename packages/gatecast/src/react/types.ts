@@ -6,6 +6,14 @@ export type TokenTransport = 'auto' | 'subprotocol' | 'query' | 'cookie' | 'none
 export interface MessageClientOptions {
   /** Retries of `subscribe`/`publish` answered `Unavailable`, each after its `retryAfterMs`. Default 3; 0 none. */
   unavailableRetries?: number;
+  /**
+   * How tabs share one connection (docs/SHARED-CONNECTION.md): `'auto'`
+   * (default), `'worker'`, `'leader'`, `'tab'` or `false` (one socket per tab),
+   * or an app's own strategy. `window.gatecastShared` or
+   * `localStorage['gatecast.shared']` overrides it page-wide.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a strategy object is `SharedStrategy` from `gatecast/client`, typed there
+  shared?: 'auto' | 'worker' | 'frame' | 'leader' | 'tab' | false | { name: string; available(options: MessageClientOptions): boolean; open(options: MessageClientOptions): any };
   path?: string;
   baseUrl?: string;
   /** The gateway's control prefix, e.g. `_proxy` (`gatecast/client` only; the served script has it built in). */
@@ -117,6 +125,8 @@ export interface IMessageClient {
   readonly canRequest: boolean;
   readonly connectionId: string | null;
   readonly callbackUrl: string | null;
+  /** How the connection is shared: `'worker'`, `'leader'`, `'tab'` (its own socket), or a custom strategy's name. */
+  readonly sharedMode?: string;
 }
 
 export interface ISharedConnection extends IMessageClient {}

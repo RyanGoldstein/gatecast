@@ -42,7 +42,11 @@ export class SharedClient {
   private _options: SharedClientOptions;
   private _offLink: () => void;
   private _releaseLock: (() => void) | null = null;
-  private _calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private _calls = new Map<number, { method: HubMethod; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  /** This tab's topics, made again on a new hub. */
+  private _topics = new Set<string>();
+  /** `connect()` was called (and not `disconnect()`). */
+  private _wantsConnection = false;
   private _seq = 0;
   private _connected = false;
   private _connectionId: string | null = null;
@@ -74,12 +78,14 @@ export class SharedClient {
 
   connect(): void {
     if (this._closed) return;
+    this._wantsConnection = true;
     this._link.post({ t: 'connect', tab: this.tabId });
   }
 
   /** Leave the shared connection. The socket closes when the last tab leaves. */
   disconnect(): void {
     if (this._closed) return;
+    this._wantsConnection = false;
     this._bye();
     if (typeof removeEventListener !== 'undefined') removeEventListener('pagehide', this._pagehide);
     const wasConnected = this._connected;
@@ -88,14 +94,40 @@ export class SharedClient {
     this._options.onClose?.();
   }
 
-  /** Re-announce this tab to a new hub (a leader handover): its subscriptions are made again. */
-  rejoin(link: HubLink, topics: Iterable<string>): void {
-    this._offLink();
-    this._link = link;
-    this._offLink = link.onMessage((m) => this._receive(m));
+  /**
+   * Announce this tab to a new hub (a leader handover), on `link` or the
+   * current one: it connects if this tab wanted to, makes this tab's
+   * subscriptions again, and resends the calls still waiting — except
+   * `publish`, `send` and `request`, which may have gone out already: those
+   * fail `Unavailable`, which a caller may retry.
+   */
+  rejoin(link: HubLink = this._link): void {
+    if (this._closed) return;
+    if (link !== this._link) {
+      this._offLink();
+      this._link = link;
+      this._offLink = link.onMessage((m) => this._receive(m));
+    }
     link.post({ t: 'hello', tab: this.tabId, options: hubOptionsOf(this._options) });
-    link.post({ t: 'connect', tab: this.tabId });
-    for (const topic of topics) void this.subscribe(topic).catch((err) => _emit(this._onError, err));
+    if (this._wantsConnection) link.post({ t: 'connect', tab: this.tabId });
+    for (const topic of this._topics) {
+      void this._call('subscribe', [topic]).catch((err) => _emit(this._onError, err));
+    }
+    for (const [id, call] of [...this._calls]) {
+      if (call.method === 'publish' || call.method === 'send' || call.method === 'request') {
+        this._calls.delete(id);
+        const err = new Error('Unavailable') as Error & { retryAfterMs?: number };
+        err.retryAfterMs = 0;
+        call.reject(err);
+      } else {
+        link.post({ t: 'call', tab: this.tabId, id, method: call.method, args: call.args });
+      }
+    }
+  }
+
+  /** The strategy could not reach a hub (a worker that did not start): an `error` event. */
+  fail(err: Error): void {
+    _emit(this._onError, err);
   }
 
   private _bye(): void {
@@ -122,8 +154,13 @@ export class SharedClient {
 
   // ── Calls ─────────────────────────────────────────────────────────────
 
-  subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> { return this._call('subscribe', [topic, options]); }
-  unsubscribe(topic: string): Promise<unknown> { return this._call('unsubscribe', [topic]); }
+  subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
+    return this._call('subscribe', [topic, options]).then((ack) => { this._topics.add(topic); return ack; });
+  }
+  unsubscribe(topic: string): Promise<unknown> {
+    this._topics.delete(topic);
+    return this._call('unsubscribe', [topic]);
+  }
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> { return this._call('publish', [topic, data, options]); }
   request(init: RpcRequestInit = {}): Promise<RpcResult> { return this._call('request', [init]) as Promise<RpcResult>; }
   send(data: unknown): Promise<void> { return this._call('send', [data]) as Promise<void>; }
@@ -141,7 +178,7 @@ export class SharedClient {
     const sent = [...args];
     while (sent.length > 0 && sent[sent.length - 1] === undefined) sent.pop();
     return new Promise((resolve, reject) => {
-      this._calls.set(id, { resolve, reject });
+      this._calls.set(id, { method, args: sent, resolve, reject });
       this._link.post({ t: 'call', tab: this.tabId, id, method, args: sent });
     });
   }
@@ -200,7 +237,8 @@ export class SharedClient {
       }
       case 'direct': _emit(this._onDirect, payload); _emit(this._onMessage, payload); return;
       case 'expired': _emit(this._onExpired); return;
-      case 'revoked': _emit(this._onRevoked, payload); return;
+      case 'revoked': this._topics.delete(payload as string); _emit(this._onRevoked, payload); return;
+      case 'hub': if (!this.isLeader) this.rejoin(); return;
       case 'gap': _emit(this._onGap, payload); return;
     }
   }

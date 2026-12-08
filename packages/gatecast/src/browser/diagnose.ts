@@ -36,7 +36,7 @@ export interface DiagnoseOptions {
   /** Where a throwaway session (`session: true`) mints. Default: this page's origin + prefix. */
   mintUrl?: string;
   /** A client whose connection to report. Default: the page's (`MessageClient.instance`). */
-  client?: { isConnected: boolean; connectionId: string | null } | null;
+  client?: { isConnected: boolean; connectionId: string | null; sharedMode?: string } | null;
   /** Print the table to the console. Default: true. */
   log?: boolean;
   /** For tests. Default: the global `fetch`. */
@@ -109,7 +109,8 @@ export async function diagnose(options: DiagnoseOptions = {}): Promise<DiagnoseR
     checks.push({
       check: 'messaging', target: 'connection',
       ok: client.isConnected,
-      detail: client.isConnected ? `connected as ${client.connectionId}` : 'not connected (see the console for the client\'s own log)',
+      detail: (client.isConnected ? `connected as ${client.connectionId}` : 'not connected (see the console for the client\'s own log)')
+        + (client.sharedMode ? `; shared: ${client.sharedMode}` : ''),
     });
   } else {
     checks.push({ check: 'messaging', target: '-', ok: null, detail: 'no client on this page' });

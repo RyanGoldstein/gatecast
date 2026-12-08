@@ -1,4 +1,5 @@
-import { MessageClient, SharedConnection } from '../../src/browser/client';
+import { MessageClient } from '../../src/browser/client';
+import { SharedConnection } from '../../src/browser/index';
 import type { IMessageClient, IMessageClientConstructor } from '../../src/react/types';
 
 // What MessageClientProvider's `client` prop takes (examples/nextjs passes it).

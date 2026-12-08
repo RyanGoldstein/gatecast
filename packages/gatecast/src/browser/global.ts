@@ -13,7 +13,9 @@
  * an alias of `gatecast.MessageClient`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
-import { MessageClient, Message, Channel, SharedConnection, type MessageClientOptions } from './client';
+import { MessageClient, Message, Channel, type MessageClientOptions } from './client';
+import * as shared from './shared';
+const { SharedConnection } = shared;
 import { servedBase } from './served';
 import { createSession, type Session, type SessionOptions } from './session';
 import { diagnose, type DiagnoseOptions } from './diagnose';
@@ -75,6 +77,8 @@ const gatecast = {
   Message,
   Channel,
   SharedConnection,
+  /** The shared connection's pieces (docs/SHARED-CONNECTION.md, "As an SDK"). */
+  shared,
   session,
   createSession: (options?: SessionOptions): Session =>
     createSession({ prefix: servedPrefix, ...options, hosts: withServedHost(options?.hosts) }),

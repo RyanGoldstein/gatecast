@@ -74,6 +74,22 @@ export function createHub(hubOptions: HubOptions): Hub {
   let started = false;
   let everConnected = false;
   let closed = false;
+  /** Calls made while the socket is still opening wait for it. */
+  let waiters: { resolve: () => void; reject: (err: Error) => void }[] = [];
+  const settleWaiters = (err?: Error) => {
+    const list = waiters;
+    waiters = [];
+    for (const w of list) if (err) w.reject(err); else w.resolve();
+  };
+  function whenConnected(): Promise<void> {
+    if (client?.isConnected) return Promise.resolve();
+    if (!started) return Promise.reject(new Error('Not connected'));
+    return new Promise<void>((resolve, reject) => {
+      const w = { resolve: () => { clearTimeout(timer); resolve(); }, reject: (e: Error) => { clearTimeout(timer); reject(e); } };
+      const timer = setTimeout(() => { waiters = waiters.filter((x) => x !== w); reject(new Error('Not connected')); }, authTimeoutMs * 2);
+      waiters.push(w);
+    });
+  }
 
   const post = (message: HubToTab) => {
     if (message.tab !== null) { tabs.get(message.tab)?.link.post(message); return; }
@@ -116,6 +132,7 @@ export function createHub(hubOptions: HubOptions): Hub {
     c.on('connect', (info: ConnectInfo) => {
       const reconnect = everConnected;
       everConnected = true;
+      settleWaiters();
       post({ t: 'event', tab: null, name: 'connect', payload: info });
       if (reconnect) for (const [topic, record] of topics) resubscribe(topic, record);
     });
@@ -183,8 +200,10 @@ export function createHub(hubOptions: HubOptions): Hub {
     return client ? client.unsubscribe(topic) : Promise.resolve({ topic, action: 'unsubscribed' });
   }
 
-  function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
-    if (!client) return Promise.reject(new Error('Not connected'));
+  async function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
+    if (!client) throw new Error('Not connected');
+    if (method !== 'logLevel') await whenConnected();
+    if (!client) throw new Error('Not connected');
     switch (method) {
       case 'subscribe': return subscribe(tab, args[0] as string, args[1]);
       case 'unsubscribe': return unsubscribe(tab, args[0] as string);
@@ -193,7 +212,7 @@ export function createHub(hubOptions: HubOptions): Hub {
       case 'send': return client.send(args[0]);
       case 'sendMessage': return client.sendMessage(args[0]);
       case 'refreshToken': return client.refreshToken(args[0] as string);
-      case 'logLevel': client.logLevel = String(args[0]); return Promise.resolve(undefined);
+      case 'logLevel': client.logLevel = String(args[0]); return undefined;
     }
   }
 
@@ -207,6 +226,7 @@ export function createHub(hubOptions: HubOptions): Hub {
       started = false;
       everConnected = false;
       topics.clear();
+      settleWaiters(new Error('Disconnected'));
       client.disconnect();
     }
   }
@@ -274,6 +294,9 @@ export function createHub(hubOptions: HubOptions): Hub {
     close() {
       closed = true;
       if (sweep) clearInterval(sweep);
+      // The tabs learn the connection is gone before the links are dropped.
+      if (client?.isConnected) event(null, 'disconnect');
+      settleWaiters(new Error('Disconnected'));
       for (const off of links.values()) off();
       links.clear();
       tabs.clear();

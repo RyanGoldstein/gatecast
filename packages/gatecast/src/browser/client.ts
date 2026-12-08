@@ -17,6 +17,8 @@ const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : u
 
 import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
 import { PeerMesh, type MeshOptions } from './peer-mesh';
+// Types only: the shared connection builds on this module and registers itself.
+import type { SharedConnection as SharedConnectionClass } from './shared/strategies';
 
 // ── Logging ─────────────────────────────────────────────────────────────
 
@@ -33,7 +35,7 @@ const log = {
 
 // ── Singleton ───────────────────────────────────────────────────────────
 
-let _singleton: SharedConnection | MessageClient | null = null;
+let _singleton: ConnectionLike | null = null;
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -110,7 +112,35 @@ interface MessageClientOptions {
    * and `withCredentials`, unless a `token` is given too.
    */
   session?: SessionLike;
+  /**
+   * How tabs share one connection (docs/SHARED-CONNECTION.md), for
+   * `MessageClient.init` and `SharedConnection.create`:
+   * `'auto'` (default) picks the first that works — `'worker'` (a same-origin
+   * SharedWorker), `'leader'` (one tab holds the socket for the others) — and
+   * otherwise one socket per tab; a name forces that one; `false` is one
+   * socket per tab; a `SharedStrategy` is an app's own. A page-wide override
+   * beats this: `localStorage['gatecast.shared']` or `window.gatecastShared`.
+   */
+  shared?: SharedMode | false | SharedStrategy;
 }
+
+/** The built-in ways to share a connection. */
+type SharedMode = 'auto' | 'worker' | 'frame' | 'leader' | 'tab';
+
+/** A way to share a connection: an app may supply its own (`shared`). */
+interface SharedStrategy {
+  name: string;
+  /** Whether it can run here, for these options. */
+  available(options: MessageClientOptions): boolean;
+  /** The tab's client. */
+  open(options: MessageClientOptions): ConnectionLike;
+}
+
+/** What a page's client is, however it is shared: `MessageClient`'s API. */
+type ConnectionLike = Pick<MessageClient,
+  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken'
+  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel'
+  | 'on' | 'off' | 'addEventListener' | 'onConnect' | 'onMessage' | 'onDisconnect' | 'onError' | 'onTopicMessage' | 'sharedMode'>;
 
 /** What a client needs of a session (`Session` from `./session`). */
 interface SessionLike {
@@ -612,16 +642,17 @@ class Message {
  */
 class MessageClient {
   // Static properties (assigned after class declarations)
-  static SharedConnection: typeof SharedConnection;
+  /** The shared connection (`shared/`), once registered: `SharedConnection.create(options)`. */
+  static SharedConnection: typeof SharedConnectionClass;
   static Channel: typeof Channel;
   static Message: typeof Message;
   static isSharedWorkerSupported: boolean;
   static isBroadcastChannelSupported: boolean;
 
   // Singleton API (assigned after class declarations)
-  static init: (pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions) => SharedConnection | MessageClient;
+  static init: (pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions) => ConnectionLike;
   static destroy: () => void;
-  static readonly instance: (SharedConnection | MessageClient) | null;
+  static readonly instance: ConnectionLike | null;
   static logLevel: string;
   static baseUrl: string;
   static send: (data: unknown) => Promise<void>;
@@ -1082,6 +1113,9 @@ class MessageClient {
     return this._connectionId;
   }
 
+  /** How this client shares its connection: `'tab'`, one socket of its own. */
+  get sharedMode(): string { return 'tab'; }
+
   /** The current callbackUrl (null if not connected). */
   get callbackUrl(): string | null {
     return this._callbackUrl;
@@ -1360,495 +1394,6 @@ class MessageClient {
   }
 }
 
-// ── SharedConnection class ──────────────────────────────────────────────
-
-/**
- * MessageClient.SharedConnection — same API as MessageClient, but the connection
- * lives in a SharedWorker so all tabs share a single WS/SSE connection.
- *
- * Falls back to a regular MessageClient instance if SharedWorker is unavailable.
- */
-class SharedConnection {
-  /**
-   * Create a SharedConnection, or fall back to MessageClient if SharedWorker
-   * is not available.
-   */
-  static create(options?: MessageClientOptions): SharedConnection | MessageClient {
-    // A session's functions cannot cross into a worker.
-    if (typeof SharedWorker === 'undefined' || options?.session) {
-      return new MessageClient(options);
-    }
-    // SharedWorker requires same-origin; fall back if baseUrl is cross-origin
-    if (options?.baseUrl) {
-      try {
-        const base = new URL(options.baseUrl, location.href);
-        if (base.origin !== location.origin) {
-          return new MessageClient(options);
-        }
-      } catch {
-        return new MessageClient(options);
-      }
-    }
-    return new SharedConnection(options);
-  }
-
-  private _baseUrl: string;
-  private _path: string;
-  private _prefix: string;
-  private _options: MessageClientOptions;
-  private _headers: Record<string, string>;
-  private _worker: SharedWorker | null = null;
-  private _port: MessagePort | null = null;
-  private _connectionId: string | null = null;
-  /** Peer meshes by topic — see `mesh()`. */
-  private _meshes = new Map<string, PeerMesh>();
-  private _callbackUrl: string | null = null;
-  private _messageUrl: string | null = null;
-  private _connected = false;
-  private _intentionalClose = false;
-
-  private _onConnectCbs: Callback[] = [];
-  private _onMessageCbs: Callback[] = [];
-  private _onDirectMessageCbs: Callback[] = [];
-  private _onDisconnectCbs: Callback[] = [];
-  private _onErrorCbs: Callback[] = [];
-  private _onTopicMessageCbs: TopicCallbackEntry[] = [];
-  private _onGapCbs: Callback[] = [];
-  private _cursor = new ReplayCursor();
-  private _onExpiredCbs: Callback[] = [];
-  /** This tab's publishes, by `_ref`: their echo is for the OTHER tabs. */
-  private _ownPublishes = new Set<string>();
-  private _onRevokedCbs: Callback[] = [];
-  private _pendingPubSub: Record<string, PendingPubSub> = {};
-  _pendingRpc: Record<string, PendingRpc> = {};
-  _rpcSeq = 0;
-
-  constructor(options?: MessageClientOptions) {
-    options = options || {};
-    this._baseUrl = (options.baseUrl || '').replace(/\/$/, '');
-    this._path = options.path || DEFAULT_PATH;
-    this._prefix = '/' + (options.controlPrefix ?? CONTROL_PREFIX).replace(/^\/+|\/+$/g, '');
-    this._options = options;
-    this._headers = options.headers || {};
-  }
-
-  connect(): void {
-    if (!this._baseUrl) {
-      log.warn('SharedConnection connect() called without baseUrl — set .baseUrl first');
-      return;
-    }
-    this._intentionalClose = false;
-    log.info('SharedConnection connecting via worker');
-
-    if (!this._worker) {
-      this._worker = new SharedWorker((this._baseUrl || '') + this._prefix + (WORKER_HASH ? `/worker.${WORKER_HASH}.js` : '/worker.js'));
-      this._port = this._worker.port;
-
-      this._port.onmessage = (event: MessageEvent) => {
-        const msg = event.data;
-
-        switch (msg.type) {
-          case 'connected':
-            this._connectionId = msg.connectionId;
-            this._callbackUrl = msg.callbackUrl;
-            this._messageUrl = msg.messageUrl || (this._baseUrl || location.origin) + this._prefix + '/message/' + msg.connectionId;
-            this._connected = true;
-            log.info('SharedConnection connected', { connectionId: msg.connectionId });
-            _emit(this._onConnectCbs, {
-              connectionId: msg.connectionId,
-              callbackUrl: msg.callbackUrl,
-            });
-            break;
-
-          case 'message':
-            log.debug('SharedConnection message', msg.data);
-            // Request/response reply, checked before pub-sub.
-            if (msg.data && _settleRpc(this._pendingRpc, msg.data as Record<string, unknown>)) {
-              return;
-            }
-
-            // This tab's own publish, echoed so its sibling tabs receive it
-            // (`echo`, below). Checked before the pending acks: the echo carries
-            // the same _ref as the publish, and is not its reply.
-            if (msg.data && typeof msg.data._ref === 'string' && this._ownPublishes.has(msg.data._ref)
-              && !(typeof msg.data.action === 'string' && SHARED_REPLY_ACTIONS.has(msg.data.action))) {
-              this._ownPublishes.delete(msg.data._ref);
-              break;
-            }
-
-            // Pub-sub ack/nack — resolve/reject pending promise by _ref
-            if (msg.data && msg.data._ref && this._pendingPubSub[msg.data._ref]) {
-              const pending = this._pendingPubSub[msg.data._ref];
-              delete this._pendingPubSub[msg.data._ref];
-              clearTimeout(pending.timer);
-              if (msg.data.action === 'error') {
-                pending.reject(pubSubError(msg.data));
-              } else {
-                pending.resolve(msg.data);
-              }
-              break;
-            }
-            if (msg.data && this._routeSignal(msg.data)) break;
-            // ⚠ One connection serves every tab, so the replies to OTHER tabs'
-            // requests arrive here too; they are not topic messages.
-            if (msg.data && typeof msg.data.action === 'string' && SHARED_REPLY_ACTIONS.has(msg.data.action)) break;
-            // As MessageClient: an expired credential and a revoked topic are
-            // events of their own, never topic messages.
-            if (msg.data && msg.data.action === 'expired') {
-              for (const cb of this._onExpiredCbs) { try { cb(); } catch (err) { log.error('expired handler', err); } }
-              break;
-            }
-            if (msg.data && msg.data.action === 'revoked' && typeof msg.data.topic === 'string') {
-              this._meshes.get(msg.data.topic)?.close();
-              for (const cb of this._onRevokedCbs) { try { cb(msg.data.topic); } catch (err) { log.error('revoked handler', err); } }
-              break;
-            }
-            // Incoming topic message
-            if (msg.data && typeof msg.data.topic === 'string') {
-              const topicMessage = Message.from(withBytes(msg.data as Record<string, unknown>) as { topic: string });
-              if (this._cursor.accept(topicMessage.topic, topicMessage.id)) _emitTopicMessage(this._onTopicMessageCbs, topicMessage);
-            }
-            // on('message') — direct messages only (no topic field)
-            if (!(msg.data && typeof msg.data.topic === 'string')) {
-              _emit(this._onDirectMessageCbs, msg.data);
-            }
-            // onMessage() — all messages (backward compatible)
-            _emit(this._onMessageCbs, msg.data);
-            break;
-
-          case 'disconnected': {
-            log.warn('SharedConnection disconnected');
-            this._disconnectMeshes();
-            const wasConnected = this._connected;
-            this._connected = false;
-            this._connectionId = null;
-            this._callbackUrl = null;
-            this._messageUrl = null;
-            // Reject all pending pub-sub promises
-            for (const ref in this._pendingPubSub) {
-              const p = this._pendingPubSub[ref];
-              clearTimeout(p.timer);
-              p.reject(new Error('Disconnected'));
-            }
-            this._pendingPubSub = {};
-            if (wasConnected) {
-              _emit(this._onDisconnectCbs);
-            }
-            break;
-          }
-
-          case 'error':
-            log.error('SharedConnection error', msg.error);
-            _emit(this._onErrorCbs, msg.error);
-            break;
-        }
-      };
-
-      this._port.start();
-    }
-
-    // Resolved here rather than in the worker: the worker has no access to the
-    // app's auth state, and resolving per connect means a refreshed token is
-    // picked up on reconnect instead of being pinned at worker startup.
-    void this._resolveToken().then((token) => {
-      this._port!.postMessage({
-        type: 'connect',
-        path: this._path,
-        options: {
-          transport: this._options.transport,
-          headers: this._headers,
-          token,
-          tokenTransport: this._options.tokenTransport || 'auto',
-          tokenQueryParam: this._options.tokenQueryParam || 'access_token',
-          tokenSubprotocolPrefix: this._options.tokenSubprotocolPrefix || 'bearer.',
-        },
-      });
-    });
-  }
-
-  /** Resolve the configured token. A function is re-invoked on every connect. */
-  private _resolveToken(): Promise<string | null> {
-    const source = this._options.token;
-    if (!source) return Promise.resolve(null);
-    if (typeof source === 'string') return Promise.resolve(source || null);
-    return Promise.resolve(source()).then((value) => value || null);
-  }
-
-  disconnect(): void {
-    log.info('SharedConnection disconnecting');
-    this._intentionalClose = true;
-
-    if (this._port) {
-      this._port.postMessage({ type: 'disconnect' });
-    }
-
-    this._connected = false;
-    this._connectionId = null;
-    this._callbackUrl = null;
-    this._messageUrl = null;
-
-    // Reject all pending pub-sub promises
-    for (const ref in this._pendingPubSub) {
-      const p = this._pendingPubSub[ref];
-      clearTimeout(p.timer);
-      p.reject(new Error('Disconnected'));
-    }
-    this._pendingPubSub = {};
-  }
-
-  /**
-   * Get the base URL.
-   */
-  get baseUrl(): string { return this._baseUrl; }
-
-  /**
-   * Set or change the base URL. If not already connected, automatically connects.
-   */
-  set baseUrl(url: string) {
-    this._baseUrl = url.replace(/\/$/, '');
-    log.info('SharedConnection baseUrl set to', this._baseUrl);
-    if (!this._connected) {
-      this.connect();
-    }
-  }
-
-  /**
-   * Get the current log level name.
-   */
-  get logLevel(): string {
-    for (const k in LogLevel) {
-      if (LogLevel[k as LogLevelName] === _logLevel) return k;
-    }
-    return 'WARN';
-  }
-
-  /**
-   * Set the log level. Forwards to the SharedWorker.
-   */
-  set logLevel(level: string) {
-    const upper = level.toUpperCase() as LogLevelName;
-    const val = LogLevel[upper];
-    if (val === undefined) throw new Error('Invalid log level: ' + level + '. Use: SILENT, ERROR, WARN, INFO, DEBUG');
-    _logLevel = val;
-    if (this._port) {
-      this._port.postMessage({ type: 'logLevel', level: upper });
-    }
-  }
-
-  /** Alias for sendMessage(). */
-  send(data: unknown): Promise<void> {
-    return this.sendMessage(data);
-  }
-
-  /** Send a request and await its correlated reply. See `_makeRequest`. */
-  request(init: RpcRequestInit = {}): Promise<RpcResult> {
-    return _makeRequest(this, init);
-  }
-
-  sendMessage(data: unknown): Promise<void> {
-    log.debug('SharedConnection sendMessage');
-    if (!this._port || !this._connected) {
-      return Promise.reject(new Error('Not connected'));
-    }
-
-    this._port.postMessage({
-      type: 'send',
-      data: typeof data === 'string' ? data : JSON.stringify(data),
-    });
-
-    return Promise.resolve();
-  }
-
-  onConnect(cb: (info: ConnectInfo) => void): void { this._onConnectCbs.push(cb); }
-  onMessage(cb: Callback): void { this._onMessageCbs.push(cb); }
-  onDisconnect(cb: () => void): void { this._onDisconnectCbs.push(cb); }
-  onError(cb: Callback): void { this._onErrorCbs.push(cb); }
-
-  /** Register a callback for incoming topic messages, optionally filtered by pattern. */
-  onTopicMessage(cb: (msg: Message) => void): void;
-  onTopicMessage(pattern: string | RegExp, cb: (msg: Message) => void): void;
-  onTopicMessage(patternOrCb: string | RegExp | ((msg: Message) => void), cb?: (msg: Message) => void): void {
-    if (typeof patternOrCb === 'function') {
-      this._onTopicMessageCbs.push({ cb: patternOrCb });
-    } else {
-      this._onTopicMessageCbs.push({ cb: cb!, match: _createMatcher(patternOrCb) });
-    }
-  }
-
-  /** Register an event listener. Returns an unsubscribe function. */
-  on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
-  on(event: 'disconnect', handler: () => void): () => void;
-  on(event: 'error', handler: (err: unknown) => void): () => void;
-  on(event: 'message', handler: (data: unknown) => void): () => void;
-  on(event: 'topic', handler: (msg: Message) => void): () => void;
-  on(event: 'topic', pattern: string | RegExp, handler: (msg: Message) => void): () => void;
-  /** The server dropped the shared connection's credential at its `exp`. */
-  on(event: 'expired', handler: () => void): () => void;
-  /** The server removed a live subscription (access was revoked); `topic` is the subscribed pattern. */
-  on(event: 'revoked', handler: (topic: string) => void): () => void;
-  /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
-  on(event: 'gap', handler: (topic: string) => void): () => void;
-  on(event: string, ...args: unknown[]): () => void {
-    let handler: Callback;
-    let pattern: string | RegExp | undefined;
-
-    if (event === 'topic' && args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
-      pattern = args[0] as string | RegExp;
-      handler = args[1] as Callback;
-    } else {
-      handler = args[0] as Callback;
-    }
-
-    switch (event) {
-      case 'connect':
-        this._onConnectCbs.push(handler);
-        return () => { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); };
-      case 'disconnect':
-        this._onDisconnectCbs.push(handler);
-        return () => { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); };
-      case 'error':
-        this._onErrorCbs.push(handler);
-        return () => { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); };
-      case 'expired':
-        this._onExpiredCbs.push(handler);
-        return () => { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); };
-      case 'revoked':
-        this._onRevokedCbs.push(handler);
-        return () => { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); };
-      case 'gap':
-        this._onGapCbs.push(handler);
-        return () => { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); };
-      case 'message':
-        this._onDirectMessageCbs.push(handler);
-        return () => { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); };
-      case 'topic': {
-        const entry: TopicCallbackEntry = pattern !== undefined
-          ? { cb: handler, match: _createMatcher(pattern) }
-          : { cb: handler };
-        this._onTopicMessageCbs.push(entry);
-        return () => { const i = this._onTopicMessageCbs.indexOf(entry); if (i >= 0) this._onTopicMessageCbs.splice(i, 1); };
-      }
-      default:
-        return () => {};
-    }
-  }
-
-  /** Remove an event listener by reference. */
-  off(event: string, handler: Callback): void {
-    switch (event) {
-      case 'connect': { const i = this._onConnectCbs.indexOf(handler); if (i >= 0) this._onConnectCbs.splice(i, 1); break; }
-      case 'disconnect': { const i = this._onDisconnectCbs.indexOf(handler); if (i >= 0) this._onDisconnectCbs.splice(i, 1); break; }
-      case 'error': { const i = this._onErrorCbs.indexOf(handler); if (i >= 0) this._onErrorCbs.splice(i, 1); break; }
-      case 'message': { const i = this._onDirectMessageCbs.indexOf(handler); if (i >= 0) this._onDirectMessageCbs.splice(i, 1); break; }
-      case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
-      case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
-      case 'gap': { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); break; }
-      case 'topic': {
-        const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
-        if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
-        break;
-      }
-    }
-  }
-
-  /** Alias for .on() — familiar browser API. */
-  addEventListener = this.on.bind(this);
-
-  subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
-    return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), Math.max(0, this._options.unavailableRetries ?? 3)).then((ack) => {
-      if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
-      if (isGap(ack)) _emit(this._onGapCbs, topic);
-      this._rejoinMesh(topic);
-      return ack;
-    });
-  }
-
-  unsubscribe(topic: string): Promise<unknown> {
-    // The proxy takes this connection out of the topic's mesh and tells its
-    // peers; suspend the local mesh too, so `send` fails loudly instead of
-    // relaying into a refusal. Re-subscribing rejoins it.
-    this._meshes.get(topic)?.handleDisconnect();
-    return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
-  }
-
-  /**
-   * ⚠ `echo: true`: this connection is shared by every tab, and a gateway
-   * leaves the publishing connection out of its own fan-out — which would leave
-   * this tab's siblings out too. With `echo` the gateway includes it; the
-   * siblings receive the message, and this tab drops its own copy.
-   */
-  publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
-    // The shared connection speaks `gatecast.json.v1`: bytes go as `dataBase64`.
-    return retryUnavailable(() => this._sendPubSub({ ...bytesForJson(publishMessage(topic, data, options)), echo: true }, (ref) => {
-      this._ownPublishes.add(ref);
-      // A gateway that ignores `echo` sends none back; do not keep the ref.
-      setTimeout(() => this._ownPublishes.delete(ref), 30000);
-    }), Math.max(0, this._options.unavailableRetries ?? 3));
-  }
-
-  /**
-   * The peer mesh for `topic` — browsers subscribed to the same topic talking
-   * directly (WebRTC), with this connection as signaling and fallback relay.
-   * Subscribe first, then `await mesh.join()`. After a reconnect, re-subscribing
-   * to the topic rejoins its mesh. See peer-mesh.ts.
-   */
-  mesh(topic: string, options?: MeshOptions): PeerMesh {
-    let mesh = this._meshes.get(topic);
-    if (!mesh || mesh.state === 'closed') {
-      mesh = new PeerMesh(topic, {
-        // A plain object, not a Message: Message.toJSON knows nothing of `to`,
-        // and dropping it would turn every addressed signal into a broadcast.
-        signal: (t, body) => this._sendPubSub({ topic: t, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) }),
-      }, options);
-      this._meshes.set(topic, mesh);
-    }
-    return mesh;
-  }
-
-  /** Route a peer-mesh signal to its mesh. True when `data` was one. */
-  private _routeSignal(data: Record<string, unknown>): boolean {
-    if (data.action !== 'signal' || typeof data.topic !== 'string') return false;
-    this._meshes.get(data.topic)?.handleSignal(data as Parameters<PeerMesh['handleSignal']>[0]);
-    return true;
-  }
-
-  /** The connection is gone: meshes stop until their topics are re-subscribed. */
-  private _disconnectMeshes(): void {
-    for (const mesh of this._meshes.values()) mesh.handleDisconnect();
-  }
-
-  /** A re-subscribe after a reconnect rejoins the topic's mesh. */
-  private _rejoinMesh(topic: string): void {
-    const mesh = this._meshes.get(topic);
-    if (mesh?.state === 'disconnected') void mesh.join().catch((err) => log.warn('mesh rejoin failed', topic, err));
-  }
-
-  private _sendPubSub(msg: Message | Record<string, unknown>, onRef?: (ref: string) => void): Promise<unknown> {
-    const ref = _generateRef();
-    onRef?.(ref);
-    if (msg instanceof Message) msg._ref = ref;
-    else msg = { ...msg, _ref: ref };
-    return new Promise((resolve, reject) => {
-      this._pendingPubSub[ref] = {
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          delete this._pendingPubSub[ref];
-          reject(new Error('Pub-sub operation timed out'));
-        }, 10000),
-      };
-      this.sendMessage(msg);
-    });
-  }
-
-  get isConnected(): boolean { return this._connected; }
-
-  /** Whether a `request()` can be carried now: the shared connection is a WebSocket and open. */
-  get canRequest(): boolean { return this._connected && (this._options.transport ?? 'websocket') === 'websocket'; }
-  get connectionId(): string | null { return this._connectionId; }
-  get callbackUrl(): string | null { return this._callbackUrl; }
-}
-
 // ── Channel class ───────────────────────────────────────────────────────
 
 /**
@@ -2033,7 +1578,6 @@ class Channel {
 
 // ── Static properties ───────────────────────────────────────────────────
 
-MessageClient.SharedConnection = SharedConnection;
 MessageClient.Channel = Channel;
 MessageClient.Message = Message;
 MessageClient.isSharedWorkerSupported = typeof SharedWorker !== 'undefined';
@@ -2041,12 +1585,37 @@ MessageClient.isBroadcastChannelSupported = typeof BroadcastChannel !== 'undefin
 
 // ── Singleton API ────────────────────────────────────────────────────────
 
-MessageClient.init = function(pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions): SharedConnection | MessageClient {
+/**
+ * How `init` makes the page's client. One socket per tab until the shared
+ * connection registers itself (`gatecast/client` and the served script do):
+ * kept out of this module so the shared code can build on it without a cycle.
+ */
+let _connectShared: (options?: MessageClientOptions) => ConnectionLike = (options) => new MessageClient(options);
+
+/** For `shared/`: the SharedWorker script for these options (the served script's versioned one when known). */
+export function _workerUrl(options?: MessageClientOptions): string {
+  const base = (options?.baseUrl ?? '').replace(/\/$/, '');
+  return base + (options?.controlPrefix ?? CONTROL_PREFIX) + (WORKER_HASH ? `/worker.${WORKER_HASH}.js` : '/worker.js');
+}
+
+/** For `shared/`: one name per gateway connection (origin, prefix, path), for the leader's lock and channel. */
+export function _connectionKey(options?: MessageClientOptions): string {
+  const origin = typeof location !== 'undefined' ? new URL(options?.baseUrl || location.origin, location.href).origin : (options?.baseUrl ?? '');
+  return `${origin}${options?.controlPrefix ?? CONTROL_PREFIX}${options?.path ?? DEFAULT_PATH}`;
+}
+
+/** For `shared/`: install the shared connection as `init`'s, and as `MessageClient.SharedConnection`. */
+export function _registerSharedConnection(connect: (options?: MessageClientOptions) => ConnectionLike, sharedConnection: typeof SharedConnectionClass): void {
+  _connectShared = connect;
+  MessageClient.SharedConnection = sharedConnection;
+}
+
+MessageClient.init = function(pathOrOptions?: string | MessageClientOptions, options?: MessageClientOptions): ConnectionLike {
   if (!_singleton) {
     const opts = typeof pathOrOptions === 'string'
       ? { ...options, path: pathOrOptions }
       : pathOrOptions;
-    _singleton = SharedConnection.create(opts);
+    _singleton = _connectShared(opts);
     log.info('singleton created');
   }
   return _singleton;
@@ -2092,7 +1661,7 @@ Object.defineProperty(MessageClient, 'baseUrl', {
     if (_singleton) { _singleton.baseUrl = url; return; }
     // No singleton yet — pass baseUrl to create() so cross-origin check works
     const normalized = url.replace(/\/$/, '');
-    _singleton = SharedConnection.create({ baseUrl: normalized });
+    _singleton = _connectShared({ baseUrl: normalized });
     log.info('singleton created via baseUrl setter');
     _singleton.connect();
   },
@@ -2151,9 +1720,10 @@ Object.defineProperty(MessageClient, 'connectionId', {
 // No side effects: `gatecast/client` imports this module, and so may a server
 // render. The served script installs `window.MessageClient` (global.ts).
 
-export { MessageClient, Message, Channel, SharedConnection, PeerMesh };
+export { MessageClient, Message, Channel, PeerMesh };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
+  SharedMode, SharedStrategy, ConnectionLike,
 };

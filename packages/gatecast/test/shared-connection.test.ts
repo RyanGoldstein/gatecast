@@ -1,78 +1,170 @@
-// @vitest-environment jsdom
 /**
- * The shared (SharedWorker) connection serves every tab on one socket, so it
- * also sees the replies to OTHER tabs' requests. Those are not topic messages;
- * nor are `expired` and `revoked`, which are events of their own — as on the
- * per-tab MessageClient. (A second tab once received another tab's
- * `subscribed` reply as a message with no data.)
+ * Choosing how tabs share the connection (docs/SHARED-CONNECTION.md, "The
+ * choice"), and the leader strategy end to end against a real gateway: tabs
+ * here are clients in one process, elected with an in-memory lock queue (Node
+ * has no Web Locks) over Node's own BroadcastChannel.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SharedConnection } from '../src/browser/index';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AddressInfo } from 'node:net';
+import { startServer, type StartServerResult } from '../src/server.js';
+import { MessageClient, SharedClient, connectShared, sharedOverride, type LockProvider } from '../src/browser/index';
+import type { ConnectionLike, SharedStrategy } from '../src/browser/client';
 
-class FakeWorker {
-  static last: FakeWorker | undefined;
-  sent: { type: string; data?: string }[] = [];
-  port = { onmessage: null as ((e: { data: unknown }) => void) | null, postMessage: (m: { type: string; data?: string }) => { this.sent.push(m); }, start: () => {} };
-  constructor(readonly url: string) { FakeWorker.last = this; }
-  deliver(data: unknown) { this.port.onmessage?.({ data }); }
+/** Web Locks, in memory: exclusive, queued, freed when the callback settles. */
+function memoryLocks(): LockProvider & { holders: Map<string, unknown> } {
+  const holders = new Map<string, unknown>();
+  const queues = new Map<string, (() => void)[]>();
+  const grant = (name: string) => { const next = queues.get(name)?.shift(); if (next) next(); };
+  return {
+    holders,
+    request(name, _options, callback) {
+      return new Promise((resolve, reject) => {
+        const run = () => {
+          const token = {};
+          holders.set(name, token);
+          Promise.resolve().then(() => callback(token)).then(resolve, reject).finally(() => {
+            if (holders.get(name) === token) holders.delete(name);
+            grant(name);
+          });
+        };
+        if (!holders.has(name)) run(); else (queues.get(name) ?? queues.set(name, []).get(name)!).push(run);
+      });
+    },
+    query: async () => ({ held: [...holders.keys()].map((name) => ({ name })) }),
+  };
 }
 
-beforeEach(() => { (globalThis as Record<string, unknown>).SharedWorker = FakeWorker; });
-afterEach(() => { delete (globalThis as Record<string, unknown>).SharedWorker; });
-
-function open() {
-  const connection = new SharedConnection({ baseUrl: 'http://gw.example', controlPrefix: '_gw' });
-  const topic: unknown[] = [];
-  const revoked: string[] = [];
-  let expired = 0;
-  connection.on('topic', 'room', (m: { data: unknown }) => topic.push(m.data));
-  connection.on('revoked', (t: string) => revoked.push(t));
-  connection.on('expired', () => { expired += 1; });
-  connection.connect();
-  const worker = FakeWorker.last!;
-  worker.deliver({ type: 'connected', connectionId: 'c1' });
-  return { connection, worker, topic, revoked, expired: () => expired };
+const g = globalThis as Record<string, unknown> & { navigator?: Record<string, unknown> };
+let savedNavigator: PropertyDescriptor | undefined;
+function installLocks(locks: LockProvider | undefined): void {
+  savedNavigator ??= Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { ...(g.navigator ?? {}), locks }, configurable: true, writable: true });
+}
+function restoreNavigator(): void {
+  if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator);
+  savedNavigator = undefined;
 }
 
-describe('SharedConnection: what reaches topic handlers', () => {
-  it('loads the worker from the configured control prefix', () => {
-    open();
-    expect(FakeWorker.last!.url).toBe('http://gw.example/_gw/worker.js');
+afterEach(() => {
+  restoreNavigator();
+  delete g.gatecastShared;
+  delete g.SharedWorker;
+  vi.restoreAllMocks();
+});
+
+describe('which way is chosen', () => {
+  beforeEach(() => installLocks(undefined));
+
+  it('shared: false, and the page-wide override "off", give a socket of its own', () => {
+    expect(connectShared({ shared: false })).toBeInstanceOf(MessageClient);
+    g.gatecastShared = 'off';
+    expect(connectShared({ shared: 'leader' })).toBeInstanceOf(MessageClient);
   });
 
-  it.each(['subscribed', 'unsubscribed', 'published', 'error'])('another tab\'s "%s" reply is not a topic message', (action) => {
-    const { worker, topic } = open();
-    worker.deliver({ type: 'message', data: { topic: 'room', action, _ref: 'other-tab' } });
-    expect(topic).toEqual([]);
+  it('the override beats the app\'s option, and is read from window first', () => {
+    g.gatecastShared = 'leader';
+    expect(sharedOverride()).toBe('leader');
+    g.gatecastShared = false;
+    expect(sharedOverride()).toBe('off');
   });
 
-  it('a published message is — even one carrying its publisher\'s _ref and action', () => {
-    const { worker, topic } = open();
-    worker.deliver({ type: 'message', data: { topic: 'room', data: { n: 1 } } });
-    worker.deliver({ type: 'message', data: { topic: 'room', action: 'publish', _ref: 'p1', data: { n: 2 } } });
-    expect(topic).toEqual([{ n: 1 }, { n: 2 }]);
+  it('a named mode that cannot run here falls back to its own socket, with a warning', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const client = connectShared({ shared: 'worker', baseUrl: 'http://127.0.0.1:9' });
+    expect(client.sharedMode).toBe('tab');
+    expect(warn.mock.calls[0]?.[0]).toContain('"worker" cannot run here');
   });
 
-  it('revoked and expired are events, not topic messages', () => {
-    const { worker, topic, revoked, expired } = open();
-    worker.deliver({ type: 'message', data: { topic: 'room', action: 'revoked' } });
-    worker.deliver({ type: 'message', data: { action: 'expired' } });
-    expect(revoked).toEqual(['room']);
-    expect(expired()).toBe(1);
-    expect(topic).toEqual([]);
+  it('auto with nothing to share through is one socket per tab', () => {
+    expect(connectShared({ baseUrl: 'http://127.0.0.1:9' }).sharedMode).toBe('tab');
+  });
+
+  it('an app\'s own strategy is used when it can run', () => {
+    const mine: ConnectionLike = new MessageClient({ baseUrl: 'http://127.0.0.1:9' });
+    const strategy: SharedStrategy = { name: 'mine', available: () => true, open: () => mine };
+    expect(connectShared({ shared: strategy })).toBe(mine);
+  });
+
+  it('auto picks the leader where there are Web Locks and BroadcastChannel', () => {
+    installLocks(memoryLocks());
+    const client = connectShared({ baseUrl: 'http://127.0.0.1:9', reconnect: false });
+    expect(client).toBeInstanceOf(SharedClient);
+    expect(client.sharedMode).toBe('leader');
+    client.disconnect();
   });
 });
 
-describe('SharedConnection: a publish reaches the sibling tabs', () => {
-  it('asks the gateway to echo it, drops its own copy, and still settles on the reply', async () => {
-    const { connection, worker, topic } = open();
-    const done = connection.publish('room', { n: 1 });
-    const frame = JSON.parse(worker.sent.filter((m) => m.type === 'send').at(-1)!.data!) as { topic: string; data: unknown; echo: boolean; _ref: string };
-    expect(frame).toMatchObject({ topic: 'room', data: { n: 1 }, echo: true });
-    // The echo — same _ref, no reply action — arrives first: not this tab's message, not the reply.
-    worker.deliver({ type: 'message', data: { topic: 'room', data: { n: 1 }, _ref: frame._ref } });
-    expect(topic).toEqual([]);
-    worker.deliver({ type: 'message', data: { topic: 'room', action: 'published', _ref: frame._ref, data: { recipients: 2 } } });
-    await expect(done).resolves.toMatchObject({ action: 'published' });
+describe('the leader tab, against a real gateway', () => {
+  let server: StartServerResult;
+  let base: string;
+  const open: ConnectionLike[] = [];
+
+  beforeAll(async () => {
+    server = await startServer({
+      port: 0, logPrefix: 'leader', handlersDir: false, auth: false,
+      backends: { default: 'http://127.0.0.1:9' },
+      hooks: { name: 'rooms', shouldHandle: '/', auth: false, messaging: true, onTopicAuth: () => true },
+    });
+    base = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => { await server.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 }); });
+  afterEach(() => { for (const c of open.splice(0)) c.disconnect(); });
+
+  const until = async (check: () => boolean, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  function tab(): SharedClient {
+    const c = connectShared({ baseUrl: base, shared: 'leader', reconnect: false }) as unknown as SharedClient;
+    open.push(c as unknown as ConnectionLike);
+    c.connect();
+    return c;
+  }
+
+  it('three tabs: one leader, one connection id, and a message reaches a follower', async () => {
+    installLocks(memoryLocks());
+    const a = tab();
+    const b = tab();
+    const c = tab();
+    await until(() => a.isConnected && b.isConnected && c.isConnected);
+    expect([a.isLeader, b.isLeader, c.isLeader].filter(Boolean)).toHaveLength(1);
+    expect(new Set([a.connectionId, b.connectionId, c.connectionId]).size).toBe(1);
+
+    const got: string[] = [];
+    b.on('topic', (m: { topic: string }) => got.push(m.topic));
+    await b.subscribe('doc.lead');
+    const p = new MessageClient({ baseUrl: base, reconnect: false });
+    open.push(p);
+    p.connect();
+    await until(() => p.isConnected);
+    await p.publish('doc.lead', {});
+    await until(() => got.length === 1);
+  });
+
+  it('when the leader leaves, the next tab takes over, reconnects and keeps the followers\' topics', async () => {
+    installLocks(memoryLocks());
+    const a = tab();
+    await until(() => a.isConnected && a.isLeader);
+    const b = tab();
+    await until(() => b.isConnected);
+    const first = a.connectionId;
+
+    const got: string[] = [];
+    b.on('topic', (m: { topic: string }) => got.push(m.topic));
+    await b.subscribe('doc.handover');
+
+    a.disconnect();
+    await until(() => b.isLeader && b.isConnected && b.connectionId !== first);
+
+    const p = new MessageClient({ baseUrl: base, reconnect: false });
+    open.push(p);
+    p.connect();
+    await until(() => p.isConnected);
+    await p.publish('doc.handover', {});
+    await until(() => got.includes('doc.handover'));
   });
 });

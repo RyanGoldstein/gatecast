@@ -206,16 +206,13 @@ describe('CLIENT_JS SharedConnection', () => {
     expect(CLIENT_JS).toContain('new MessageClient(options)');
   });
 
-  it('sends connect message to worker port', () => {
-    expect(CLIENT_JS).toContain("type: \"connect\"");
+  it('speaks the hub protocol: hello, connect, call, bye', () => {
+    for (const t of ['hello', 'connect', 'call', 'bye']) expect(CLIENT_JS).toContain(`t: "${t}"`);
   });
 
-  it('sends disconnect message to worker port', () => {
-    expect(CLIENT_JS).toContain("type: \"disconnect\"");
-  });
-
-  it('sends data via worker port', () => {
-    expect(CLIENT_JS).toContain("type: \"send\"");
+  it('carries the strategies and the page-wide override', () => {
+    expect(CLIENT_JS).toContain('gatecast-hub:');
+    expect(CLIENT_JS).toContain('gatecast.shared');
   });
 });
 

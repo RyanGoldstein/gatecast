@@ -76,62 +76,25 @@ describe('/_/worker endpoint', () => {
   });
 });
 
-describe('WORKER_JS content', () => {
-  it('exports a non-empty string', () => {
+describe('WORKER_JS content: the shared connection\'s hub', () => {
+  it('is a non-empty script', () => {
     expect(typeof WORKER_JS).toBe('string');
     expect(WORKER_JS.length).toBeGreaterThan(100);
   });
 
-  it('contains self.onconnect handler', () => {
-    expect(WORKER_JS).toContain('self.onconnect');
+  it('attaches every tab\'s port to one hub', () => {
+    expect(WORKER_JS).toContain('onconnect');
+    expect(WORKER_JS).toContain('ports[0]');
   });
 
-  it('handles port messages', () => {
-    expect(WORKER_JS).toContain('"connect"');
-    expect(WORKER_JS).toContain('"disconnect"');
-    expect(WORKER_JS).toContain('"send"');
+  it('runs the hub, which finds ended tabs by their Web Lock', () => {
+    expect(WORKER_JS).toContain('gatecast-tab:');
   });
 
-  it('broadcasts connection state to ports', () => {
-    expect(WORKER_JS).toContain('"connected"');
-    expect(WORKER_JS).toContain('"message"');
-    expect(WORKER_JS).toContain('"disconnected"');
-    expect(WORKER_JS).toContain('"error"');
-  });
-
-  it('supports WebSocket transport', () => {
+  it('holds a real client: both transports and reconnect', () => {
     expect(WORKER_JS).toContain('WebSocket');
-    expect(WORKER_JS).toContain('openWS');
-  });
-
-  it('supports SSE transport', () => {
     expect(WORKER_JS).toContain('EventSource');
-    expect(WORKER_JS).toContain('openSSE');
-  });
-
-  it('includes reconnect logic', () => {
-    expect(WORKER_JS).toContain('scheduleReconnect');
-    expect(WORKER_JS).toContain('RECONNECT_DELAY');
-    expect(WORKER_JS).toContain('RECONNECT_MAX_DELAY');
-  });
-
-  it('handles base64-encoded responses', () => {
-    expect(WORKER_JS).toContain('atob');
-    expect(WORKER_JS).toContain('contentType');
-  });
-
-  it('broadcasts to all connected ports', () => {
-    expect(WORKER_JS).toContain('broadcastToAllPorts');
-  });
-
-  it('cleans up disconnected ports', () => {
-    expect(WORKER_JS).toContain('ports.delete');
-  });
-
-  it('uses fetch for SSE sendMessage', () => {
-    expect(WORKER_JS).toContain('CONTROL_PREFIX');
-    expect(WORKER_JS).toContain('/message/');
-    expect(WORKER_JS).toContain('fetch');
+    expect(WORKER_JS).toContain('reconnect');
   });
 });
 
@@ -139,26 +102,5 @@ describe('CLIENT_JS references worker', () => {
   it('references CONTROL_PREFIX/worker.js for SharedWorker', () => {
     expect(CLIENT_JS).toContain('CONTROL_PREFIX');
     expect(CLIENT_JS).toContain('/worker.js');
-  });
-});
-
-describe('WORKER_JS logging', () => {
-  it('defines LogLevel constants', () => {
-    expect(WORKER_JS).toContain('SILENT');
-    expect(WORKER_JS).toContain('ERROR');
-    expect(WORKER_JS).toContain('WARN');
-    expect(WORKER_JS).toContain('INFO');
-    expect(WORKER_JS).toContain('DEBUG');
-  });
-
-  it('includes log utility with worker prefix', () => {
-    expect(WORKER_JS).toContain('[MessageClient:Worker]');
-    expect(WORKER_JS).toContain('console.debug');
-    expect(WORKER_JS).toContain('console.warn');
-    expect(WORKER_JS).toContain('console.error');
-  });
-
-  it('handles logLevel message type from ports', () => {
-    expect(WORKER_JS).toContain('"logLevel"');
   });
 });

@@ -1,0 +1,19 @@
+/**
+ * The shared connection as an SDK (docs/SHARED-CONNECTION.md, "As an SDK"):
+ * every piece, for an app that wants to replace one or assemble its own.
+ * Importing it installs `connectShared` as `MessageClient.init`'s way of
+ * making the page's client, and as `MessageClient.SharedConnection`.
+ */
+import { _registerSharedConnection } from '../client';
+import { SharedConnection, connectShared } from './strategies';
+
+export { createHub } from './hub';
+export type { Hub, HubOptions, HubClient } from './hub';
+export { SharedClient, hubOptionsOf } from './shared-client';
+export type { SharedClientOptions } from './shared-client';
+export { messagePortLink, broadcastLink, localLinkPair, browserLocks, tabLiveness } from './links';
+export type { HubLink, LockProvider } from './links';
+export { connectShared, sharedOverride, workerStrategy, leaderStrategy, tabStrategy, defaultStrategies, SharedConnection } from './strategies';
+export type { HubClientOptions, HubMethod, HubEventName, TabToHub, HubToTab, HubMessage } from './protocol';
+
+_registerSharedConnection(connectShared, SharedConnection);

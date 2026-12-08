@@ -15,6 +15,9 @@
  *   client.onTopicMessage('doc.42', (message) => render(message.data));
  */
 export * from './client';
+// One connection per browser, as an SDK (docs/SHARED-CONNECTION.md). Importing
+// it makes `MessageClient.init` share the connection; `shared: false` opts out.
+export * from './shared';
 export { createSession, SessionError } from './session';
 export type { Session, SessionOptions, SessionState, SessionStatus, SessionHostState, SessionEvent } from './session';
 export { diagnose } from './diagnose';
