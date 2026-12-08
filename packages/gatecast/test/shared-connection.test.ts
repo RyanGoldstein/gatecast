@@ -168,3 +168,66 @@ describe('the leader tab, against a real gateway', () => {
     await until(() => got.includes('doc.handover'));
   });
 });
+
+describe('a shared worker that does not start', () => {
+  let server: StartServerResult;
+  let base: string;
+  const open: ConnectionLike[] = [];
+
+  beforeAll(async () => {
+    server = await startServer({
+      port: 0, logPrefix: 'worker-fallback', handlersDir: false, auth: false,
+      backends: { default: 'http://127.0.0.1:9' },
+      hooks: { name: 'rooms', shouldHandle: '/', auth: false, messaging: true, onTopicAuth: () => true },
+    });
+    base = `http://127.0.0.1:${(server.server.address() as AddressInfo).port}`;
+    // The page is on the gateway's origin, so the worker strategy applies.
+    g.location = { href: `${base}/`, origin: base } as unknown as Location;
+  });
+  afterAll(async () => {
+    delete g.location;
+    await server.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+  afterEach(() => { for (const c of open.splice(0)) c.disconnect(); });
+
+  /** A SharedWorker whose script fails to load: its port never answers, and it fires `error`. */
+  class BrokenWorker {
+    port = new MessageChannel().port1;
+    private handlers: (() => void)[] = [];
+    constructor(readonly url: string) { setTimeout(() => this.handlers.forEach((h) => h()), 10); }
+    addEventListener(type: string, handler: () => void) { if (type === 'error') this.handlers.push(handler); }
+  }
+
+  const until = async (check: () => boolean, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  it('falls back to the leader, and the app keeps its client', async () => {
+    g.SharedWorker = BrokenWorker;
+    installLocks(memoryLocks());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const client = connectShared({ baseUrl: base, reconnect: false }) as unknown as SharedClient;
+    open.push(client as unknown as ConnectionLike);
+    expect(client.sharedMode).toBe('worker');
+    client.connect();
+    await until(() => client.isConnected);
+    expect(client.sharedMode).toBe('leader');
+    expect(client.isLeader).toBe(true);
+    await expect(client.subscribe('doc.fallback')).resolves.toMatchObject({ action: 'subscribed' });
+  });
+
+  it('with no Web Locks either, falls back to a hub of its own', async () => {
+    g.SharedWorker = BrokenWorker;
+    installLocks(undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const client = connectShared({ baseUrl: base, reconnect: false }) as unknown as SharedClient;
+    open.push(client as unknown as ConnectionLike);
+    client.connect();
+    await until(() => client.isConnected);
+    expect(client.sharedMode).toBe('tab');
+  });
+});

@@ -47,6 +47,10 @@ export class SharedClient {
   private _topics = new Set<string>();
   /** `connect()` was called (and not `disconnect()`). */
   private _wantsConnection = false;
+  /** A hub has answered this tab (`state`). */
+  private _hubSeen = false;
+  private _hubSeenCbs: (() => void)[] = [];
+  private _closeCbs: (() => void)[] = [];
   private _seq = 0;
   private _connected = false;
   private _connectionId: string | null = null;
@@ -92,6 +96,7 @@ export class SharedClient {
     this._connected = false;
     if (wasConnected) _emit(this._onDisconnect);
     this._options.onClose?.();
+    for (const cb of this._closeCbs.splice(0)) { try { cb(); } catch { /* clean-up */ } }
   }
 
   /**
@@ -124,6 +129,20 @@ export class SharedClient {
       }
     }
   }
+
+  /** A hub has answered this tab. */
+  get hasHub(): boolean { return this._hubSeen; }
+
+  /** For strategies: called once, when a hub first answers. */
+  onHub(cb: () => void): void {
+    if (this._hubSeen) cb(); else this._hubSeenCbs.push(cb);
+  }
+
+  /** For strategies: their clean-up, run when the client is closed. */
+  onClosed(cb: () => void): void { this._closeCbs.push(cb); }
+
+  /** Whether `disconnect()` has been called. */
+  get closed(): boolean { return this._closed; }
 
   /** The strategy could not reach a hub (a worker that did not start): an `error` event. */
   fail(err: Error): void {
@@ -192,6 +211,7 @@ export class SharedClient {
     switch (m.t) {
       case 'state':
         this.sharedMode = m.mode;
+        if (!this._hubSeen) { this._hubSeen = true; for (const cb of this._hubSeenCbs.splice(0)) cb(); }
         if (m.connected && !this._connected && m.connectionId) this._connected_(m.connectionId, m.callbackUrl ?? '');
         return;
       case 'result': {
