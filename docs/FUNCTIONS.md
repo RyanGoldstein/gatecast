@@ -103,7 +103,7 @@ createServer({
 **A gRPC-path message** (`/<package>.<Service>/<Method>`, protobuf with `application/x-protobuf`, or JSON) is transcoded:
 - its message becomes the operation's method and path, with path parameters filled in, query fields in the query and the rest as a JSON body; the caller's headers and principal go with it;
 - a 2xx JSON answer becomes the rpc's response, as protobuf or JSON to match the request;
-- a status of 300 or more becomes that status with `{ error, code }`. The text is the answer's `message` or `error`, and the code is the HTTP status's gRPC code;
+- a status of 300 or more becomes that status with `{ error, code, details }`. The text is the answer's `message` (a list of strings joined with `; `, as Nest's validation answers), else its `error`, else `HTTP <status>`; the code is the HTTP status's gRPC code; `details` is the whole JSON answer (left out when the answer had no body), so field errors such as `{ errors: { … } }` reach the caller;
 - an answer that isn't JSON, or that doesn't fit the response type, is 502;
 - streaming rpcs are 501.
 

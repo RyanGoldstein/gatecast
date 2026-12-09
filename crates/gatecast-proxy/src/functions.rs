@@ -356,12 +356,23 @@ async fn via_rest(bound: &Bound, rest: &BackendFunction, rule: &gatecast_codec::
         };
     }
     if !(200..300).contains(&answered.status) {
-        let text = match (value.get("message"), value.get("error")) {
-            (Some(Value::String(m)), _) => m.clone(),
-            (_, Some(Value::String(e))) => e.clone(),
+        // The text is the answer's `message` (a list of strings joined, as Nest's
+        // validation gives), else its `error`; the whole answer travels as `details`.
+        let listed = match value.get("message") {
+            Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => Some(items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")),
+            _ => None,
+        };
+        let text = match (value.get("message"), listed, value.get("error")) {
+            (Some(Value::String(m)), _, _) => m.clone(),
+            (_, Some(l), _) => l,
+            (_, _, Some(Value::String(e))) => e.clone(),
             _ => format!("HTTP {}", answered.status),
         };
-        return answer(answered.status, json!({ "error": text, "code": gatecast_codec::grpc::http_to_grpc_status(answered.status) }));
+        let mut refused = json!({ "error": text, "code": gatecast_codec::grpc::http_to_grpc_status(answered.status) });
+        if !value.is_null() {
+            refused["details"] = value;
+        }
+        return answer(answered.status, refused);
     }
     let wrapped = rule.response_type.ends_with(&format!(".{}Response", rule.rpc));
     let frame = match bound.transcoder.rest_to_grpc_response(&rule.rpc, &if wrapped { json!({ "result": value }) } else { value }) {

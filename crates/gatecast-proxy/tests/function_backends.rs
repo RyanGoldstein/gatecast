@@ -316,7 +316,14 @@ fn fake_rest(seen: Seen) -> gatecast_proxy::functions::BackendFunction {
                     let limit = query.split('&').find_map(|kv| kv.strip_prefix("limit=")).unwrap_or("none");
                     answer(200, json!({ "pets": [{ "id": 1, "name": format!("limit {limit}") }] }))
                 }
-                ("POST", "/pets") => answer(201, serde_json::from_slice(&req.body).unwrap()),
+                ("POST", "/pets") => {
+                    let pet: Value = serde_json::from_slice(&req.body).unwrap();
+                    match pet["name"].as_str() {
+                        Some("-") => answer(400, json!({ "errors": { "name": ["must not be empty"] } })),
+                        Some("?") => answer(400, json!({ "message": ["name must be a word", "tag must be a word"], "error": "Bad Request", "statusCode": 400 })),
+                        _ => answer(201, pet),
+                    }
+                }
                 ("GET", "/health") => answer(200, json!({ "ok": true })),
                 _ => answer(404, json!({ "error": "no route" })),
             }

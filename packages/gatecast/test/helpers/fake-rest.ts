@@ -10,7 +10,12 @@ export function fakeRest(req: FunctionRequest): FunctionResponse {
   const pet = /^\/pets\/([^/]+)$/.exec(pathname);
   if (req.method === 'GET' && pet) return pet[1] === '8' ? json(404, { message: 'no such pet' }) : json(200, { id: Number(pet[1]), name: `Pet ${pet[1]}` });
   if (req.method === 'GET' && pathname === '/pets') return json(200, { pets: [{ id: 1, name: `limit ${new URLSearchParams(query).get('limit') ?? 'none'}` }] });
-  if (req.method === 'POST' && pathname === '/pets') return json(201, JSON.parse(req.body.toString('utf8')));
+  if (req.method === 'POST' && pathname === '/pets') {
+    const pet = JSON.parse(req.body.toString('utf8')) as { name?: string };
+    if (pet.name === '-') return json(400, { errors: { name: ['must not be empty'] } });
+    if (pet.name === '?') return json(400, { message: ['name must be a word', 'tag must be a word'], error: 'Bad Request', statusCode: 400 });
+    return json(201, pet);
+  }
   if (req.method === 'GET' && pathname === '/health') return json(200, { ok: true });
   return json(404, { error: 'no route' });
 }

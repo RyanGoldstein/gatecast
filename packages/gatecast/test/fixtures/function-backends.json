@@ -177,7 +177,7 @@
       }
     }
   ],
-  "restAbout": "grpcBackend over the petstore spec with no functions and rest: a fake REST app every harness implements: GET /pets/{id} answers 404 {\"message\":\"no such pet\"} for 8 and otherwise 200 {\"id\": <id as a number>, \"name\": \"Pet <id>\"}; GET /pets answers 200 {\"pets\":[{\"id\":1,\"name\":\"limit <the limit query, or none>\"}]}; POST /pets answers 201 with its JSON body; GET /health answers 200 {\"ok\":true}; anything else 404 {\"error\":\"no route\"}. Every answer is application/json. restSaw: the calls the fake app received (type: their content type, where one was sent).",
+  "restAbout": "grpcBackend over the petstore spec with no functions and rest: a fake REST app every harness implements: GET /pets/{id} answers 404 {\"message\":\"no such pet\"} for 8 and otherwise 200 {\"id\": <id as a number>, \"name\": \"Pet <id>\"}; GET /pets answers 200 {\"pets\":[{\"id\":1,\"name\":\"limit <the limit query, or none>\"}]}; POST /pets answers 201 with its JSON body, except 400 {\"errors\":{\"name\":[\"must not be empty\"]}} for a name of \"-\" and 400 {\"message\":[\"name must be a word\",\"tag must be a word\"],\"error\":\"Bad Request\",\"statusCode\":400} for a name of \"?\"; GET /health answers 200 {\"ok\":true}; anything else 404 {\"error\":\"no route\"}. Every answer is application/json. restSaw: the calls the fake app received (type: their content type, where one was sent).",
   "restCases": [
     {
       "name": "an rpc with no function, from protobuf: its REST call, answered as protobuf",
@@ -201,7 +201,7 @@
       ]
     },
     {
-      "name": "a REST error status is its { error, code }",
+      "name": "a REST error status is its { error, code, details }: details is the REST answer",
       "request": {
         "method": "POST",
         "path": "/petstore.PetStore/ShowPetById",
@@ -213,7 +213,10 @@
         "contentType": "application/json",
         "body": {
           "error": "no such pet",
-          "code": 5
+          "code": 5,
+          "details": {
+            "message": "no such pet"
+          }
         }
       },
       "restSaw": [
@@ -221,6 +224,71 @@
           "method": "GET",
           "path": "/pets/8",
           "body": ""
+        }
+      ]
+    },
+    {
+      "name": "a REST error without message or error: the text is the status, the answer's errors in details",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/CreatePet",
+        "contentType": "application/json",
+        "body": "{\"name\":\"-\"}"
+      },
+      "expect": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {
+          "error": "HTTP 400",
+          "code": 3,
+          "details": {
+            "errors": {
+              "name": [
+                "must not be empty"
+              ]
+            }
+          }
+        }
+      },
+      "restSaw": [
+        {
+          "method": "POST",
+          "path": "/pets",
+          "body": "{\"name\":\"-\"}",
+          "type": "application/json"
+        }
+      ]
+    },
+    {
+      "name": "a REST error whose message is a list of strings (Nest validation): the text joins them",
+      "request": {
+        "method": "POST",
+        "path": "/petstore.PetStore/CreatePet",
+        "contentType": "application/json",
+        "body": "{\"name\":\"?\"}"
+      },
+      "expect": {
+        "status": 400,
+        "contentType": "application/json",
+        "body": {
+          "error": "name must be a word; tag must be a word",
+          "code": 3,
+          "details": {
+            "message": [
+              "name must be a word",
+              "tag must be a word"
+            ],
+            "error": "Bad Request",
+            "statusCode": 400
+          }
+        }
+      },
+      "restSaw": [
+        {
+          "method": "POST",
+          "path": "/pets",
+          "body": "{\"name\":\"?\"}",
+          "type": "application/json"
         }
       ]
     },

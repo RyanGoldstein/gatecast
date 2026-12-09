@@ -374,9 +374,12 @@ export function grpcBackend(options: GrpcBackendOptions): BackendFunction {
       try { value = JSON.parse(answered.body.toString('utf8')); } catch { return answer(502, { error: `${call.method} ${call.path} answered malformed JSON`, code: GrpcStatus.INTERNAL }); }
     }
     if (answered.statusCode < 200 || answered.statusCode >= 300) {
+      // The text is the answer's `message` (a list of strings joined, as Nest's
+      // validation gives), else its `error`; the whole answer travels as `details`.
       const said = value !== null && typeof value === 'object' ? (value as { message?: unknown; error?: unknown }) : {};
-      const text = typeof said.message === 'string' ? said.message : typeof said.error === 'string' ? said.error : `HTTP ${answered.statusCode}`;
-      return answer(answered.statusCode, { error: text, code: httpToGrpcStatus(answered.statusCode) });
+      const listed = Array.isArray(said.message) && said.message.length > 0 && said.message.every((m) => typeof m === 'string') ? said.message.join('; ') : undefined;
+      const text = typeof said.message === 'string' ? said.message : listed ?? (typeof said.error === 'string' ? said.error : `HTTP ${answered.statusCode}`);
+      return answer(answered.statusCode, { error: text, code: httpToGrpcStatus(answered.statusCode), ...(value !== null ? { details: value } : {}) });
     }
     const wrapped = rule.responseType.endsWith(`.${rule.rpc}Response`);
     let frame: Buffer;
