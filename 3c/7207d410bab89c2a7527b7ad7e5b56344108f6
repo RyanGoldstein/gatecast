@@ -1,0 +1,64 @@
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_8ce26d91d6a2ee 67,69-70,439,541,552-570
+  s_c839e404d51af9::t_33fe5fc82ae809 571-572
+packages/gatecast/test/fixtures/upstream-log.json
+  s_c839e404d51af9::t_b97ece2fc7231e 1-308
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_839979748ce122 54
+  s_c839e404d51af9::t_f2ab35be7b7dcf 1159,1467,1551
+packages/gatecast/src/route-options.ts
+  s_c839e404d51af9::t_f02752543bac5a 12,39-40,51,81
+crates/gatecast-proxy/tests/upstream_log.rs
+  s_c839e404d51af9::t_4580f299bd3db1 1-118
+packages/gatecast/src/upstream-log.ts
+  s_c839e404d51af9::t_28fe4ea75e7cd8 1-145
+docs/UPSTREAM-LOG.md
+  s_c839e404d51af9::t_8686fd84779edd 1-42
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_9ad6b4b85a3f3c 289-290
+  s_c839e404d51af9::t_698a18bf986cf4 310
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_f02752543bac5a 58-59
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_f3101b74e51939 341
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_eb9e6934423b7b 184-185
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_f2ab35be7b7dcf 316-317,328,337,406-429
+CHANGELOG.md
+  s_c839e404d51af9::t_c56cc326e19c53 7
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_f02752543bac5a 511-519
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_3259519c92fe69 49
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_698a18bf986cf4 184-189
+crates/gatecast-proxy/src/upstream_tap.rs
+  s_c839e404d51af9::t_401cafcb9b480c 1-106
+crates/gatecast-core/tests/upstream_log.rs
+  s_c839e404d51af9::t_5f18ded286f9b2 1-63
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_f02752543bac5a 375,377
+packages/gatecast/test/upstream-log.test.ts
+  s_c839e404d51af9::t_c99698595a29cf 1-103
+crates/gatecast-core/src/upstream_log.rs
+  s_c839e404d51af9::t_e8aab757895d38 1-136
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_f02752543bac5a 1298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3c7207d410bab89c2a7527b7ad7e5b56344108f6",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
