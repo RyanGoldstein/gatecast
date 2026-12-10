@@ -116,3 +116,25 @@ async fn a_5xx_is_logged_with_what_the_backend_sent_and_the_client_gets_it_whole
     }
     gatecast_core::log::set_logger(None);
 }
+
+/// A Rust handler's `log_upstream` reaches its route, as TypeScript's
+/// `logUpstream` reaches the resolved route.
+#[test]
+fn a_rust_handlers_log_upstream_reaches_its_route() {
+    struct Apm(Arc<UpstreamLog>);
+    impl gatecast_proxy::handler::RouteHandler for Apm {
+        fn name(&self) -> &str {
+            "apm"
+        }
+        fn should_handle(&self) -> ShouldHandle {
+            ShouldHandle::path("/")
+        }
+        fn log_upstream(&self) -> Option<Arc<UpstreamLog>> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+    let log = Arc::new(UpstreamLog::from_json(&serde_json::json!(true)).unwrap());
+    let handlers: Vec<Arc<dyn gatecast_proxy::handler::RouteHandler>> = vec![Arc::new(Apm(Arc::clone(&log)))];
+    let routes = gatecast_proxy::handler::routes_from(&handlers);
+    assert_eq!(routes[0].log_upstream.as_deref(), Some(&*log));
+}

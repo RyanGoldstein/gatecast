@@ -219,6 +219,13 @@ pub trait RouteHandler: Send + Sync {
         None
     }
 
+    /// Log this route's backend answers with chosen statuses — TypeScript's
+    /// `logUpstream` route option (`docs/UPSTREAM-LOG.md`). Build one with
+    /// `UpstreamLog::from_json`.
+    fn log_upstream(&self) -> Option<Arc<gatecast_core::upstream_log::UpstreamLog>> {
+        None
+    }
+
     /// A custom origin check, asked when an origin is not on `cors().origins`
     /// — TypeScript's function `origins`. Default: no.
     fn cors_allows(&self, _origin: &str) -> bool {
@@ -461,6 +468,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             route.ip = gatecast_core::ip_list::IpList::new(&handler.allow_cidrs(), &handler.deny_cidrs(), handler.name()).ok().flatten();
             route.limits = handler.limits();
             route.cors = handler.cors();
+            route.log_upstream = handler.log_upstream();
             route
         })
         .collect()
