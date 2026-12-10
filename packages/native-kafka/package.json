@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-kafka",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "The kafka transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, kafka runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-kafka-darwin-arm64": "0.2.2",
-    "@gatecast/native-kafka-darwin-x64": "0.2.2",
-    "@gatecast/native-kafka-linux-arm64-gnu": "0.2.2",
-    "@gatecast/native-kafka-linux-arm64-musl": "0.2.2",
-    "@gatecast/native-kafka-linux-x64-gnu": "0.2.2",
-    "@gatecast/native-kafka-linux-x64-musl": "0.2.2"
+    "@gatecast/native-kafka-darwin-arm64": "0.2.3",
+    "@gatecast/native-kafka-darwin-x64": "0.2.3",
+    "@gatecast/native-kafka-linux-arm64-gnu": "0.2.3",
+    "@gatecast/native-kafka-linux-arm64-musl": "0.2.3",
+    "@gatecast/native-kafka-linux-x64-gnu": "0.2.3",
+    "@gatecast/native-kafka-linux-x64-musl": "0.2.3"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "329bc4c395ca98fed1612192ddb08b80c0ac5e9590c02daf06f129ec3d79f1f2"
+  "gatecastSource": "5c743074ec5643d89cddbff7f4f25051c4ccec4e9e092e43a9e338aeb9e1d1aa"
 }

@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-kinesis",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "The kinesis transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, kinesis runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-kinesis-darwin-arm64": "0.2.2",
-    "@gatecast/native-kinesis-darwin-x64": "0.2.2",
-    "@gatecast/native-kinesis-linux-arm64-gnu": "0.2.2",
-    "@gatecast/native-kinesis-linux-arm64-musl": "0.2.2",
-    "@gatecast/native-kinesis-linux-x64-gnu": "0.2.2",
-    "@gatecast/native-kinesis-linux-x64-musl": "0.2.2"
+    "@gatecast/native-kinesis-darwin-arm64": "0.2.3",
+    "@gatecast/native-kinesis-darwin-x64": "0.2.3",
+    "@gatecast/native-kinesis-linux-arm64-gnu": "0.2.3",
+    "@gatecast/native-kinesis-linux-arm64-musl": "0.2.3",
+    "@gatecast/native-kinesis-linux-x64-gnu": "0.2.3",
+    "@gatecast/native-kinesis-linux-x64-musl": "0.2.3"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "a2fbde6c2abf28d797b36cad28ca00d6627bd94df553a9bfa065b1720de72566"
+  "gatecastSource": "9daf96db33422c9d83de92f9465ba7790879bf116a7b0a0e459247bf75a400cf"
 }

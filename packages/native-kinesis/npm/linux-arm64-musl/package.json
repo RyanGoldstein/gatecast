@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-kinesis-linux-arm64-musl",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "os": [
     "linux"
   ],
