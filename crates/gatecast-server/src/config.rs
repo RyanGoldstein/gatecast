@@ -62,6 +62,10 @@ pub struct ServerConfig {
     /// HTTP/2 with prior knowledge on plaintext — TypeScript's `h2c`. Default false.
     #[serde(default)]
     pub h2c: bool,
+    /// Start each printed line with the time (ISO 8601, UTC) — TypeScript's
+    /// `logTimestamps`. Default false.
+    #[serde(default, rename = "logTimestamps")]
+    pub log_timestamps: bool,
     /// Request/response over a connection — TypeScript's `rpc`.
     #[serde(default)]
     pub rpc: RpcFileConfig,
@@ -665,6 +669,9 @@ mod tests {
         assert!(!config.h2c, "plaintext HTTP/2 is opt-in");
         let h2c: ServerConfig = serde_json::from_str(r#"{"backend":"x","h2c":true}"#).unwrap();
         assert!(h2c.h2c);
+        assert!(!config.log_timestamps, "log timestamps are opt-in");
+        let stamped: ServerConfig = serde_json::from_str(r#"{"backend":"x","logTimestamps":true}"#).unwrap();
+        assert!(stamped.log_timestamps);
         assert_eq!((config.rpc.max_in_flight, config.rpc.timeout_ms), (Some(4), Some(1000)));
         let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
         assert_eq!(defaults.timeouts.headers(), Some(gatecast_proxy::DEFAULT_HEADER_TIMEOUT));

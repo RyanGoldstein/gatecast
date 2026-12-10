@@ -250,6 +250,25 @@ export function forwardRequest(
   });
 }
 
+const answeredBy = new WeakMap<IncomingMessage, string>();
+
+/**
+ * Remember which backend answered a client's request: the backend's host and,
+ * when it differs, the address of the connection that answered — behind a
+ * Kubernetes Service that is the pod, which the Service name hides. Read back
+ * by the `completed` debug line (`upstreamOf`).
+ */
+export function noteUpstream(req: IncomingMessage, backendUrl: URL, res: IncomingMessage): void {
+  const socket = res.socket;
+  const peer = socket?.remoteAddress ? `${socket.remoteAddress.includes(':') ? `[${socket.remoteAddress}]` : socket.remoteAddress}:${socket.remotePort}` : undefined;
+  answeredBy.set(req, peer && peer !== backendUrl.host ? `${backendUrl.host} (${peer})` : backendUrl.host);
+}
+
+/** The backend that answered `req`, as `noteUpstream` recorded it. */
+export function upstreamOf(req: IncomingMessage): string | undefined {
+  return answeredBy.get(req);
+}
+
 /**
  * Resolve a backend specifier (named string or inline BackendEntry) to a URL.
  * Named strings are looked up in the pre-parsed Map; inline entries are resolved on-the-fly.

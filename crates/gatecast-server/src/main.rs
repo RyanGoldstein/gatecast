@@ -381,7 +381,10 @@ async fn main() {
             std::process::exit(2);
         };
         match config::ServerConfig::load(path) {
-            Ok(loaded) => return serve_from_config(loaded).await,
+            Ok(loaded) => {
+                gatecast_core::log::set_timestamps(loaded.log_timestamps);
+                return serve_from_config(loaded).await;
+            }
             Err(why) => {
                 // Names the file and the field — an operator should never have
                 // to diff JSON by eye to find out what this meant.

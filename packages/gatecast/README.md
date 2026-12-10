@@ -103,6 +103,15 @@ interface ServerOptions {
   logger?: GatecastLogger;
 
   /**
+   * Start each printed line, and each NODE_DEBUG=gatecast line, with the time
+   * (ISO 8601, UTC), to line gatecast's lines up with a backend's. Lines handed
+   * to `logger` are not stamped. Default false. `setLogTimestamps(on)` does
+   * the same outside `startServer`; the Rust server's config takes
+   * `"logTimestamps": true`.
+   */
+  logTimestamps?: boolean;
+
+  /**
    * Called once the server is listening, with the publish endpoint path.
    * An observer — runs alongside the active transport's start(), not instead.
    * Renamed from `onSubscribe` in 3.0.0.

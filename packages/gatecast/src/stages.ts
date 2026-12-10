@@ -62,6 +62,7 @@ import {
   failureResponse,
   firstHeader,
   forwardRequest,
+  noteUpstream,
   resolveBackend,
 } from './upstream.js';
 
@@ -491,6 +492,7 @@ export function forwardStage(
               }
               fwdSpan.setAttribute('http.status_code', resp.statusCode ?? 0);
               fwdSpan.end();
+              noteUpstream(req, backendUrl, resp);
               return resp;
             } catch (err) {
               fwdSpan.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });

@@ -84,7 +84,8 @@ import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
 import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUNDLE_SHORT_CACHE, type BrowserBundles } from './browser-bundle.js';
-import { setLogPrefix, logPrefix, logError, logInfo, logWarn, setLogger } from './log.js';
+import { setLogPrefix, logPrefix, logError, logInfo, logWarn, setLogger, setLogTimestamps } from './log.js';
+import { upstreamOf } from './upstream.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
 import { createReadyCheck, type ReadyCheck } from './ready.js';
@@ -256,6 +257,13 @@ export interface ServerOptions {
    * Process-wide, as `logPrefix` is.
    */
   logger?: import('./log.js').GatecastLogger;
+
+  /**
+   * Start each line gatecast prints (and each `NODE_DEBUG=gatecast` line) with
+   * the time, ISO 8601 in UTC. Default off. Lines handed to `logger` are not
+   * stamped. Process-wide, as `logger` is.
+   */
+  logTimestamps?: boolean;
 
   /**
    * OpenTelemetry configuration.
@@ -1026,6 +1034,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const pfx = options.logPrefix ?? 'gatecast';
   setLogPrefix(pfx);
   setLogger(options.logger);
+  setLogTimestamps(options.logTimestamps === true);
   const responseHeaders = compileResponseHeaders(options.responseHeaders);
 
   // Initialize telemetry
@@ -1948,7 +1957,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           recordBytes('out', 'http', Number(res.getHeader('content-length')) || undefined);
           getInstruments().httpRequests.add(1, { route_type: routeType, method, status_code: statusCode, 'network.protocol.version': protocol });
           getInstruments().httpRequestDuration.record(elapsed, { route_type: routeType, method, 'network.protocol.version': protocol });
-          debug('[server] completed %s %s status=%d elapsed=%sms', method, url, statusCode, elapsed.toFixed(2));
+          const upstream = upstreamOf(req);
+          debug('[server] completed %s %s status=%d elapsed=%sms%s', method, url, statusCode, elapsed.toFixed(2), upstream ? ` upstream=${upstream}` : '');
         }
       },
     );
