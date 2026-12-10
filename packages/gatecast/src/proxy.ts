@@ -55,6 +55,8 @@ export interface ResolvedRoute extends ProxyHooks {
   connectionCaps?: import('./rate-limit-core.js').ConnectionCaps;
   /** `cors`, checked. */
   cors?: import('./cors-core.js').CorsPolicy;
+  /** `logUpstream`, checked (`RouteHandler.logUpstream`). */
+  upstreamLog?: import('./upstream-log.js').UpstreamLog;
   /** The route's `session` option, checked (a different shape, so a different name). */
   handoff?: import('./session.js').ResolvedSession;
   /** `replay` as configured: its connections may resume (see replay.ts). */

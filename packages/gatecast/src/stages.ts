@@ -64,7 +64,10 @@ import {
   forwardRequest,
   noteUpstream,
   resolveBackend,
+  upstreamOf,
 } from './upstream.js';
+import { tapUpstreamBody, upstreamLogLine } from './upstream-log.js';
+import { logPrefix, logWarn } from './log.js';
 
 /** The name `forward` reports itself under — what `hooks` gates on. */
 export const FORWARD = 'forward';
@@ -433,6 +436,7 @@ export function forwardStage(
           debug('[proxy] backend responded status=%d elapsed=%sms (native)', response.status, backendElapsed.toFixed(2));
           ctx.response = response;
           ctx.respondedBy = FORWARD;
+          logUpstreamAnswer(req, route, ctx, method, path, outgoingHeaders);
           return next;
         }
 
@@ -534,6 +538,7 @@ export function forwardStage(
           bodyStream: backendResponse,
         };
         ctx.respondedBy = FORWARD;
+        logUpstreamAnswer(req, route, ctx, method, path, outgoingHeaders);
         return next;
       } catch (err) {
         getInstruments().backendInFlight.add(-1, attrs);
@@ -542,6 +547,27 @@ export function forwardStage(
       }
     },
   };
+}
+
+/**
+ * `logUpstream`: when the backend's status is one the route logs, the body is
+ * tapped on its way to the client and the line written once it has passed.
+ */
+function logUpstreamAnswer(req: IncomingMessage, route: ResolvedRoute, ctx: Context, method: string, path: string, requestHeaders: HttpHeaders): void {
+  const log = route.upstreamLog;
+  const response = ctx.response;
+  if (log === undefined || response === undefined || !log.logs(response.status)) return;
+  const capture = {
+    prefix: logPrefix(), at: Date.now(), route: route.name ?? '?', method, path, status: response.status,
+    upstream: upstreamOf(req), requestHeaders: { ...requestHeaders }, responseHeaders: { ...response.headers },
+  };
+  const write = (body: Buffer, bodyLength: number) => logWarn(upstreamLogLine({ ...capture, body, bodyLength }));
+  if (response.bodyStream !== undefined) {
+    response.bodyStream = tapUpstreamBody(response.bodyStream, log.bodyBytes, write);
+  } else {
+    const body = response.body === undefined ? Buffer.alloc(0) : Buffer.from(response.body as Uint8Array);
+    write(body.subarray(0, log.bodyBytes), body.length);
+  }
 }
 
 function unknownBackend(spec: NonNullable<Context['backend']>): Flow {

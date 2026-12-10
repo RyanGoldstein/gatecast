@@ -181,6 +181,8 @@ export function planNativeRoutes(
         ...(entry.handler.denyCidrs !== undefined ? { denyCidrs: [...entry.handler.denyCidrs] } : {}),
         // ⚠ Served in Rust only WITH its CORS policy: Rust answers its preflights.
         ...(entry.handler.cors !== undefined ? { cors: { ...entry.handler.cors, origins: [...(entry.handler.cors.origins as readonly string[])] } } : {}),
+        // Logged in Rust too: it reads the same option (gatecast_core::upstream_log).
+        ...(entry.handler.logUpstream !== undefined ? { logUpstream: entry.handler.logUpstream } : {}),
       }),
     });
     if (!reason) {

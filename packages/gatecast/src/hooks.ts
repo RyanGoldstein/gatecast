@@ -508,6 +508,15 @@ export interface RouteHandler {
    */
   priority?: number;
 
+  /**
+   * Log each backend answer with one of these statuses: what the backend sent
+   * back (headers, the first bytes of its body), for a backend that refuses
+   * requests without logging why. `true` is every 5xx and its first 1024
+   * bytes. Never the request body, cookies or credentials. See
+   * `upstream-log.ts`.
+   */
+  logUpstream?: import('./upstream-log.js').UpstreamLogSetting;
+
   onAuthorize?: ProxyHooks['onAuthorize'];
   onRequest?: ProxyHooks['onRequest'];
   onResponse?: ProxyHooks['onResponse'];

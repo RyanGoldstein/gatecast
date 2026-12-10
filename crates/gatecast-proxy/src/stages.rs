@@ -313,6 +313,8 @@ pub struct ForwardModule {
     config: Arc<ProxyConfig>,
     client: HttpClient,
     stream: Arc<Mutex<Option<ProxyBody>>>,
+    /// The route's name and its `logUpstream`, when it has one.
+    upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
 }
 
 impl ForwardModule {
@@ -323,6 +325,7 @@ impl ForwardModule {
         config: Arc<ProxyConfig>,
         client: HttpClient,
         stream: Arc<Mutex<Option<ProxyBody>>>,
+        upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
     ) -> Arc<Self> {
         Arc::new(ForwardModule {
             body,
@@ -331,6 +334,7 @@ impl ForwardModule {
             config,
             client,
             stream,
+            upstream_log,
         })
     }
 }
@@ -399,7 +403,30 @@ impl Module for ForwardModule {
             &self.client,
         )
         .await;
-        let (parts, body) = response.into_parts();
+        let (parts, mut body) = response.into_parts();
+        if let Some((route, log)) = self.upstream_log.as_ref().filter(|(_, log)| log.logs(parts.status.as_u16())) {
+            let connected = parts
+                .extensions
+                .get::<hyper_util::client::legacy::connect::HttpInfo>()
+                .map(|info| info.remote_addr().to_string());
+            let upstream = match connected {
+                Some(address) if address != backend.authority => format!("{} ({address})", backend.authority),
+                _ => backend.authority.to_string(),
+            };
+            let headers = |map: &HeaderMap| -> Vec<(String, String)> {
+                map.iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect()
+            };
+            body = crate::upstream_tap::tap(body, log.body_bytes, crate::upstream_tap::Pending {
+                at: crate::upstream_tap::now_ms(),
+                route: route.clone(),
+                method: ctx.method.to_string(),
+                path: ctx.path.clone(),
+                status: parts.status.as_u16(),
+                upstream,
+                request_headers: headers(&ctx.headers),
+                response_headers: headers(&parts.headers),
+            });
+        }
         ctx.response = Some(ResponseParts {
             status: parts.status,
             headers: parts.headers,

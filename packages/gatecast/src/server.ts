@@ -1295,7 +1295,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       const compiled = compileRouteOptions(options.hooks.name ?? 'hooks', options.hooks as import('./route-options.js').RouteOptionFields);
       routeCompiled.push(compiled);
       if (compiled.session?.mint) routeAuthNames = [...routeAuthNames, compiled.session.mint.auth];
-      hooksInput = { ...hooksInput, ipList: compiled.ipList, connectionCaps: compiled.caps, handoff: compiled.session };
+      hooksInput = { ...hooksInput, ipList: compiled.ipList, connectionCaps: compiled.caps, handoff: compiled.session, upstreamLog: compiled.upstreamLog };
     }
   } else {
     // Standalone usage — load route handlers from directory

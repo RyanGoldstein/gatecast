@@ -286,6 +286,8 @@ pub struct Route {
     pub session: Option<serde_json::Value>,
     /// `cors` (`docs/CORS.md`): hostname lists only.
     pub cors: Option<crate::cors::CorsPolicy>,
+    /// `logUpstream`: backend answers to log (`crate::upstream_log`).
+    pub log_upstream: Option<std::sync::Arc<crate::upstream_log::UpstreamLog>>,
 }
 
 impl Route {
@@ -305,6 +307,7 @@ impl Route {
             limits: None,
             session: None,
             cors: None,
+            log_upstream: None,
         }
     }
 }

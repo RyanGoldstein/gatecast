@@ -51,6 +51,7 @@ pub mod stages;
 pub mod telemetry;
 pub mod tls;
 pub mod transcode;
+pub mod upstream_tap;
 pub mod websocket;
 
 use std::net::SocketAddr;
@@ -1155,6 +1156,7 @@ async fn forward(
     let mut handler: Option<Arc<dyn crate::handler::RouteHandler>> = None;
     let mut route_name = "route".to_string();
     let mut route_cors: Option<gatecast_core::cors::CorsPolicy> = None;
+    let mut upstream_log: Option<Arc<gatecast_core::upstream_log::UpstreamLog>> = None;
     if let Some(policy) = config.policy.as_ref() {
         let path = parts
             .uri
@@ -1462,6 +1464,7 @@ async fn forward(
                 if let Some(found) = policy.route(route) {
                     route_name = found.name.clone();
                     route_cors = found.cors.clone();
+                    upstream_log = found.log_upstream.clone();
                     if let Some(named) = found.backend.as_deref() {
                         if let Some(configured) = config.backends.get(named) {
                             backend = configured.clone();
@@ -1545,6 +1548,7 @@ async fn forward(
         Arc::clone(&config),
         client,
         stream,
+        upstream_log.map(|log| (route_name.clone(), log)),
     ));
 
     let mut ctx = crate::stages::context_for(parts.method, path, parts.headers, shared);

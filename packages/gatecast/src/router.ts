@@ -372,7 +372,7 @@ export async function loadHandlers(dir: string, prefix?: string): Promise<RouteH
 }
 
 /** A handler's IP lists, caps and session, as the resolved route carries them. */
-function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession; cors?: import('./cors-core.js').CorsPolicy } {
+function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession; cors?: import('./cors-core.js').CorsPolicy; upstreamLog?: import('./upstream-log.js').UpstreamLog } {
   const options = routeOptions(handler) ?? compileRouteOptions(handler.name ?? '?', handler);
-  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors };
+  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors, upstreamLog: options.upstreamLog };
 }

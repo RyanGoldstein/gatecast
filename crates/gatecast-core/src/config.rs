@@ -181,6 +181,12 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
             .map(crate::cors::CorsPolicy::from_json)
             .transpose()
             .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
+        route.log_upstream = as_serde
+            .get("logUpstream")
+            .map(crate::upstream_log::UpstreamLog::from_json)
+            .transpose()
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?
+            .map(std::sync::Arc::new);
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

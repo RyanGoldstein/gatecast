@@ -46,6 +46,7 @@ pub mod pipeline;
 pub mod rate_limit;
 pub mod retry;
 pub mod route;
+pub mod upstream_log;
 pub mod rpc;
 pub mod peer_mesh;
 pub mod stun;
