@@ -1,0 +1,41 @@
+crates/gatecast-core/src/origins.rs
+  s_c839e404d51af9::t_c9e5d4cc55e4d5 20-82
+packages/gatecast/src/origins.ts
+  s_c839e404d51af9::t_02865bd5988eef 119-121,123,127-129,131
+  s_c839e404d51af9::t_4dbcd0c2626ffd 136
+  s_c839e404d51af9::t_39fcdcbb8c25f3 103-118,122,124-126,130,132-135,137-141,187-190
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_8eb705c1f89a3c 1347,1597,2361-2386
+  s_c839e404d51af9::t_6d11e715acf6ec 2387
+packages/gatecast/test/origins.test.ts
+  s_c839e404d51af9::t_d2b17681da3c7e 162-172
+  s_c839e404d51af9::t_4dbcd0c2626ffd 2-3
+packages/gatecast/test/fixtures/same-origin.json
+  s_c839e404d51af9::t_f8cdb2f4a74dc6 1-137
+crates/gatecast-core/tests/same_origin.rs
+  s_c839e404d51af9::t_d2b17681da3c7e 1-16
+crates/gatecast-proxy/tests/messaging_parity.rs
+  s_c839e404d51af9::t_cd95e602da4915 513-533
+packages/gatecast/test/origin-integration.test.ts
+  s_c839e404d51af9::t_75814facdbcbb7 122-136
+CHANGELOG.md
+  s_c839e404d51af9::t_c8fa03de06c66a 7-8
+docs/SHARED-CONNECTION.md
+  s_c839e404d51af9::t_ca5805d6905d04 67-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f2390adbe4fda327c07ab75857509252eb0db535",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
