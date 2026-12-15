@@ -100,6 +100,45 @@ export function createOriginPolicy(options: OriginPolicyOptions = {}): OriginPol
 }
 
 
+/**
+ * Is `origin` the origin of the request itself — the host it was sent to,
+ * over the scheme it arrived on? Such a request is same-origin: a page served
+ * by this gateway (the shared connection's frame and worker,
+ * docs/SHARED-CONNECTION.md) connecting back to it. A cross-site page cannot
+ * pass: a browser sets `Origin` to the page and `Host` to the target, and
+ * neither can be forged from script. Non-browser callers could always send
+ * any header, so this admits nothing they couldn't reach anyway.
+ *
+ * Hosts compare case-insensitively with default ports dropped (`:443` for
+ * https, `:80` for http). `scheme` is `https` when the gateway terminated TLS,
+ * else the first `X-Forwarded-Proto`, else `http`. ⇄ Rust
+ * `gatecast_core::origins::same_origin`; held to `test/fixtures/same-origin.json`.
+ */
+export function sameOrigin(origin: string | undefined, host: string | undefined, scheme: string): boolean {
+  if (!origin || !host) return false;
+  // Exactly scheme://host[:port]: no path, query, fragment or credentials.
+  const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#@\s]+)$/i.exec(origin.trim());
+  if (!m) return false;
+  const want = scheme.toLowerCase();
+  if (m[1].toLowerCase() !== want) return false;
+  const defaultPort = want === 'https' ? '443' : want === 'http' ? '80' : '';
+  const bare = (h: string) => {
+    const lower = h.trim().toLowerCase();
+    const parts = /^(\[[^\]]*\]|[^:]*)(?::(\d+))?$/.exec(lower);
+    if (!parts) return lower;
+    return parts[2] === undefined || parts[2] === defaultPort ? parts[1] : `${parts[1]}:${parts[2]}`;
+  };
+  return bare(m[2]) === bare(host);
+}
+
+/** The scheme a request arrived on, for `sameOrigin`. */
+export function requestScheme(req: IncomingMessage): string {
+  if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted) return 'https';
+  const forwarded = req.headers['x-forwarded-proto'];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim();
+  return first ? first.toLowerCase() : 'http';
+}
+
 /** The `Origin` header, normalised to `string | undefined`. */
 export function originOf(headers: Record<string, string | string[] | undefined>): string | undefined {
   const raw = headers['origin'];
@@ -145,7 +184,10 @@ export function withOriginCheck(
   return async (req, route, kind = 'http', surface = 'main', trusted = false) => {
     if (kind !== 'http') {
       const origin = originOf(req.headers);
-      if (!policy.allows(origin)) {
+      // A page served by this gateway connecting back to it is same-origin
+      // (the shared connection's frame and worker): never refused.
+      const host = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
+      if (!policy.allows(origin) && !sameOrigin(origin, host, requestScheme(req))) {
         refusedByOrigin.add(req);
         onReject?.(origin, kind);
         return false;

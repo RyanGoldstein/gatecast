@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { createOriginPolicy, matchesOrigin, originOf, withOriginCheck } from '../src/origins.js';
+import { readFileSync } from 'node:fs';
+import { createOriginPolicy, matchesOrigin, originOf, sameOrigin, withOriginCheck } from '../src/origins.js';
 import type { IncomingMessage } from 'node:http';
 import type { ResolvedRoute } from '../src/proxy.js';
 
@@ -157,4 +158,15 @@ describe('withOriginCheck', () => {
     await gate(reqWith('https://evil.net'), route, 'ws');
     expect(called).toBe(false);
   });
+});
+
+describe('sameOrigin: the request\'s own origin (shared corpus)', () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/same-origin.json', import.meta.url), 'utf8')) as {
+    cases: { origin: string | null; host: string | null; scheme: string; same: boolean }[];
+  };
+  for (const c of fixture.cases) {
+    it(`${c.origin} → ${c.host} (${c.scheme}): ${c.same}`, () => {
+      expect(sameOrigin(c.origin ?? undefined, c.host ?? undefined, c.scheme)).toBe(c.same);
+    });
+  }
 });

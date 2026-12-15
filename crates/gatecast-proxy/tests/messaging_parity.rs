@@ -510,6 +510,27 @@ async fn the_ORIGIN_allowlist_refuses_a_cross_site_connection_and_message_with_4
     );
 }
 
+#[tokio::test]
+async fn the_gateways_OWN_origin_is_same_origin_and_admitted_off_the_allowlist() {
+    // ⇄ test/origin-integration.test.ts: the shared connection's frame and
+    // worker run on the gateway's origin and connect back to it.
+    let proxy = start_with(false, &["https://app.example.com"]).await;
+    assert_eq!(
+        sse_with_origin(format!("http://{proxy}/rooms"), &format!("http://{proxy}")).await,
+        StatusCode::OK
+    );
+    // The scheme counts: https only when TLS (or X-Forwarded-Proto) says so.
+    assert_eq!(
+        sse_with_origin(format!("http://{proxy}/rooms"), &format!("https://{proxy}")).await,
+        StatusCode::FORBIDDEN
+    );
+    // A hostile page naming the host as a suffix is still refused.
+    assert_eq!(
+        sse_with_origin(format!("http://{proxy}/rooms"), &format!("http://{proxy}.evil.example")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
 /// A gatecast client's request: it offers `gatecast.json.v1` (explicit
 /// protocols, docs/TYPED-STREAMS.md), beside any credential already offered.
 fn offer_json(request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest) -> tokio_tungstenite::tungstenite::handshake::client::Request {

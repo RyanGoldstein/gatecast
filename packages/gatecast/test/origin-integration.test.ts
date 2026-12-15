@@ -119,6 +119,21 @@ describe('a hostile origin cannot reach a credential-bearing endpoint', () => {
   });
 });
 
+describe('the gateway\'s own origin is same-origin (the shared connection\'s frame and worker)', () => {
+  it('accepts a WebSocket whose Origin is the host it reached, though not on the allowlist', async () => {
+    expect(await ws(port, '/', `http://127.0.0.1:${port}`)).toBe('open');
+  });
+
+  it('…over the scheme it arrived on: https only behind a proxy that says so', async () => {
+    expect(await ws(port, '/', `https://127.0.0.1:${port}`)).toMatch(/403/);
+  });
+
+  it('a hostile page naming the gateway\'s host in a path or as a suffix is still refused', async () => {
+    expect(await ws(port, '/', `http://127.0.0.1:${port}.evil.net`)).toMatch(/403/);
+    expect(await sse(port, '/', { origin: `http://evil.net/127.0.0.1:${port}` })).toBe(403);
+  });
+});
+
 describe('an allowed origin is unaffected', () => {
   it('accepts the WebSocket upgrade from an exact match', async () => {
     expect(await ws(port, '/', 'https://app.example.com')).toBe('open');

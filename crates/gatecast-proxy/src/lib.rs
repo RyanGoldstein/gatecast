@@ -1344,7 +1344,7 @@ async fn forward(
                         .headers
                         .get(http::header::ORIGIN)
                         .and_then(|v| v.to_str().ok());
-                    if !config.origin_policy.allows(origin) {
+                    if !origin_admitted(&config, &parts, origin) {
                         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
                         return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
                     }
@@ -1594,7 +1594,7 @@ async fn admit(
         .headers
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
-    if !config.origin_policy.allows(origin) {
+    if !origin_admitted(config, parts, origin) {
         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
         gatecast_core::dp_error!(
             "gatecast-proxy: realtime connection refused on {}: origin {origin:?} is not allowed",
@@ -2357,6 +2357,33 @@ async fn forward_upstream_inner(
 const BUNDLE_IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 /// `client.js`'s redirect, and the unversioned worker and types: five minutes.
 const BUNDLE_SHORT_CACHE: &str = "public, max-age=300";
+
+/// The origin check for a realtime connection or an SSE client's message: the
+/// allowlist, or the request's own origin (a page this gateway served, such as
+/// the shared connection's frame and worker). ⇄ TypeScript `withOriginCheck`.
+fn origin_admitted(config: &ProxyConfig, parts: &http::request::Parts, origin: Option<&str>) -> bool {
+    if config.origin_policy.allows(origin) {
+        return true;
+    }
+    let host = parts
+        .headers
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| parts.uri.authority().map(|a| a.as_str()));
+    let scheme = if config.tls.is_some() {
+        "https".to_string()
+    } else {
+        parts
+            .headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "http".to_string())
+    };
+    gatecast_core::origins::same_origin(origin, host, &scheme)
+}
 
 /// One browser bundle by its path ([`gatecast_core::surfaces::bundle_path`]).
 /// The frame page (docs/SHARED-CONNECTION.md, case 2): only with an origin

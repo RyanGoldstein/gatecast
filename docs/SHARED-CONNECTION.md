@@ -64,6 +64,11 @@ The first of these that works:
   site. The worker's handshake to the gateway is same-origin and carries the
   gateway's host-only session cookie, which `session` already hands over with
   its `PUT`.
+- **The worker's own connection is same-origin.** The SharedWorker runs on the
+  gateway's origin, so its WebSocket's `Origin` is the gateway's own host,
+  which an allowlist of app pages never lists. The gateway admits a request
+  whose `Origin` is its own (the host it reached, over the scheme it arrived
+  on) whatever the allowlist says (0.4.2).
 - **Only allowed origins get the port.** The gateway serves the frame only
   when it has an origin allowlist (`allowedOrigins`; fd-proxy's
   `WEB_ORIGINS`) that does not admit `*`, and only to a page naming an
