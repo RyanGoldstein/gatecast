@@ -51,7 +51,8 @@ import { applyPrincipalHeader } from './principal-header.js';
 import { upstreamSecureContext } from './upstream-tls.js';
 import { shouldRetry } from './retry.js';
 import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
-import { refusalOf } from './origins.js';
+import { refusalOf, rejectionOf } from './origins.js';
+import { logRejection } from './rejection-log.js';
 import { ipPermits } from './ip-list.js';
 import { corsAllows, corsPreflightHeaders, corsResponseHeaders, isCorsPreflight, type CorsPolicy } from './cors-core.js';
 import type { NativeForwarder } from './native.js';
@@ -128,12 +129,17 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
         switch (getAuthFailure(req)) {
           case 'unauthenticated':
             recordRefusal(refusalOf(req));
+            // The rejection line (docs/REJECTIONS.md) is this stage's own:
+            // `materialize` logs a reject at debug only.
+            logRejection(req, 401, rejectionOf(req), 'http', route.name);
             return reject(401, 'unauthenticated');
           case 'unavailable':
+            logRejection(req, 503, 'auth_unavailable', 'http', route.name);
             return respond(503, Buffer.from(JSON.stringify({ error: 'authentication is temporarily unavailable' })),
               { 'content-type': 'application/json' });
           default:
             recordRefusal(refusalOf(req));
+            logRejection(req, 403, rejectionOf(req), 'http', route.name);
             return reject(403, 'unauthorized');
         }
       }
@@ -193,6 +199,7 @@ export function ipListStage(req: IncomingMessage, route: ResolvedRoute, config: 
     onRequest() {
       if (ipPermits(route.ipList!, config.clientAddressOf?.(req) ?? req.socket?.remoteAddress)) return next;
       recordRefusal('ip_denied');
+      logRejection(req, 403, 'ip_denied', 'http', route.name);
       return respond(403, Buffer.from(JSON.stringify({ error: 'Forbidden' })), { 'content-type': 'application/json' });
     },
   };
@@ -215,6 +222,7 @@ export function rateLimitStage(req: IncomingMessage, route: ResolvedRoute, confi
       });
       if (!limited) return next;
       recordRefusal('rate_limited');
+      logRejection(req, 429, 'rate_limited', 'http', route.name);
       return respond(429, Buffer.from(JSON.stringify({ error: 'Too many requests' })), {
         'content-type': 'application/json',
         'retry-after': String(limited.retryAfterSecs),
@@ -252,6 +260,8 @@ export function pathFilterStage(req: IncomingMessage, route: ResolvedRoute, path
       if (pathFilter.allowsForRoute(url, route.name)) return next;
       debug('[proxy] path disabled for route %s: %s', route.name, url);
       recordRefusal('path_filtered');
+      // No route in the line: the Rust pipeline refuses before naming one.
+      logRejection(req, pathFilter.status, 'path_denied', 'http');
       return jsonResponse(pathFilter.status, { error: 'Not found' });
     },
   };

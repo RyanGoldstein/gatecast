@@ -811,13 +811,50 @@ fn http1_builder(config: &ProxyConfig) -> hyper::server::conn::http1::Builder {
 }
 
 /// 403 for an address an IP list refuses (`docs/LIMITS.md` §6).
-fn ip_refusal(list: &gatecast_core::ip_list::IpList, config: &ProxyConfig, peer: Option<SocketAddr>, headers: &http::HeaderMap) -> Option<Response<ProxyBody>> {
-    let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), headers);
+fn ip_refusal(
+    list: &gatecast_core::ip_list::IpList,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+    parts: &http::request::Parts,
+    route: Option<&str>,
+) -> Option<Response<ProxyBody>> {
+    let address = config.client_address.of(peer.map(|p| p.ip().to_string()).as_deref(), &parts.headers);
     if list.permits(address.as_deref()) {
         return None;
     }
     crate::telemetry::record_refusal(crate::telemetry::Refusal::IpDenied);
+    log_rejection(parts, StatusCode::FORBIDDEN, gatecast_core::rejection_log::Reason::IpDenied, route);
     Some(error_response(StatusCode::FORBIDDEN, "Forbidden"))
+}
+
+/// What a request on a route is: a WebSocket upgrade, an SSE connection, or
+/// a request for the pipeline — the rejection line's `kind`.
+fn request_kind(headers: &http::HeaderMap) -> gatecast_core::rejection_log::Kind {
+    use gatecast_core::rejection_log::Kind;
+    if crate::websocket::wants_websocket(headers) {
+        Kind::Ws
+    } else if headers
+        .get(http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/event-stream"))
+    {
+        Kind::Sse
+    } else {
+        Kind::Http
+    }
+}
+
+/// The rejection line for a request refused before the pipeline
+/// (`docs/REJECTIONS.md`); its kind from its headers.
+fn log_rejection(parts: &http::request::Parts, status: StatusCode, reason: gatecast_core::rejection_log::Reason, route: Option<&str>) {
+    crate::log::rejected(
+        status,
+        gatecast_core::rejection_log::Refusal::new(reason),
+        request_kind(&parts.headers),
+        &parts.method,
+        parts.uri.path(),
+        route,
+    );
 }
 
 /// The listener's request body, as the forwarder takes it.
@@ -1187,7 +1224,7 @@ async fn forward(
             // The server-wide IP lists: after the path filter, before anything
             // else — control endpoints and the session included.
             if let Some(list) = config.ip_list.as_ref() {
-                if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                if let Some(refused) = ip_refusal(list, &config, peer, &parts, None) {
                     return Ok(refused);
                 }
             }
@@ -1205,7 +1242,7 @@ async fn forward(
                     // The route's IP lists and request rate limits cover its
                     // session endpoint too. ⇄ TypeScript.
                     if let Some(list) = matched.and_then(|r| r.ip.as_ref()) {
-                        if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                        if let Some(refused) = ip_refusal(list, &config, peer, &parts, matched.map(|r| r.name.as_str())) {
                             return Ok(refused);
                         }
                     }
@@ -1221,6 +1258,7 @@ async fn forward(
                         };
                         if let Some(limited) = limiter.check(buckets).await {
                             crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+                            log_rejection(&parts, StatusCode::TOO_MANY_REQUESTS, gatecast_core::rejection_log::Reason::RateLimited, Some(&found.name));
                             let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
                             response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
                             return Ok(response);
@@ -1287,6 +1325,7 @@ async fn forward(
             gatecast_core::pipeline::Decision::Refused { status, .. } => {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
+                log_rejection(&parts, status, gatecast_core::rejection_log::Reason::PathDenied, None);
                 return Ok(error_response(status, "not found"));
             }
             // A control endpoint this listener has no control plane for: the
@@ -1346,6 +1385,14 @@ async fn forward(
                         .and_then(|v| v.to_str().ok());
                     if !origin_admitted(&config, &parts, origin) {
                         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
+                        crate::log::rejected(
+                            StatusCode::FORBIDDEN,
+                            gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::OriginDenied),
+                            gatecast_core::rejection_log::Kind::Message,
+                            &parts.method,
+                            parts.uri.path(),
+                            None,
+                        );
                         return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
                     }
                 }
@@ -1434,8 +1481,9 @@ async fn forward(
             } => {
                 // The route's IP lists, before anything else on it — before
                 // auth, and before a connection is admitted (docs/LIMITS.md §6).
-                if let Some(list) = policy.route(route).and_then(|r| r.ip.as_ref()) {
-                    if let Some(refused) = ip_refusal(list, &config, peer, &parts.headers) {
+                if let Some(found) = policy.route(route).filter(|r| r.ip.is_some()) {
+                    let list = found.ip.as_ref().expect("filtered");
+                    if let Some(refused) = ip_refusal(list, &config, peer, &parts, Some(&found.name)) {
                         return Ok(refused);
                     }
                 }
@@ -1504,9 +1552,11 @@ async fn forward(
         modules.push(crate::stages::CorsModule::new(policy, handler.clone()));
     }
     if let Some(selector) = selector {
-        modules.push(crate::stages::AuthModule::new(
+        modules.push(crate::stages::AuthModule::for_route(
             selector,
             Arc::clone(&config),
+            route_name.clone(),
+            parts.uri.path().to_string(),
         ));
     }
     // Rate limits on requests, after authentication (a `user` key needs the
@@ -1594,12 +1644,13 @@ async fn admit(
         .headers
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
+    let kind = if websocket { gatecast_core::rejection_log::Kind::Ws } else { gatecast_core::rejection_log::Kind::Sse };
+    let refuse = |parts: &http::request::Parts, status: StatusCode, refusal: gatecast_core::rejection_log::Refusal| {
+        crate::log::rejected(status, refusal, kind, &parts.method, parts.uri.path(), Some(&found.name));
+    };
     if !origin_admitted(config, parts, origin) {
         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
-        gatecast_core::dp_error!(
-            "gatecast-proxy: realtime connection refused on {}: origin {origin:?} is not allowed",
-            found.name
-        );
+        refuse(parts, StatusCode::FORBIDDEN, gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::OriginDenied));
         return error_response(StatusCode::FORBIDDEN, "Forbidden");
     }
 
@@ -1649,14 +1700,11 @@ async fn admit(
             // An optional selector admits anonymously when nothing verifies.
             _ if !chosen.required => {}
             other => {
-                gatecast_core::dp_error!(
-                    "gatecast-proxy: realtime connection refused on {}: {other:?}",
-                    found.name
-                );
                 crate::telemetry::instruments()
                     .http_unauthorized
                     .add(1, &[]);
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
+                refuse(parts, StatusCode::FORBIDDEN, other.refusal());
                 return error_response(StatusCode::FORBIDDEN, "Forbidden");
             }
         }
@@ -1690,6 +1738,7 @@ async fn admit(
     if let (Some(limiter), Some(buckets)) = (config.limiter.as_ref(), buckets) {
         if let Some(limited) = limiter.check(buckets).await {
             crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+            refuse(parts, StatusCode::TOO_MANY_REQUESTS, gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::RateLimited));
             let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
             response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));
             return response;
@@ -1697,6 +1746,11 @@ async fn admit(
     }
     if let Some(refusal) = server_open.err().or(route_open.and_then(|r| r.err())) {
         crate::telemetry::record_refusal(crate::telemetry::Refusal::ConnectionCap);
+        let status = match refusal {
+            gatecast_core::rate_limit::CapRefusal::Total => StatusCode::SERVICE_UNAVAILABLE,
+            gatecast_core::rate_limit::CapRefusal::PerKey => StatusCode::TOO_MANY_REQUESTS,
+        };
+        refuse(parts, status, gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::ConnectionCap));
         return match refusal {
             gatecast_core::rate_limit::CapRefusal::Total => error_response(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable"),
             gatecast_core::rate_limit::CapRefusal::PerKey => error_response(StatusCode::TOO_MANY_REQUESTS, "Too many requests"),
@@ -2921,11 +2975,18 @@ async fn serve_message(
         )
         .await;
         if !matches!(outcome, crate::auth::Outcome::Authenticated(_)) && selector.required {
-            gatecast_core::dp_error!("gatecast-proxy: message for {id} refused: {outcome:?}");
             crate::telemetry::instruments()
                 .http_unauthorized
                 .add(1, &[]);
             crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
+            crate::log::rejected(
+                StatusCode::FORBIDDEN,
+                outcome.refusal(),
+                gatecast_core::rejection_log::Kind::Message,
+                &parts.method,
+                parts.uri.path(),
+                None,
+            );
             return error_response(StatusCode::FORBIDDEN, "Forbidden");
         }
         crate::telemetry::instruments().http_authorized.add(1, &[]);

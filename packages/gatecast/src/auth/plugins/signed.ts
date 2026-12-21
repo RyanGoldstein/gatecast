@@ -1,6 +1,7 @@
 import { cookieValue } from '../../session-core.js';
 import type { IncomingMessage } from 'node:http';
 import type { AuthPlugin, AuthPluginContext, AuthResult } from '../types.js';
+import { joseRefusal, type Refusal } from '../../rejection-log.js';
 
 /**
  * `signed` — provenance without a user.
@@ -59,6 +60,15 @@ async function loadJose(): Promise<JoseModule> {
   return jose;
 }
 
+/** A refusal: the reason in words (for the plugin's own log) and as the rejection line's code. */
+export interface SignedRefusal {
+  ok: false;
+  reason: string;
+  refusal: Refusal;
+}
+
+export type SignedVerdict = { ok: true; principal: NonNullable<AuthResult> } | SignedRefusal;
+
 function audienceContains(aud: unknown, expected: string): boolean {
   return aud === expected || (Array.isArray(aud) && aud.includes(expected));
 }
@@ -72,7 +82,7 @@ export async function verifySigned(
   jwks: { keys: readonly object[] },
   policy: SignedPolicy,
   nowSec: number,
-): Promise<{ ok: true; principal: NonNullable<AuthResult> } | { ok: false; reason: string }> {
+): Promise<SignedVerdict> {
   const mod = await loadJose();
   let payload: Record<string, unknown>;
   try {
@@ -83,19 +93,25 @@ export async function verifySigned(
       clockTolerance: policy.leewaySec,
     }));
   } catch (err) {
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : String(err),
+      refusal: joseRefusal(err, nowSec) ?? { reason: 'credential_rejected' },
+    };
   }
   const { exp, iat, nbf, aud, sub } = payload;
-  if (typeof exp !== 'number' || typeof iat !== 'number') return { ok: false, reason: 'no numeric exp and iat' };
-  if (exp <= iat || exp - iat > policy.maxLifetimeSec) return { ok: false, reason: 'lifetime exceeds the policy' };
-  if (nowSec - policy.leewaySec >= exp) return { ok: false, reason: 'expired' };
-  if (nowSec + policy.leewaySec < iat) return { ok: false, reason: 'issued in the future' };
-  if (typeof nbf === 'number' && nowSec + policy.leewaySec < nbf) return { ok: false, reason: 'not yet valid' };
-  if (!audienceContains(aud, policy.audience)) return { ok: false, reason: 'unexpected audience' };
+  if (typeof exp !== 'number' || typeof iat !== 'number') return { ok: false, reason: 'no numeric exp and iat', refusal: { reason: 'claim_missing' } };
+  if (exp <= iat || exp - iat > policy.maxLifetimeSec) return { ok: false, reason: 'lifetime exceeds the policy', refusal: { reason: 'lifetime_too_long' } };
+  if (nowSec - policy.leewaySec >= exp) {
+    return { ok: false, reason: 'expired', refusal: { reason: 'token_expired', expiredSecondsAgo: Math.max(0, Math.floor(nowSec - exp)) } };
+  }
+  if (nowSec + policy.leewaySec < iat) return { ok: false, reason: 'issued in the future', refusal: { reason: 'token_not_yet_valid' } };
+  if (typeof nbf === 'number' && nowSec + policy.leewaySec < nbf) return { ok: false, reason: 'not yet valid', refusal: { reason: 'token_not_yet_valid' } };
+  if (!audienceContains(aud, policy.audience)) return { ok: false, reason: 'unexpected audience', refusal: { reason: 'audience_mismatch' } };
   let id = `anonymous:${policy.audience}`;
   if (policy.userClaim) {
     const user = payload[policy.userClaim];
-    if (typeof user !== 'string' || user === '') return { ok: false, reason: 'no usable principal claim' };
+    if (typeof user !== 'string' || user === '') return { ok: false, reason: 'no usable principal claim', refusal: { reason: 'claim_missing' } };
     id = user;
   }
   // Every claim the token carries but its own audience and times: a session
@@ -123,14 +139,14 @@ export async function verifySignedAny(
   keys: readonly Record<string, unknown>[],
   policy: SignedPolicy,
   nowSec: number,
-): Promise<{ ok: true; principal: NonNullable<AuthResult> } | { ok: false; reason: string }> {
+): Promise<SignedVerdict> {
   let kid: unknown;
   try {
     kid = (JSON.parse(Buffer.from(token.split('.')[0] ?? '', 'base64url').toString()) as { kid?: unknown }).kid;
   } catch {
     kid = undefined;
   }
-  let last: { ok: false; reason: string } = { ok: false, reason: 'no key verified the token' };
+  let last: SignedRefusal = { ok: false, reason: 'no key verified the token', refusal: { reason: 'unknown_key' } };
   for (const key of keys) {
     if (typeof kid === 'string' && key.kid !== undefined && key.kid !== kid) continue;
     const attempt = typeof kid === 'string' && key.kid === undefined ? { ...key, kid } : key;
@@ -166,7 +182,10 @@ const plugin: AuthPlugin<SignedConfig> = {
       return null;
     }
     const token = tokenFrom(req, ctx.config.cookieName || undefined);
-    if (!token) return null;
+    if (!token) {
+      ctx.noteRefusal?.('token_missing');
+      return null;
+    }
     const result = await verifySignedAny(token, keys, {
       audience,
       maxLifetimeSec: ctx.config.maxLifetimeSec ?? SIGNED_DEFAULT_LIFETIME_SEC,
@@ -175,6 +194,7 @@ const plugin: AuthPlugin<SignedConfig> = {
     }, Math.floor(Date.now() / 1000));
     if (!result.ok) {
       ctx.log.error('signed token refused:', result.reason);
+      ctx.noteRefusal?.(result.refusal.reason, result.refusal);
       return null;
     }
     return result.principal;

@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { EmptyConfig } from '../pubsub/types.js';
 import type { PluginLogger } from '../plugins/types.js';
+import type { RejectionReason } from '../rejection-log.js';
 
 export type { PluginLogger };
 
@@ -101,6 +102,14 @@ export interface AuthPluginContext<C = EmptyConfig> {
    * a credential the caller supplied.
    */
   connection: ConnectionMetadata;
+  /**
+   * Say why this method is refusing the request, before returning `null`: the
+   * reason code the rejection line names (`docs/REJECTIONS.md`). A method that
+   * returns `null` without saying is logged as `credential_rejected`. Never
+   * pass a credential or a claim value — the code is all that is logged.
+   * Optional so a hand-built context (a test) need not supply it.
+   */
+  noteRefusal?(reason: RejectionReason, detail?: { expiredSecondsAgo?: number }): void;
 }
 
 /** An authentication scheme. */

@@ -40,6 +40,7 @@ pub mod oidc;
 pub mod origins;
 pub mod paths;
 pub mod reconfigure;
+pub mod rejection_log;
 pub mod replay;
 pub mod webhooks;
 pub mod pipeline;

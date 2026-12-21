@@ -121,7 +121,8 @@ describe('createAuthRuntime — authenticate', () => {
       names: ['never'],
       config: {},
     });
-    expect(await auth.authenticate(fakeReq(), 'never')).toEqual({ ok: false });
+    // A plugin that refuses without saying why is logged as credential_rejected (docs/REJECTIONS.md).
+    expect(await auth.authenticate(fakeReq(), 'never')).toEqual({ ok: false, refusal: { reason: 'credential_rejected' } });
   });
 
   it('treats a throwing plugin as UNAVAILABLE (503), never a server error', async () => {
@@ -139,7 +140,7 @@ describe('createAuthRuntime — authenticate', () => {
       });
       // A throw means the method could not CHECK the credential: refused as
       // unavailable (503 on the HTTP path), never escaping as a 500.
-      expect(await auth.authenticate(fakeReq(), 'boom')).toEqual({ ok: false, unavailable: true });
+      expect(await auth.authenticate(fakeReq(), 'boom')).toEqual({ ok: false, unavailable: true, refusal: { reason: 'auth_unavailable' } });
       expect(error).toHaveBeenCalled();
     } finally {
       error.mockRestore();

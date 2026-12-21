@@ -80,7 +80,10 @@ const plugin: AuthPlugin<InternalAuthConfig> = {
 
     // Provenance is decided FIRST and decides everything. Nothing below reads a
     // header until this has passed.
-    if (!bySurface && !byNetwork) return null;
+    if (!bySurface && !byNetwork) {
+      ctx.noteRefusal?.('not_internal');
+      return null;
+    }
 
     const matchedBy = bySurface ? 'surface' : 'network';
 

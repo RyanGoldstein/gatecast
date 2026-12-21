@@ -484,10 +484,13 @@ fn materialize(ctx: &mut Context, module: &str, flow: &Flow) {
             // for an operator and routinely names the rule that fired —
             // exactly what a caller probing the edge wants to learn. Same
             // rule as the TypeScript half and the forwarder's own refusals.
-            gatecast_core::dp_error!(
-                "gatecast-proxy: {module} rejected {} {}: {reason}",
-                ctx.method, ctx.path
-            );
+            // `authorize` has already logged its rejection line
+            // (`docs/REJECTIONS.md`), without the query this path carries.
+            // Never the query: it can carry a credential.
+            if module != "authorize" {
+                let path = ctx.path.split_once('?').map_or(ctx.path.as_str(), |(p, _)| p);
+                gatecast_core::dp_error!("gatecast-proxy: {module} rejected {} {path}: {reason}", ctx.method);
+            }
             let mut headers = HeaderMap::new();
             headers.insert(
                 http::header::CONTENT_TYPE,

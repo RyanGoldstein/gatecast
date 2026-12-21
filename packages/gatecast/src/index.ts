@@ -339,3 +339,5 @@ export {
 export type { RestRequest, RestRoute, RestHandler, Reply } from './decorators.js';
 export type { GatecastLogger } from './log.js';
 export type { UpstreamLogSetting, UpstreamLogOption, UpstreamStatus } from './upstream-log.js';
+export { REJECTION_REASONS, rejectionLine } from './rejection-log.js';
+export type { RejectionReason, RejectionKind, Rejection, Refusal } from './rejection-log.js';

@@ -2,6 +2,8 @@ import type { IncomingMessage } from 'node:http';
 import type { RequestAuthorizer } from './auth/gate.js';
 import type { RequestKind } from './auth/types.js';
 import { globMatch } from './router.js';
+import { getAuthRefusal } from './auth/principal.js';
+import type { Refusal } from './rejection-log.js';
 
 /**
  * Origin validation for credential-bearing browser entry points.
@@ -173,6 +175,16 @@ const refusedByOrigin = new WeakSet<IncomingMessage>();
 /** Why an authorizer said no to `req`: its origin, or its credential. */
 export function refusalOf(req: IncomingMessage): 'origin_denied' | 'unauthorized' {
   return refusedByOrigin.has(req) ? 'origin_denied' : 'unauthorized';
+}
+
+/**
+ * Why an authorizer said no to `req`, as the rejection line names it
+ * (`docs/REJECTIONS.md`): its origin, the method's reason, or — when no auth
+ * layer recorded one — the route's own `onAuthorize`.
+ */
+export function rejectionOf(req: IncomingMessage): Refusal {
+  if (refusedByOrigin.has(req)) return { reason: 'origin_denied' };
+  return getAuthRefusal(req) ?? { reason: 'authorize_denied' };
 }
 
 export function withOriginCheck(

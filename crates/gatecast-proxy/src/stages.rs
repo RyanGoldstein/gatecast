@@ -163,11 +163,32 @@ impl Module for RespondModule {
 pub struct AuthModule {
     selector: gatecast_core::auth::AuthSelector,
     config: Arc<ProxyConfig>,
+    /// The route's name and the path the CLIENT sent, for the rejection line.
+    request: Option<(String, String)>,
 }
 
 impl AuthModule {
     pub fn new(selector: gatecast_core::auth::AuthSelector, config: Arc<ProxyConfig>) -> Arc<Self> {
-        Arc::new(AuthModule { selector, config })
+        Arc::new(AuthModule { selector, config, request: None })
+    }
+
+    /// As [`AuthModule::new`], naming the route and the path the client sent
+    /// (before `stripPrefix`) in the rejection line.
+    pub fn for_route(
+        selector: gatecast_core::auth::AuthSelector,
+        config: Arc<ProxyConfig>,
+        route: String,
+        path: String,
+    ) -> Arc<Self> {
+        Arc::new(AuthModule { selector, config, request: Some((route, path)) })
+    }
+
+    fn log_rejection(&self, ctx: &Context, status: StatusCode, refusal: gatecast_core::rejection_log::Refusal) {
+        let (route, path) = match &self.request {
+            Some((route, path)) => (Some(route.as_str()), path.as_str()),
+            None => (None, ctx.path.as_str()),
+        };
+        crate::log::rejected(status, refusal, gatecast_core::rejection_log::Kind::Http, &ctx.method, path, route);
     }
 }
 
@@ -237,13 +258,22 @@ impl Module for AuthModule {
             }
             // ⚠ One body for every rejection — the reason goes to the log,
             // where an operator needs it, never to a caller tuning a forgery
-            // one field at a time. `Reject` is materialized that way.
-            Outcome::Rejected(why) => Flow::reject(StatusCode::UNAUTHORIZED, why),
+            // one field at a time. `Reject` is materialized that way; the
+            // rejection line is this module's own (`materialize` skips it).
+            Outcome::Rejected(why) => {
+                self.log_rejection(ctx, StatusCode::UNAUTHORIZED, why.refusal);
+                Flow::reject(StatusCode::UNAUTHORIZED, why.to_string())
+            }
             // ⚠ 503, not 401. Nothing was checked, so nothing failed — and a
             // caller told their valid token is invalid will go and reset a
             // password that is fine. Not a refusal, so not a `Reject`.
             Outcome::Unavailable(why) => {
                 gatecast_core::dp_error!("gatecast-proxy: auth unavailable: {why}");
+                self.log_rejection(
+                    ctx,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::AuthUnavailable),
+                );
                 json_respond(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "authentication is temporarily unavailable",
@@ -574,6 +604,14 @@ impl Module for RateLimitModule {
             None => Flow::Next,
             Some(limited) => {
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::RateLimited);
+                crate::log::rejected(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::RateLimited),
+                    gatecast_core::rejection_log::Kind::Http,
+                    &ctx.method,
+                    &self.path,
+                    Some(&self.route),
+                );
                 let mut flow = json_respond(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
                 if let Flow::Respond { headers, .. } = &mut flow {
                     headers.insert(http::header::RETRY_AFTER, http::HeaderValue::from(limited.retry_after_secs));

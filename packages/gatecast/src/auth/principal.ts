@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import type { Principal } from './types.js';
+import type { Refusal } from '../rejection-log.js';
 
 /**
  * Request-scoped principal storage.
@@ -37,6 +38,22 @@ export function setAuthFailure(req: IncomingMessage, failure: AuthFailure): void
 
 export function getAuthFailure(req: IncomingMessage): AuthFailure | undefined {
   return failures.get(req);
+}
+
+/**
+ * Why the gate refused a request, as the rejection line names it
+ * (`docs/REJECTIONS.md`): the method's reason, `auth_unavailable`, or
+ * `authorize_denied` for a route's own `onAuthorize`. The gate's last answer
+ * for the request.
+ */
+const refusals = new WeakMap<IncomingMessage, Refusal>();
+
+export function setAuthRefusal(req: IncomingMessage, refusal: Refusal): void {
+  refusals.set(req, refusal);
+}
+
+export function getAuthRefusal(req: IncomingMessage): Refusal | undefined {
+  return refusals.get(req);
 }
 
 /** Read the verified principal for a request, if it was authenticated. */

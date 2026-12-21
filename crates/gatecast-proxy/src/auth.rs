@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use gatecast_core::auth::AuthSelector;
 use gatecast_core::oidc::{self, OidcPolicy};
+use gatecast_core::rejection_log::{Refusal, Reason};
 use gatecast_core::token::{self, TokenOptions, TokenRequest, TokenSource};
 
 use crate::jwks::{JwksCache, JwksError};
@@ -226,17 +227,59 @@ pub fn oidc_warnings(settings: &OidcSettings) -> Vec<String> {
     out
 }
 
+/// Why a credential was refused: the reason code the rejection line names
+/// (`gatecast_core::rejection_log`) and a sentence for an operator. Both are
+/// for the LOG, never the response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub refusal: Refusal,
+    pub detail: String,
+}
+
+impl Refused {
+    pub fn new(reason: Reason, detail: impl Into<String>) -> Self {
+        Refused { refusal: Refusal::new(reason), detail: detail.into() }
+    }
+
+    pub fn reason(&self) -> Reason {
+        self.refusal.reason
+    }
+
+    pub fn contains(&self, text: &str) -> bool {
+        self.detail.contains(text)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.refusal.reason, self.detail)
+    }
+}
+
 #[derive(Debug)]
 pub enum Outcome {
     Authenticated(Box<crate::module::Principal>),
     /// No credential, or one that did not verify. 401.
     ///
-    /// The string is for the LOG, never the response.
-    Rejected(String),
+    /// For the LOG, never the response.
+    Rejected(Refused),
     /// Nothing could be checked. 503.
     Unavailable(String),
     /// A method this pipeline does not implement. 501.
     Unsupported(String),
+}
+
+impl Outcome {
+    /// Why a refused request was refused, as the rejection line names it:
+    /// the method's own reason, `auth_unavailable` when nothing could be
+    /// checked, `credential_rejected` for a method this pipeline cannot run.
+    pub fn refusal(&self) -> Refusal {
+        match self {
+            Outcome::Rejected(why) => why.refusal,
+            Outcome::Unavailable(_) => Refusal::new(Reason::AuthUnavailable),
+            Outcome::Authenticated(_) | Outcome::Unsupported(_) => Refusal::new(Reason::CredentialRejected),
+        }
+    }
 }
 
 /// The provenance method — TypeScript's `internal` plugin.
@@ -345,7 +388,7 @@ pub async fn authenticate_at(
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     };
-    let mut failure = Outcome::Rejected("no method authenticated".into());
+    let mut failure: Option<Outcome> = None;
     for method in &selector.methods {
         let outcome = if method == INTERNAL_METHOD {
             match gatecast_core::net::internal_principal(
@@ -367,7 +410,7 @@ pub async fn authenticate_at(
                         internal: true,
                     }));
                 }
-                None => Outcome::Rejected("no internal provenance".into()),
+                None => Outcome::Rejected(Refused::new(Reason::NotInternal, "no internal provenance")),
             }
         } else if method == MTLS_METHOD {
             authenticate_mtls(connection, header)
@@ -376,13 +419,19 @@ pub async fn authenticate_at(
         } else {
             authenticate_oidc(settings, jwks, url, headers, now).await
         };
-        match outcome {
-            Outcome::Authenticated(_) => return outcome,
-            Outcome::Rejected(_) if !matches!(failure, Outcome::Rejected(_)) => {}
-            other => failure = other,
-        }
+        // The strongest failure wins (unavailable over rejected); between two
+        // rejections, `rejection_log::prefer` picks the one the line names.
+        failure = Some(match (failure, outcome) {
+            (_, Outcome::Authenticated(principal)) => return Outcome::Authenticated(principal),
+            (Some(Outcome::Rejected(current)), Outcome::Rejected(next)) => {
+                let refusal = gatecast_core::rejection_log::prefer(Some(current.refusal), next.refusal);
+                Outcome::Rejected(if refusal == current.refusal { current } else { next })
+            }
+            (Some(current @ (Outcome::Unavailable(_) | Outcome::Unsupported(_))), Outcome::Rejected(_)) => current,
+            (_, next) => next,
+        });
     }
-    failure
+    failure.unwrap_or_else(|| Outcome::Rejected(Refused::new(Reason::CredentialRejected, "no method authenticated")))
 }
 
 /// TypeScript's `mtls` plugin: the socket's VERIFIED certificate first; else,
@@ -397,16 +446,16 @@ fn authenticate_mtls<'h>(connection: &Connection<'_>, header: impl Fn(&str) -> O
                     "gatecast-proxy [mtls]: ignoring {name} on untrusted surface \"{}\" — a forwarded client certificate is only trustworthy when the client cannot set the header itself",
                     connection.surface
                 );
-                return Outcome::Rejected("forwarded certificate on an untrusted surface".into());
+                return Outcome::Rejected(Refused::new(Reason::CertificateUntrusted, "forwarded certificate on an untrusted surface"));
             }
             identity = header(name).and_then(crate::mtls::identity_from_header);
         }
     }
-    let Some(identity) = identity else { return Outcome::Rejected("no client certificate".into()) };
+    let Some(identity) = identity else { return Outcome::Rejected(Refused::new(Reason::CertificateMissing, "no client certificate")) };
     match gatecast_core::mtls::accept(&identity, &connection.mtls.accept, connection.trusted) {
         Err(why) => {
             gatecast_core::dp_error!("gatecast-proxy [mtls]: {why:?}");
-            Outcome::Rejected(format!("{why:?}"))
+            Outcome::Rejected(Refused::new(Reason::CertificateDenied, format!("{why:?}")))
         }
         Ok(p) => {
             // TypeScript's claims; an absent field is absent, as JSON.stringify drops undefined.
@@ -445,7 +494,7 @@ fn authenticate_signed(connection: &Connection<'_>, authorization: Option<&str>,
         .and_then(|h| h.get(..7).filter(|s| s.eq_ignore_ascii_case("signed ")).map(|_| h[7..].trim().to_string()))
         .or(from_cookie);
     let Some(token) = token.filter(|t| !t.is_empty()) else {
-        return Outcome::Rejected("no credential presented".into());
+        return Outcome::Rejected(Refused::new(Reason::TokenMissing, "no credential presented"));
     };
     match oidc::verify_signed_any(&token, &settings.jwks_json, &settings.policy, now) {
         Ok(principal) => Outcome::Authenticated(Box::new(crate::module::Principal {
@@ -454,7 +503,7 @@ fn authenticate_signed(connection: &Connection<'_>, authorization: Option<&str>,
             token: None,
             internal: false,
         })),
-        Err(rejection) => Outcome::Rejected(rejection.to_string()),
+        Err(rejection) => Outcome::Rejected(refused(&rejection, &token, now)),
     }
 }
 
@@ -480,7 +529,7 @@ async fn authenticate_oidc(
         subprotocol_prefix: &settings.subprotocol_prefix,
     };
     let Some(extracted) = token::extract_token(&request, &options) else {
-        return Outcome::Rejected("no credential presented".into());
+        return Outcome::Rejected(Refused::new(Reason::TokenMissing, "no credential presented"));
     };
 
     // Unverified, and used ONLY to pick a candidate key — the signature check
@@ -503,8 +552,16 @@ async fn authenticate_oidc(
             token: principal.token,
             internal: false,
         })),
-        Err(rejection) => Outcome::Rejected(rejection.to_string()),
+        Err(rejection) => Outcome::Rejected(refused(&rejection, &extracted.token, now)),
     }
+}
+
+/// A verifier's refusal as the rejection line names it; for an expired token,
+/// how long ago it expired.
+fn refused(rejection: &oidc::Rejection, token: &str, now: u64) -> Refused {
+    let reason = rejection.reason();
+    let expired_seconds_ago = (reason == Reason::TokenExpired).then(|| oidc::seconds_since_exp(token, now)).flatten();
+    Refused { refusal: Refusal { reason, expired_seconds_ago }, detail: rejection.to_string() }
 }
 
 /// Seconds since the Unix epoch.

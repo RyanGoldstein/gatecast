@@ -266,6 +266,8 @@ Today the path filter, origin, `413` and webhook refusals count nowhere.
 
 `proxy.limits.store_errors` covers the Redis fallback.
 
+Each refused request is also logged as one line with a finer reason code (`docs/REJECTIONS.md`): `token_expired` rather than `unauthorized`.
+
 ## 8. Parity and tests
 
 - **Shared corpora (TypeScript writes them, Rust must match):**

@@ -169,6 +169,7 @@ const plugin: AuthPlugin<MtlsConfig> = {
               'a forwarded client certificate is only trustworthy when the client ' +
               'cannot set the header itself',
           );
+          ctx.noteRefusal?.('certificate_untrusted');
           return null;
         }
         const raw = header(req, headerName);
@@ -176,7 +177,10 @@ const plugin: AuthPlugin<MtlsConfig> = {
       }
     }
 
-    if (!identity) return null;
+    if (!identity) {
+      ctx.noteRefusal?.('certificate_missing');
+      return null;
+    }
 
     const commonName = field(identity.subject, 'CN');
     const issuerName = field(identity.issuer, 'CN');
@@ -184,12 +188,14 @@ const plugin: AuthPlugin<MtlsConfig> = {
     const allowedSubjects = ctx.config.allowedSubjects ?? [];
     if (allowedSubjects.length > 0 && (!commonName || !allowedSubjects.includes(commonName))) {
       ctx.log.warn(`client certificate CN "${commonName ?? '<none>'}" is not in allowedSubjects`);
+      ctx.noteRefusal?.('certificate_denied');
       return null;
     }
 
     const allowedIssuers = ctx.config.allowedIssuers ?? [];
     if (allowedIssuers.length > 0 && (!issuerName || !allowedIssuers.includes(issuerName))) {
       ctx.log.warn(`client certificate issuer "${issuerName ?? '<none>'}" is not in allowedIssuers`);
+      ctx.noteRefusal?.('certificate_denied');
       return null;
     }
 

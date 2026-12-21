@@ -4,7 +4,7 @@ import { methodsOf, type AuthRuntime } from './registry.js';
 import type { RequestKind, SurfaceName } from './types.js';
 import type { AuthPathPolicy } from '../paths.js';
 import { connectionMetadata } from './connection.js';
-import { setAuthFailure, setPrincipal } from './principal.js';
+import { setAuthFailure, setAuthRefusal, setPrincipal } from './principal.js';
 import { authKey, rememberAuth } from './memo.js';
 
 /**
@@ -89,10 +89,13 @@ export function createAuthorizer(
     );
     if (!outcome.ok) {
       setAuthFailure(req, outcome.unavailable ? 'unavailable' : 'unauthenticated');
+      setAuthRefusal(req, outcome.refusal ?? { reason: outcome.unavailable ? 'auth_unavailable' : 'credential_rejected' });
       return false;
     }
     if (outcome.principal) setPrincipal(req, outcome.principal);
-    return Boolean(await route.onAuthorize(req));
+    const allowed = Boolean(await route.onAuthorize(req));
+    if (!allowed) setAuthRefusal(req, { reason: 'authorize_denied' });
+    return allowed;
   };
 }
 

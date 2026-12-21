@@ -48,6 +48,29 @@ pub fn restore_console() {
     set_sink(None);
 }
 
+/// The rejection line (`gatecast_core::rejection_log`, `docs/REJECTIONS.md`)
+/// for a request this proxy refused: one warning, on by default.
+/// ⇄ TypeScript `logRejection`.
+pub fn rejected(
+    status: http::StatusCode,
+    refusal: gatecast_core::rejection_log::Refusal,
+    kind: gatecast_core::rejection_log::Kind,
+    method: &http::Method,
+    path: &str,
+    route: Option<&str>,
+) {
+    gatecast_core::rejection_log::emit(&gatecast_core::rejection_log::Rejection {
+        prefix: "gatecast-proxy",
+        status: status.as_u16(),
+        reason: refusal.reason,
+        kind,
+        method: method.as_str(),
+        path,
+        route,
+        expired_seconds_ago: refusal.expired_seconds_ago,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

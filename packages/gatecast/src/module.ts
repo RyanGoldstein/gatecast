@@ -400,7 +400,8 @@ function materialize(ctx: Context, module: Module, flow: Exclude<Flow, { kind: '
     // ⚠ The reason goes to the LOG, never the response. It is written for an
     // operator and routinely names the rule that fired — exactly what a caller
     // probing the edge wants to learn. Same rule as the Rust forwarder.
-    debug('[pipeline] %s rejected %s %s: %s', module.name, ctx.method, ctx.path, flow.reason);
+    // Never the query: it can carry a credential.
+    debug('[pipeline] %s rejected %s %s: %s', module.name, ctx.method, ctx.path.split('?')[0], flow.reason);
     ctx.response = {
       status: flow.status,
       headers: { 'content-type': 'application/json' },

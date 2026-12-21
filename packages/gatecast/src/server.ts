@@ -75,6 +75,7 @@ import { isSSERequest, establishSSE } from './sse.js';
 import {
   createOriginPolicy,
   refusalOf,
+  rejectionOf,
   withOriginCheck,
   type OriginPolicy,
 } from './origins.js';
@@ -85,6 +86,7 @@ import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
 import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUNDLE_SHORT_CACHE, type BrowserBundles } from './browser-bundle.js';
 import { setLogPrefix, logPrefix, logError, logInfo, logWarn, setLogger, setLogTimestamps } from './log.js';
+import { logRejection } from './rejection-log.js';
 import { upstreamOf } from './upstream.js';
 import { debug } from './debug.js';
 import { randomUUID } from 'node:crypto';
@@ -1777,6 +1779,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           if (!pathFilter.allows(url)) {
             debug('[server] path disabled %s', url);
             recordRefusal('path_filtered');
+            logRejection(req, pathFilter.status, 'path_denied', isSSE ? 'sse' : 'http');
             res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Not found' }));
             statusCode = pathFilter.status;
@@ -1787,6 +1790,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           // 0a. Server-wide IP lists (docs/LIMITS.md §6): before anything else.
           if (serverIpList && !ipPermits(serverIpList, clientOf(req))) {
             recordRefusal('ip_denied');
+            logRejection(req, 403, 'ip_denied', isSSE ? 'sse' : 'http');
             res.writeHead(403, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Forbidden' }));
             statusCode = 403;
@@ -1809,6 +1813,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             // The route's IP lists cover its session endpoint too. ⇄ Rust.
             if (routed && matched?.ipList && !ipPermits(matched.ipList, clientOf(req))) {
               recordRefusal('ip_denied');
+              logRejection(req, 403, 'ip_denied', isSSE ? 'sse' : 'http', matched.name);
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
             } else if (routed && matched) {
@@ -1816,6 +1821,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
               const limited = await config.limiter?.check('requests', req.url ?? '/', callerOf(req, matched, config));
               if (limited) {
                 recordRefusal('rate_limited');
+                logRejection(req, 429, 'rate_limited', isSSE ? 'sse' : 'http', matched.name);
                 res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfterSecs) });
                 res.end(JSON.stringify({ error: 'Too many requests' }));
               } else await handleSession(req, res, routed, mintAuth, true);
@@ -1878,6 +1884,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             // indistinguishable from one that does not exist.
             if (route.ipList && !ipPermits(route.ipList, clientOf(req))) {
               recordRefusal('ip_denied');
+              logRejection(req, 403, 'ip_denied', 'sse', route.name);
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
               statusCode = 403;
@@ -1897,6 +1904,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             if (!authorized) {
               getInstruments().httpUnauthorized.add(1);
               recordRefusal(refusalOf(req));
+              logRejection(req, 403, rejectionOf(req), 'sse', route.name);
               debug('[server] SSE unauthorized %s', url);
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Forbidden' }));
@@ -1910,6 +1918,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             // Rate limits and caps on opening a connection (docs/LIMITS.md).
             const admission = await admitConnection(req, route, config);
             if (!admission.ok) {
+              logRejection(req, admission.status, admission.reason, 'sse', route.name);
               res.writeHead(admission.status, {
                 'Content-Type': 'application/json',
                 ...(admission.retryAfter === undefined ? {} : { 'Retry-After': String(admission.retryAfter) }),
@@ -1982,11 +1991,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       if (!pathFilter.allows(req.url ?? '/')) {
         debug('[server] WS path disabled %s', req.url);
         recordRefusal('path_filtered');
+        logRejection(req, pathFilter.status, 'path_denied', 'ws');
         rejectUpgrade(socket, pathFilter.status);
         return;
       }
       if (serverIpList && !ipPermits(serverIpList, clientOf(req))) {
         recordRefusal('ip_denied');
+        logRejection(req, 403, 'ip_denied', 'ws');
         rejectUpgrade(socket, 403);
         return;
       }
@@ -2007,6 +2018,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // route assembled from config must land on deny, never on "probably fine".
       if (route.ipList && !ipPermits(route.ipList, clientOf(req))) {
         recordRefusal('ip_denied');
+        logRejection(req, 403, 'ip_denied', 'ws', route.name);
         rejectUpgrade(socket, 403);
         return;
       }
@@ -2022,6 +2034,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       if (!authorized) {
         getInstruments().httpUnauthorized.add(1);
         recordRefusal(refusalOf(req));
+        logRejection(req, 403, rejectionOf(req), 'ws', route.name);
         debug('[server] WS unauthorized %s', req.url);
         rejectUpgrade(socket);
         return;
@@ -2031,6 +2044,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // Rate limits and caps on opening a connection (docs/LIMITS.md).
       const admission = await admitConnection(req, route, config);
       if (!admission.ok) {
+        logRejection(req, admission.status, admission.reason, 'ws', route.name);
         rejectUpgrade(socket, admission.status, admission.retryAfter);
         return;
       }
@@ -2245,6 +2259,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       try {
         if (!pathFilter.allows(req.url ?? '/')) {
           recordRefusal('path_filtered');
+          logRejection(req, pathFilter.status, 'path_denied', 'http');
           res.writeHead(pathFilter.status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Not found' }));
           return;
@@ -2558,6 +2573,8 @@ async function handleMessage(
   if (!authorized) {
     getInstruments().httpUnauthorized.add(1);
     recordRefusal(refusalOf(req));
+    // No route in the line: the Rust control plane does not carry its name.
+    logRejection(req, 403, rejectionOf(req), 'message');
     debug('[server] message unauthorized id=%s', id);
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Forbidden' }));

@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import type { AuthPlugin, AuthPluginContext, AuthResult } from '../types.js';
+import { joseRefusal } from '../../rejection-log.js';
 
 /**
  * Configuration for the `OidcConfig` consumer.
@@ -164,7 +165,10 @@ const plugin: AuthPlugin<OidcConfig> = {
     }
 
     const extracted = extractToken(req, tokenOptions(ctx));
-    if (!extracted) return null;
+    if (!extracted) {
+      ctx.noteRefusal?.('token_missing');
+      return null;
+    }
     const { token } = extracted;
 
     const mod = await loadJose();
@@ -185,6 +189,8 @@ const plugin: AuthPlugin<OidcConfig> = {
       const code = (err as { code?: unknown }).code;
       if (typeof code === 'string' && TOKEN_ERRORS.has(code)) {
         ctx.log.error('JWT verification failed:', err instanceof Error ? err.message : err);
+        const refusal = joseRefusal(err, Date.now() / 1000);
+        if (refusal) ctx.noteRefusal?.(refusal.reason, refusal);
         return null;
       }
       throw err;
@@ -194,6 +200,7 @@ const plugin: AuthPlugin<OidcConfig> = {
     const id = payload[claim];
     if (typeof id !== 'string' || id.length === 0) {
       ctx.log.error(`verified token has no usable "${claim}" claim`);
+      ctx.noteRefusal?.('claim_missing');
       return null;
     }
 

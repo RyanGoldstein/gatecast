@@ -121,6 +121,40 @@ impl std::fmt::Display for Rejection {
     }
 }
 
+impl Rejection {
+    /// The reason code a refusal is logged under (`docs/REJECTIONS.md`).
+    /// ⇄ TypeScript `joseRefusal`.
+    pub fn reason(&self) -> crate::rejection_log::Reason {
+        use crate::rejection_log::Reason;
+        match self {
+            Rejection::Malformed => Reason::TokenMalformed,
+            Rejection::UnknownKey => Reason::UnknownKey,
+            Rejection::UnsupportedAlgorithm | Rejection::SymmetricKeyInJwks => Reason::AlgorithmNotAllowed,
+            Rejection::BadSignature => Reason::BadSignature,
+            Rejection::Expired => Reason::TokenExpired,
+            Rejection::NotYetValid => Reason::TokenNotYetValid,
+            Rejection::WrongIssuer => Reason::IssuerMismatch,
+            Rejection::WrongAudience => Reason::AudienceMismatch,
+            Rejection::NoUsableClaim | Rejection::MissingTimeClaims => Reason::ClaimMissing,
+            Rejection::LifetimeTooLong => Reason::LifetimeTooLong,
+        }
+    }
+}
+
+/// How many seconds ago a token's `exp` passed, for the log line of a token
+/// refused as [`Rejection::Expired`].
+///
+/// Reads the payload without verifying it, which is safe ONLY because both
+/// verifiers return `Expired` after the signature has verified: the `exp` read
+/// here is the one that was checked. The value is a duration, never a claim
+/// value, and it is all that reaches the log.
+pub fn seconds_since_exp(token: &str, now_secs: u64) -> Option<u64> {
+    let (_, payload_b64, _) = split(token).ok()?;
+    let claims = decode_json(payload_b64).ok()?;
+    let exp = claims.get("exp").and_then(serde_json::Value::as_u64)?;
+    Some(now_secs.saturating_sub(exp))
+}
+
 /// A verified caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
@@ -188,16 +222,9 @@ pub fn verify(
     // ── Only now are the claims worth reading ─────────────────────────
     let claims: serde_json::Value = decode_json(payload_b64)?;
 
-    if let Some(exp) = claims.get("exp").and_then(serde_json::Value::as_u64) {
-        if now_secs.saturating_sub(policy.leeway_secs) >= exp {
-            return Err(Rejection::Expired);
-        }
-    }
-    if let Some(nbf) = claims.get("nbf").and_then(serde_json::Value::as_u64) {
-        if now_secs.saturating_add(policy.leeway_secs) < nbf {
-            return Err(Rejection::NotYetValid);
-        }
-    }
+    // jose's order — issuer, audience, `nbf`, `exp` — so a token wrong in
+    // two ways is refused for the same reason by both runtimes (the reason is
+    // logged: `docs/REJECTIONS.md`). Every check still has to pass.
     if let Some(expected) = policy.issuer.as_deref() {
         if claims.get("iss").and_then(|v| v.as_str()) != Some(expected) {
             return Err(Rejection::WrongIssuer);
@@ -206,6 +233,16 @@ pub fn verify(
     if let Some(expected) = policy.audience.as_deref() {
         if !audience_contains(claims.get("aud"), expected) {
             return Err(Rejection::WrongAudience);
+        }
+    }
+    if let Some(nbf) = claims.get("nbf").and_then(serde_json::Value::as_u64) {
+        if now_secs.saturating_add(policy.leeway_secs) < nbf {
+            return Err(Rejection::NotYetValid);
+        }
+    }
+    if let Some(exp) = claims.get("exp").and_then(serde_json::Value::as_u64) {
+        if now_secs.saturating_sub(policy.leeway_secs) >= exp {
+            return Err(Rejection::Expired);
         }
     }
 

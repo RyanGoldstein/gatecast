@@ -1,0 +1,318 @@
+{
+  "description": "The rejection line (rejection-log.ts; gatecast_core::rejection_log), docs/REJECTIONS.md. Both runtimes must match byte for byte. reasons: every code, in order. lines: a rejection and its exact line (no query, ever). prefer: which of two method refusals the line names. oidc / signed: the reason each verifier gives for each token of crates/gatecast-core/tests/fixtures/oidc.json and signed.json (null = accepted; signed through verifySignedAny / verify_signed_any, as the method runs), oidc under three policies against the rs256 + es256 keys at that fixture's `now` with 60 s leeway; an object adds expiredSecondsAgo. A value {typescript, rust} is a recorded difference (PARITY.md): an HMAC token naming a key the set does not hold — jose refuses the algorithm before looking for a key, Rust finds no key first (it keeps its own symmetric-key refusal for a key that IS in the set).",
+  "reasons": [
+    "token_missing",
+    "token_expired",
+    "token_not_yet_valid",
+    "token_malformed",
+    "bad_signature",
+    "unknown_key",
+    "algorithm_not_allowed",
+    "issuer_mismatch",
+    "audience_mismatch",
+    "claim_missing",
+    "claim_invalid",
+    "lifetime_too_long",
+    "certificate_missing",
+    "certificate_untrusted",
+    "certificate_denied",
+    "not_internal",
+    "credential_rejected",
+    "authorize_denied",
+    "auth_unavailable",
+    "origin_denied",
+    "path_denied",
+    "ip_denied",
+    "rate_limited",
+    "connection_cap"
+  ],
+  "lines": [
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 401,
+        "reason": "token_expired",
+        "kind": "http",
+        "method": "POST",
+        "path": "/v1/traces?access_token=SECRET&x=1",
+        "route": "telemetry",
+        "expiredSecondsAgo": 1234
+      },
+      "line": "gatecast: rejected 401 reason=token_expired kind=http method=POST path=/v1/traces route=telemetry expiredSecondsAgo=1234"
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 401,
+        "reason": "token_missing",
+        "kind": "http",
+        "method": "GET",
+        "path": "/api/items",
+        "route": "api"
+      },
+      "line": "gatecast: rejected 401 reason=token_missing kind=http method=GET path=/api/items route=api"
+    },
+    {
+      "rejection": {
+        "prefix": "edge",
+        "status": 403,
+        "reason": "origin_denied",
+        "kind": "ws",
+        "method": "GET",
+        "path": "/realtime",
+        "route": "live"
+      },
+      "line": "edge: rejected 403 reason=origin_denied kind=ws method=GET path=/realtime route=live"
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast-proxy",
+        "status": 403,
+        "reason": "auth_unavailable",
+        "kind": "sse",
+        "method": "GET",
+        "path": "/events?since=5",
+        "route": "events"
+      },
+      "line": "gatecast-proxy: rejected 403 reason=auth_unavailable kind=sse method=GET path=/events route=events"
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 404,
+        "reason": "path_denied",
+        "kind": "http",
+        "method": "DELETE",
+        "path": "/admin/users/7"
+      },
+      "line": "gatecast: rejected 404 reason=path_denied kind=http method=DELETE path=/admin/users/7"
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 403,
+        "reason": "ip_denied",
+        "kind": "http",
+        "method": "GET",
+        "path": "/a path/with \"quotes\"",
+        "route": "route name"
+      },
+      "line": "gatecast: rejected 403 reason=ip_denied kind=http method=GET path=\"/a path/with \\\"quotes\\\"\" route=\"route name\""
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 429,
+        "reason": "rate_limited",
+        "kind": "message",
+        "method": "POST",
+        "path": "/_gatecast/message/abc-123"
+      },
+      "line": "gatecast: rejected 429 reason=rate_limited kind=message method=POST path=/_gatecast/message/abc-123"
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 503,
+        "reason": "connection_cap",
+        "kind": "ws",
+        "method": "GET",
+        "path": "/ws",
+        "route": ""
+      },
+      "line": "gatecast: rejected 503 reason=connection_cap kind=ws method=GET path=/ws route=\"\""
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 401,
+        "reason": "bad_signature",
+        "kind": "http",
+        "method": "GET",
+        "path": "/café/über"
+      },
+      "line": "gatecast: rejected 401 reason=bad_signature kind=http method=GET path=\"/café/über\""
+    },
+    {
+      "rejection": {
+        "prefix": "gatecast",
+        "status": 401,
+        "reason": "token_malformed",
+        "kind": "http",
+        "method": "GET",
+        "path": "?only=query"
+      },
+      "line": "gatecast: rejected 401 reason=token_malformed kind=http method=GET path=\"\""
+    }
+  ],
+  "prefer": [
+    {
+      "current": null,
+      "next": {
+        "reason": "token_missing"
+      },
+      "expect": {
+        "reason": "token_missing"
+      }
+    },
+    {
+      "current": {
+        "reason": "token_expired",
+        "expiredSecondsAgo": 9
+      },
+      "next": {
+        "reason": "certificate_missing"
+      },
+      "expect": {
+        "reason": "token_expired",
+        "expiredSecondsAgo": 9
+      }
+    },
+    {
+      "current": {
+        "reason": "certificate_missing"
+      },
+      "next": {
+        "reason": "token_expired",
+        "expiredSecondsAgo": 9
+      },
+      "expect": {
+        "reason": "token_expired",
+        "expiredSecondsAgo": 9
+      }
+    },
+    {
+      "current": {
+        "reason": "bad_signature"
+      },
+      "next": {
+        "reason": "certificate_denied"
+      },
+      "expect": {
+        "reason": "certificate_denied"
+      }
+    },
+    {
+      "current": {
+        "reason": "token_missing"
+      },
+      "next": {
+        "reason": "not_internal"
+      },
+      "expect": {
+        "reason": "not_internal"
+      }
+    }
+  ],
+  "oidcPolicies": {
+    "default": {},
+    "issuer": {
+      "issuer": "https://issuer.example"
+    },
+    "audience": {
+      "audience": "app"
+    }
+  },
+  "oidc": {
+    "default": {
+      "valid": null,
+      "valid_es256": null,
+      "expired": {
+        "reason": "token_expired",
+        "expiredSecondsAgo": 3600
+      },
+      "not_yet_valid": "token_not_yet_valid",
+      "no_exp": null,
+      "issued_by_okta": null,
+      "audience_string": null,
+      "audience_array": null,
+      "no_uid": "claim_missing",
+      "empty_uid": "claim_missing",
+      "unknown_kid": "unknown_key",
+      "alg_confusion_hs256": "algorithm_not_allowed",
+      "alg_none": "algorithm_not_allowed",
+      "tampered_payload": "bad_signature",
+      "garbage": "token_malformed",
+      "two_segments": "token_malformed",
+      "four_segments": "token_malformed",
+      "signed_with_published_secret": {
+        "typescript": "algorithm_not_allowed",
+        "rust": "unknown_key"
+      }
+    },
+    "issuer": {
+      "valid": "issuer_mismatch",
+      "valid_es256": "issuer_mismatch",
+      "expired": "issuer_mismatch",
+      "not_yet_valid": "issuer_mismatch",
+      "no_exp": "issuer_mismatch",
+      "issued_by_okta": "issuer_mismatch",
+      "audience_string": "issuer_mismatch",
+      "audience_array": "issuer_mismatch",
+      "no_uid": "issuer_mismatch",
+      "empty_uid": "issuer_mismatch",
+      "unknown_kid": "unknown_key",
+      "alg_confusion_hs256": "algorithm_not_allowed",
+      "alg_none": "algorithm_not_allowed",
+      "tampered_payload": "bad_signature",
+      "garbage": "token_malformed",
+      "two_segments": "token_malformed",
+      "four_segments": "token_malformed",
+      "signed_with_published_secret": {
+        "typescript": "algorithm_not_allowed",
+        "rust": "unknown_key"
+      }
+    },
+    "audience": {
+      "valid": "audience_mismatch",
+      "valid_es256": "audience_mismatch",
+      "expired": "audience_mismatch",
+      "not_yet_valid": "audience_mismatch",
+      "no_exp": "audience_mismatch",
+      "issued_by_okta": "audience_mismatch",
+      "audience_string": null,
+      "audience_array": null,
+      "no_uid": "audience_mismatch",
+      "empty_uid": "audience_mismatch",
+      "unknown_kid": "unknown_key",
+      "alg_confusion_hs256": "algorithm_not_allowed",
+      "alg_none": "algorithm_not_allowed",
+      "tampered_payload": "bad_signature",
+      "garbage": "token_malformed",
+      "two_segments": "token_malformed",
+      "four_segments": "token_malformed",
+      "signed_with_published_secret": {
+        "typescript": "algorithm_not_allowed",
+        "rust": "unknown_key"
+      }
+    }
+  },
+  "signed": {
+    "valid": null,
+    "aud_array": null,
+    "no_sub": null,
+    "expired": {
+      "reason": "token_expired",
+      "expiredSecondsAgo": 300
+    },
+    "lifetime_too_long": "lifetime_too_long",
+    "lifetime_exactly_max": null,
+    "lifetime_one_over": "lifetime_too_long",
+    "exp_before_iat": "lifetime_too_long",
+    "missing_iat": "claim_missing",
+    "missing_exp": "claim_missing",
+    "future_iat": "token_not_yet_valid",
+    "nbf_future": "token_not_yet_valid",
+    "wrong_aud": "audience_mismatch",
+    "no_aud": "audience_mismatch",
+    "signed_by_stranger": "bad_signature",
+    "unknown_kid": "unknown_key",
+    "es256": "unknown_key",
+    "hs256_confusion": "algorithm_not_allowed",
+    "alg_none": "algorithm_not_allowed",
+    "tampered_payload": "bad_signature",
+    "garbage": "token_malformed",
+    "two_segments": "token_malformed",
+    "four_segments": "token_malformed"
+  }
+}

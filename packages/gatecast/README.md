@@ -68,6 +68,8 @@ A Node `http.Server` with the gateway inside: what gatecast does not own (everyt
 
 `webhooks: { path, topic }` adds webhook intake (third-party POSTs answered 202, handed to the app byte for byte and published with replay); see `docs/WEB-APPS.md`.
 
+Every request gatecast refuses itself (a credential that did not verify, an origin, path or address not allowed, a limit) is logged as one warning naming why, with a stable reason code (`reason=token_expired`, `origin_denied`, …) and never the credential or the query; see `docs/REJECTIONS.md`.
+
 `startServer` also takes `onClientConnect` / `onClientDisconnect` — every realtime connection opening and closing, on every route — beside `onClientSubscribe`, `onClientUnsubscribe` and `onClientPublish`.
 
 ## `startServer` Options

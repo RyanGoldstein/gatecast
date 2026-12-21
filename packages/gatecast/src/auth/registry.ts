@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { dirname } from 'node:path';
 import { logPrefix, logError, logInfo, logWarn } from '../log.js';
+import { preferRefusal, type Refusal } from '../rejection-log.js';
 import { debug } from '../debug.js';
 import {
   loadPluginDirs,
@@ -143,6 +144,8 @@ export interface AuthOutcome {
   unavailable?: boolean;
   /** The verified caller, when a plugin ran and accepted the credential. */
   principal?: Principal;
+  /** Why it was refused, as the rejection line names it (`docs/REJECTIONS.md`). */
+  refusal?: Refusal;
 }
 
 /** The auth plugin layer, as the server consumes it. */
@@ -314,6 +317,7 @@ export async function createAuthRuntime(
       if (methods.length === 0) return PASS_THROUGH;
 
       let unavailable = false;
+      let refusal: Refusal | undefined;
       for (const name of methods) {
         const entry = byName.get(name);
         if (!entry) {
@@ -324,13 +328,17 @@ export async function createAuthRuntime(
           continue;
         }
 
+        let noted: Refusal | undefined;
         try {
-          const principal = await entry.plugin.authenticate(
-            req,
-            contextFor(entry.name, connection, overrides),
-          );
+          const principal = await entry.plugin.authenticate(req, {
+            ...contextFor(entry.name, connection, overrides),
+            noteRefusal: (reason, detail) => {
+              noted = detail?.expiredSecondsAgo === undefined ? { reason } : { reason, expiredSecondsAgo: detail.expiredSecondsAgo };
+            },
+          });
           if (principal) return { ok: true, principal: { via: entry.name, ...principal } };
           debug('[auth] %s did not authenticate %s', entry.name, req.url);
+          refusal = preferRefusal(refusal, noted ?? { reason: 'credential_rejected' });
         } catch (err) {
           // A throw means THIS method could not decide — an unreachable JWKS, an
           // outage. (A bad credential is a null, never a throw.) With several
@@ -351,7 +359,8 @@ export async function createAuthRuntime(
         debug('[auth] no principal for %s; admitted (auth not required)', req.url);
         return PASS_THROUGH;
       }
-      return unavailable ? { ok: false, unavailable: true } : { ok: false };
+      if (unavailable) return { ok: false, unavailable: true, refusal: { reason: 'auth_unavailable' } };
+      return { ok: false, refusal: refusal ?? { reason: 'credential_rejected' } };
     },
 
     async start(): Promise<void> {

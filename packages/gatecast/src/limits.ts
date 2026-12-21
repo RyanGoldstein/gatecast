@@ -25,7 +25,7 @@ export function callerOf(req: IncomingMessage, route: ResolvedRoute, config: Pro
 
 export type Admission =
   | { ok: true; release: () => void }
-  | { ok: false; status: 429 | 503; retryAfter?: number };
+  | { ok: false; status: 429 | 503; retryAfter?: number; reason: 'rate_limited' | 'connection_cap' };
 
 /**
  * Whether a new WebSocket or SSE connection may open. On `ok`, call `release`
@@ -36,7 +36,7 @@ export async function admitConnection(req: IncomingMessage, route: ResolvedRoute
   const limited = await config.limiter?.check('connections', req.url ?? '/', caller);
   if (limited) {
     recordRefusal('rate_limited');
-    return { ok: false, status: 429, retryAfter: limited.retryAfterSecs };
+    return { ok: false, status: 429, retryAfter: limited.retryAfterSecs, reason: 'rate_limited' };
   }
   // The server's caps, then the route's own: a slot in each, given back together.
   const held: { caps: ConnectionCaps; key?: string }[] = [];
@@ -47,7 +47,7 @@ export async function admitConnection(req: IncomingMessage, route: ResolvedRoute
     if (!slot.ok) {
       giveBack();
       recordRefusal('connection_cap');
-      return { ok: false, status: slot.refusal === 'total' ? 503 : 429 };
+      return { ok: false, status: slot.refusal === 'total' ? 503 : 429, reason: 'connection_cap' };
     }
     held.push({ caps, key: slot.key });
   }
