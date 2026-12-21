@@ -1,0 +1,84 @@
+crates/gatecast-proxy/tests/rejection_log.rs
+  s_26445064a4de27::t_d48bc8597cc463 1-148
+crates/gatecast-core/src/rejection_log.rs
+  s_26445064a4de27::t_5553c5f2e40078 1-267
+docs/REJECTIONS.md
+  s_26445064a4de27::t_12182fb77b9450 1-95
+packages/gatecast/test/rejection-log.test.ts
+  s_26445064a4de27::t_d8a0de4132d2c7 1-242
+  s_26445064a4de27::t_0a45ca4e48b401 243-245
+packages/gatecast/src/rejection-log.ts
+  s_26445064a4de27::t_41e2d69a4e9c73 1-165
+CHANGELOG.md
+  s_26445064a4de27::t_4b856f6766e403 7-9
+PARITY.md
+  s_26445064a4de27::t_e9e0b181c0d6fe 102,126-128
+crates/gatecast-core/src/lib.rs
+  s_26445064a4de27::t_875c562c148852 43
+crates/gatecast-core/src/oidc.rs
+  s_26445064a4de27::t_a31347cf228810 124-157,225-227,238-247
+crates/gatecast-core/tests/rejection_log.rs
+  s_26445064a4de27::t_d4638db9b638f4 1-130
+crates/gatecast-proxy/src/auth.rs
+  s_26445064a4de27::t_0d69f69090bd3e 32,230-258,264-265,272-284,391,413,422-432,434,449,454,458,497,506,532,555,559-566
+crates/gatecast-proxy/src/lib.rs
+  s_26445064a4de27::t_c3fc3ed0fbaeca 814-821,826,830-859,1227,1245,1261,1328,1388-1395,1484-1486,1555,1558-1559,1647-1650,1653,1707,1741,1749-1753,2982-2989
+crates/gatecast-proxy/src/log.rs
+  s_26445064a4de27::t_b8110d6116f5d9 51-73
+crates/gatecast-proxy/src/module.rs
+  s_26445064a4de27::t_e292c31fdb8e58 487-493
+crates/gatecast-proxy/src/stages.rs
+  s_26445064a4de27::t_49ca3851c9c431 166-167,172-191,261-266,272-276,607-614
+docs/LIMITS.md
+  s_26445064a4de27::t_133a441a95e059 269-270
+packages/gatecast/README.md
+  s_26445064a4de27::t_a88fcc7a57f16a 71-72
+packages/gatecast/src/auth/gate.ts
+  s_26445064a4de27::t_3432d63545d5f3 7,92,96-98
+packages/gatecast/src/auth/plugins/internal.ts
+  s_26445064a4de27::t_70cc5b07624f23 83-86
+packages/gatecast/src/auth/plugins/mtls.ts
+  s_26445064a4de27::t_9c30d112f8158b 172,180-183,191,198
+packages/gatecast/src/auth/plugins/oidc.ts
+  s_26445064a4de27::t_a04a9b78150101 3,168-171,192-193,203
+packages/gatecast/src/auth/plugins/signed.ts
+  s_26445064a4de27::t_2a7399312af4c1 4,63-71,85,96-100,103-110,114,142,149,185-188,197
+packages/gatecast/src/auth/principal.ts
+  s_26445064a4de27::t_466e4ded5e01dc 3,43-58
+packages/gatecast/src/auth/registry.ts
+  s_26445064a4de27::t_91a04d19641954 4,147-148,320,331,333-338,341,362-363
+packages/gatecast/src/auth/types.ts
+  s_26445064a4de27::t_6e910cbb2273a7 4,105-112
+packages/gatecast/src/index.ts
+  s_26445064a4de27::t_5bed960a256f66 342-343
+packages/gatecast/src/limits.ts
+  s_26445064a4de27::t_49cafdffa1bfe3 28,39,50
+packages/gatecast/src/module.ts
+  s_26445064a4de27::t_7a894433aac490 403-404
+packages/gatecast/src/origins.ts
+  s_26445064a4de27::t_56faeb5404668d 5-6,180-189
+packages/gatecast/src/server.ts
+  s_26445064a4de27::t_6d839cd68c5f78 78,89,1782,1793,1816,1824,1887,1907,1921,1994,2000,2021,2037,2047,2262,2576-2577
+packages/gatecast/src/stages.ts
+  s_26445064a4de27::t_b2a93bb8b2786c 54-55,132-134,137,142,202,225,263-264
+packages/gatecast/test/auth-registry.test.ts
+  s_26445064a4de27::t_52e36b05f0083f 124-125,143
+packages/gatecast/test/fixtures/rejection-log.json
+  s_26445064a4de27::t_667b8b9a5ce579 1-318
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8d2bbcdd99ed1d33750893c9b397b55597bb87ed",
+  "prompts": {},
+  "sessions": {
+    "s_26445064a4de27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "45ada219-4973-41d9-89fc-d9ca9741f1f3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
