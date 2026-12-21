@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-amqp",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "The amqp transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, amqp runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-amqp-darwin-arm64": "0.2.3",
-    "@gatecast/native-amqp-darwin-x64": "0.2.3",
-    "@gatecast/native-amqp-linux-arm64-gnu": "0.2.3",
-    "@gatecast/native-amqp-linux-arm64-musl": "0.2.3",
-    "@gatecast/native-amqp-linux-x64-gnu": "0.2.3",
-    "@gatecast/native-amqp-linux-x64-musl": "0.2.3"
+    "@gatecast/native-amqp-darwin-arm64": "0.2.4",
+    "@gatecast/native-amqp-darwin-x64": "0.2.4",
+    "@gatecast/native-amqp-linux-arm64-gnu": "0.2.4",
+    "@gatecast/native-amqp-linux-arm64-musl": "0.2.4",
+    "@gatecast/native-amqp-linux-x64-gnu": "0.2.4",
+    "@gatecast/native-amqp-linux-x64-musl": "0.2.4"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "946b7b440508fbbc6ed5d318870c49b9e780f270c5020a0ab704f4ebfd410fba"
+  "gatecastSource": "f82d545b903e2ba46ecef857092c31aea9407e7c760be11f3b5a14ea0b44b1f3"
 }

@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Optional native (Rust) accelerators for gatecast. Never required: gatecast runs every stage in JavaScript when this package is absent.",
   "license": "MIT OR Apache-2.0",
   "publishConfig": {
@@ -41,12 +41,12 @@
     "@napi-rs/cli": "^2.18.4"
   },
   "optionalDependencies": {
-    "@gatecast/native-darwin-arm64": "0.2.3",
-    "@gatecast/native-darwin-x64": "0.2.3",
-    "@gatecast/native-linux-x64-gnu": "0.2.3",
-    "@gatecast/native-linux-arm64-gnu": "0.2.3",
-    "@gatecast/native-linux-x64-musl": "0.2.3",
-    "@gatecast/native-linux-arm64-musl": "0.2.3"
+    "@gatecast/native-darwin-arm64": "0.2.4",
+    "@gatecast/native-darwin-x64": "0.2.4",
+    "@gatecast/native-linux-x64-gnu": "0.2.4",
+    "@gatecast/native-linux-arm64-gnu": "0.2.4",
+    "@gatecast/native-linux-x64-musl": "0.2.4",
+    "@gatecast/native-linux-arm64-musl": "0.2.4"
   },
   "repository": {
     "type": "git",
@@ -54,5 +54,5 @@
     "directory": "packages/native"
   },
   "author": "Xylin",
-  "gatecastSource": "191457286d27595ea24f426a74d998074cf154022a0011995060887b37c3a6eb"
+  "gatecastSource": "8d77329c1b752bce24bd28ba0f84eda6ecca82276677fba18e8cc78b40de3852"
 }

@@ -1,6 +1,6 @@
 {
   "name": "@gatecast/native-postgres",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "The postgres transport for gatecast's native pub-sub stage (engine: { pubsub: 'native' }). Optional — without it, postgres runs in JavaScript.",
   "main": "index.js",
   "types": "index.d.ts",
@@ -38,15 +38,15 @@
     "build:all": "./scripts/build-all"
   },
   "optionalDependencies": {
-    "@gatecast/native-postgres-darwin-arm64": "0.2.3",
-    "@gatecast/native-postgres-darwin-x64": "0.2.3",
-    "@gatecast/native-postgres-linux-arm64-gnu": "0.2.3",
-    "@gatecast/native-postgres-linux-arm64-musl": "0.2.3",
-    "@gatecast/native-postgres-linux-x64-gnu": "0.2.3",
-    "@gatecast/native-postgres-linux-x64-musl": "0.2.3"
+    "@gatecast/native-postgres-darwin-arm64": "0.2.4",
+    "@gatecast/native-postgres-darwin-x64": "0.2.4",
+    "@gatecast/native-postgres-linux-arm64-gnu": "0.2.4",
+    "@gatecast/native-postgres-linux-arm64-musl": "0.2.4",
+    "@gatecast/native-postgres-linux-x64-gnu": "0.2.4",
+    "@gatecast/native-postgres-linux-x64-musl": "0.2.4"
   },
   "publishConfig": {
     "access": "public"
   },
-  "gatecastSource": "72f26983d51ef626e395107cd6526e2d6d256f0f5a5ae0e8f38087603933a800"
+  "gatecastSource": "87575dbcfbe3b8cb55711ba8f261e95627e27fee111b283a97e09a64951ff206"
 }
