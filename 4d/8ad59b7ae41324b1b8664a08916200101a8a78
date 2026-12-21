@@ -1,0 +1,163 @@
+CHANGELOG.md
+  s_26445064a4de27::t_9b9a753299e21b 7-8
+package-lock.json
+  s_26445064a4de27::t_11eadd47a54acb 4025,4061,4142,4151-4156,4161,4167-4172,4177,4183-4188,4193,4199-4204,4209,4215-4220,4225,4231-4236,4241,4247-4252,4257,4263-4268,4273,4279-4284,4289,4295-4300
+packages/gatecast/package.json
+  s_26445064a4de27::t_716752795b90d6 3,146
+packages/native-amqp/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_a6e6b1e6df7d67 3
+packages/native-amqp/npm/darwin-x64/package.json
+  s_26445064a4de27::t_f23ced4858fb6a 3
+packages/native-amqp/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_ee914cb0985e5c 3
+packages/native-amqp/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_1d5978b9ed0c89 3
+packages/native-amqp/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_c5b208eef6055b 3
+packages/native-amqp/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_2120ef91507dd7 3
+packages/native-amqp/package.json
+  s_26445064a4de27::t_242070e616038e 3,41-46,51
+packages/native-gcp-pubsub/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_ff685b2fcb5572 3
+packages/native-gcp-pubsub/npm/darwin-x64/package.json
+  s_26445064a4de27::t_726257cbd1623b 3
+packages/native-gcp-pubsub/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_d0220abd3f187b 3
+packages/native-gcp-pubsub/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_fbd5cf50783296 3
+packages/native-gcp-pubsub/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_057007899be8e1 3
+packages/native-gcp-pubsub/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_d8521df76269d3 3
+packages/native-gcp-pubsub/package.json
+  s_26445064a4de27::t_00d22524f6c857 3,41-46,51
+packages/native-kafka/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_c99936dab3da6f 3
+packages/native-kafka/npm/darwin-x64/package.json
+  s_26445064a4de27::t_2726d80f9f2a86 3
+packages/native-kafka/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_2a6986cc8d87a8 3
+packages/native-kafka/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_499b2e2ac6d966 3
+packages/native-kafka/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_a053970c619f12 3
+packages/native-kafka/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_cb1cba68994f37 3
+packages/native-kafka/package.json
+  s_26445064a4de27::t_321ef474cca55a 3,41-46,51
+packages/native-kinesis/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_14c83c0f8585fe 3
+packages/native-kinesis/npm/darwin-x64/package.json
+  s_26445064a4de27::t_0ca3ee31440fbd 3
+packages/native-kinesis/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_5e414255e0d73c 3
+packages/native-kinesis/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_c65170f2ec27b9 3
+packages/native-kinesis/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_1b0e8fbe410055 3
+packages/native-kinesis/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_742a6f7bf020de 3
+packages/native-kinesis/package.json
+  s_26445064a4de27::t_fad96e54e1f0bf 3,41-46,51
+packages/native-mqtt/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_323dfe513884e0 3
+packages/native-mqtt/npm/darwin-x64/package.json
+  s_26445064a4de27::t_7a5345f920869e 3
+packages/native-mqtt/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_c407277876050b 3
+packages/native-mqtt/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_4556c03e684d02 3
+packages/native-mqtt/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_04ad9184eea076 3
+packages/native-mqtt/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_34c0aa75e51b82 3
+packages/native-mqtt/package.json
+  s_26445064a4de27::t_7c1e2ea6efc2fe 3,41-46,51
+packages/native-multicast/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_d1cce84fbbf4f9 3
+packages/native-multicast/npm/darwin-x64/package.json
+  s_26445064a4de27::t_3fe48e690824b7 3
+packages/native-multicast/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_63cbf4b81249fb 3
+packages/native-multicast/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_96918f9794713e 3
+packages/native-multicast/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_d9d18979f34239 3
+packages/native-multicast/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_d27de6c18c67dc 3
+packages/native-multicast/package.json
+  s_26445064a4de27::t_69d59f91e7bc8d 3,41-46,51
+packages/native-nats/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_741d40e7b63223 3
+packages/native-nats/npm/darwin-x64/package.json
+  s_26445064a4de27::t_adf5faa48a8be5 3
+packages/native-nats/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_e6abda66e0967b 3
+packages/native-nats/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_79003a1968feb7 3
+packages/native-nats/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_4bd207684f050e 3
+packages/native-nats/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_31f47abba9dd16 3
+packages/native-nats/package.json
+  s_26445064a4de27::t_ee595df375946c 3,41-46,51
+packages/native-postgres/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_d1f0af36f1b012 3
+packages/native-postgres/npm/darwin-x64/package.json
+  s_26445064a4de27::t_613bff94640c27 3
+packages/native-postgres/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_8f1420e46e1b3a 3
+packages/native-postgres/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_a70812788e8642 3
+packages/native-postgres/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_5279b6f93a4e9d 3
+packages/native-postgres/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_9a75c6a6c92636 3
+packages/native-postgres/package.json
+  s_26445064a4de27::t_a65e5c5a99ec36 3,41-46,51
+packages/native-sns/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_4c18a6038014e4 3
+packages/native-sns/npm/darwin-x64/package.json
+  s_26445064a4de27::t_2992373efaf328 3
+packages/native-sns/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_b07c0c0ba070ae 3
+packages/native-sns/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_23916a763db5b8 3
+packages/native-sns/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_ae1f2f1883b95d 3
+packages/native-sns/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_85a9d1256e98db 3
+packages/native-sns/package.json
+  s_26445064a4de27::t_574496d04c8b5f 3,41-46,51
+packages/native/npm/darwin-arm64/package.json
+  s_26445064a4de27::t_43d898bf7d92b8 3
+packages/native/npm/darwin-x64/package.json
+  s_26445064a4de27::t_0e35e5453f57d4 3
+packages/native/npm/linux-arm64-gnu/package.json
+  s_26445064a4de27::t_fc309d93415ac2 3
+packages/native/npm/linux-arm64-musl/package.json
+  s_26445064a4de27::t_8360774f8f4c93 3
+packages/native/npm/linux-x64-gnu/package.json
+  s_26445064a4de27::t_85e50192c5b62d 3
+packages/native/npm/linux-x64-musl/package.json
+  s_26445064a4de27::t_a9f89fe96048df 3
+packages/native/package.json
+  s_26445064a4de27::t_4feecf95e32ce5 3,44-49,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d8ad59b7ae41324b1b8664a08916200101a8a78",
+  "prompts": {},
+  "sessions": {
+    "s_26445064a4de27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "45ada219-4973-41d9-89fc-d9ca9741f1f3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
