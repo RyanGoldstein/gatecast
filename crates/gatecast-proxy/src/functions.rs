@@ -106,8 +106,67 @@ where
 /// a bare message): 504 on a timeout, 500 on an `Err` or a panic (logged, its
 /// text kept off the wire). ⇄ TypeScript `callFunction`.
 pub async fn call_function(name: &str, function: &BackendFunction, request: FunctionRequest, timeout_ms: Option<u32>) -> Result<FunctionResponse, (u16, String)> {
+    call_function_from(name, function, request, timeout_ms, None).await
+}
+
+/// The gatecast connection a function call came from: its id, the principal
+/// it was authorized as (on an RPC), and `push`, which sends a message to that
+/// connection — to answer later, or more than once. Read inside a function
+/// with [`caller`]. ⇄ TypeScript `GatecastRequestContext` (`caller()`,
+/// `gatecastContext(req)`).
+#[derive(Clone)]
+pub struct Caller {
+    pub connection_id: String,
+    pub principal: Option<Principal>,
+    sender: Sender,
+}
+
+/// Where a [`Caller`]'s messages go.
+type Sender = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+impl Caller {
+    /// A caller whose messages go to `send` (the control plane's `push` for a
+    /// real connection; anything in a test).
+    pub fn new(connection_id: impl Into<String>, principal: Option<Principal>, send: impl Fn(&[u8]) -> bool + Send + Sync + 'static) -> Self {
+        Caller { connection_id: connection_id.into(), principal, sender: Arc::new(send) }
+    }
+
+    /// Send a message to the caller's connection: JSON, a string as is (as
+    /// TypeScript's `push`). False when the connection has closed.
+    pub fn push(&self, message: &Value) -> bool {
+        match message {
+            Value::String(text) => (self.sender)(text.as_bytes()),
+            other => (self.sender)(other.to_string().as_bytes()),
+        }
+    }
+}
+
+impl std::fmt::Debug for Caller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Caller").field("connection_id", &self.connection_id).field("principal", &self.principal).finish_non_exhaustive()
+    }
+}
+
+tokio::task_local! {
+    static CALLER: Caller;
+}
+
+/// The connection the function call in progress came from; `None` outside a
+/// function call, or for a call with no connection. A task the function
+/// spawns does not inherit it: clone the `Caller` into the task.
+/// ⇄ TypeScript `caller()`.
+pub fn caller() -> Option<Caller> {
+    CALLER.try_with(Clone::clone).ok()
+}
+
+/// [`call_function`], with [`caller`] answering inside the function.
+pub async fn call_function_from(name: &str, function: &BackendFunction, request: FunctionRequest, timeout_ms: Option<u32>, from: Option<Caller>) -> Result<FunctionResponse, (u16, String)> {
+    let call = function(request);
     // Spawned, so a panic is a failed call, not a lost connection task.
-    let task = tokio::spawn(function(request));
+    let task = match from {
+        Some(from) => tokio::spawn(CALLER.scope(from, call)),
+        None => tokio::spawn(call),
+    };
     let abort = task.abort_handle();
     let joined = match timeout_ms {
         Some(ms) => match tokio::time::timeout(Duration::from_millis(u64::from(ms)), task).await {

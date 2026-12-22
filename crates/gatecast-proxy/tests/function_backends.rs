@@ -157,6 +157,17 @@ fn config(seen: Arc<Mutex<Vec<FunctionRequest>>>) -> ProxyConfig {
         ),
         ("slow".to_string(), backend_function(|_r| async { std::future::pending::<Result<FunctionResponse, String>>().await })),
         ("broken".to_string(), backend_function(|_r| async { Err("secret detail".to_string()) })),
+        (
+            // Pushes to its caller before answering, and again from a task it spawns.
+            "notify".to_string(),
+            backend_function(|_r: FunctionRequest| async {
+                let from = gatecast_proxy::functions::caller().expect("a caller inside a function call");
+                assert!(from.push(&json!({ "topic": "pets.viewed", "data": { "by": from.principal.as_ref().map(|p| p.id.clone()) } })));
+                let later = from.clone();
+                tokio::spawn(async move { later.push(&json!(r#"{"note":"a string goes as is"}"#)) });
+                Ok(FunctionResponse::json(&json!({ "connection": from.connection_id })))
+            }),
+        ),
     ]);
     config
 }
@@ -215,6 +226,27 @@ async fn socket_RPCs_and_bare_messages_call_function_backends_in_process() {
     let frame = next_json(&mut socket).await;
     assert_eq!(frame["error"]["status"], 500);
     assert!(!frame.to_string().contains("secret detail"), "{frame}");
+}
+
+#[tokio::test]
+async fn a_function_pushes_to_its_caller_through_caller() {
+    // ⇄ test/function-backends.test.ts: `caller()` in a plain function backend.
+    let server = HttpServer::bind("127.0.0.1:0".parse().unwrap(), config(Arc::default())).await.unwrap();
+    let addr = server.local_addr();
+    tokio::spawn(server.serve());
+    let mut socket = connect(addr).await;
+    socket.send(Message::Text(r#"{"_ref":"n","request":{"backend":"notify","path":"/x"}}"#.into())).await.unwrap();
+    let mut frames = Vec::new();
+    for _ in 0..3 {
+        let frame = tokio::time::timeout(Duration::from_secs(5), socket.next()).await.expect("a frame").unwrap().unwrap();
+        frames.push(frame.to_text().unwrap().to_string());
+    }
+    assert!(frames.contains(&r#"{"topic":"pets.viewed","data":{"by":"alice"}}"#.to_string()), "{frames:?}");
+    assert!(frames.contains(&r#"{"note":"a string goes as is"}"#.to_string()), "{frames:?}");
+    let answer: Value = frames.iter().find_map(|f| serde_json::from_str::<Value>(f).ok().filter(|v| v["_ref"] == "n")).expect("the RPC's answer");
+    assert!(answer["response"]["body"]["connection"].as_str().is_some_and(|c| !c.is_empty()), "{answer}");
+    // Outside a function call there is none.
+    assert!(gatecast_proxy::functions::caller().is_none());
 }
 
 #[tokio::test]

@@ -330,7 +330,7 @@ export type { BinaryMetadata } from './browser/protocols.js';
 export { agreedProtocol } from './ws.js';
 // gatecast's own lines, to the application's logger (ServerOptions.logger).
 export { setLogger, setLogTimestamps } from './log.js';
-export { appBackend, gatecastContext, grpcBackend, GrpcError, callFunction, normaliseAnswer } from './functions.js';
+export { appBackend, caller, gatecastContext, grpcBackend, GrpcError, callFunction, normaliseAnswer } from './functions.js';
 export type { GatecastRequestContext, BackendFunction, FunctionRequest, FunctionResponse, FunctionAnswer, GrpcBackendOptions, GrpcCall, GrpcMethod } from './functions.js';
 export {
   MessageController, MessageGet, MessagePost, MessagePut, MessagePatch, MessageDelete, MessageAll, GrpcService, MessageRpc,

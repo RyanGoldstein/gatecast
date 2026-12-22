@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { startServer, type StartServerResult } from '../src/server.js';
-import { appBackend, gatecastContext, grpcBackend, GrpcError, normaliseAnswer, type FunctionRequest } from '../src/functions.js';
+import { appBackend, caller, gatecastContext, grpcBackend, GrpcError, normaliseAnswer, type FunctionRequest } from '../src/functions.js';
 import { createServer as createHttpServer } from 'node:http';
 import { DescriptorCodec } from '../src/schema/codec.js';
 import { compileOpenApi } from '../src/schema/openapi.js';
@@ -126,6 +126,14 @@ describe('function backends, end to end', () => {
         api: appBackend(app),
         slow: () => new Promise(() => {}),
         broken: () => { throw new Error('secret detail'); },
+        // Pushes to its caller before answering, and again after a delay. ⇄ Rust `notify`.
+        notify: async () => {
+          const from = caller()!;
+          from.push({ topic: 'pets.viewed', data: { by: from.principal?.id ?? null } });
+          await new Promise((r) => setTimeout(r, 5));
+          setTimeout(() => from.push('{"note":"a string goes as is"}'), 5);
+          return { body: { connection: from.connectionId } };
+        },
         echo: (req) => { lastRequest = req; return { body: { path: req.path, method: req.method, body: req.body.toString('utf8') } }; },
       },
       hooks: { name: 'messages', shouldHandle: '/', auth: false, backend: 'echo', messaging: true, protocols: ['json', 'binary'] },
@@ -194,6 +202,18 @@ describe('function backends, end to end', () => {
     expect(await s.next()).toMatchObject({ method: 'POST', path: '/' });
     s.ws.close();
   }, 10_000);
+
+  it('a plain function pushes to its caller through caller()', async () => {
+    const s = await open(GATECAST_JSON);
+    s.ws.send(JSON.stringify({ _ref: 'n', request: { backend: 'notify', path: '/x' } }));
+    const frames = [await s.next(), await s.next(), await s.next()];
+    expect(frames).toContainEqual({ topic: 'pets.viewed', data: { by: null } });
+    expect(frames).toContainEqual({ note: 'a string goes as is' });
+    expect(frames).toContainEqual(expect.objectContaining({ _ref: 'n', response: expect.objectContaining({ body: { connection: s.hello.connectionId } }) }));
+    // Outside a function call there is none.
+    expect(caller()).toBeUndefined();
+    s.ws.close();
+  });
 
   it('the RPC timeout bounds a function (504); a throw is 500 with its message kept out', async () => {
     const s = await open(GATECAST_JSON);

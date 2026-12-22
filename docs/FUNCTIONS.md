@@ -113,6 +113,25 @@ createServer({
 
 Both runtimes are held to the corpus's `restCases`, including the exact REST call each rpc makes.
 
+## The caller's connection inside a function: `caller()` (both runtimes)
+
+Inside any function backend, `caller()` returns the gatecast connection the call came from: `{ connectionId, principal?, push(message) }`. It is `undefined` (Rust: `None`) outside a function call. `push` sends a message (JSON, or a string as it is) to that connection — a progress update, a second answer, a topic message for that one client — and returns false once the connection has closed.
+
+```ts
+import { caller } from 'gatecast';
+const functions = { notify: async (req) => { caller()?.push({ topic: 'job.started' }); return { body: { ok: true } }; } };
+```
+
+```rust
+use gatecast_proxy::functions::{backend_function, caller, FunctionResponse};
+let notify = backend_function(|_req| async {
+    if let Some(from) = caller() { from.push(&serde_json::json!({ "topic": "job.started" })); }
+    Ok(FunctionResponse::json(&serde_json::json!({ "ok": true })))
+});
+```
+
+TypeScript keeps it in an `AsyncLocalStorage`, Rust in a task-local. A task the Rust function spawns does not inherit it: clone the `Caller` into the task.
+
 ## The caller's connection inside the app: `gatecastContext(req)` (TypeScript)
 
 A request that `appBackend` hands the app carries its gatecast connection. `gatecastContext(req)` returns `{ connectionId, principal?, push(message) }`, or `undefined` for a request that came over HTTP. `push` sends a message (JSON, or a string as it is) to the caller's connection: a progress update, a second answer, a topic message for that one client. On a binary socket the message arrives framed as usual. The context lives on the request object, never in a header, so HTTP traffic can't claim one.

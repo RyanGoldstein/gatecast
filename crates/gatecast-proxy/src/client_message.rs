@@ -126,6 +126,7 @@ impl MessageForwarder {
         principal: Option<&Principal>,
         connection_id: &str,
         timeout_ms: Option<u32>,
+        from: Option<crate::functions::Caller>,
     ) -> Option<Result<(u16, http::HeaderMap, Bytes), (u16, String)>> {
         if let Some(function) = self.functions.get(name) {
             use opentelemetry::trace::{SpanKind, TraceContextExt, Tracer};
@@ -149,7 +150,7 @@ impl MessageForwarder {
                 connection_id: connection_id.to_string(),
             };
             let started = std::time::Instant::now();
-            let result = crate::functions::call_function(name, function, request, timeout_ms).await;
+            let result = crate::functions::call_function_from(name, function, request, timeout_ms, from).await;
             if let Err((_, why)) = &result {
                 cx.span().set_status(opentelemetry::trace::Status::error(why.clone()));
             }
@@ -356,6 +357,13 @@ fn rpc_body(body: Option<&Value>) -> Bytes {
 /// the caller reports (`{"error":…}` on a socket, 502 on the message endpoint).
 /// `rpc`: whether an RPC envelope is honoured (WebSocket) or forwarded as an
 /// ordinary message (the SSE message endpoint, as in TypeScript).
+/// The caller a function sees: this connection, pushed to through the control plane.
+fn caller_of(control: &Arc<ControlPlane>, id: &str, principal: Option<&Principal>) -> crate::functions::Caller {
+    let plane = Arc::clone(control);
+    let target = id.to_string();
+    crate::functions::Caller::new(id, principal.cloned(), move |body| plane.push(&target, body))
+}
+
 pub(crate) async fn forward(
     control: &Arc<ControlPlane>,
     id: &str,
@@ -411,7 +419,7 @@ pub(crate) async fn forward(
         }
         let parent = message_span(id, opentelemetry::Context::current());
         let Some(reply) = forwarder
-            .dispatch(&name, &parent, &method, &path, &headers, message.body, None, id, None)
+            .dispatch(&name, &parent, &method, &path, &headers, message.body, None, id, None, Some(caller_of(control, id, None)))
             .await
         else {
             control.push(id, unknown_backend(&name).as_bytes());
@@ -525,7 +533,7 @@ pub(crate) async fn forward(
     };
     let principal = route.principal.as_ref().filter(|p| !p.id.contains(['\r', '\n']));
     let frame = match forwarder
-        .dispatch(&name, &parent, &method, &path, &headers, body, principal, id, Some(limits.timeout_ms))
+        .dispatch(&name, &parent, &method, &path, &headers, body, principal, id, Some(limits.timeout_ms), Some(caller_of(control, id, principal)))
         .await
     {
         // TypeScript pushes the bare "Unknown backend" error here too.

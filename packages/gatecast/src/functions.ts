@@ -21,6 +21,7 @@
 import { request as httpRequest, createServer as createHttpServer, type IncomingHttpHeaders, type RequestListener } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { duplexPair, type Duplex } from 'node:stream';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { logError, logPrefix } from './log.js';
 import { getConnection } from './connections.js';
 import { compileOpenApi } from './schema/openapi.js';
@@ -85,7 +86,10 @@ export function normaliseAnswer(response: FunctionResponse | undefined): Functio
 export async function callFunction(name: string, fn: BackendFunction, request: FunctionRequest, timeoutMs?: number): Promise<FunctionAnswer> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    const call = Promise.resolve().then(() => fn(request));
+    // `caller()` answers inside the function, for a call from a connection.
+    const call = Promise.resolve().then(() => (request.connectionId
+      ? callers.run(contextOf(request), () => fn(request))
+      : fn(request)));
     const answer = timeoutMs === undefined ? await call : await Promise.race([
       call,
       new Promise<never>((_, reject) => {
@@ -138,6 +142,34 @@ export interface GatecastRequestContext {
   push(message: unknown): boolean;
 }
 
+/** The caller of the function call in progress (`callFunction`). */
+const callers = new AsyncLocalStorage<GatecastRequestContext>();
+
+/**
+ * The gatecast connection the function call in progress came from: its id,
+ * principal (on an RPC) and `push`. Undefined outside a function call. Read
+ * it in any function backend; inside an `appBackend` app use
+ * `gatecastContext(req)`. ⇄ Rust `gatecast_proxy::functions::caller`.
+ */
+export function caller(): GatecastRequestContext | undefined {
+  return callers.getStore();
+}
+
+/** A function request's connection, as `caller()` and `gatecastContext(req)` give it. */
+function contextOf(req: FunctionRequest): GatecastRequestContext {
+  const connectionId = req.connectionId;
+  return {
+    connectionId,
+    ...(req.principal ? { principal: req.principal } : {}),
+    push: (message) => {
+      const entry = getConnection(connectionId);
+      if (!entry) return false;
+      entry.push(typeof message === 'string' ? message : JSON.stringify(message));
+      return true;
+    },
+  };
+}
+
 /** Each `appBackend` request's context: kept on the request object, never in a header, so HTTP traffic cannot claim one. */
 const requestContexts = new WeakMap<object, GatecastRequestContext>();
 
@@ -171,17 +203,7 @@ export function appBackend(listener: RequestListener): BackendFunction {
     const [inner, outer] = duplexPair();
     inMemory(inner);
     inMemory(outer);
-    const connectionId = req.connectionId;
-    bySocket.set(inner, {
-      connectionId,
-      ...(req.principal ? { principal: req.principal } : {}),
-      push: (message) => {
-        const entry = getConnection(connectionId);
-        if (!entry) return false;
-        entry.push(typeof message === 'string' ? message : JSON.stringify(message));
-        return true;
-      },
-    });
+    bySocket.set(inner, contextOf(req));
     const headers: Record<string, string | string[]> = {};
     for (const [name, value] of Object.entries(req.headers)) {
       if (value !== undefined && !HOP_BY_HOP.has(name)) headers[name] = value;
