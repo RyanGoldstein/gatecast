@@ -2,16 +2,18 @@
 
 Where gatecast stands and what is open. Grouped by area; **the order within and between areas is not set yet.** Every behaviour item lands in both the TypeScript and the Rust implementation (see `CLAUDE.md`, parity rule).
 
-## Where it stands (0.1.0)
+## Where it stands (0.5.0, 2026-12-22)
 
+- **Published on npm:** `gatecast` 0.5.0 and the native addon families 0.2.4 (`@gatecast/native` with Linux and macOS packages, and the nine transport addons). Release notes: `CHANGELOG.md`.
 - **Both runtimes are at parity** for the whole gateway: routing, auth (oidc / mtls / internal, optional or required), path policy and kill switches, origin checks, pub-sub messaging over SSE and WebSocket with topic authorization and revocation, RPC over WebSocket, peer mesh signalling and STUN, gRPC/REST transcoding, HTTP/3 (streamed bodies, RFC 9220 WebSockets), runtime reconfiguration, TLS reload, any number of surfaces, telemetry (37 instruments + spans), console → OpenTelemetry logs, and eleven pub-sub transports. Each is pinned by a conformance or cross-runtime suite.
-- **Not published yet.** First release: 0.1.0 to npm and crates.io.
+- **Since 0.1.0, also in both runtimes:** function backends, typed streams (`gatecast.binary.v1`), GraphQL over the socket, replay with pattern resumes, QUIC-LB connection IDs, route lists, `logUpstream`, log timestamps, rejection logging, the gateway's own origin as same-origin, and `caller()` in function backends. Deliberate differences are in `PARITY.md`.
+- **Still one runtime only** (being closed, in this order): the `NODE_DEBUG=gatecast` debug lines in Rust; the startup policy summary in `gatecast-server`.
+- **Not on crates.io yet.**
 
 ## Open
 
 ### Releases and platforms
-- **Publish 0.1.0** (npm: `gatecast`, `@gatecast/native` + six platform packages; crates.io: the `gatecast-*` crates and the two forks).
-- **macOS addon packages.** Never published before; the release workflow now builds darwin-arm64 and darwin-x64 on macOS runners. Until they ship, macOS runs every stage in JavaScript.
+- **crates.io:** the `gatecast-*` crates and the two forks (`scripts/publish-crates`).
 - **Retire the h3 forks** (`gatecast-h3`, `gatecast-h3-quinn`) once a released `h3` includes `Protocol::WEBSOCKET` — upstream `master` has it; the last release is 0.0.8 (May 2025). See `vendor/h3/PATCHED.md`.
 
 ### The Rust standalone server
