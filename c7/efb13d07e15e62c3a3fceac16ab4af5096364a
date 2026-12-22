@@ -1,0 +1,38 @@
+crates/gatecast-proxy/src/functions.rs
+  s_c839e404d51af9::t_a4294c60c5e7cb 109-120,122,126-164,166-169
+  s_c839e404d51af9::t_a828dbe6821400 121,123-125
+packages/gatecast/test/function-backends.test.ts
+  s_c839e404d51af9::t_009969184cf0c6 18,129-133,135-136,206-210,212-216
+  s_c839e404d51af9::t_3e01646c7b9450 134,211
+  s_c839e404d51af9::t_1076e87e21db9d 217
+crates/gatecast-proxy/src/client_message.rs
+  s_c839e404d51af9::t_a4294c60c5e7cb 129,153,360-366,422,536
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_8c316da5a26824 333
+packages/gatecast/src/functions.ts
+  s_c839e404d51af9::t_8c316da5a26824 24,89-92,145-172,206
+crates/gatecast-proxy/tests/function_backends.rs
+  s_c839e404d51af9::t_3e01646c7b9450 167,245
+  s_c839e404d51af9::t_f0d4efe1675594 160-166,168-170,232-244,246-249
+  s_c839e404d51af9::t_5b2c15651fe86c 250-252
+CHANGELOG.md
+  s_c839e404d51af9::t_f17d2cd206104c 7-8
+docs/FUNCTIONS.md
+  s_c839e404d51af9::t_a99845aaf91bdb 116-134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c7efb13d07e15e62c3a3fceac16ab4af5096364a",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
