@@ -1,0 +1,53 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_89a6e47ce40386 7
+PARITY.md
+  s_c839e404d51af9::t_3e4ede90bd0f8a 129
+crates/gatecast-core/src/log.rs
+  s_c839e404d51af9::t_f14b582bb9abb5 99-147
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_0ad4c3fead6111 41-47
+crates/gatecast-proxy/src/auth.rs
+  s_c839e404d51af9::t_7efc8dcb002cd1 422-424,437-441
+crates/gatecast-proxy/src/client_message.rs
+  s_c839e404d51af9::t_4cafec76d93d67 164-172,390
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_0b4fd8eb48e238 447-449,458,605-606,678,729-733,740-743,929,988,1001,1009,1026,1036,1039,1053-1055,1062,1070,1103-1107,1118,1124,1134,1181,1220,1318-1319,1321,1486,1525,1527-1529,1536-1537,1539,1601-1610,1656,1725,1760-1764
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_76059c0c5386ef 125-135,715-720,783,1065,1085,1132-1133,1136,1138,1309-1313,1349-1363,1425-1432,1484,1507,1550,1594-1610,1659,1667,1675-1680,1691,1694-1695,1706-1708,1710,1729,1731,1734,1789,1794-1796,2015,2277,2353,2448-2451,2478,2609,2614,2681,2708,2851,2856
+crates/gatecast-proxy/src/module.rs
+  s_c839e404d51af9::t_ffea11b05c8372 490,494
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_f45a244fe89fda 332-351,368-369,381-395,405,464-467,479-498
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_8db72cd99a1e42 316-320,326-339
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_080a7dc50fc242 156,202,209,214,531,597-604,618
+crates/gatecast-proxy/tests/debug_lines.rs
+  s_c839e404d51af9::t_d01c648d8f01f9 1-85
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_6226f2d8322988 69-72
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_1632f28d58b1b4 346-352,358-360,378-383,399-401
+packages/gatecast/src/debug.ts
+  s_c839e404d51af9::t_c928f1c1f9bcf0 16-21
+packages/gatecast/src/native.ts
+  s_c839e404d51af9::t_eaf009b1104962 3,43-44,315-316
+packages/gatecast/test/cross-runtime/debug-lines.parity.test.ts
+  s_c839e404d51af9::t_b988bcd28792e4 1-156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6ba645f35caea0b5ed9e1fccc12ea242a9eb3dca",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
