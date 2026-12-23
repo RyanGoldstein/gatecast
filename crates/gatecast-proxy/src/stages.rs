@@ -329,6 +329,26 @@ impl Module for HookModule {
 
 // ── forward ──────────────────────────────────────────────────────────────────
 
+/// The backend that answered a request — `host[:port]`, then ` (ip:port)`
+/// when the connection's own address differs — carried on the response to the
+/// `completed` debug line. ⇄ TypeScript `noteUpstream` / `upstreamOf`.
+#[derive(Clone, Debug)]
+pub(crate) struct AnsweredBy(pub String);
+
+/// What the forwarder's debug lines need, built only while they are on.
+pub(crate) struct ForwardTrace {
+    /// The URL as routing left it — TypeScript's `req.url` in the `forwarding` line.
+    url: String,
+    /// Where the forwarder leaves [`AnsweredBy`] for the listener.
+    pub answered: Arc<Mutex<Option<String>>>,
+}
+
+impl ForwardTrace {
+    pub fn new(url: String) -> Self {
+        ForwardTrace { url, answered: Arc::default() }
+    }
+}
+
 /// Send the request upstream and put the backend's answer in `ctx.response`.
 ///
 /// Always produces a response — the backend's, or a classified failure from
@@ -345,6 +365,8 @@ pub struct ForwardModule {
     stream: Arc<Mutex<Option<ProxyBody>>>,
     /// The route's name and its `logUpstream`, when it has one.
     upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
+    /// Set only while the debug lines are on.
+    trace: Option<ForwardTrace>,
 }
 
 impl ForwardModule {
@@ -357,6 +379,21 @@ impl ForwardModule {
         stream: Arc<Mutex<Option<ProxyBody>>>,
         upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
     ) -> Arc<Self> {
+        Self::traced(body, backend, name, config, client, stream, upstream_log, None)
+    }
+
+    /// As [`ForwardModule::new`], writing the debug lines from `trace`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn traced(
+        body: Arc<SharedBody>,
+        backend: Backend,
+        name: Option<String>,
+        config: Arc<ProxyConfig>,
+        client: HttpClient,
+        stream: Arc<Mutex<Option<ProxyBody>>>,
+        upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
+        trace: Option<ForwardTrace>,
+    ) -> Arc<Self> {
         Arc::new(ForwardModule {
             body,
             backend,
@@ -365,6 +402,7 @@ impl ForwardModule {
             client,
             stream,
             upstream_log,
+            trace,
         })
     }
 }
@@ -423,6 +461,10 @@ impl Module for ForwardModule {
         };
         let (parts, ()) = request.into_parts();
 
+        let started = self.trace.as_ref().map(|trace| {
+            gatecast_core::dp_debug!("[proxy] forwarding {} {} -> {}{}", ctx.method, trace.url, backend.origin(), ctx.path);
+            std::time::Instant::now()
+        });
         let response = crate::forward_upstream(
             parts,
             body,
@@ -434,6 +476,26 @@ impl Module for ForwardModule {
         )
         .await;
         let (parts, mut body) = response.into_parts();
+        // A response a BACKEND sent (over TCP, which is what carries the
+        // connection's address) — not a failure the forwarder made up, nor an
+        // HTTP/3 answer, which TypeScript does not report here either.
+        if let (Some(trace), Some(started), Some(info)) = (
+            self.trace.as_ref(),
+            started,
+            parts.extensions.get::<hyper_util::client::legacy::connect::HttpInfo>(),
+        ) {
+            gatecast_core::dp_debug!(
+                "[proxy] backend responded status={} elapsed={:.2}ms",
+                parts.status.as_u16(),
+                crate::telemetry::ms_since(started)
+            );
+            let host = backend.host();
+            let peer = info.remote_addr().to_string();
+            let answered = if peer != host { format!("{host} ({peer})") } else { host.to_string() };
+            if let Ok(mut slot) = trace.answered.lock() {
+                *slot = Some(answered);
+            }
+        }
         if let Some((route, log)) = self.upstream_log.as_ref().filter(|(_, log)| log.logs(parts.status.as_u16())) {
             let connected = parts
                 .extensions

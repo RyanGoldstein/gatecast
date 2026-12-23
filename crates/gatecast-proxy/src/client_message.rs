@@ -161,7 +161,15 @@ impl MessageForwarder {
             return Some(result.map(|answer| (answer.status, header_map(&answer.headers), answer.body)));
         }
         let backend = self.backends.get(name)?;
-        Some(self.send(name, parent, backend, method, path, headers, body, timeout_ms).await)
+        let started = std::time::Instant::now();
+        let sent = self.send(name, parent, backend, method, path, headers, body, timeout_ms).await;
+        if let Ok((status, _, _)) = &sent {
+            gatecast_core::dp_debug!(
+                "[message] forwarded connectionId={connection_id} backend={name} {method} {path} status={status} elapsed={:.2}ms",
+                crate::telemetry::ms_since(started)
+            );
+        }
+        Some(sent)
     }
 
     /// Send one request; the timeout bounds the wait for the response HEAD,
@@ -379,6 +387,7 @@ pub(crate) async fn forward(
     let Some(route) = control.message_route(id) else {
         return Err((404, "Connection not found".into()));
     };
+    gatecast_core::dp_debug!("[message] handling client message connectionId={id}");
     let principal_header = forwarder.principal_header.clone();
     let claims_header = forwarder.claims_header.clone();
     // Identity headers are the proxy's to set, never the client's.

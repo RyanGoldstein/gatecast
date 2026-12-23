@@ -38,6 +38,13 @@ pub fn abi_version() -> u32 {
     gatecast_core::ABI_VERSION
 }
 
+/// Turn the Rust side's debug lines on or off: the TypeScript process passes
+/// its own `NODE_DEBUG=gatecast` at load, so both halves agree.
+#[napi]
+pub fn set_debug(on: bool) {
+    gatecast_core::log::set_debug(on);
+}
+
 /// `*` matches any run of characters except `/`; `**` matches any run at all.
 /// Anchored at both ends. Metacharacters are literals.
 #[napi]

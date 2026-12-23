@@ -419,6 +419,9 @@ pub async fn authenticate_at(
         } else {
             authenticate_oidc(settings, jwks, url, headers, now).await
         };
+        if matches!(outcome, Outcome::Rejected(_)) {
+            gatecast_core::dp_debug!("[auth] {method} did not authenticate {url}");
+        }
         // The strongest failure wins (unavailable over rejected); between two
         // rejections, `rejection_log::prefer` picks the one the line names.
         failure = Some(match (failure, outcome) {
@@ -430,6 +433,11 @@ pub async fn authenticate_at(
             (Some(current @ (Outcome::Unavailable(_) | Outcome::Unsupported(_))), Outcome::Rejected(_)) => current,
             (_, next) => next,
         });
+    }
+    // Nothing produced a principal: an optional selector admits anonymously
+    // (the caller applies `required`).
+    if !selector.required {
+        gatecast_core::dp_debug!("[auth] no principal for {url}; admitted (auth not required)");
     }
     failure.unwrap_or_else(|| Outcome::Rejected(Refused::new(Reason::CredentialRejected, "no method authenticated")))
 }

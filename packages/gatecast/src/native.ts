@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { readEnv } from './env.js';
+import { debugEnabled } from './debug.js';
 
 /**
  * Loading the optional native addon.
@@ -39,6 +40,8 @@ export interface NativeBindings {
    * invalid. Discovered by building one.
    */
   abiVersion(): number;
+  /** The Rust side's debug lines on or off (addons from 0.2.5; older ones lack it). */
+  setDebug?(on: boolean): void;
 
   /**
    * The QUIC listener, when the loaded addon provides one.
@@ -309,6 +312,8 @@ export function loadNative(): NativeStatus {
   try {
     const require = createRequire(import.meta.url);
     cached = validateBindings(require(NATIVE_PACKAGE));
+    // The addon's debug lines follow this process's `NODE_DEBUG=gatecast`.
+    cached.bindings?.setDebug?.(debugEnabled());
   } catch (err) {
     // MODULE_NOT_FOUND is the ordinary case — the optional dependency was not
     // installed, or no prebuilt binary matches this platform. Anything else is

@@ -444,7 +444,9 @@ impl ControlPlane {
             return deliver_signal(&inner, topic, &signal.from, signal.to.as_deref(), &payload);
         }
         let mut delivered = 0;
-        for id in recipients_timed(&inner.registry, topic, None) {
+        let recipients = recipients_timed(&inner.registry, topic, None);
+        let found = recipients.len();
+        for id in recipients {
             if let Some(tx) = inner.senders.get(&id) {
                 if tx.send(payload.clone()).is_ok() {
                     delivered += 1;
@@ -453,6 +455,7 @@ impl ControlPlane {
         }
         drop(inner);
         record_fanout(delivered);
+        gatecast_core::dp_debug!("[publish] external fan-out topic={topic} recipients={found}");
         self.dispatch_topic(topic, &value);
         delivered
     }
@@ -598,8 +601,9 @@ impl ControlPlane {
                 expires_at_ms: None,
             },
         );
-        inner.senders.insert(id, tx);
         crate::telemetry::instruments().connections_active.add(1, &[opentelemetry::KeyValue::new("transport", transport.as_str())]);
+        gatecast_core::dp_debug!("[connections] created connectionId={id} type={}", transport.as_str());
+        inner.senders.insert(id, tx);
         rx
     }
 
@@ -671,6 +675,7 @@ impl ControlPlane {
                 // also cancels any pending expiry
                 let i = crate::telemetry::instruments();
                 i.connections_active.add(-1, &[opentelemetry::KeyValue::new("transport", meta.transport.as_str())]);
+                gatecast_core::dp_debug!("[connections] removed connectionId={id} type={}", meta.transport.as_str());
                 if subscriptions > 0 {
                     i.subscriptions_active.add(-subscriptions, &[]);
                 }
@@ -721,13 +726,21 @@ impl ControlPlane {
     /// Subscribe WITHOUT authorization — the server-side `ConnectionInfo.subscribe`
     /// a backend or hook calls. Clients go through [`subscribe_action`](Self::subscribe_action).
     pub fn subscribe(&self, id: &str, topic: &str) -> bool {
-        self.inner.lock().expect("control plane lock").registry.subscribe(id, topic)
+        let added = self.inner.lock().expect("control plane lock").registry.subscribe(id, topic);
+        if added {
+            gatecast_core::dp_debug!("[topics] addSubscription connectionId={id} pattern={topic}");
+        }
+        added
     }
 
     /// Unsubscribe WITHOUT authorization; leaves meshes the connection no longer reads.
     pub fn unsubscribe(&self, id: &str, topic: &str) {
         let byes = {
             let mut inner = self.inner.lock().expect("control plane lock");
+            // Said only for a subscription that was held, as TypeScript.
+            if gatecast_core::log::debug_enabled() && inner.registry.subscriptions_of(id).iter().any(|p| p == topic) {
+                gatecast_core::dp_debug!("[topics] removeSubscription connectionId={id} pattern={topic}");
+            }
             inner.registry.unsubscribe(id, topic);
             let mut byes = Vec::new();
             for stale in inner.registry.stale_meshes(id) {
@@ -913,6 +926,7 @@ impl ControlPlane {
         let decision = self.decide(id, "subscribe", topic, None).await;
         authorized(&mut span, decision.allowed());
         if !decision.allowed() {
+            gatecast_core::dp_debug!("[pubsub] subscribe {} connectionId={id} topic={topic}", denial(&decision));
             return refusal_reply(topic, reference, &decision);
         }
         let route = self.inner.lock().expect("control plane lock").registry.get(id).map(|c| c.route.clone()).unwrap_or_default();
@@ -971,6 +985,7 @@ impl ControlPlane {
         if let Some(at) = at {
             resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
         }
+        gatecast_core::dp_debug!("[pubsub] subscribe connectionId={id} topic={topic}");
         reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object))
     }
 
@@ -983,6 +998,7 @@ impl ControlPlane {
         let decision = self.decide(id, "unsubscribe", topic, None).await;
         authorized(&mut span, decision.allowed());
         if !decision.allowed() {
+            gatecast_core::dp_debug!("[pubsub] unsubscribe {} connectionId={id} topic={topic}", denial(&decision));
             return refusal_reply(topic, reference, &decision);
         }
         self.unsubscribe(id, topic);
@@ -990,6 +1006,7 @@ impl ControlPlane {
         let i = crate::telemetry::instruments();
         i.pubsub_actions.add(1, &[opentelemetry::KeyValue::new("action", "unsubscribe")]);
         i.subscriptions_active.add(-1, &[]);
+        gatecast_core::dp_debug!("[pubsub] unsubscribe connectionId={id} topic={topic}");
         let t = topic.to_string();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_unsubscribe(&t, &info).await });
         reply_envelope(topic, "unsubscribed", reference, None)
@@ -1006,6 +1023,7 @@ impl ControlPlane {
     ) -> String {
         let mut span = action_span("proxy.pubsub.publish", id, topic);
         if !self.exists(id) {
+            gatecast_core::dp_debug!("[pubsub] publish rejected — unknown connection id={id} topic={topic}");
             return not_found(topic, reference);
         }
         if let Some(refused) = self.limited(id, gatecast_core::rate_limit::Counted::Publishes, topic, reference).await {
@@ -1015,9 +1033,10 @@ impl ControlPlane {
         let decision = self.decide(id, "publish", topic, Some(&raw)).await;
         authorized(&mut span, decision.allowed());
         if !decision.allowed() {
+            gatecast_core::dp_debug!("[pubsub] publish {} id={id} topic={topic}", denial(&decision));
             return refusal_reply(topic, reference, &decision);
         }
-        let (delivered, stamped_value) = {
+        let (delivered, found, stamped_value) = {
             let inner = self.inner.lock().expect("control plane lock");
             let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
             // `echo: true`: the publisher's own connection gets a copy too (a
@@ -1031,14 +1050,16 @@ impl ControlPlane {
             let stamped_value = Value::Object(self.record(topic, rules::stamp_publish(&published, topic, principal.as_deref())));
             let stamped = Bytes::from(stamped_value.to_string());
             let mut delivered = 0usize;
-            for recipient in recipients_timed(&inner.registry, topic, (!echo).then_some(id)) {
+            let recipients = recipients_timed(&inner.registry, topic, (!echo).then_some(id));
+            let found = recipients.len();
+            for recipient in recipients {
                 if let Some(tx) = inner.senders.get(&recipient) {
                     if tx.send(stamped.clone()).is_ok() {
                         delivered += 1;
                     }
                 }
             }
-            (delivered, stamped_value)
+            (delivered, found, stamped_value)
         };
         crate::telemetry::instruments().pubsub_actions.add(1, &[opentelemetry::KeyValue::new("action", "publish")]);
         record_fanout(delivered);
@@ -1046,6 +1067,7 @@ impl ControlPlane {
             use opentelemetry::trace::Span;
             span.set_attribute(opentelemetry::KeyValue::new("pubsub.recipients", delivered as i64));
         }
+        gatecast_core::dp_debug!("[pubsub] publish id={id} topic={topic} recipients={found}");
         let raw_message = message.clone();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_publish(&raw_message, &info).await });
         self.dispatch_topic(topic, &stamped_value);
@@ -1078,7 +1100,11 @@ impl ControlPlane {
             Some(Value::String(t)) if !t.is_empty() => t.clone(),
             _ => return forbidden(),
         };
-        let Some(selector) = selector.filter(|s| !s.is_unauthenticated()) else { return forbidden() };
+        let refused = || {
+            gatecast_core::dp_debug!("[pubsub] re-authentication refused connectionId={id}");
+            forbidden()
+        };
+        let Some(selector) = selector.filter(|s| !s.is_unauthenticated()) else { return refused() };
         let headers = vec![("authorization".to_string(), format!("Bearer {token}"))];
         let outcome = crate::auth::authenticate(
             &selector,
@@ -1089,12 +1115,13 @@ impl ControlPlane {
             crate::auth::now_secs(),
         )
         .await;
-        let crate::auth::Outcome::Authenticated(verified) = outcome else { return forbidden() };
+        let crate::auth::Outcome::Authenticated(verified) = outcome else { return refused() };
         let principal = *verified;
         {
             let mut inner = self.inner.lock().expect("control plane lock");
             let current = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
             if !rules::reauth_allowed(current.as_deref(), &principal.id) {
+                gatecast_core::dp_debug!("[pubsub] re-authentication as a DIFFERENT principal refused connectionId={id}");
                 return forbidden();
             }
             inner.registry.set_principal(id, Some(principal.id.clone()));
@@ -1104,6 +1131,7 @@ impl ControlPlane {
             }
         }
         self.arm_expiry(id);
+        gatecast_core::dp_debug!("[pubsub] re-authenticated connectionId={id}");
         let expires_at = self.inner.lock().expect("control plane lock").meta.get(id).and_then(|m| m.expires_at_ms);
         let mut data = gatecast_core::json::Map::new();
         data.insert("id".to_string(), Value::String(principal.id));
@@ -1150,6 +1178,7 @@ impl ControlPlane {
             crate::telemetry::instruments()
                 .principal_expirations
                 .add(1, &[opentelemetry::KeyValue::new("transport", meta.transport.as_str())]);
+            gatecast_core::dp_debug!("[connections] principal expired connectionId={id}");
         }
         inner.registry.set_principal(id, None);
         let mut fields = gatecast_core::json::Map::new();
@@ -1188,6 +1217,7 @@ impl ControlPlane {
                 if !rules::revokes_subscription(patterns, &pattern) {
                     continue;
                 }
+                gatecast_core::dp_debug!("[topics] removeSubscription connectionId={id} pattern={pattern}");
                 inner.registry.unsubscribe(&id, &pattern);
                 if let Some(tx) = inner.senders.get(&id) {
                     let _ = tx.send(Bytes::from(reply_envelope(&pattern, "revoked", None, None)));
@@ -1285,8 +1315,10 @@ impl ControlPlane {
             if outcome == gatecast_core::peer_mesh::JoinOutcome::Refused {
                 return SignalOutcome::Refused("Unavailable", decision.retry_after_ms());
             }
+            let writer = outcome == gatecast_core::peer_mesh::JoinOutcome::Writer;
+            gatecast_core::dp_debug!("[peer] join as {} connectionId={id} topic={topic}", if writer { "writer" } else { "reader" });
             let mut inner = self.inner.lock().expect("control plane lock");
-            inner.registry.join_mesh(id, topic, outcome == gatecast_core::peer_mesh::JoinOutcome::Writer);
+            inner.registry.join_mesh(id, topic, writer);
         }
         let (writer, recipients, value) = {
             let inner = self.inner.lock().expect("control plane lock");
@@ -1451,6 +1483,7 @@ impl ControlPlane {
                     (id, handler, backend)
                 })
                 .collect();
+            gatecast_core::dp_debug!("[server] publish fan-out topic={topic} recipients={}", recipients.len());
             (Bytes::from(value.to_string()), value, recipients)
         };
         let headers: Vec<(String, String)> = request_headers
@@ -1489,17 +1522,21 @@ impl ControlPlane {
         let value = Value::Object(recorded.clone());
         let bytes = Bytes::from(value.to_string());
         let mut delivered = 0;
-        {
+        let found = {
             let inner = self.inner.lock().expect("control plane lock");
-            for id in recipients_timed(&inner.registry, topic, None) {
+            let recipients = recipients_timed(&inner.registry, topic, None);
+            let found = recipients.len();
+            for id in recipients {
                 if let Some(tx) = inner.senders.get(&id) {
                     if tx.send(bytes.clone()).is_ok() {
                         delivered += 1;
                     }
                 }
             }
-        }
+            found
+        };
         record_fanout(delivered);
+        gatecast_core::dp_debug!("[publish] external fan-out topic={topic} recipients={found}");
         self.dispatch_topic(topic, &value);
         self.forward_content(topic, value);
         recorded
@@ -1561,6 +1598,16 @@ impl ControlPlane {
     }
 }
 
+/// TypeScript's `decision.reason ?? 'denied'` — the only reason a Rust
+/// decision carries is `unavailable`.
+fn denial(decision: &TopicAuthDecision) -> &'static str {
+    if decision.unavailable() {
+        "unavailable"
+    } else {
+        "denied"
+    }
+}
+
 fn not_found(topic: &str, reference: Option<&str>) -> String {
     reply_envelope(topic, "error", reference, Some(Value::String("Connection not found".into())))
 }
@@ -1606,6 +1653,7 @@ pub struct CloseOnDrop {
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
+        gatecast_core::dp_debug!("[sse] closed connectionId={}", self.id);
         self.control.close(&self.id);
     }
 }
@@ -1674,6 +1722,7 @@ fn leave_and_announce(inner: &mut Inner, id: &str, topic: &str, reason: &str) ->
     if !inner.registry.leave_mesh(id, topic) {
         return None;
     }
+    gatecast_core::dp_debug!("[peer] {id} left mesh {topic} ({reason})");
     let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
     let mut data = gatecast_core::json::Map::new();
     data.insert("type".to_string(), Value::String("bye".into()));
@@ -1708,6 +1757,11 @@ fn recipients_timed(registry: &Registry, topic: &str, exclude: Option<&str>) -> 
     let started = std::time::Instant::now();
     let found = registry.recipients(topic, exclude);
     record_lookup(registry, started);
+    // TypeScript's lookup counts the sender too; this one leaves it out.
+    gatecast_core::dp_debug!(
+        "[topics] findSubscribers topic={topic} found={}",
+        found.len() + usize::from(exclude.is_some_and(|sender| registry.is_subscribed_to(sender, topic)))
+    );
     found
 }
 

@@ -153,6 +153,7 @@ pub(crate) fn accept(
     // beside it, which admission has already read. None: refused, naming what
     // the route serves. ⇄ TypeScript `handleUpgrade`.
     let Some(protocol) = gatecast_core::messaging::agreed_protocol(&offered, graphql.is_some(), protocols.as_deref()) else {
+        gatecast_core::dp_debug!("[ws] refused: no WebSocket subprotocol this route serves was offered");
         let served: Vec<Value> = gatecast_core::messaging::served_protocols(graphql.is_some(), protocols.as_deref())
             .into_iter()
             .map(|p| Value::String(p.into()))
@@ -198,16 +199,19 @@ pub(crate) fn accept(
         let rx = control.open_admitted(id.clone(), Transport::WebSocket, admission);
         let _span = crate::telemetry::connection_span("ws", &id);
         if let Some(policy) = graphql {
+            gatecast_core::dp_debug!("[ws] graphql-transport-ws connectionId={id}");
             control.connected(&id);
             let path = graphql_path.unwrap_or_else(|| "/".into());
             serve_graphql(TokioIo::new(upgraded), &id, &control, rx, limits, &policy, &path).await;
             control.close(&id);
             return;
         }
+        gatecast_core::dp_debug!("[ws] established connectionId={id}");
         control.deliver_hello(&id, connection_details(&control, &id, &callback_base, &base_url).as_bytes());
         control.connected(&id);
 
         run(TokioIo::new(upgraded), &id, &control, rx, limits, protocol == gatecast_core::messaging::GATECAST_BINARY).await;
+        gatecast_core::dp_debug!("[ws] closed connectionId={id}");
         control.close(&id);
     });
 
@@ -524,6 +528,7 @@ async fn run<S>(
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(err) => {
+                        gatecast_core::dp_debug!("[ws] protocol error, closing: {err}");
                         // Say why before going. A client that gets a bare TCP
                         // close cannot tell a protocol violation from a crash.
                         let _ = io
@@ -589,8 +594,14 @@ where
                 return Ok(false);
             }
             Message::Binary(bytes) if binary => match binary_inbound(&bytes) {
-                Ok(Inbound::Message(message)) => spawn_frame(control, id, message.into_bytes()),
-                Ok(Inbound::Bare { body, content_type }) => spawn_bare(control, id, body, content_type),
+                Ok(Inbound::Message(message)) => {
+                    gatecast_core::dp_debug!("[ws] message received connectionId={id} bytes={}", bytes.len());
+                    spawn_frame(control, id, message.into_bytes())
+                }
+                Ok(Inbound::Bare { body, content_type }) => {
+                    gatecast_core::dp_debug!("[ws] message received connectionId={id} bytes={}", bytes.len());
+                    spawn_bare(control, id, body, content_type)
+                }
                 Err(why) => {
                     let reason: String = format!("Invalid message: {why}").chars().take(120).collect();
                     let _ = io.write_all(&ws::close_frame(4400, &reason)).await;
@@ -604,6 +615,7 @@ where
                     let _ = io.write_all(&ws::close_frame(4400, "Invalid message: not a JSON object")).await;
                     return Ok(false);
                 }
+                gatecast_core::dp_debug!("[ws] message received connectionId={id} bytes={}", text.len());
                 spawn_frame(control, id, text.into_bytes())
             }
             Message::Binary(_) => {

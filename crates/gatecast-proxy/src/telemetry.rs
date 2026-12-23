@@ -313,11 +313,30 @@ pub(crate) struct RequestRecord {
     pub status: u16,
     pub content_length: Option<u64>,
     pub cx: Context,
+    /// The path and query the client asked for, for the `completed` debug line.
+    pub url: String,
+    /// The backend that answered (`host:port`, then ` (ip:port)` when the
+    /// connection's address differs) — TypeScript's `upstreamOf`.
+    pub upstream: Option<String>,
 }
 
 impl Drop for RequestRecord {
     fn drop(&mut self) {
         OVERRIDE.sync_scope(self.telemetry.clone(), || self.record());
+        // A request handed to another pipeline is that pipeline's to report.
+        if self.counted {
+            gatecast_core::dp_debug!(
+                "[server] completed {} {} status={} elapsed={:.2}ms{}",
+                self.method,
+                self.url,
+                self.status,
+                ms_since(self.started),
+                match &self.upstream {
+                    Some(upstream) => format!(" upstream={upstream}"),
+                    None => String::new(),
+                }
+            );
+        }
     }
 }
 

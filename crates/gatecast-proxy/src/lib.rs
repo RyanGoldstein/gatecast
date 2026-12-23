@@ -122,6 +122,17 @@ impl Backend {
         }
     }
 
+    /// `host[:port]` as a URL's `host` gives it: the scheme's default port omitted.
+    pub(crate) fn host(&self) -> &str {
+        let default = if self.scheme == "https" { ":443" } else { ":80" };
+        self.authority.strip_suffix(default).unwrap_or(&self.authority)
+    }
+
+    /// `scheme://host[:port]`, as a URL's `origin` gives it.
+    pub(crate) fn origin(&self) -> String {
+        format!("{}://{}", self.scheme, self.host())
+    }
+
     /// Rewrite an inbound URI to point at this backend, preserving path+query.
     fn rewrite(&self, uri: &Uri) -> Result<Uri, http::Error> {
         let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
@@ -701,9 +712,12 @@ pub fn classify_upstream_error(err: &hyper_util::client::legacy::Error) -> Upstr
 /// a retry could succeed.
 pub fn failure_response(err: &hyper_util::client::legacy::Error) -> Response<ProxyBody> {
     let failure = classify_upstream_error(err);
-    gatecast_core::dp_error!(
-        "gatecast-proxy: upstream failure class={} -> {}",
-        failure.class, failure.status
+    // TypeScript's `code` is undefined where Rust says `none`.
+    gatecast_core::dp_debug!(
+        "[proxy] upstream failure class={} code={} -> {}",
+        failure.class,
+        if failure.code == "none" { "undefined" } else { failure.code },
+        failure.status.as_u16()
     );
     crate::telemetry::instruments().errors.add(
         1,
@@ -766,7 +780,7 @@ pub(crate) async fn within_backend_timeout<T>(
 /// `failureResponse(BackendTimeoutError)`, byte for byte. Not retryable: the
 /// request may have been acted on.
 fn timeout_response(BackendTimedOut(limit): BackendTimedOut) -> Response<ProxyBody> {
-    gatecast_core::dp_error!("gatecast-proxy: upstream failure class=timeout -> 504");
+    gatecast_core::dp_debug!("[proxy] upstream failure class=timeout code=ETIMEDOUT -> 504");
     crate::telemetry::instruments().errors.add(
         1,
         &[
@@ -1048,6 +1062,7 @@ async fn serve_request(
     use opentelemetry::trace::{FutureExt, SpanKind, TraceContextExt, Tracer};
     use opentelemetry::KeyValue;
     if crate::websocket::wants_websocket(req.headers()) {
+        gatecast_core::dp_debug!("[server] WS upgrade {}", req.uri().path_and_query().map_or("/", |p| p.as_str()));
         return forward(req, config, client, peer).await;
     }
     let url = req
@@ -1067,6 +1082,7 @@ async fn serve_request(
         Some(p) => gatecast_core::telemetry::classify_route(&url, is_sse, &p.surfaces),
         None => gatecast_core::telemetry::route_type(&url, is_sse, gatecast_core::surfaces::DEFAULT_PREFIX, &[]),
     };
+    gatecast_core::dp_debug!("[server] {method} {url} route_type={route_type}");
     let instruments = crate::telemetry::instruments();
     // Released when the request ends, or at a hand-over (`exchange::hand_over`).
     let in_flight = crate::telemetry::InFlight::begin(route_type);
@@ -1113,10 +1129,13 @@ async fn serve_request(
         status: 500,
         content_length: None,
         cx: cx.clone(),
+        url,
+        upstream: None,
     };
     match forward(req, config, client, peer).with_context(cx).await {
-        Ok(response) => {
+        Ok(mut response) => {
             record.status = response.status().as_u16();
+            record.upstream = response.extensions_mut().remove::<crate::stages::AnsweredBy>().map(|a| a.0);
             record.content_length = crate::telemetry::content_length(response.headers());
             // Handed over: the receiving pipeline counts it.
             record.counted = response.extensions().get::<exchange::Delegated>().is_none();
@@ -1287,6 +1306,11 @@ async fn forward(
         ) && (!config.serves_proxy
             || config.elsewhere.iter().any(|s| gatecast_core::surfaces::control_endpoint_at(&path, s).is_some()))
         {
+            if gatecast_core::log::debug_enabled()
+                && config.elsewhere.iter().any(|s| gatecast_core::surfaces::control_endpoint_at(&path, s).is_some())
+            {
+                gatecast_core::dp_debug!("[server] control path bound to another surface {path}");
+            }
             return Ok(error_response(StatusCode::NOT_FOUND, "Not found"));
         }
         // Webhooks, under their own path — after this port's control
@@ -1322,7 +1346,21 @@ async fn forward(
             }
         }
         match decision {
-            gatecast_core::pipeline::Decision::Refused { status, .. } => {
+            gatecast_core::pipeline::Decision::Refused { status, stage } => {
+                // ⇄ TypeScript: a route's own (scoped) rule is the proxy
+                // stage's line, naming the route; any other refusal is the
+                // listener's — the WebSocket upgrade's, or the request's.
+                let wants_ws = gatecast_core::log::debug_enabled() && crate::websocket::wants_websocket(&parts.headers);
+                let scoped_route = (gatecast_core::log::debug_enabled() && !wants_ws && stage == gatecast_core::pipeline::Stage::PathFilterScoped)
+                    .then(|| match policy.router.resolve(&gatecast_core::route::RequestHead { path: &path, headers: &headers }) {
+                        gatecast_core::route::Decision::Route(i) => policy.route(i).map(|r| r.name.clone()),
+                        _ => None,
+                    })
+                    .flatten();
+                match scoped_route {
+                    Some(route) => gatecast_core::dp_debug!("[proxy] path disabled for route {route}: {path}"),
+                    None => gatecast_core::dp_debug!("[server] {}path disabled {path}", if wants_ws { "WS " } else { "" }),
+                }
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
                 log_rejection(&parts, status, gatecast_core::rejection_log::Reason::PathDenied, None);
@@ -1384,6 +1422,14 @@ async fn forward(
                         .get(http::header::ORIGIN)
                         .and_then(|v| v.to_str().ok());
                     if !origin_admitted(&config, &parts, origin) {
+                        gatecast_core::dp_debug!("[server] origin rejected kind=message origin={}", origin.unwrap_or("(none)"));
+                        if gatecast_core::log::debug_enabled() {
+                            if let Some(gatecast_core::messaging::ControlPath::Message { connection_id }) =
+                                gatecast_core::messaging::parse_control_path(&path, &surface.prefix)
+                            {
+                                gatecast_core::dp_debug!("[server] message unauthorized id={connection_id}");
+                            }
+                        }
                         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
                         crate::log::rejected(
                             StatusCode::FORBIDDEN,
@@ -1435,6 +1481,7 @@ async fn forward(
                         _ if !gate.required => {}
                         other => {
                             gatecast_core::dp_error!("gatecast-proxy: surface {} refused {endpoint}: {other:?}", surface.name);
+                            gatecast_core::dp_debug!("[server] surface {} rejected {path}", surface.name);
                             crate::telemetry::instruments()
                                 .http_unauthorized
                                 .add(1, &[]);
@@ -1457,6 +1504,7 @@ async fn forward(
                     &endpoint,
                     &mut parts,
                     &surface.prefix,
+                    &surface.name,
                     body,
                     internal,
                     &config,
@@ -1499,7 +1547,7 @@ async fn forward(
                     .is_some_and(|accept| accept.contains("text/event-stream"));
                 if wants_ws || wants_sse {
                     return Ok(
-                        admit(&mut parts, &config, policy, route, chosen, wants_ws, peer).await,
+                        admit(&mut parts, &path, &config, policy, route, chosen, wants_ws, peer).await,
                     );
                 }
                 // Any route with methods authenticates — an OPTIONAL one too,
@@ -1543,6 +1591,23 @@ async fn forward(
     if let Some(forward) = config.forward_client_cert.as_ref() {
         forward.apply(&mut parts.headers, crate::tls::peer_cert().as_deref());
     }
+    // The debug lines' view of the request: the URL as routing left it (a
+    // route's `strip_prefix` applied, the server's not), as TypeScript's
+    // `req.url`. Nothing is built when the lines are off.
+    let traced = gatecast_core::log::debug_enabled().then(|| {
+        let url = parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
+        // TypeScript's `authorize` stage runs on every proxied request, after
+        // CORS — so a preflight CORS answers never reaches it.
+        let preflight = route_cors.is_some() && {
+            let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+            gatecast_core::cors::is_preflight(parts.method.as_str(), header("origin"), header("access-control-request-method"))
+        };
+        if !preflight {
+            gatecast_core::dp_debug!("[proxy] authorize {} {url}", parts.method);
+        }
+        crate::stages::ForwardTrace::new(url)
+    });
+    let answered = traced.as_ref().map(|t| Arc::clone(&t.answered));
     let shared = crate::stages::SharedBody::new(body);
     let stream: Arc<std::sync::Mutex<Option<ProxyBody>>> = Arc::new(std::sync::Mutex::new(None));
     let respond = crate::stages::RespondModule::new(Arc::clone(&stream));
@@ -1591,7 +1656,7 @@ async fn forward(
             modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode)));
         }
     }
-    modules.push(crate::stages::ForwardModule::new(
+    modules.push(crate::stages::ForwardModule::traced(
         Arc::clone(&shared),
         backend,
         chosen_name,
@@ -1599,6 +1664,7 @@ async fn forward(
         client,
         stream,
         upstream_log.map(|log| (route_name.clone(), log)),
+        traced,
     ));
 
     let mut ctx = crate::stages::context_for(parts.method, path, parts.headers, shared);
@@ -1606,7 +1672,12 @@ async fn forward(
     crate::module::Pipeline::new(route_name, modules)
         .run(&mut ctx)
         .await;
-    Ok(respond.take())
+    let mut response = respond.take();
+    // The backend that answered, for the `completed` line (`serve_request`).
+    if let Some(upstream) = answered.and_then(|a| a.lock().ok().and_then(|mut slot| slot.take())) {
+        response.extensions_mut().insert(crate::stages::AnsweredBy(upstream));
+    }
+    Ok(response)
 }
 
 /// Admit a realtime connection on a route — TypeScript's SSE/upgrade path.
@@ -1617,8 +1688,11 @@ async fn forward(
 /// fails); the connection opens carrying the route's hooks and the VERIFIED
 /// principal, which every later subscribe, publish and mesh join is decided
 /// against.
+#[allow(clippy::too_many_arguments)]
 async fn admit(
     parts: &mut http::request::Parts,
+    // The path and query as the client sent it, before a route's `strip_prefix`.
+    url: &str,
     config: &Arc<ProxyConfig>,
     policy: &gatecast_core::pipeline::PolicySet,
     route: usize,
@@ -1629,7 +1703,11 @@ async fn admit(
     let Some(found) = policy.route(route) else {
         return error_response(StatusCode::NOT_FOUND, "Not found");
     };
+    // TypeScript's lines name the SSE request's URL as the client sent it, and
+    // the upgrade's as routing left it (a route's `strip_prefix` applied).
+    let line_url = |parts: &http::request::Parts| if websocket { parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_string() } else { url.to_string() };
     if !found.messaging {
+        gatecast_core::dp_debug!("[server] messaging not enabled for this route {}", line_url(parts));
         return error_response(StatusCode::NOT_FOUND, "Not found");
     }
     let Some(control) = config.control.as_ref() else {
@@ -1648,9 +1726,12 @@ async fn admit(
     let refuse = |parts: &http::request::Parts, status: StatusCode, refusal: gatecast_core::rejection_log::Refusal| {
         crate::log::rejected(status, refusal, kind, &parts.method, parts.uri.path(), Some(&found.name));
     };
+    let transport = if websocket { "WS" } else { "SSE" };
     if !origin_admitted(config, parts, origin) {
+        gatecast_core::dp_debug!("[server] origin rejected kind={} origin={}", if websocket { "ws" } else { "sse" }, origin.unwrap_or("(none)"));
         crate::telemetry::record_refusal(crate::telemetry::Refusal::OriginDenied);
         refuse(parts, StatusCode::FORBIDDEN, gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::OriginDenied));
+        gatecast_core::dp_debug!("[server] {transport} unauthorized {}", line_url(parts));
         return error_response(StatusCode::FORBIDDEN, "Forbidden");
     }
 
@@ -1705,9 +1786,13 @@ async fn admit(
                     .add(1, &[]);
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::Unauthorized);
                 refuse(parts, StatusCode::FORBIDDEN, other.refusal());
+                gatecast_core::dp_debug!("[server] {transport} unauthorized {}", line_url(parts));
                 return error_response(StatusCode::FORBIDDEN, "Forbidden");
             }
         }
+    }
+    if !websocket {
+        gatecast_core::dp_debug!("[server] SSE authorized {url}");
     }
 
     // Rate limits and caps on opening a connection (docs/LIMITS.md), after
@@ -1927,6 +2012,7 @@ fn open_sse(
     let id = gatecast_core::messaging::random_connection_id();
     let callback_base = admission.callback_base.clone();
     let rx = control.open_admitted(id.clone(), gatecast_core::connections::Transport::Sse, admission);
+    gatecast_core::dp_debug!("[sse] established connectionId={id}");
 
     // The first event carries everything the client needs to be reachable.
     // Sent before the stream is handed back, so a client that reads one event
@@ -2188,7 +2274,7 @@ async fn forward_upstream_inner(
                 Some(authority) => {
                     match gatecast_core::h3eligible::ineligible(&parts.method, &parts.headers, false) {
                         Some(reason) => {
-                            gatecast_core::dp_error!("gatecast-proxy: not upgrading {name} to HTTP/3: {reason}");
+                            gatecast_core::dp_debug!("[proxy] not upgrading {name} to HTTP/3: {reason}");
                             instruments.upstream_http3_skipped.add(
                                 1,
                                 &[backend_attr(), KeyValue::new("reason", reason.to_string())],
@@ -2264,7 +2350,7 @@ async fn forward_upstream_inner(
                             // working TCP path sits right there. The
                             // advertisement is dropped so the next request does
                             // not pay the same failure again.
-                            gatecast_core::dp_error!("gatecast-proxy: http3 to {name} failed, falling back: {err}");
+                            gatecast_core::dp_debug!("[proxy] http3 to {name} failed, falling back to HTTP/1.1: {err}");
                             instruments
                                 .upstream_http3_failures
                                 .add(1, &[backend_attr()]);
@@ -2359,9 +2445,10 @@ async fn forward_upstream_inner(
                         }
                         FORWARD_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         instruments.forward_retries.add(1, &[backend_attr()]);
-                        gatecast_core::dp_error!(
-                            "gatecast-proxy: retrying {} {} ({})",
-                            parts.method, parts.uri, failure.class
+                        gatecast_core::dp_debug!(
+                            "[proxy] retrying {} {} to {backend_name}",
+                            parts.method,
+                            parts.uri.path_and_query().map_or("/", |p| p.as_str())
                         );
                         attempt += 1;
                     }
@@ -2388,7 +2475,7 @@ async fn forward_upstream_inner(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             if known.record(name, header.as_deref(), now) {
-                gatecast_core::dp_error!("gatecast-proxy: backend {name} advertises HTTP/3");
+                gatecast_core::dp_debug!("[proxy] backend {name} advertises HTTP/3 ({})", known.h3_for(name, now).unwrap_or("undefined"));
                 instruments
                     .upstream_alt_svc_discovered
                     .add(1, &[backend_attr()]);
@@ -2519,10 +2606,12 @@ async fn serve_ready(method: &http::Method, config: &ProxyConfig, client: &HttpC
 /// Kept out of `forward` because it is a different shape of work: `forward`
 /// proxies, this one terminates. Sharing the function would mean every proxied
 /// request carried the branches for endpoints it can never be.
+#[allow(clippy::too_many_arguments)]
 async fn serve_control(
     endpoint: &str,
     parts: &mut http::request::Parts,
     control_prefix: &str,
+    surface_name: &str,
     body: UpstreamBody,
     internal: bool,
     config: &ProxyConfig,
@@ -2589,6 +2678,7 @@ async fn serve_control(
                     "malformed message path",
                 ));
             };
+            gatecast_core::dp_debug!("[server] message connectionId={connection_id} surface={surface_name}");
             let bytes = match collect_bounded(body).await {
                 Ok(bytes) => bytes,
                 Err(response) => return Ok(response),
@@ -2615,6 +2705,7 @@ async fn serve_control(
             crate::telemetry::instruments()
                 .callbacks_received
                 .add(1, &[]);
+            gatecast_core::dp_debug!("[server] callback connectionId={connection_id} surface={surface_name}");
             Ok(serve_callback(&control, &connection_id, &signature, parts, bytes, peer).await)
         }
 
@@ -2757,10 +2848,12 @@ async fn serve_callback(
         })
         .collect();
     let (outbound, remapped) = crate::websocket::on_message(control, id, body, header_list).await;
+    let signed_for = id;
     let id = remapped.unwrap_or_else(|| id.to_string());
     let Some(target) = control.message_route(&id) else {
         return error_response(StatusCode::NOT_FOUND, "Connection not found");
     };
+    gatecast_core::dp_debug!("[server] callback received connectionId={signed_for} resolvedId={id}");
     if !control.callback_deliverable(&id, &outbound.body) {
         return json(StatusCode::ACCEPTED, r#"{"ok":true,"delivered":false}"#);
     }

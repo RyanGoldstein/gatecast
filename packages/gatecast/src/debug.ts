@@ -13,4 +13,9 @@ function debug(format: string, ...args: unknown[]): void {
   base(stamp ? `${stamp}${format}` : format, ...args);
 }
 
-export { debug };
+/** Whether `NODE_DEBUG=gatecast` is on (the native addon is told at load). */
+function debugEnabled(): boolean {
+  return base.enabled;
+}
+
+export { debug, debugEnabled };

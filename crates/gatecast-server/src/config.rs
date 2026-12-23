@@ -66,6 +66,10 @@ pub struct ServerConfig {
     /// `logTimestamps`. Default false.
     #[serde(default, rename = "logTimestamps")]
     pub log_timestamps: bool,
+    /// Write the debug lines (`GATECAST <pid>: …`) — TypeScript's
+    /// `NODE_DEBUG=gatecast`, which this server also honours. Default false.
+    #[serde(default)]
+    pub debug: bool,
     /// Request/response over a connection — TypeScript's `rpc`.
     #[serde(default)]
     pub rpc: RpcFileConfig,

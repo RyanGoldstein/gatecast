@@ -96,6 +96,55 @@ pub fn emit(level: Level, message: &str) {
     }
 }
 
+static DEBUG: AtomicBool = AtomicBool::new(false);
+
+/// Turn the debug lines on or off: TypeScript's `NODE_DEBUG=gatecast`
+/// (`debuglog('gatecast')`). Off by default. The library reads no
+/// environment: `gatecast-server` sets it from `NODE_DEBUG` or its config,
+/// and the native addon from the TypeScript process's own switch.
+pub fn set_debug(on: bool) {
+    DEBUG.store(on, Ordering::Relaxed);
+}
+
+/// Whether debug lines are written. [`dp_debug!`] checks it before formatting.
+pub fn debug_enabled() -> bool {
+    DEBUG.load(Ordering::Relaxed)
+}
+
+static DEBUG_SINK: RwLock<Option<Sink>> = RwLock::new(None);
+
+/// Install (or, with `None`, remove) a sink that also receives every debug
+/// line — the message alone, without the `GATECAST <pid>: ` prefix or a time,
+/// at [`Level::Info`] — after it is written to stderr. For tests, which cannot
+/// read their own stderr. Returns the previous one.
+pub fn set_debug_sink(sink: Option<Sink>) -> Option<Sink> {
+    std::mem::replace(&mut *DEBUG_SINK.write().unwrap_or_else(|e| e.into_inner()), sink)
+}
+
+/// Write one debug line as Node's `debuglog` does: `GATECAST <pid>: ` then
+/// the message, to stderr, with the time after the prefix when timestamps are
+/// on (as TypeScript's `debug`). Never handed to a [`Logger`] or the [`Sink`]:
+/// TypeScript's debug lines bypass both too (only a debug sink, see
+/// [`set_debug_sink`], sees them).
+pub fn emit_debug(message: &str) {
+    let stamp = if TIMESTAMPS.load(Ordering::Relaxed) { format!("{} ", iso_utc(now_ms())) } else { String::new() };
+    eprintln!("GATECAST {}: {stamp}{message}", std::process::id());
+    let sink = DEBUG_SINK.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(sink) = sink {
+        sink(Level::Info, message);
+    }
+}
+
+/// TypeScript's `debug(...)` (`NODE_DEBUG=gatecast`): formatted only when on.
+#[macro_export]
+macro_rules! dp_debug {
+    ($($arg:tt)*) => {
+        if $crate::log::debug_enabled() {
+            $crate::log::emit_debug(&format!($($arg)*))
+        }
+    };
+}
+
 /// `console.log`.
 #[macro_export]
 macro_rules! dp_info {

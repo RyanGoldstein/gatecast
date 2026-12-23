@@ -487,10 +487,11 @@ fn materialize(ctx: &mut Context, module: &str, flow: &Flow) {
             // `authorize` has already logged its rejection line
             // (`docs/REJECTIONS.md`), without the query this path carries.
             // Never the query: it can carry a credential.
+            let path = ctx.path.split_once('?').map_or(ctx.path.as_str(), |(p, _)| p);
             if module != "authorize" {
-                let path = ctx.path.split_once('?').map_or(ctx.path.as_str(), |(p, _)| p);
                 gatecast_core::dp_error!("gatecast-proxy: {module} rejected {} {path}: {reason}", ctx.method);
             }
+            gatecast_core::dp_debug!("[pipeline] {module} rejected {} {path}: {reason}", ctx.method);
             let mut headers = HeaderMap::new();
             headers.insert(
                 http::header::CONTENT_TYPE,

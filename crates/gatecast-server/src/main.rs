@@ -343,14 +343,21 @@ async fn start_stun(port: u16, host: &str) {
     tokio::spawn(async move {
         let mut buf = [0u8; 1500];
         loop {
-            let Ok((len, from)) = socket.recv_from(&mut buf).await else {
-                continue;
+            let (len, from) = match socket.recv_from(&mut buf).await {
+                Ok(received) => received,
+                // One datagram's trouble (an ICMP-driven error), not the socket's end.
+                Err(err) => {
+                    gatecast_core::dp_debug!("[stun] socket error: {err}");
+                    continue;
+                }
             };
             let outcome = match gatecast_core::stun::binding_response(&buf[..len], from.ip(), from.port()) {
                 Some(response) => {
                     // One datagram's failure (an ICMP-driven error) concerns that
                     // datagram only.
-                    let _ = socket.send_to(&response, from).await;
+                    if let Err(err) = socket.send_to(&response, from).await {
+                        gatecast_core::dp_debug!("[stun] send to {}:{} failed: {err}", from.ip(), from.port());
+                    }
                     "answered"
                 }
                 None => "ignored",
@@ -368,6 +375,12 @@ async fn main() {
     // the failure surfaces at first use rather than at startup.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // The debug lines, by the same switch as TypeScript: `NODE_DEBUG=gatecast`
+    // (a comma- or space-separated list; `*` is everything).
+    gatecast_core::log::set_debug(env("NODE_DEBUG").is_some_and(|list| {
+        list.split([',', ' ']).map(str::trim).any(|name| name == "*" || name.eq_ignore_ascii_case("gatecast"))
+    }));
+
     // ── `--config file.json`, the supported way ───────────────────────
     //
     // ⚠ Environment variables still work, and are deprecated. Keeping both
@@ -383,6 +396,9 @@ async fn main() {
         match config::ServerConfig::load(path) {
             Ok(loaded) => {
                 gatecast_core::log::set_timestamps(loaded.log_timestamps);
+                if loaded.debug {
+                    gatecast_core::log::set_debug(true);
+                }
                 return serve_from_config(loaded).await;
             }
             Err(why) => {
