@@ -157,11 +157,11 @@ export type {
 } from './surfaces.js';
 
 // Startup policy summary
-export { describePolicy, logPolicy, describeRouteAuth, describeShouldHandle } from './policy-summary.js';
+export { describePolicy, describePolicyData, summaryData, logPolicy, describeRouteAuth, describeShouldHandle } from './policy-summary.js';
 export { notFoundRoute, resolveFallback } from './fallback.js';
 export { createPrincipalLookup } from './match-context.js';
 export type { PrincipalMatchContext, MatchPrincipal, PrincipalResolver } from './match-context.js';
-export type { PolicySummaryInput } from './policy-summary.js';
+export type { PolicySummaryInput, PolicySummaryData } from './policy-summary.js';
 
 // Path filtering — allow/deny lists that take a path out of service by config
 export {

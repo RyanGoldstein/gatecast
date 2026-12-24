@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   describePolicy,
+  describePolicyData,
+  summaryData,
+  type PolicySummaryData,
   describeRouteAuth,
   describeShouldHandle,
   type PolicySummaryInput,
@@ -285,5 +289,28 @@ describe('describePolicy — transport-wrapping hooks', () => {
     }));
     expect(out).toMatch(/publish → onPublish/);
     expect(out).not.toMatch(/decodePublishMessage/);
+  });
+});
+
+describe('describePolicyData (fixtures/policy-summary.json, shared with Rust)', () => {
+  // The rendering both runtimes share: `gatecast_core::policy_summary::describe_policy`
+  // is held to the same file by crates/gatecast-core/tests/policy_summary.rs.
+  const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/policy-summary.json', import.meta.url), 'utf8'),
+  ) as { cases: Array<{ name: string; data: PolicySummaryData; lines: string[] }> };
+
+  it('covers enough cases to reach every branch', () => {
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(6);
+  });
+
+  for (const testCase of fixture.cases) {
+    it(testCase.name, () => {
+      expect(describePolicyData(testCase.data)).toEqual(testCase.lines);
+    });
+  }
+
+  it('describePolicy is describePolicyData over summaryData', () => {
+    const i = input({ routes: [route('a.js', { auth: 'oidc', messaging: true })], defaultAuth: 'oidc' });
+    expect(describePolicy(i)).toEqual(describePolicyData(summaryData(i)));
   });
 });

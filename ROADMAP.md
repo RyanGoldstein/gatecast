@@ -6,8 +6,7 @@ Where gatecast stands and what is open. Grouped by area; **the order within and 
 
 - **Published on npm:** `gatecast` 0.5.0 and the native addon families 0.2.4 (`@gatecast/native` with Linux and macOS packages, and the nine transport addons). Release notes: `CHANGELOG.md`.
 - **Both runtimes are at parity** for the whole gateway: routing, auth (oidc / mtls / internal, optional or required), path policy and kill switches, origin checks, pub-sub messaging over SSE and WebSocket with topic authorization and revocation, RPC over WebSocket, peer mesh signalling and STUN, gRPC/REST transcoding, HTTP/3 (streamed bodies, RFC 9220 WebSockets), runtime reconfiguration, TLS reload, any number of surfaces, telemetry (37 instruments + spans), console → OpenTelemetry logs, and eleven pub-sub transports. Each is pinned by a conformance or cross-runtime suite.
-- **Since 0.1.0, also in both runtimes:** function backends, typed streams (`gatecast.binary.v1`), GraphQL over the socket, replay with pattern resumes, QUIC-LB connection IDs, route lists, `logUpstream`, log timestamps, rejection logging, the gateway's own origin as same-origin, and `caller()` in function backends. Deliberate differences are in `PARITY.md`.
-- **Still one runtime only** (being closed, in this order): the `NODE_DEBUG=gatecast` debug lines in Rust; the startup policy summary in `gatecast-server`.
+- **Since 0.1.0, also in both runtimes:** function backends, typed streams (`gatecast.binary.v1`), GraphQL over the socket, replay with pattern resumes, QUIC-LB connection IDs, route lists, `logUpstream`, log timestamps, rejection logging, the gateway's own origin as same-origin, `caller()` in function backends, the `NODE_DEBUG=gatecast` debug lines, and the startup policy summary. Nothing is one runtime only; deliberate differences are in `PARITY.md`.
 - **Not on crates.io yet.**
 
 ## Open

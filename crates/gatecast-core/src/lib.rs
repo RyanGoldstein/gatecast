@@ -39,6 +39,7 @@ pub mod net;
 pub mod oidc;
 pub mod origins;
 pub mod paths;
+pub mod policy_summary;
 pub mod reconfigure;
 pub mod rejection_log;
 pub mod replay;

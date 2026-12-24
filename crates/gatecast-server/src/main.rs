@@ -770,6 +770,7 @@ async fn main() {
         attach_replay(config.control.as_ref(), policy_routes(&config), &pubsub.redis);
     }
     let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
+    log_policy_summary(&config, port, transport.is_some());
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
     let shared = Arc::new(config);
@@ -1319,6 +1320,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
+    log_policy_summary(&proxy, config.port, transport.is_some());
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
     if let Some((h3, h3_shutdown, h3_drain)) = pending_h3 {
@@ -1388,6 +1390,72 @@ fn client_address_config(trusted: &[String], header: Option<&str>) -> Result<gat
         gatecast_core::dp_info!("gatecast-server:   client address: {} behind {}", header.name(), trusted.join(", "));
     }
     Ok(config)
+}
+
+/// The startup "effective policy" summary — TypeScript's `logPolicy`, one
+/// `gatecast-server: <line>` per line, rendered by the shared
+/// `gatecast_core::policy_summary::describe_policy` (held to the TypeScript's
+/// fixture). Printed once the configuration is final, before listening.
+fn log_policy_summary(proxy: &gatecast_proxy::ProxyConfig, port: u16, pubsub: bool) {
+    use gatecast_core::policy_summary::{describe_policy, SummaryData};
+    // The methods this server can verify, as configured.
+    let mut available = Vec::new();
+    if proxy.oidc.is_some() {
+        available.push("oidc".to_string());
+    }
+    if proxy.signed.is_some() {
+        available.push("signed".to_string());
+    }
+    if !proxy.internal_cidrs.is_empty() {
+        available.push("internal".to_string());
+    }
+    if proxy.mtls.header.is_some() || !matches!(proxy.client_certs, gatecast_proxy::tls::ClientCertCheck::None) {
+        available.push("mtls".to_string());
+    }
+    let runtime = vec![
+        "  engine: native (gatecast-server)".to_string(),
+        describe_tls(proxy),
+        // Honest about the binary: it installs no OpenTelemetry SDK, so the
+        // instruments record against the global no-op providers.
+        "  telemetry: NO SDK REGISTERED — every metric and span is a no-op and NOTHING is \
+         exported (gatecast-server installs no MeterProvider or TracerProvider)"
+            .to_string(),
+    ];
+    let mut data = SummaryData::from_policy(
+        proxy.policy.as_deref(),
+        &proxy.origin_policy,
+        port,
+        available,
+        runtime,
+        Some(pubsub),
+    );
+    if proxy.policy.is_none() {
+        // No routes: the server decides nothing, so nothing is refused either.
+        data.messaging_none = Some("no routes are configured, so gatecast serves no realtime connections; every request goes to the backend unchecked".to_string());
+    }
+    for line in describe_policy(&data) {
+        gatecast_core::dp_info!("gatecast-server: {line}");
+    }
+}
+
+/// The summary's TLS line — TypeScript's `describeTls` wording where the two
+/// runtimes say the same thing.
+fn describe_tls(proxy: &gatecast_proxy::ProxyConfig) -> String {
+    use gatecast_proxy::tls::ClientCertCheck;
+    let h3 = proxy.advertise_h3_port.map(|p| format!("; HTTP/3 on udp/{p}")).unwrap_or_default();
+    if proxy.tls.is_none() {
+        return if h3.is_empty() {
+            "  tls: terminated upstream (the proxy serves plaintext)".to_string()
+        } else {
+            format!("  tls: terminated HERE for HTTP/3 only{h3}; TCP serves plaintext")
+        };
+    }
+    let client = match proxy.client_certs {
+        ClientCertCheck::None => "client certs: not requested",
+        ClientCertCheck::AtHandshake => "client certs: REQUIRED at the handshake",
+        ClientCertCheck::After(_) => "client certs: requested, decided by the auth layer",
+    };
+    format!("  tls: terminated HERE — {client}{h3}")
 }
 
 /// A surface's control-endpoint selector: the listed methods, required.

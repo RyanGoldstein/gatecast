@@ -81,6 +81,20 @@ impl Pattern {
         Pattern { tokens, separators }
     }
 
+    /// The pattern as written — rebuilt from the tokens, which keep every
+    /// character (`*` and `**` included), so it round-trips exactly. For the
+    /// startup summary.
+    pub fn source(&self) -> String {
+        self.tokens
+            .iter()
+            .map(|token| match token {
+                Token::Char(c) => c.to_string(),
+                Token::Star => "*".to_string(),
+                Token::DoubleStar => "**".to_string(),
+            })
+            .collect()
+    }
+
     /// True when `value` matches the whole pattern.
     pub fn matches(&self, value: &str) -> bool {
         let input: Vec<char> = value.chars().collect();

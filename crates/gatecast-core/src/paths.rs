@@ -113,6 +113,11 @@ fn compile(pattern: &str) -> Option<Pattern> {
     }
 }
 
+/// Rules as written, comma-separated, for the startup summary.
+fn sources(rules: &[PathRule]) -> String {
+    rules.iter().map(|rule| rule.source.as_str()).collect::<Vec<_>>().join(", ")
+}
+
 /// Strip the query and fragment. Policy applies to the path, not the arguments.
 pub fn path_of(url: &str) -> &str {
     match url.find(['?', '#']) {
@@ -142,6 +147,29 @@ impl PathFilter {
 
     pub fn active(&self) -> bool {
         !self.allow.is_empty() || !self.deny.is_empty()
+    }
+
+    /// True when a deny rule is scoped to a route: it applies after routing,
+    /// so to proxied traffic only. ⇄ TypeScript `hasScopedRules`.
+    pub fn has_scoped_rules(&self) -> bool {
+        self.deny.iter().any(|rule| rule.route.is_some())
+    }
+
+    /// For the startup summary: `allow=[…] deny=[…]`, or `no path
+    /// restrictions`. ⇄ TypeScript `PathFilter.describe()`.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.allow.is_empty() {
+            parts.push(format!("allow=[{}]", sources(&self.allow)));
+        }
+        if !self.deny.is_empty() {
+            parts.push(format!("deny=[{}]", sources(&self.deny)));
+        }
+        if parts.is_empty() {
+            "no path restrictions".to_string()
+        } else {
+            parts.join(" ")
+        }
     }
 
     /// Is this URL served? `route` is `None` before routing, which is where the
@@ -190,6 +218,28 @@ impl AuthPathPolicy {
 
     pub fn active(&self) -> bool {
         !self.require.is_empty() || !self.public.is_empty()
+    }
+
+    /// True when any `require` rule is configured.
+    pub fn has_require(&self) -> bool {
+        !self.require.is_empty()
+    }
+
+    /// For the startup summary: `require=[…] public=[…]`, or `no path-based
+    /// auth rules`. ⇄ TypeScript `AuthPathPolicy.describe()`.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.require.is_empty() {
+            parts.push(format!("require=[{}]", sources(&self.require)));
+        }
+        if !self.public.is_empty() {
+            parts.push(format!("public=[{}]", sources(&self.public)));
+        }
+        if parts.is_empty() {
+            "no path-based auth rules".to_string()
+        } else {
+            parts.join(" ")
+        }
     }
 
     pub fn decide(&self, url: &str, route: Option<&str>) -> AuthVerdict {
