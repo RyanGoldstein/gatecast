@@ -1,0 +1,19 @@
+.github/workflows/release.yml
+  s_26445064a4de27::t_4cdbb35510023a 4-5,131-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "990ff3f3e09e6fa36132e97c509cef0790161747",
+  "prompts": {},
+  "sessions": {
+    "s_26445064a4de27": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "45ada219-4973-41d9-89fc-d9ca9741f1f3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
