@@ -1,7 +1,8 @@
 name: Release
 
 # A tag v<x.y.z> (gatecast's version, set with npm run release:version, committed, then tagged) builds the
-# addon for every platform and publishes npm and crates.io.
+# addon for every platform, STAGES the npm packages (a maintainer approves them with 2FA:
+# node scripts/publish-npm.mjs --approve --otp=<code>) and publishes crates.io.
 #
 # ⚠ DRY RUN until the repository variable PUBLISH is set to "true"
 # (Settings → Secrets and variables → Actions → Variables). Secrets used:
@@ -127,11 +128,16 @@ jobs:
           done
       - name: Build the TypeScript package
         run: npm run build -w gatecast
-      - name: npm (${{ env.PUBLISH == '1' && 'PUBLISH' || 'dry run' }})
-        run: node scripts/publish-npm.mjs
+      # npm stage needs npm >= 11.15 (Node 22 ships npm 10).
+      - run: npm install -g npm@11.21.2
+      # Staged, not published (npm's staged publishing, 12-23): a CI token may only
+      # stage; a maintainer approves the staged packages with 2FA, in publish order:
+      # node scripts/publish-npm.mjs --approve --otp=<code>, or npmjs.com → Staged
+      # Packages. npm removes direct token publishing in January 2027.
+      - name: npm (${{ env.PUBLISH == '1' && 'STAGE' || 'dry run' }})
+        run: node scripts/publish-npm.mjs ${{ env.PUBLISH == '1' && '--stage' || '' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_PROVENANCE: '1'
       - name: crates.io (${{ env.PUBLISH == '1' && 'PUBLISH' || 'dry run' }})
         run: scripts/publish-crates
         env:
