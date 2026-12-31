@@ -359,6 +359,11 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
             return hosted("publish");
         }
     }
+    // A pod-addressed URL names the endpoint after its tag (docs/CLUSTER.md).
+    if let Some(routed) = crate::cluster::parse_routed_path(path, prefix) {
+        let endpoint = crate::cluster::routed_endpoint(&routed.rest);
+        return crate::cluster::ROUTABLE_ENDPOINTS.iter().find(|e| **e == endpoint).and_then(|e| hosted(e));
+    }
     match crate::messaging::parse_control_path(path, prefix) {
         Some(crate::messaging::ControlPath::Callback { .. }) => return hosted("callback"),
         Some(crate::messaging::ControlPath::Message { .. }) => return hosted("message"),

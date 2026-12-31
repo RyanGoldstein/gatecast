@@ -1,3 +1,4 @@
+import { ROUTABLE_ENDPOINTS, parseRoutedPath, routedEndpoint } from './cluster-route.js';
 import { logPrefix } from './log.js';
 import { parseProxyPath, parsePublishPath } from './connections.js';
 
@@ -363,6 +364,12 @@ export function controlEndpointAt(url: string, surface: ResolvedSurface): Contro
   const hosted = (endpoint: ControlEndpoint): ControlEndpoint | undefined =>
     endpoints.has(endpoint) ? endpoint : undefined;
   if (parsePublishPath(url, prefix) !== null) return hosted('publish');
+  // A pod-addressed URL names the endpoint after its tag (docs/CLUSTER.md).
+  const routed = parseRoutedPath(url, prefix);
+  if (routed) {
+    const endpoint = routedEndpoint(routed.rest);
+    return ROUTABLE_ENDPOINTS.includes(endpoint) ? hosted(endpoint as ControlEndpoint) : undefined;
+  }
   const parsed = parseProxyPath(url, prefix);
   if (parsed) return hosted(parsed.type);
   const bundle = bundlePath(url, prefix);

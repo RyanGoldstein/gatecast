@@ -769,7 +769,10 @@ async fn main() {
     if let Ok(pubsub) = &pubsub {
         attach_replay(config.control.as_ref(), policy_routes(&config), &pubsub.redis);
     }
+    let cluster_redis = pubsub.as_ref().ok().map(|c| c.redis.clone());
     let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
+    // The deprecated environment has no setting: the cluster runs only when a route needs it.
+    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, cluster_redis.as_ref());
     log_policy_summary(&config, port, transport.is_some());
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
@@ -786,6 +789,9 @@ async fn main() {
         }
     };
     start_transport(&transport).await;
+    if let Some(cluster) = &cluster {
+        cluster.start().await;
+    }
 
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
@@ -796,6 +802,9 @@ async fn main() {
     tokio::select! {
         _ = server.serve() => {}
         _ = tokio::signal::ctrl_c() => gatecast_core::dp_info!("gatecast-server: shutting down"),
+    }
+    if let Some(cluster) = &cluster {
+        cluster.stop().await;
     }
     if let Some((transport, ctx)) = &transport {
         transport.stop(ctx).await;
@@ -1320,6 +1329,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
+    let cluster = enable_cluster(&proxy, config.cluster, Some(&pubsub.redis));
     log_policy_summary(&proxy, config.port, transport.is_some());
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
@@ -1338,6 +1348,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         }
     };
     start_transport(&transport).await;
+    if let Some(cluster) = &cluster {
+        cluster.start().await;
+    }
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
         config.port, config.backend
@@ -1372,6 +1385,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             drain,
         )
         .await;
+    if let Some(cluster) = &cluster {
+        cluster.stop().await;
+    }
     if let Some((transport, ctx)) = &transport {
         transport.stop(ctx).await;
     }
@@ -1488,6 +1504,28 @@ fn attach_transport(
     gatecast_core::dp_info!("gatecast-server:   pub-sub transport: {}", transport.name());
     let ctx = control.attach_transport(std::sync::Arc::clone(&transport));
     Some((transport, ctx))
+}
+
+/// Join the cluster (docs/CLUSTER.md): announce over the transport, forward
+/// pod-addressed URLs — only when the setting, or a route, needs it.
+/// Routable only with `callback_base_url`.
+fn enable_cluster(
+    config: &gatecast_proxy::ProxyConfig,
+    setting: gatecast_core::cluster::ClusterSetting,
+    redis: Option<&gatecast_proxy::pubsub::RedisConfig>,
+) -> Option<std::sync::Arc<gatecast_proxy::cluster::Cluster>> {
+    let control = config.control.as_ref()?;
+    if !gatecast_core::cluster::cluster_enabled(setting, policy_routes(config)) {
+        return None;
+    }
+    let base = gatecast_proxy::cluster_base(config);
+    let redis = redis.and_then(|r| r.url.as_deref().map(|url| (url, r.key_prefix.as_deref())));
+    let cluster = control.enable_cluster(base.as_deref(), redis);
+    match cluster.base() {
+        Some(base) => gatecast_core::dp_info!("gatecast-server:   cluster: on (instance {}, reached at {base})", cluster.tag()),
+        None => gatecast_core::dp_info!("gatecast-server:   cluster: on (instance {}, no callbackBaseUrl: known, not routable)", cluster.tag()),
+    }
+    Some(cluster)
 }
 
 /// The configured routes, in the router's precedence.

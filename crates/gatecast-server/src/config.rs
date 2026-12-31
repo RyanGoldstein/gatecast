@@ -111,6 +111,10 @@ pub struct ServerConfig {
     /// Where other pods reach this one — gatecast's `callbackBaseUrl`.
     #[serde(default, rename = "callbackBaseUrl")]
     pub callback_base_url: Option<String>,
+    /// The cluster (docs/CLUSTER.md) — gatecast's `cluster`: `true`, `false` or
+    /// `"auto"` (default: on only when a route uses a feature that needs it).
+    #[serde(default, deserialize_with = "cluster_setting")]
+    pub cluster: gatecast_core::cluster::ClusterSetting,
     /// What a connection keeps from its handshake — `connectionMetadata`.
     #[serde(default, rename = "connectionMetadata")]
     pub connection_metadata: ConnectionMetadataConfig,
@@ -133,6 +137,17 @@ pub struct ServerConfig {
     /// How the proxy presents itself to backends — TypeScript's `upstreamTls`.
     #[serde(default, rename = "upstreamTls")]
     pub upstream_tls: Option<UpstreamTlsFileConfig>,
+}
+
+/// `cluster`: `true`, `false` or `"auto"`, as TypeScript's `boolean | 'auto'`.
+fn cluster_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<gatecast_core::cluster::ClusterSetting, D::Error> {
+    use gatecast_core::cluster::ClusterSetting;
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(true) => Ok(ClusterSetting::On),
+        serde_json::Value::Bool(false) => Ok(ClusterSetting::Off),
+        serde_json::Value::String(word) if word == "auto" => Ok(ClusterSetting::Auto),
+        other => Err(serde::de::Error::custom(format!("cluster must be true, false or \"auto\", not {other}"))),
+    }
 }
 
 /// `upstreamTls` — `{ clientCert?: { cert, key, ca? }, forward?: { … } }`.
@@ -630,6 +645,18 @@ mod tests {
         assert_eq!(config.backend, "127.0.0.1:8080");
         assert_eq!(config.port, 3000);
         assert!(config.oidc.is_none(), "no auth unless configured");
+    }
+
+    #[test]
+    fn cluster_is_true_false_or_auto_and_defaults_to_auto() {
+        use gatecast_core::cluster::ClusterSetting;
+        let parse = |json: &str| serde_json::from_str::<ServerConfig>(json).map(|c| c.cluster);
+        assert_eq!(parse(r#"{"backend":"x"}"#).unwrap(), ClusterSetting::Auto);
+        assert_eq!(parse(r#"{"backend":"x","cluster":"auto"}"#).unwrap(), ClusterSetting::Auto);
+        assert_eq!(parse(r#"{"backend":"x","cluster":true}"#).unwrap(), ClusterSetting::On);
+        assert_eq!(parse(r#"{"backend":"x","cluster":false}"#).unwrap(), ClusterSetting::Off);
+        let err = parse(r#"{"backend":"x","cluster":"yes"}"#).unwrap_err();
+        assert!(err.to_string().contains("cluster must be"), "{err}");
     }
 
     #[test]

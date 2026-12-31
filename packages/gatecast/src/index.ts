@@ -162,6 +162,14 @@ export { notFoundRoute, resolveFallback } from './fallback.js';
 export { createPrincipalLookup } from './match-context.js';
 export type { PrincipalMatchContext, MatchPrincipal, PrincipalResolver } from './match-context.js';
 export type { PolicySummaryInput, PolicySummaryData } from './policy-summary.js';
+export {
+  CLUSTER_TOPIC, RESERVED_TOPIC_PREFIX, HOP_HEADER, ROUTABLE_ENDPOINTS, HELLO_INTERVAL_MS, LEASE_MS,
+  ClusterRegistry, instanceTag, isReservedTopic, parseRoutedPath, routedEndpoint, routedUrl, routeDecision,
+  decodeCluster, helloMessage, clusterNeeded, clusterEnabled,
+} from './cluster-route.js';
+export type { RoutedPath, RouteDecision, RouteInput, ClusterMessage, HelloMessage, ClusterSetting } from './cluster-route.js';
+export { getCluster } from './cluster.js';
+export type { Cluster } from './cluster.js';
 
 // Path filtering — allow/deny lists that take a path out of service by config
 export {

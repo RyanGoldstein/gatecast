@@ -363,6 +363,24 @@ impl RedisLists {
         }
     }
 
+    /// `SET key value PX ttl_ms`.
+    pub(crate) async fn set_px(&self, key: &str, value: &str, ttl_ms: u64) -> Result<(), String> {
+        self.call(&[b"SET", key.as_bytes(), value.as_bytes(), b"PX", ttl_ms.to_string().as_bytes()]).await.map(|_| ())
+    }
+
+    /// `GET key`: `None` when it is not set.
+    pub(crate) async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match self.call(&[b"GET", key.as_bytes()]).await? {
+            Reply::Bulk(None) => Ok(None),
+            reply => Ok(text(&reply)),
+        }
+    }
+
+    /// `DEL key`.
+    pub(crate) async fn del(&self, key: &str) -> Result<(), String> {
+        self.call(&[b"DEL", key.as_bytes()]).await.map(|_| ())
+    }
+
     /// Open the connection now, so the first write does not wait for it.
     pub(crate) async fn ping(&self) -> Result<(), String> {
         self.call(&[b"PING"]).await.map(|_| ())

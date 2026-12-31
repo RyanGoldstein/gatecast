@@ -101,6 +101,8 @@ pub struct ControlPlane {
     instance_id: String,
     /// The cross-instance transport, once attached.
     pubsub: std::sync::OnceLock<crate::pubsub::Attached>,
+    /// This instance's place in the cluster (docs/CLUSTER.md), once enabled.
+    cluster: std::sync::OnceLock<Arc<crate::cluster::Cluster>>,
 }
 
 /// A server-side topic handler: called with the topic and the message as
@@ -285,6 +287,7 @@ impl ControlPlane {
             server_hooks: std::sync::OnceLock::new(),
             instance_id: gatecast_core::messaging::random_connection_id(),
             pubsub: std::sync::OnceLock::new(),
+            cluster: std::sync::OnceLock::new(),
         }
     }
 
@@ -382,6 +385,61 @@ impl ControlPlane {
         }
     }
 
+    // ── The cluster (docs/CLUSTER.md) ────────────────────────────────────
+
+    /// Join the cluster: `base` is where other instances reach this one
+    /// (`callback_base_url`, with the callback surface's port), `redis` the
+    /// app's Redis for leases. The first call wins. Start it with
+    /// [`crate::cluster::Cluster::start`] once the transport has started.
+    pub fn enable_cluster(self: &Arc<Self>, base: Option<&str>, redis: Option<(&str, Option<&str>)>) -> Arc<crate::cluster::Cluster> {
+        Arc::clone(self.cluster.get_or_init(|| {
+            Arc::new(crate::cluster::Cluster::new(Arc::downgrade(self), &self.instance_id, base, redis))
+        }))
+    }
+
+    /// This instance's cluster, once enabled.
+    pub fn cluster(&self) -> Option<&Arc<crate::cluster::Cluster>> {
+        self.cluster.get()
+    }
+
+    /// The tag callback URLs are addressed with: only when other instances
+    /// can reach this one (a transport and a base).
+    fn routed_tag(&self) -> Option<&str> {
+        let cluster = self.cluster.get()?;
+        (self.pubsub.get().is_some() && cluster.base().is_some()).then(|| cluster.tag())
+    }
+
+    /// Publish straight to the transport — cluster messages, which never fan out here.
+    pub async fn transport_publish(&self, topic: &str, message: gatecast_core::json::Map) {
+        if let Some(a) = self.pubsub.get().cloned() {
+            a.transport.publish(topic, &message, &a.ctx).await;
+        }
+    }
+
+    /// The attached transport is directed.
+    pub fn transport_directed(&self) -> bool {
+        self.pubsub.get().is_some_and(|a| a.transport.directed())
+    }
+
+    /// Register a subscription with a directed transport.
+    pub async fn transport_subscribe(&self, topic: &str, subscriber: crate::pubsub::SubscriberRef) {
+        if let Some(a) = self.pubsub.get().cloned() {
+            a.transport.on_subscribe(topic, &subscriber, &a.ctx).await;
+        }
+    }
+
+    /// A directed transport delivering a cluster message to this instance's
+    /// own subscription: signed like any callback, but no route's.
+    pub fn cluster_callback(&self, signature: &str, body: &[u8]) -> Delivery {
+        let Some(cluster) = self.cluster.get() else { return Delivery::UnknownConnection };
+        if !self.key.verify(cluster.connection_id(), signature) {
+            return Delivery::BadSignature;
+        }
+        let Some(message) = crate::cluster::directed_body(body) else { return Delivery::InvalidJson };
+        cluster.receive(&message);
+        Delivery::Delivered(0)
+    }
+
     /// The attached transport's name, if any.
     pub fn transport_name(&self) -> Option<String> {
         self.pubsub.get().map(|a| a.transport.name().to_string())
@@ -435,6 +493,13 @@ impl ControlPlane {
     /// A mesh signal goes to eligible members only, never to handlers, and is
     /// never forwarded again.
     pub fn deliver_external(&self, topic: &str, mut message: gatecast_core::json::Map) -> usize {
+        // Another instance's cluster message (docs/CLUSTER.md): the cluster's, never a subscriber's.
+        if topic == gatecast_core::cluster::CLUSTER_TOPIC {
+            if let Some(cluster) = self.cluster.get() {
+                cluster.receive(&Value::Object(message));
+            }
+            return 0;
+        }
         message.insert("topic".to_string(), Value::String(topic.to_string()));
         // Recorded for replay — keeping the id the publishing instance gave it.
         let value = Value::Object(self.record(topic, message));
@@ -761,6 +826,10 @@ impl ControlPlane {
     /// reused until its `ttl_ms`; concurrent asks for one key share one hook
     /// call; `unavailable` is never cached (`rules::TopicDecisionCache`).
     async fn decide(&self, id: &str, action: &str, topic: &str, message: Option<&str>) -> TopicAuthDecision {
+        // gatecast's own topics (docs/CLUSTER.md): refused before any hook, never cached.
+        if gatecast_core::cluster::is_reserved_topic(topic) {
+            return TopicAuthDecision::Deny { ttl_ms: None };
+        }
         let (handler, principal, transport) = {
             let inner = self.inner.lock().expect("control plane lock");
             match inner.meta.get(id) {
@@ -1348,6 +1417,21 @@ impl ControlPlane {
     /// The signed URL a backend pushes to. Built here so the signature and the
     /// registry cannot drift apart.
     pub fn callback_url(&self, base_url: &str, id: &str) -> String {
+        let prefixes = self.prefixes.read().unwrap_or_else(|e| e.into_inner());
+        match self.routed_tag() {
+            // Pod-addressed (docs/CLUSTER.md): any instance forwards it here.
+            Some(tag) => format!(
+                "{}{}/i/{tag}/callback/{id}/{}",
+                base_url.trim_end_matches('/'),
+                prefixes.0,
+                self.key.sign(id)
+            ),
+            None => gatecast_core::messaging::callback_url(base_url, &prefixes.0, id, &self.key),
+        }
+    }
+
+    /// The callback URL in its plain form, whatever the cluster says.
+    pub fn plain_callback_url(&self, base_url: &str, id: &str) -> String {
         let prefixes = self.prefixes.read().unwrap_or_else(|e| e.into_inner());
         gatecast_core::messaging::callback_url(base_url, &prefixes.0, id, &self.key)
     }

@@ -206,6 +206,13 @@ interface ServerOptions {
    * of their own publishes. Default: a per-process UUID.
    */
   instanceId?: string;
+
+  /**
+   * The cluster (docs/CLUSTER.md): instances announce themselves over the
+   * transport and forward each other's pod-addressed callback URLs. Default
+   * 'auto': on only when a route uses a feature that needs it (none yet).
+   */
+  cluster?: boolean | 'auto';
 }
 ```
 

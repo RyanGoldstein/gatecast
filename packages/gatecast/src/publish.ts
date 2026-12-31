@@ -5,6 +5,8 @@ import { deliverSignal, isSignal } from './peer-mesh.js';
 import { dispatchToTopicHandlers } from './topic-handlers.js';
 import { debug } from './debug.js';
 import { getInstruments } from './telemetry.js';
+import { CLUSTER_TOPIC } from './cluster-route.js';
+import { receiveClusterMessage } from './cluster.js';
 
 /**
  * Publish a message to all locally-connected subscribers matching the topic.
@@ -12,6 +14,11 @@ import { getInstruments } from './telemetry.js';
  * Returns the number of recipients.
  */
 export function publishToSubscribers(topic: string, message: Record<string, unknown>): number {
+  // Another instance's cluster message (docs/CLUSTER.md): the cluster's, never a subscriber's.
+  if (topic === CLUSTER_TOPIC) {
+    receiveClusterMessage(message);
+    return 0;
+  }
   // A peer-mesh signal from another pod: members only, never topic handlers.
   if (isSignal(message)) return deliverSignal({ ...message, topic });
 

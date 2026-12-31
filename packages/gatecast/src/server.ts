@@ -95,6 +95,8 @@ import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js'
 import { nativeAuthFor, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
 import { configureReplay, recordForReplay, replayRules, setReplayDirected } from './replay.js';
 import { publishToSubscribers } from './publish.js';
+import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
+import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
@@ -788,6 +790,16 @@ export interface ServerOptions {
    * identity across restarts is required.
    */
   instanceId?: string;
+
+  /**
+   * The cluster (docs/CLUSTER.md): instances announce themselves over the
+   * pub-sub transport every 5 s and forward each other's pod-addressed
+   * callback URLs. `'auto'` (default) runs it only when a route uses a
+   * feature that needs it — none yet — so it is off unless set to `true`.
+   * Off, nothing is published on `$gatecast.cluster` and callback URLs keep
+   * their plain form.
+   */
+  cluster?: ClusterSetting;
 }
 
 // ── Result ───────────────────────────────────────────────────────────
@@ -953,6 +965,7 @@ function deriveControlUrls(
   headers: HttpHeaders,
   surfaces: readonly ResolvedSurface[],
   callbackBaseUrl?: string,
+  routedTag?: string,
 ): { callback: ControlUrlOptions; message: ControlUrlOptions } {
   const callbackSurface = surfaceFor(surfaces, 'callback');
   const messageSurface = surfaceFor(surfaces, 'message');
@@ -987,6 +1000,7 @@ function deriveControlUrls(
 
   const callbackBase = baseFor(callbackSurface, callbackBaseUrl);
   if (callbackBase) callback.baseUrl = callbackBase;
+  if (routedTag) callback.instanceTag = routedTag;
   const messageBase = baseFor(messageSurface);
   if (messageBase) message.baseUrl = messageBase;
 
@@ -1441,6 +1455,31 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // Replay's pattern resumes: a directed transport's memory cannot vouch for new topics.
   setReplayDirected(pubsub.directed);
 
+  // The cluster (docs/CLUSTER.md): instances announce where they are reached,
+  // and forward each other's pod-addressed URLs. Only when something needs it
+  // (`cluster`): otherwise a transport carries no hellos. Routable only with
+  // `callbackBaseUrl`: without it no other instance can reach this one.
+  const clusterRoutes: object[] = [
+    ...routeEntries.map((entry) => entry.handler),
+    ...(options.hooks && typeof options.hooks === 'object' ? [options.hooks] : []),
+  ];
+  const clusterRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
+  const cluster = clusterEnabled(options.cluster, clusterRoutes)
+    ? new Cluster({
+        instanceId,
+        base: callbackBaseUrl ? deriveControlUrls({}, surfaces, callbackBaseUrl).callback.baseUrl : undefined,
+        callbackPrefix: surfaceFor(surfaces, 'callback')?.prefix ?? DEFAULT_PREFIX,
+        pubsub,
+        redis: clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined,
+      })
+    : undefined;
+  if (cluster) {
+    setCluster(cluster);
+    logInfo(`${logPrefix()}: cluster: on (instance ${cluster.tag}, ${cluster.base ? `reached at ${cluster.base}` : 'no callbackBaseUrl: known, not routable'})`);
+  }
+  // Callback URLs name their instance once another can forward to it.
+  const routedTag = cluster?.active && cluster.base ? cluster.tag : undefined;
+
   // Signals cross pods through the transport directly — not through a
   // consumer's `onPublish`, which is for content, and may store or index it.
   configurePeerMesh(options.peerMesh, (topic, message) => {
@@ -1647,6 +1686,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     bundlesFor,
     ready: readyCheck,
     originPolicy,
+    ownTag: instanceTag(instanceId),
+    cluster,
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -1937,7 +1978,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
             }
 
             const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
-            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl), connectionLimits(req, route, config), config.sseKeepAliveMs);
+            establishSSE(req, res, route, reqCtx, deriveControlUrls(req.headers, surfaces, callbackBaseUrl, routedTag), connectionLimits(req, route, config), config.sseKeepAliveMs);
             statusCode = 200;
             end();
             return;
@@ -2053,7 +2094,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       const reqCtx = buildRequestContext(req, route.backend ?? 'default', config.stripPrefix);
       handleUpgrade(
         req, socket, head, route, reqCtx, config, backends, pubsubHooks,
-        deriveControlUrls(req.headers, surfaces, callbackBaseUrl),
+        deriveControlUrls(req.headers, surfaces, callbackBaseUrl, routedTag),
         // A route's own limits win: they are enforced per connection, and this
         // connection belongs to this route.
         route.rpc ? resolveRpcLimits(route.rpc) : rpcLimits,
@@ -2176,7 +2217,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       });
     }
 
-    pubsub.start().catch((err) => {
+    pubsub.start().then(() => cluster?.start()).catch((err) => {
       logError(`${logPrefix()}: pub-sub start error:`, err);
     });
   };
@@ -2300,9 +2341,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
     stopWatchingConnections();
     stopWatchingRevocations();
-    pubsub.stop().catch((err) => {
+    (cluster ? cluster.stop().catch(() => {}) : Promise.resolve()).then(() => pubsub.stop()).catch((err) => {
       logError(`${logPrefix()}: pub-sub stop error:`, err);
     });
+    if (cluster && getCluster() === cluster) setCluster(undefined);
     auth.stop().catch((err) => {
       logError(`${logPrefix()}: auth stop error:`, err);
     });
@@ -2433,6 +2475,30 @@ async function handleCallback(
   // Collect body eagerly (needed for onRequest/onMessage)
   const rawBody = await controlBody(req, res);
   if (rawBody === undefined) return;
+
+  // A directed transport delivering a cluster message to this instance's own
+  // subscription (docs/CLUSTER.md): signed like any callback, but no route's.
+  const cluster = getCluster();
+  if (cluster && connectionId === cluster.connectionId) {
+    if (!verifySignature(connectionId, signature)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Invalid signature' }));
+      return;
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      return;
+    }
+    const { topic, ...message } = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    if (topic === CLUSTER_TOPIC) cluster.receive(message);
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
 
   // Resolve route hooks
   const route = await resolveHooks(hooksInput, req);
@@ -2715,6 +2781,10 @@ interface ControlContext {
   ready: ReadyCheck;
   /** The origin allowlist: who may embed the frame (`frameCsp`). */
   originPolicy: OriginPolicy;
+  /** This instance's routing tag: a pod-addressed URL naming it is served here. */
+  ownTag: string;
+  /** The cluster, when on (`cluster`): without it any other tag is unknown. */
+  cluster?: Cluster;
 }
 
 type PublishDecoder = (
@@ -2740,6 +2810,8 @@ async function handlePublishMessage(
 
   let effectiveTopic = topic;
   let parsed: Record<string, unknown> | undefined;
+  /** The transport decoded it: it vouches for what it carried. */
+  let decoded = false;
 
   if (decodeMessage) {
     try {
@@ -2752,6 +2824,7 @@ async function handlePublishMessage(
       if (result !== undefined) {
         effectiveTopic = result.topic;
         parsed = result.message;
+        decoded = true;
       }
     } catch (err) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -2768,6 +2841,21 @@ async function handlePublishMessage(
       res.end(JSON.stringify({ error: 'Invalid JSON' }));
       return;
     }
+  }
+
+  // gatecast's own topics (docs/CLUSTER.md). A transport that delivers through
+  // this endpoint (SNS) carries cluster messages, decoded; nobody publishes
+  // to a reserved topic directly.
+  if (isReservedTopic(effectiveTopic)) {
+    if (decoded && effectiveTopic === CLUSTER_TOPIC) {
+      receiveClusterMessage(parsed);
+      res.writeHead(202, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, recipients: 0 }));
+      return;
+    }
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
   }
 
   const message: TopicMessage = { ...parsed, topic: effectiveTopic };
@@ -2828,8 +2916,36 @@ async function tryControlSurface(
   surface: ResolvedSurface,
   ctx: ControlContext,
 ): Promise<boolean> {
-  const url = req.url ?? '/';
+  let url = req.url ?? '/';
   const { prefix } = surface;
+
+  // ── a pod-addressed URL, `{prefix}/i/{tag}/…` (docs/CLUSTER.md) ────
+  if (parseRoutedPath(url, prefix)) {
+    const { cluster, ownTag } = ctx;
+    const hopped = req.headers[HOP_HEADER] !== undefined;
+    const tag = parseRoutedPath(url, prefix)!.tag;
+    const base = cluster && tag !== ownTag && !hopped ? await cluster.baseOf(tag) : undefined;
+    const decision = routeDecision({ url, prefix, ownTag, hopped, hosted: [...surface.endpoints], baseOf: () => base });
+    switch (decision.kind) {
+      case 'none':
+        break;
+      case 'local':
+        req.url = decision.path;
+        url = decision.path;
+        break;
+      case 'forward':
+        await forwardRouted(req, res, decision.url);
+        return true;
+      case 'loop':
+        res.writeHead(508, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Loop detected' }));
+        return true;
+      case 'unknown':
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unknown instance' }));
+        return true;
+    }
+  }
 
   const methodNotAllowed = (): true => {
     res.writeHead(405, { 'Content-Type': 'application/json' });

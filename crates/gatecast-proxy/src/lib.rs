@@ -29,6 +29,7 @@ pub mod auth;
 pub mod auth_config;
 pub mod chunks;
 pub mod client_message;
+pub mod cluster;
 pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
@@ -1963,6 +1964,17 @@ fn callback_base(headers: &http::HeaderMap, config: &ProxyConfig) -> String {
     }
 }
 
+/// Where other instances reach this one (docs/CLUSTER.md): `callback_base_url`,
+/// with the callback surface's dedicated port when it has one. `None` without
+/// `callback_base_url` — then no other instance can reach this one.
+pub fn cluster_base(config: &ProxyConfig) -> Option<String> {
+    let base = config.callback_base_url.as_deref()?.trim_end_matches('/');
+    Some(match config.callback_port {
+        Some(port) => with_port(base, port),
+        None => base.to_string(),
+    })
+}
+
 /// The base a connection's MESSAGE url is built on — `baseFor(messageSurface)`:
 /// the dedicated port of the surface hosting `message`, else the request's own.
 fn message_base(headers: &http::HeaderMap, config: &ProxyConfig) -> String {
@@ -2629,12 +2641,45 @@ async fn serve_control(
 
     // Derived here rather than passed in: two sources for one value is how they
     // come to disagree.
-    let path = parts
+    let mut path = parts
         .uri
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/")
         .to_string();
+
+    // ── a pod-addressed URL, `{prefix}/i/{tag}/…` (docs/CLUSTER.md) ────
+    //
+    // The surface was matched on the endpoint the URL names, so it hosts it.
+    if let Some(routed) = gatecast_core::cluster::parse_routed_path(&path, control_prefix) {
+        let cluster = control.cluster().cloned();
+        // Our own tag is served with the cluster off too; any other is then unknown.
+        let own = gatecast_core::cluster::instance_tag(control.instance_id());
+        let hopped = parts.headers.contains_key(gatecast_core::cluster::HOP_HEADER);
+        let base = match &cluster {
+            Some(c) if routed.tag != own && !hopped => c.base_of(&routed.tag).await,
+            _ => None,
+        };
+        match gatecast_core::cluster::route_decision(&path, control_prefix, &own, hopped, &[endpoint], |_| base.clone()) {
+            gatecast_core::cluster::RouteDecision::None => {}
+            gatecast_core::cluster::RouteDecision::Local { path: local } => {
+                if let Ok(uri) = local.parse::<http::Uri>() {
+                    parts.uri = uri;
+                }
+                path = local;
+            }
+            gatecast_core::cluster::RouteDecision::Forward { url } => {
+                let cluster = cluster.expect("a forward implies a cluster");
+                return Ok(cluster.forward(parts, body, &url).await);
+            }
+            gatecast_core::cluster::RouteDecision::Loop => {
+                return Ok(error_response(StatusCode::LOOP_DETECTED, "Loop detected"));
+            }
+            gatecast_core::cluster::RouteDecision::Unknown => {
+                return Ok(error_response(StatusCode::NOT_FOUND, "Unknown instance"));
+            }
+        }
+    }
     let path = path.as_str();
 
     match endpoint {
@@ -2702,6 +2747,15 @@ async fn serve_control(
                 Ok(bytes) => bytes,
                 Err(response) => return Ok(response),
             };
+            // A directed transport delivering a cluster message to this
+            // instance's own subscription (docs/CLUSTER.md).
+            if control.cluster().is_some_and(|c| c.connection_id() == connection_id) {
+                return Ok(match control.cluster_callback(&signature, &bytes) {
+                    Delivery::BadSignature => error_response(StatusCode::FORBIDDEN, "Invalid signature"),
+                    Delivery::InvalidJson => error_response(StatusCode::BAD_REQUEST, "Invalid JSON"),
+                    _ => accepted(r#"{"ok":true}"#),
+                });
+            }
             crate::telemetry::instruments()
                 .callbacks_received
                 .add(1, &[]);
@@ -2723,14 +2777,29 @@ async fn serve_control(
             };
             // The transport may decode it first (SNS: an envelope, a
             // handshake, a signature that stands in for provenance).
-            let (topic, bytes, internal) = match control.decode_publish(&bytes, &parts.headers, &topic).await {
-                crate::pubsub::Decoded::NotDecoded => (topic, bytes, internal),
+            let (topic, bytes, internal, decoded) = match control.decode_publish(&bytes, &parts.headers, &topic).await {
+                crate::pubsub::Decoded::NotDecoded => (topic, bytes, internal, false),
                 crate::pubsub::Decoded::Handled => {
                     return Ok(json_response(StatusCode::OK, r#"{"ok":true}"#));
                 }
                 crate::pubsub::Decoded::Refused(why) => return Ok(error_response(StatusCode::BAD_REQUEST, &why)),
-                crate::pubsub::Decoded::Message { topic, body, verified } => (topic, Bytes::from(body), internal || verified),
+                crate::pubsub::Decoded::Message { topic, body, verified } => (topic, Bytes::from(body), internal || verified, true),
             };
+            // gatecast's own topics (docs/CLUSTER.md). A transport that
+            // delivers through this endpoint (SNS) carries cluster messages,
+            // decoded; nobody publishes to a reserved topic directly.
+            if gatecast_core::cluster::is_reserved_topic(&topic) {
+                if decoded && topic == gatecast_core::cluster::CLUSTER_TOPIC {
+                    if let (Some(cluster), Some(message)) = (
+                        control.cluster(),
+                        std::str::from_utf8(&bytes).ok().and_then(gatecast_core::json::parse),
+                    ) {
+                        cluster.receive(&message);
+                    }
+                    return Ok(accepted(r#"{"ok":true,"recipients":0}"#));
+                }
+                return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden"));
+            }
             // `internal` was decided from the peer address and the surface's
             // declared trust — never from a header. A publish with no live
             // connection and no provenance is still refused.

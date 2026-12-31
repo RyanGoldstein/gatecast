@@ -27,6 +27,7 @@ import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
 import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './telemetry.js';
 import { limitedAction } from './limits.js';
+import { isReservedTopic } from './cluster-route.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -119,6 +120,8 @@ async function decide(
   route: ResolvedRoute,
   ctx: TopicAuthContext,
 ): Promise<{ decision: TopicAuthDecision; outcome: DecisionOutcome }> {
+  // gatecast's own topics (docs/CLUSTER.md): refused before any hook, never cached.
+  if (isReservedTopic(ctx.topic)) return { decision: { allowed: false }, outcome: 'deny' };
   if (!route.onTopicAuth) return { decision: { allowed: true }, outcome: 'allow' };
   const key = keyFor(ctx);
   const cached = decisions.get(key, Date.now());
