@@ -1,0 +1,96 @@
+crates/gatecast-proxy/src/cluster.rs
+  s_c839e404d51af9::t_61b4901d8c3dee 1-289
+  s_c839e404d51af9::t_2ae90090600138 290
+packages/gatecast/test/cross-runtime/cluster.parity.test.ts
+  s_c839e404d51af9::t_0313c1fee946f5 1-247
+  s_c839e404d51af9::t_00db7d91956274 248-252
+docs/CLUSTER.md
+  s_c839e404d51af9::t_a15c85871f3c32 22
+  s_c839e404d51af9::t_346bce7c530acc 1-21,23-61
+  s_c839e404d51af9::t_f3a0001d9702e9 62-74
+packages/gatecast/test/cluster.test.ts
+  s_c839e404d51af9::t_a243f4cb63d804 1-251
+  s_c839e404d51af9::t_9f9bb8942cb1e2 252-313
+packages/gatecast/src/cluster.ts
+  s_c839e404d51af9::t_afb1f09b45657a 1-293
+packages/gatecast/README.md
+  s_c839e404d51af9::t_7e7d4ea8c73dca 209-215
+crates/gatecast-core/src/cluster.rs
+  s_c839e404d51af9::t_8f1c67705c9329 34-60
+  s_c839e404d51af9::t_cf2aa2cd5ce9df 1-10,12-33,61-127,129,132-133,137,141,146-191,194-206,213-288
+  s_c839e404d51af9::t_ebabfcba1d0111 11
+  s_c839e404d51af9::t_4c6ca0a8fe59d2 128
+  s_c839e404d51af9::t_0b49c9d113ddac 130-131
+  s_c839e404d51af9::t_b67a693ecb99ca 134-136
+  s_c839e404d51af9::t_9b9063621f7889 138-140
+  s_c839e404d51af9::t_d6011356fd093b 142-145
+  s_c839e404d51af9::t_22e4bd5e516df2 192-193
+  s_c839e404d51af9::t_3f9971856e473b 207-212
+crates/gatecast-proxy/tests/cluster.rs
+  s_c839e404d51af9::t_48eb93e5bcd8fc 1-231
+  s_c839e404d51af9::t_fed3cf91046ece 232-261
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_dbbd3645288548 150,651-661
+  s_c839e404d51af9::t_e6a1840179fc9d 147-149
+  s_c839e404d51af9::t_dd7209e30f711d 151-152
+  s_c839e404d51af9::t_ab1e036d28e91a 650
+  s_c839e404d51af9::t_9b6f956ba650f4 114-117,142-146
+packages/gatecast/src/cluster-route.ts
+  s_c839e404d51af9::t_2e3ae6f8e27d79 1-28,52-185,188-217
+  s_c839e404d51af9::t_bbb7a3f5aad139 29-51
+  s_b9854ab8241969::t_8dfeb30a8cf495 186-187
+CHANGELOG.md
+  s_c839e404d51af9::t_49c8dd20d6d7a4 7
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_aeffa7cbb6cd47 14
+crates/gatecast-core/src/surfaces.rs
+  s_c839e404d51af9::t_8ae8ca5ce7bd22 362-366
+crates/gatecast-core/tests/cluster.rs
+  s_c839e404d51af9::t_ce33e4518cf0c7 1-119
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_7e82e1ca4803ac 104-105,290,388-442,496-502,829-832,1420-1434
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_b4eba4fd5b279f 32,1967-1977,2644,2650-2682,2750-2758,2780-2781,2786,2788-2802
+crates/gatecast-proxy/src/pubsub/redis.rs
+  s_c839e404d51af9::t_c0208e7b3ffbb4 366-383
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_00aef295a673ed 772,774-775,792-794,806-808,1332,1351-1353,1388-1390,1509-1530
+packages/gatecast/src/connections.ts
+  s_c839e404d51af9::t_653ee10d03ab13 173-178,188-190,192,196
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_4a78548cb507e1 165-172
+packages/gatecast/src/publish.ts
+  s_c839e404d51af9::t_21f92f567c87c6 8-9,17-21
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_347d191000e541 30,123-124
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_95e892dc19173e 98-99,793-802,968,1003,1458-1482,1689-1690,1981,2097,2220,2344,2347,2479-2502,2784-2787,2813-2814,2827,2846-2860,2919,2922-2949
+packages/gatecast/src/surfaces.ts
+  s_c839e404d51af9::t_aa0c1882377904 1,367-372
+packages/gatecast/test/fixtures/cluster.json
+  s_c839e404d51af9::t_cc81efa3313728 1-571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a3db1d6d2f41887cee27ac881f035ae1481fd522",
+  "prompts": {},
+  "sessions": {
+    "s_b9854ab8241969": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1fd91a62-23b4-4005-9f98-e3435a20d894",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    },
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
