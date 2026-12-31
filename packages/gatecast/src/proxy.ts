@@ -39,6 +39,8 @@ export interface ResolvedRoute extends ProxyHooks {
   backend?: string | BackendEntry;
   /** Whether this route may hold a realtime connection — see `RouteHandler.messaging`. */
   messaging?: boolean;
+  /** `messaging.byReference`, checked: frames larger than `minBytes` go by reference (docs/BY-REFERENCE.md). */
+  byReference?: import('./by-reference-rules.js').ByReferenceRule;
   /** Stable route identifier — see `RouteHandler.name`. */
   name?: string;
   /** The compiled `transcode` option, when the route has one. */

@@ -236,12 +236,15 @@ pub(crate) fn accept(
 
 /// `{connectionId, callbackUrl, messageUrl}` — the first message on every
 /// connection, with ABSOLUTE URLs as TypeScript sends (`base_url` is the
-/// request's `scheme://host`). Built through the JSON writer.
+/// request's `scheme://host`). Built through the JSON writer. The message URL
+/// is kept too: frames kept by reference are fetched there.
 pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base: &str, base_url: &str) -> String {
+    let message_url = control.message_url(base_url, id);
+    control.set_message_url(id, &message_url);
     let mut fields = gatecast_core::json::Map::new();
     fields.insert("connectionId".to_string(), Value::String(id.to_string()));
     fields.insert("callbackUrl".to_string(), Value::String(control.callback_url(callback_base, id)));
-    fields.insert("messageUrl".to_string(), Value::String(control.message_url(base_url, id)));
+    fields.insert("messageUrl".to_string(), Value::String(message_url));
     Value::Object(fields).to_string()
 }
 
@@ -493,11 +496,15 @@ async fn run<S>(
     let mut assembler = Assembler::new(limits);
     let mut pending = Vec::new();
     let mut chunk = vec![0u8; 8192];
+    // The connection details go first, as they are; every frame after them
+    // may go by reference (docs/BY-REFERENCE.md).
+    let mut greeted = false;
 
     loop {
         tokio::select! {
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
+                let message = if greeted { control.egress(id, message) } else { greeted = true; message };
                 // `gatecast.binary.v1`: every frame the gateway sends becomes a
                 // binary frame (header, then any payload). ⇄ TypeScript `push`.
                 let frame = if binary {

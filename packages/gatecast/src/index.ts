@@ -171,9 +171,15 @@ export type { RoutedPath, RouteDecision, RouteInput, ClusterMessage, HelloMessag
 export { getCluster } from './cluster.js';
 export {
   leadershipRules, ruleFor as leadershipRuleFor, pickLeader, graceHold, compareMembers, boardJoin, boardLeave, boardReap, boardRead,
-  boardSetState, boardGetState, emptyBoard, leadershipKeys, wireLeader, wireState, stateFrame, stateWantedFrame, joinWithState, heldToRelease, frameIds, DEFAULT_HOLD_MAX,
+  boardSetState, boardGetState, emptyBoard, leadershipKeys, wireLeader, wireState, stateFrame, stateWantedFrame, joinWithState, joinWaits, heldToRelease, frameIds, DEFAULT_HOLD_MAX,
   membersMessages, mergeMemberParts, DEFAULT_STATE_MAX_BYTES, MEMBERS_MESSAGE_MAX_BYTES,
+  TransferBook, transferWanted, replyUrlAllowed, TRANSFER_WAIT_MS, TRANSFER_REQUEST_HEADER,
 } from './leadership-rules.js';
+export {
+  messagingEnabled, byReferenceRule, byRefWanted, byRefUrl, byRefFrame, refQuery, RefStore,
+  BY_REFERENCE_DEFAULT_TTL_MS, BY_REFERENCE_DEFAULT_MAX_HELD_BYTES, BY_REFERENCE_CONTENT_TYPE,
+} from './by-reference-rules.js';
+export type { MessagingOption, ByReferenceOption, ByReferenceRule } from './by-reference-rules.js';
 export type {
   LeadershipOption, LeadershipTopicOption, LeadershipRule, Member as LeadershipMember, Board as LeadershipBoard,
   Outcome as LeadershipOutcome, LeaderId, WireLeader, TopicState, StoredState, StateAnswer, StateJoin, WireMember,

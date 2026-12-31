@@ -10,6 +10,7 @@ import { resolveCors, type CorsOption, type CorsPolicy } from './cors-core.js';
 import { ConnectionCaps, resolveRateLimit, type ConnectionCapsOption, type RateLimit, type RateLimitOption } from './rate-limit-core.js';
 import { resolveRouteSession, type ResolvedSession, type SessionAcceptOptions, type SessionMintOptions } from './session.js';
 import { compileUpstreamLog, type UpstreamLog, type UpstreamLogSetting } from './upstream-log.js';
+import { byReferenceRule, type ByReferenceRule } from './by-reference-rules.js';
 
 /** `limits` on a route: what applies to requests and connections on it. */
 export interface RouteLimitsOption {
@@ -38,6 +39,8 @@ export interface CompiledRouteOptions {
   cors?: CorsPolicy;
   /** `logUpstream`, checked. */
   upstreamLog?: UpstreamLog;
+  /** `messaging.byReference`, checked (docs/BY-REFERENCE.md). */
+  byReference?: ByReferenceRule;
 }
 
 const compiled = new WeakMap<object, CompiledRouteOptions>();
@@ -49,6 +52,7 @@ export interface RouteOptionFields {
   session?: RouteSessionOption;
   cors?: CorsOption;
   logUpstream?: UpstreamLogSetting;
+  messaging?: unknown;
 }
 
 /** Check and compile a handler's options at start-up, naming the route if one is wrong. */
@@ -79,6 +83,7 @@ export function compileRouteOptions(routeName: string, handler: RouteOptionField
       session: handler.session === undefined ? undefined : resolveRouteSession(handler.session),
       cors: handler.cors === undefined ? undefined : resolveCors(handler.cors),
       upstreamLog: handler.logUpstream === undefined ? undefined : compileUpstreamLog(handler.logUpstream),
+      byReference: byReferenceRule(handler.messaging),
     };
     compiled.set(handler, result);
     return result;

@@ -11,8 +11,9 @@
 // Only regenerate for an intended change, and read the diff.
 import { writeFileSync } from 'node:fs';
 import {
-  boardGetState, boardJoin, boardLeave, boardReap, boardRead, boardSetState, emptyBoard, graceHold, joinWithState, leadershipKeys,
+  boardGetState, boardJoin, boardLeave, boardReap, boardRead, boardSetState, emptyBoard, graceHold, joinWithState, joinWaits, leadershipKeys,
   leadershipRules, membersMessages, pickLeader, ruleFor, stateWantedFrame, heldToRelease, wireLeader,
+  TransferBook, transferWanted, replyUrlAllowed, TRANSFER_WAIT_MS,
 } from '../packages/gatecast/dist/leadership-rules.js';
 
 const OUT = new URL('../packages/gatecast/test/fixtures/leadership.json', import.meta.url);
@@ -181,6 +182,20 @@ const joinCases = [
 ];
 const joins = joinCases.map((c) => ({ ...c, ...joinWithState(c.topic, c.state, c.resumeGiven, c.afterCovers) }));
 
+// ── which subscribers wait for the next state ──
+// `state` absent: no state frame was sent (an exact resume).
+const joinWaitCases = [
+  { name: 'sent state: null', stateConfigured: true, state: null, replyGap: false },
+  { name: 'sent state: null, a resume that was a gap', stateConfigured: true, state: null, replyGap: true },
+  { name: 'sent a state, then the replay after it', stateConfigured: true, state: st, replyGap: false },
+  { name: 'sent a state whose covers was trimmed from replay', stateConfigured: true, state: st, replyGap: true },
+  { name: 'sent a state, then more live messages than the hold keeps', stateConfigured: true, state: st, replyGap: true },
+  { name: 'an exact resume: no state sent', stateConfigured: true, replyGap: false },
+  { name: 'an exact resume whose hold overflowed: no state sent', stateConfigured: true, replyGap: true },
+  { name: 'a led topic without state, a resume that was a gap', stateConfigured: false, replyGap: true },
+];
+const joinWaitsCases = joinWaitCases.map((c) => ({ ...c, waits: joinWaits(c.stateConfigured, c.state, c.replyGap) }));
+
 // ── transport-only member lists, in parts ──
 // In the wire's key order: c, p?, e, j, h?.
 const wm = (n, extra = {}) => {
@@ -220,8 +235,50 @@ const wire = [
   { leader: null, term: 4, recipient: 'c1' },
 ].map((c) => ({ ...c, wire: wireLeader(c.leader ?? undefined, c.term, c.recipient) }));
 
+// ── moving the state between instances (transport only) ──
+// A book's steps: request (topic, id, now, fresh?) → the id waited on and
+// whether it is shared; answer (id, now) → the topic accepted, or null;
+// timeout (id) → whether it was still pending; expire (now) → the ids gone.
+const Q = (topic, id, now, fresh = false) => ({ op: 'request', topic, id, now, fresh });
+const A = (id, now) => ({ op: 'answer', id, now });
+const T = (id) => ({ op: 'timeout', id });
+const E = (now) => ({ op: 'expire', now });
+const transferScenarios = [
+  { name: 'joiners for one topic share a request; it is answered once', steps: [Q('doc.1', 'r1', 0), Q('doc.1', 'r2', 500), Q('doc.2', 'r3', 600), A('r1', 900), A('r1', 950), Q('doc.1', 'r4', 1000)] },
+  { name: 'an answer after the wait is discarded', steps: [Q('doc.1', 'r1', 0), A('r1', TRANSFER_WAIT_MS), Q('doc.1', 'r2', TRANSFER_WAIT_MS)] },
+  { name: 'an answer just in time is taken', steps: [Q('doc.1', 'r1', 0), A('r1', TRANSFER_WAIT_MS - 1)] },
+  { name: 'the wait ends: the request is no longer pending, and is not answered', steps: [Q('doc.1', 'r1', 0), T('r1'), T('r1'), A('r1', 10)] },
+  { name: 'an unknown id is never taken', steps: [Q('doc.1', 'r1', 0), A('nope', 10), A('r1', 20)] },
+  { name: 'a fresh request does not share; the older one is still answered', steps: [Q('doc.1', 'r1', 0), Q('doc.1', 'r2', 100, true), Q('doc.1', 'r3', 200), A('r1', 300), A('r2', 400)] },
+  { name: 'expired requests are forgotten', steps: [Q('doc.1', 'r1', 0), Q('doc.2', 'r2', 1500), E(TRANSFER_WAIT_MS + 1), A('r2', TRANSFER_WAIT_MS + 2)] },
+];
+const transferBooks = transferScenarios.map(({ name, steps }) => {
+  const book = new TransferBook();
+  return {
+    name,
+    steps: steps.map((step) => {
+      const result = step.op === 'request' ? book.request(step.topic, step.id, step.now, step.fresh)
+        : step.op === 'answer' ? book.answer(step.id, step.now) ?? null
+        : step.op === 'timeout' ? book.timeout(step.id)
+        : book.expire(step.now);
+      return { ...step, result, pending: book.size };
+    }),
+  };
+});
+const transferWantedCases = [[0, 0], [1, 0], [0, 1], [3, 60000]].map(([otherMembers, keepMs]) => ({ otherMembers, keepMs, wanted: transferWanted(otherMembers, keepMs) }));
+const replyUrlCases = [
+  ['http://10.0.0.2:9001/_/i/abc/callback/cluster:x/sig', 'http://10.0.0.2:9001'],
+  ['http://10.0.0.2:9001/_/i/abc/callback/cluster:x/sig', 'http://10.0.0.2:9001/'],
+  ['http://10.0.0.2:90011/_/callback/x/sig', 'http://10.0.0.2:9001'],
+  ['http://evil.example/_/callback/x/sig', 'http://10.0.0.2:9001'],
+  ['http://10.0.0.2:9001', 'http://10.0.0.2:9001'],
+  ['http://10.0.0.2:9001/x', undefined],
+  ['http://10.0.0.2:9001/x', ''],
+].map(([replyUrl, base]) => ({ replyUrl, base: base ?? null, allowed: replyUrlAllowed(replyUrl, base) }));
+
 writeFileSync(OUT, JSON.stringify({
   rules, ruleFor: { option: JSON.stringify(someOption), rules: someRules, cases: ruleForCases }, pick, grace, keys, boards, wire,
-  stateBoards, joins, wanted: { topic: 'doc.1', frame: stateWantedFrame('doc.1') }, members, held,
+  stateBoards, joins, joinWaits: joinWaitsCases, wanted: { topic: 'doc.1', frame: stateWantedFrame('doc.1') }, members, held,
+  transfer: { waitMs: TRANSFER_WAIT_MS, books: transferBooks, wanted: transferWantedCases, replyUrls: replyUrlCases },
 }, null, 2) + '\n');
 console.log('wrote', OUT.pathname);

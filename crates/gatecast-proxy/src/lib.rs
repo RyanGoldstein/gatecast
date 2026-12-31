@@ -1416,9 +1416,13 @@ async fn forward(
                 // reading it here would let anyone on the internet publish as
                 // a backend. The peer address is the only thing a client
                 // cannot choose.
+                // A GET with a query on `message` is a frame kept by reference
+                // (docs/BY-REFERENCE.md).
+                let ref_get = endpoint == "message" && parts.method == http::Method::GET && parts.uri.query().is_some();
                 // An SSE client's message is checked against the origin
-                // allowlist exactly as a connection is (TypeScript kind 'message').
-                if endpoint == "message" && parts.method == http::Method::POST {
+                // allowlist exactly as a connection is (TypeScript kind
+                // 'message'), and so is a GET for a frame kept by reference.
+                if endpoint == "message" && (parts.method == http::Method::POST || ref_get) {
                     let origin = parts
                         .headers
                         .get(http::header::ORIGIN)
@@ -1448,6 +1452,7 @@ async fn forward(
                 // for anything.
                 if matches!(endpoint.as_str(), "publish" | "callback" | "message")
                     && parts.method != http::Method::POST
+                    && !ref_get
                 {
                     return Ok(error_response(
                         StatusCode::METHOD_NOT_ALLOWED,
@@ -1868,6 +1873,7 @@ async fn admit(
             .unwrap_or("/")
             .to_string(),
         backend: found.backend.clone(),
+        by_reference: found.by_reference,
         headers: (!config.connection_headers.is_empty()).then(|| {
             config
                 .connection_headers
@@ -2046,7 +2052,14 @@ fn open_sse(
         id: id.clone(),
     };
     let span = crate::telemetry::connection_span("sse", &id);
-    let messages = tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(|chunk| crate::control::sse_frame(&chunk));
+    // The connection details go first, as they are; every frame after them
+    // may go by reference (docs/BY-REFERENCE.md).
+    let (egress, egress_id) = (Arc::clone(&control), id.clone());
+    let mut greeted = false;
+    let messages = tokio_stream::wrappers::UnboundedReceiverStream::new(rx).map(move |chunk| {
+        let chunk = if greeted { egress.egress(&egress_id, chunk) } else { greeted = true; chunk };
+        crate::control::sse_frame(&chunk)
+    });
     // `: keepalive` comments: EventSource ignores them, and a proxy in front
     // (CloudFront's origin read timeout) sees bytes instead of a silent
     // stream. The stream ends with the messages, never on the timer. ⇄ TypeScript.
@@ -2710,6 +2723,13 @@ async fn serve_control(
         // connection. Anything that is not a pub-sub action would be forwarded
         // to the backend there; that is not implemented here (PARITY-MESSAGING.md).
         "message" => {
+            // A frame kept by reference, fetched once (docs/BY-REFERENCE.md).
+            if parts.method == http::Method::GET && parts.uri.query().is_some() {
+                let Some(ControlPath::Message { connection_id }) = parse_control_path(path, control_prefix) else {
+                    return Ok(error_response(StatusCode::BAD_REQUEST, "malformed message path"));
+                };
+                return Ok(serve_ref_get(&control, &connection_id, parts, config, peer).await);
+            }
             if parts.method != http::Method::POST {
                 return Ok(error_response(
                     StatusCode::METHOD_NOT_ALLOWED,
@@ -2749,6 +2769,13 @@ async fn serve_control(
                     "malformed callback path",
                 ));
             };
+            // Another instance answering this one's `state.request`
+            // (docs/LEADERSHIP.md): raw bytes, read up to the topic's `maxBytes`.
+            if control.cluster().is_some_and(|c| c.connection_id() == connection_id)
+                && parts.headers.contains_key(gatecast_core::leadership::TRANSFER_REQUEST_HEADER)
+            {
+                return Ok(serve_transfer_answer(&control, &connection_id, &signature, parts, body).await);
+            }
             let bytes = match collect_bounded(body).await {
                 Ok(bytes) => bytes,
                 Err(response) => return Ok(response),
@@ -3151,6 +3178,76 @@ async fn serve_state_upload(
     }
     let (status, reply) = control.state_upload(id, topic, term, covers, &bytes).await;
     message_json(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), reply)
+}
+
+/// Another instance's answer to this one's `state.request` (docs/LEADERSHIP.md),
+/// POSTed to its cluster callback URL — TypeScript's `handleTransferAnswer`:
+/// the signature first (403), the content type and `Gatecast-Covers` /
+/// `Gatecast-Term` (400), then the request id — pending, once, in time —
+/// (404, nothing read), the body up to the topic's `maxBytes` (413).
+async fn serve_transfer_answer(
+    control: &Arc<crate::control::ControlPlane>,
+    connection_id: &str,
+    signature: &str,
+    parts: &http::request::Parts,
+    body: UpstreamBody,
+) -> Response<ProxyBody> {
+    use http_body_util::BodyExt;
+    if !control.verify_callback(connection_id, signature) {
+        return error_response(StatusCode::FORBIDDEN, "Invalid signature");
+    }
+    let text = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let octets = text("content-type").is_some_and(|t| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/octet-stream"));
+    let request_id = text(gatecast_core::leadership::TRANSFER_REQUEST_HEADER).unwrap_or_default();
+    let (Some(covers), Some(term)) = (text("gatecast-covers"), text("gatecast-term").as_deref().and_then(upload_term)) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid");
+    };
+    if !octets {
+        return error_response(StatusCode::BAD_REQUEST, "invalid");
+    }
+    let Some(leadership) = control.leadership() else { return error_response(StatusCode::NOT_FOUND, "Not found") };
+    let Some(limit) = leadership.transfer_limit(&request_id) else { return error_response(StatusCode::NOT_FOUND, "Not found") };
+    let bytes = match http_body_util::Limited::new(body, limit as usize).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        }
+    };
+    if !leadership.accept_transfer(&request_id, &covers, term, &bytes) {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    json_response(StatusCode::OK, r#"{"ok":true}"#)
+}
+
+/// A GET for a frame kept by reference (docs/BY-REFERENCE.md) — TypeScript's
+/// `handleRefGet`: authorized as every message request (the route's auth on
+/// this request, `limits.rate` on messages, `on_request`), then the frame,
+/// once. Unknown, used, expired and another connection's refs all answer the
+/// same 404.
+async fn serve_ref_get(
+    control: &Arc<crate::control::ControlPlane>,
+    id: &str,
+    parts: &http::request::Parts,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+) -> Response<ProxyBody> {
+    if let Err(response) = message_preamble(control, id, parts, config, peer).await {
+        return response;
+    }
+    let found = gatecast_core::by_reference::ref_query(parts.uri.query().unwrap_or("")).and_then(|ref_id| control.take_ref(id, &ref_id));
+    let Some(body) = found else {
+        gatecast_core::dp_debug!("[byref] GET connectionId={id}: not found");
+        let mut response = error_response(StatusCode::NOT_FOUND, "Not found");
+        response.headers_mut().insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+        return response;
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", gatecast_core::by_reference::CONTENT_TYPE)
+        .header("cache-control", "no-store")
+        .body(Full::new(body).map_err(|never| match never {}).boxed())
+        .expect("kept frame builds")
 }
 
 /// What every message POST goes through first, as TypeScript's

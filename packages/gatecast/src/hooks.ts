@@ -414,8 +414,12 @@ export interface RouteHandler {
    *
    * Enabling it is what makes this route need the `client`, `worker`, `message`
    * and `callback` control endpoints — see `resolveSurfaces`.
+   *
+   * An object turns it on too, with options: `{ byReference: { minBytes,
+   * ttlMs?, maxHeldBytes? } }` sends frames larger than `minBytes` by
+   * reference, fetched by GET (docs/BY-REFERENCE.md).
    */
-  messaging?: boolean;
+  messaging?: boolean | import('./by-reference-rules.js').MessagingOption;
 
   /**
    * The WebSocket protocols this messaging route serves (`docs/TYPED-STREAMS.md`):

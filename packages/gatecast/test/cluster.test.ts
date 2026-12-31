@@ -96,6 +96,14 @@ describe('the cluster option', () => {
     expect(clusterEnabled(false, routes)).toBe(false);
     expect(() => clusterEnabled('yes' as never, routes)).toThrow(/cluster must be/);
   });
+
+  it('⚠ is on by default for a route fetching large frames by reference (messaging.byReference)', () => {
+    const routes = [{ messaging: { byReference: { minBytes: 1024 } } }];
+    expect(clusterNeeded(routes)).toBe(true);
+    expect(clusterEnabled(undefined, routes)).toBe(true);
+    expect(clusterEnabled(false, routes)).toBe(false);
+    expect(clusterNeeded([{ messaging: {} }])).toBe(false);
+  });
 });
 
 // ── A server ─────────────────────────────────────────────────────────────

@@ -583,11 +583,11 @@ async fn TRANSPORT_ONLY_a_joiner_on_an_instance_without_a_copy_gets_state_null_a
     let set = map(r#"{"dataBase64":"AQ==","covers":"id-1","term":1}"#);
     assert_eq!(one.state_action("a", "doc.5", None, &set).await.as_deref(), Some(r#"{"topic":"doc.5","action":"state","ok":true}"#));
     assert_eq!(one.topic_state("doc.5").await.map(|s| (s.bytes, s.covers, s.term)), Some((vec![1], "id-1".to_string(), 1)));
-    assert!(two.topic_state("doc.5").await.is_none(), "no copy on two: moving it is a later step");
+    assert!(two.topic_state("doc.5").await.is_none(), "no copy on two, and no base: nobody can answer it");
     until("state.changed is sent", || {
         let sent = fleet.sent.lock().unwrap().iter().any(|m| {
             let text = Value::Object(m.clone()).to_string();
-            text.contains(r#""op":"state.changed""#) && text.contains(r#""topic":"doc.5""#) && text.contains(r#""term":1"#)
+            text.contains(r#""op":"state.changed""#) && text.contains(r#""subject":"doc.5""#) && text.contains(r#""term":1"#)
         });
         async move { sent }
     })
@@ -812,4 +812,389 @@ async fn STATE_more_live_messages_than_replay_keeps_while_a_joiner_waits_a_gap_a
     gate.open.notify_one();
     assert_eq!(data(&joining.await.unwrap()), r#"{"replayed":0,"gap":true}"#);
     assert_eq!(order(&frames(&mut b)), ["state", "n4"]);
+}
+
+// ── Moving the state between instances (transport only) ────────────────────
+
+/// Leadership on `plane`, reachable at `base` (another instance answers there).
+async fn lead_at(plane: &Arc<ControlPlane>, option: &str, base: &str) -> Arc<Leadership> {
+    let cluster = plane.enable_cluster(Some(base), None);
+    cluster.set_timing(50, 500);
+    cluster.start().await;
+    let leadership = Leadership::new(plane, rules(option), cluster, None);
+    plane.set_leadership(Arc::clone(&leadership));
+    leadership.start();
+    leadership
+}
+
+/// A POST as the holder sends it: its path and headers, and its body.
+type Post = (String, Vec<(String, String)>, Vec<u8>);
+
+/// Stands in for an instance's cluster callback: every POST is recorded and
+/// handed to `leadership.accept_transfer`, answered 200 or 404 as it says.
+async fn transfer_inbox(leadership: Arc<Mutex<Option<Arc<Leadership>>>>) -> (String, Arc<Mutex<Vec<Post>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts: Arc<Mutex<Vec<Post>>> = Arc::default();
+    let seen = Arc::clone(&posts);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let (leadership, seen) = (Arc::clone(&leadership), Arc::clone(&seen));
+            tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, body_start) = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (String::from_utf8_lossy(&buffer[..end]).into_owned(), end + 4);
+                    }
+                };
+                let mut lines = head.split("\r\n");
+                let path = lines.next().unwrap_or("").split(' ').nth(1).unwrap_or("").to_string();
+                let headers: Vec<(String, String)> =
+                    lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+                let header = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap_or_default();
+                let length: usize = header("content-length").parse().unwrap_or(0);
+                let mut body = buffer[body_start..].to_vec();
+                while body.len() < length {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let taken = leadership.lock().unwrap().as_ref().is_some_and(|l| {
+                    l.accept_transfer(&header("gatecast-request"), &header("gatecast-covers"), header("gatecast-term").parse().unwrap_or(0), &body)
+                });
+                seen.lock().unwrap().push((path, headers, body));
+                let answer = if taken { "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok" } else { "HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\n\r\nno" };
+                let _ = stream.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (base, posts)
+}
+
+fn requests(fleet: &Fleet, topic: &str) -> Vec<gatecast_core::json::Map> {
+    fleet
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| matches!(m.get("op"), Some(Value::String(op)) if op == "state.request") && matches!(m.get("subject"), Some(Value::String(t)) if t == topic))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn TRANSPORT_ONLY_a_joiner_without_a_copy_gets_the_holders_state_moved_once_shared_and_kept() {
+    let fleet = Arc::new(Fleet::default());
+    let (one, _) = fleet.join();
+    let (two, _) = fleet.join();
+    let option = r#"{"topics":{"doc.*":{"state":{}}}}"#;
+    let slot: Arc<Mutex<Option<Arc<Leadership>>>> = Arc::default();
+    let (base, posts) = transfer_inbox(Arc::clone(&slot)).await;
+    let lead_one = lead(&one, option, None).await;
+    let lead_two = lead_at(&two, option, &base).await;
+    *slot.lock().unwrap() = Some(Arc::clone(&lead_two));
+    let _a = connect(&one, "a", Some("w1"));
+    let mut b = connect(&two, "b", Some("w2"));
+    let mut c = connect(&two, "c", Some("w3"));
+    let mut d = connect(&two, "d", Some("w4"));
+    one.subscribe_action("a", "doc.1", None).await;
+    let set = map(r#"{"dataBase64":"AQID","covers":"id-1","term":1}"#);
+    assert_eq!(one.state_action("a", "doc.1", None, &set).await.as_deref(), Some(r#"{"topic":"doc.1","action":"state","ok":true}"#));
+    // One knows where two is reached (its hello), and two knows a leads.
+    until("two knows a leads", || async { two.leader("doc.1").await.is_some_and(|l| l.connection_id == "a") }).await;
+    until("one knows two's base", || {
+        let known = one.cluster().unwrap().base_known(two.cluster().unwrap().tag()).is_some();
+        async move { known }
+    })
+    .await;
+
+    // Two joiners at once share one request.
+    let (two_b, two_c) = (Arc::clone(&two), Arc::clone(&two));
+    let (rb, rc) = tokio::join!(two_b.subscribe_action("b", "doc.1", None), two_c.subscribe_action("c", "doc.1", None));
+    assert!(rb.contains(r#""leader":{"connectionId":"a""#), "{rb}");
+    assert!(rc.contains(r#""leader":{"connectionId":"a""#), "{rc}");
+    let state = r#"{"topic":"doc.1","action":"state","state":{"dataBase64":"AQID","covers":"id-1","term":1}}"#;
+    assert_eq!(of_action(&frames(&mut b), "state"), [state]);
+    assert_eq!(of_action(&frames(&mut c), "state"), [state]);
+    assert_eq!(requests(&fleet, "doc.1").len(), 1);
+    let request = &requests(&fleet, "doc.1")[0];
+    let Some(Value::String(reply_url)) = request.get("replyUrl") else { panic!("no replyUrl") };
+    let tag = two.cluster().unwrap().tag().to_string();
+    assert!(reply_url.starts_with(&format!("{base}/_proxy/i/{tag}/callback/cluster:")), "{reply_url}");
+    {
+        let posts = posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        let header = |name: &str| posts[0].1.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+        assert_eq!(header("content-type").as_deref(), Some("application/octet-stream"));
+        assert_eq!(header("gatecast-covers").as_deref(), Some("id-1"));
+        assert_eq!(header("gatecast-term").as_deref(), Some("1"));
+        assert_eq!(posts[0].2, [1, 2, 3]);
+        assert!(reply_url.ends_with(&posts[0].0), "{} {reply_url}", posts[0].0);
+    }
+    // Kept: a later joiner is served from it, with no request.
+    two.subscribe_action("d", "doc.1", None).await;
+    assert_eq!(of_action(&frames(&mut d), "state"), [state]);
+    assert_eq!(requests(&fleet, "doc.1").len(), 1);
+    // The request id is used: a second answer is not taken.
+    let Some(Value::String(id)) = request.get("requestId") else { panic!("no requestId") };
+    assert!(!lead_two.accept_transfer(id, "id-1", 1, &[1]));
+    lead_one.stop().await;
+    lead_two.stop().await;
+}
+
+#[tokio::test]
+async fn TRANSPORT_ONLY_no_answer_within_the_wait_is_state_null_a_late_or_wrong_answer_is_discarded_and_the_next_state_reaches_the_waiting() {
+    let fleet = Arc::new(Fleet::default());
+    let (one, _) = fleet.join();
+    let (two, _) = fleet.join();
+    let option = r#"{"topics":{"doc.*":{"state":{}}}}"#;
+    let slot: Arc<Mutex<Option<Arc<Leadership>>>> = Arc::default();
+    let (base, _posts) = transfer_inbox(Arc::clone(&slot)).await;
+    let lead_one = lead(&one, option, None).await;
+    let lead_two = lead_at(&two, option, &base).await;
+    let mut a = connect(&one, "a", Some("w1"));
+    let mut b = connect(&two, "b", Some("w2"));
+    one.subscribe_action("a", "doc.2", None).await;
+    until("two knows a leads", || async { two.leader("doc.2").await.is_some_and(|l| l.connection_id == "a") }).await;
+    until("one knows two's base", || {
+        let known = one.cluster().unwrap().base_known(two.cluster().unwrap().tag()).is_some();
+        async move { known }
+    })
+    .await;
+    // One holds no copy: nobody answers.
+    let started = std::time::Instant::now();
+    two.subscribe_action("b", "doc.2", None).await;
+    assert!(started.elapsed() >= Duration::from_millis(1900), "{:?}", started.elapsed());
+    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.2","action":"state","state":null}"#]);
+    let Some(Value::String(late)) = requests(&fleet, "doc.2")[0].get("requestId").cloned() else { panic!("no requestId") };
+    assert!(!lead_two.accept_transfer(&late, "id-0", 1, &[0]), "late");
+    until("the leader is asked", || {
+        let asked = !of_action(&frames(&mut a), "stateWanted").is_empty();
+        async move { asked }
+    })
+    .await;
+    // Answers go to two only from here; a wrong id is never taken.
+    *slot.lock().unwrap() = Some(Arc::clone(&lead_two));
+    assert!(!lead_two.accept_transfer(&"w".repeat(22), "id-1", 1, &[9]));
+    let set = map(r#"{"dataBase64":"AQ==","covers":"id-1","term":1}"#);
+    one.state_action("a", "doc.2", None, &set).await;
+    let mut got = Vec::new();
+    until("the waiting subscriber is sent the state", || {
+        got.extend(of_action(&frames(&mut b), "state").into_iter().cloned());
+        let done = !got.is_empty();
+        async move { done }
+    })
+    .await;
+    assert_eq!(got, [r#"{"topic":"doc.2","action":"state","state":{"dataBase64":"AQ==","covers":"id-1","term":1}}"#]);
+    assert_eq!(requests(&fleet, "doc.2").len(), 2);
+    lead_one.stop().await;
+    lead_two.stop().await;
+}
+
+#[tokio::test]
+async fn TRANSPORT_ONLY_a_topic_nobody_else_is_a_member_of_and_no_keepMs_is_not_asked_about() {
+    let fleet = Arc::new(Fleet::default());
+    let (one, _) = fleet.join();
+    let (two, _) = fleet.join();
+    let option = r#"{"topics":{"doc.*":{"state":{}}}}"#;
+    let (base, _posts) = transfer_inbox(Arc::default()).await;
+    let lead_one = lead(&one, option, None).await;
+    let lead_two = lead_at(&two, option, &base).await;
+    let mut b = connect(&two, "b", Some("w2"));
+    let started = std::time::Instant::now();
+    two.subscribe_action("b", "doc.3", None).await;
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.3","action":"state","state":null}"#]);
+    assert!(requests(&fleet, "doc.3").is_empty());
+    lead_one.stop().await;
+    lead_two.stop().await;
+}
+
+// ── A joiner whose state is followed by a gap waits for the next one ────────
+
+/// On `plane` (leadership and replay keeping 3 already set up there): a
+/// joiner sent a state and then a gap — `covers` trimmed from replay, or more
+/// live messages held than the hold keeps — waits like a `state: null`
+/// joiner: the leader is asked once per term and the next state is pushed to
+/// it. An exact resume never waits.
+async fn gap_joiners_wait(plane: &Arc<ControlPlane>, mode: &str) {
+    let gate = Arc::new(Gated::default());
+    let mut a = connect_gated(plane, "a", "w1", &gate);
+    let mut b = connect_gated(plane, "b", "w2", &gate);
+    let mut c = connect_gated(plane, "c", "w3", &gate);
+    let mut d = connect_gated(plane, "d", "w4", &gate);
+    let publish = |topic: &'static str, n: u32| {
+        let plane = Arc::clone(plane);
+        async move { published_id(&plane.publish_action("a", topic, None, &map(&format!(r#"{{"topic":"{topic}","n":{n}}}"#))).await) }
+    };
+    let set = |topic: &'static str, covers: String| {
+        let plane = Arc::clone(plane);
+        async move {
+            let term = plane.leader(topic).await.expect("a leads").term;
+            let answer = plane.state_action("a", topic, None, &map(&format!(r#"{{"dataBase64":"AQ==","covers":"{covers}","term":{term}}}"#))).await;
+            assert_eq!(answer.as_deref(), Some(format!(r#"{{"topic":"{topic}","action":"state","ok":true}}"#).as_str()));
+        }
+    };
+    let wanted = |rx: &mut mpsc::UnboundedReceiver<Bytes>| of_action(&frames(rx), "stateWanted").len();
+
+    // Covers trimmed from replay (it keeps 3).
+    plane.subscribe_action("a", "doc.trim", None).await;
+    frames(&mut a);
+    let id0 = publish("doc.trim", 0).await;
+    set("doc.trim", id0.clone()).await;
+    let mut last = String::new();
+    for n in 1..=3 {
+        last = publish("doc.trim", n).await;
+    }
+    assert_eq!(data(&plane.subscribe_action("b", "doc.trim", Some("s")).await), r#"{"replayed":0,"gap":true}"#, "{mode}");
+    assert!(of_action(&frames(&mut b), "state")[0].contains(&id0), "{mode}");
+    let mut asked = 0;
+    until("the leader is asked", || {
+        asked += wanted(&mut a);
+        let done = asked > 0;
+        async move { done }
+    })
+    .await;
+    // Another gap joiner in the same term: not asked again.
+    assert_eq!(data(&plane.subscribe_action("c", "doc.trim", Some("s")).await), r#"{"replayed":0,"gap":true}"#, "{mode}");
+    assert!(of_action(&frames(&mut c), "state")[0].contains(&id0), "{mode}");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    asked += wanted(&mut a);
+    assert_eq!(asked, 1, "{mode}: once per term");
+    set("doc.trim", last.clone()).await;
+    let next = format!(r#""covers":"{last}""#);
+    for (who, rx) in [("b", &mut b), ("c", &mut c)] {
+        let mut got = Vec::new();
+        until("the waiting gap joiner is sent the next state", || {
+            got.extend(of_action(&frames(rx), "state").into_iter().cloned());
+            let done = !got.is_empty();
+            async move { done }
+        })
+        .await;
+        assert_eq!(got.len(), 1, "{mode} {who}: {got:?}");
+        assert!(got[0].contains(&next), "{mode} {who}: {got:?}");
+    }
+    // An exact resume is sent no state and does not wait: the leader is not asked.
+    assert_eq!(data(&plane.subscribe_action_since("d", "doc.trim", Some("s"), Some(&last)).await), r#"{"replayed":0}"#, "{mode}");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(of_action(&frames(&mut d), "state").is_empty(), "{mode}");
+    assert_eq!(wanted(&mut a), 0, "{mode}: an exact resume does not ask");
+
+    // More live messages held than the hold keeps (replay's 3), alone: while
+    // the joiner is held the leader sets a state covering n3, so replay after
+    // it is n4 (no trim), but n1…n4 were held: the overflow is the only gap.
+    plane.subscribe_action("a", "doc.over", None).await;
+    frames(&mut a);
+    let first = publish("doc.over", 0).await;
+    set("doc.over", first).await;
+    *gate.who.lock().unwrap() = Some("b".into());
+    let joining = {
+        let plane = Arc::clone(plane);
+        tokio::spawn(async move { plane.subscribe_action("b", "doc.over", Some("s")).await })
+    };
+    gate.reached.notified().await;
+    let mut id3 = String::new();
+    for n in 1..=3 {
+        id3 = publish("doc.over", n).await;
+    }
+    set("doc.over", id3.clone()).await;
+    let newest = publish("doc.over", 4).await;
+    gate.open.notify_one();
+    assert_eq!(data(&joining.await.unwrap()), r#"{"replayed":1,"gap":true}"#, "{mode}: covers found, the hold overflowed");
+    let sent = of_action(&frames(&mut b), "state").into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(sent.len(), 1, "{mode}: {sent:?}");
+    assert!(sent[0].contains(&format!(r#""covers":"{id3}""#)), "{mode}: {sent:?}");
+    until("the leader is asked after the overflow", || {
+        let done = wanted(&mut a) > 0;
+        async move { done }
+    })
+    .await;
+    set("doc.over", newest.clone()).await;
+    let mut got = Vec::new();
+    until("the overflowed joiner is sent the next state", || {
+        got.extend(of_action(&frames(&mut b), "state").into_iter().cloned());
+        let done = !got.is_empty();
+        async move { done }
+    })
+    .await;
+    assert!(got[0].contains(&format!(r#""covers":"{newest}""#)), "{mode}: {got:?}");
+
+    // An exact resume whose hold overflows: replay had `since` (read before
+    // the hold filled), so no state is sent, but the reply says gap: true —
+    // it waits too, and the leader is asked.
+    plane.subscribe_action("a", "doc.exact", None).await;
+    frames(&mut a);
+    let since = publish("doc.exact", 0).await;
+    set("doc.exact", since.clone()).await;
+    *gate.who.lock().unwrap() = Some("d".into());
+    let resuming = {
+        let plane = Arc::clone(plane);
+        tokio::spawn(async move { plane.subscribe_action_since("d", "doc.exact", Some("s"), Some(&since)).await })
+    };
+    gate.reached.notified().await;
+    let mut held = String::new();
+    for n in 1..=4 {
+        held = publish("doc.exact", n).await;
+    }
+    gate.open.notify_one();
+    assert_eq!(data(&resuming.await.unwrap()), r#"{"replayed":0,"gap":true}"#, "{mode}: exact resume, the hold overflowed");
+    assert!(of_action(&frames(&mut d), "state").is_empty(), "{mode}: an exact resume is sent no state");
+    until("the leader is asked after the exact resume's overflow", || {
+        let done = wanted(&mut a) > 0;
+        async move { done }
+    })
+    .await;
+    set("doc.exact", held.clone()).await;
+    let mut got = Vec::new();
+    until("the exact resume is sent the next state", || {
+        got.extend(of_action(&frames(&mut d), "state").into_iter().cloned());
+        let done = !got.is_empty();
+        async move { done }
+    })
+    .await;
+    assert_eq!(got.len(), 1, "{mode}: {got:?}");
+    assert!(got[0].contains(&format!(r#""covers":"{held}""#)), "{mode}: {got:?}");
+}
+
+#[tokio::test]
+async fn STATE_a_joiner_whose_state_is_followed_by_a_gap_waits_for_the_next_state_in_memory() {
+    let plane = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+    replay_on(&plane, r#"{"maxMessages":3}"#);
+    lead(&plane, r#"{"topics":{"doc.*":{"state":{}}}}"#, None).await;
+    gap_joiners_wait(&plane, "memory").await;
+}
+
+#[tokio::test]
+async fn TRANSPORT_ONLY_a_joiner_whose_state_is_followed_by_a_gap_waits_and_the_leader_holding_a_copy_is_still_asked() {
+    let fleet = Arc::new(Fleet::default());
+    let (one, _) = fleet.join();
+    let (two, _) = fleet.join();
+    let option = r#"{"topics":{"doc.*":{"state":{}}}}"#;
+    replay_on(&one, r#"{"maxMessages":3}"#);
+    let lead_one = lead(&one, option, None).await;
+    let lead_two = lead(&two, option, None).await;
+    gap_joiners_wait(&one, "transport").await;
+    lead_one.stop().await;
+    lead_two.stop().await;
+}
+
+#[tokio::test]
+async fn REDIS_a_joiner_whose_state_is_followed_by_a_gap_waits_for_the_next_state() {
+    let Ok(url) = std::env::var("LEADERSHIP_REDIS_URL") else { return };
+    let prefix = format!("gctest-{}:", gatecast_core::messaging::random_connection_id());
+    let plane = Arc::new(ControlPlane::new(*b"secret", "/_proxy"));
+    replay_on(&plane, r#"{"maxMessages":3}"#);
+    let leadership = lead(&plane, r#"{"topics":{"doc.*":{"state":{}}}}"#, Some((url.as_str(), Some(prefix.as_str())))).await;
+    gap_joiners_wait(&plane, "redis").await;
+    leadership.stop().await;
 }

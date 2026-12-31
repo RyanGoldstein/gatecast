@@ -265,6 +265,9 @@ pub struct Route {
     pub priority: i32,
     /// WebSocket and SSE. **Default-deny**; see the module docs.
     pub messaging: bool,
+    /// `messaging.byReference` (docs/BY-REFERENCE.md): frames larger than
+    /// `min_bytes` go by reference. `None`: every frame goes as it is.
+    pub by_reference: Option<crate::by_reference::ByReferenceRule>,
     /// How the route authenticates — any [`AuthSelector`](crate::auth::AuthSelector)
     /// form (one method, several, optional). `None` is unauthenticated, as before.
     pub auth: Option<crate::auth::AuthSelector>,
@@ -301,6 +304,7 @@ impl Route {
             should_handle,
             priority: 0,
             messaging: false,
+            by_reference: None,
             auth: None,
             backend: None,
             js_only: false,

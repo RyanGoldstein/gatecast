@@ -10,6 +10,7 @@
 
 pub mod log;
 pub mod broadcast;
+pub mod by_reference;
 pub mod client_address;
 pub mod cluster;
 pub mod leadership;

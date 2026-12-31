@@ -127,6 +127,16 @@ export class Cluster {
     return this.options.base;
   }
 
+  /**
+   * Where another instance answers this one directly (docs/LEADERSHIP.md, a
+   * state transfer): its cluster callback URL, pod-addressed. Undefined
+   * without a base — nobody can reach it.
+   */
+  get replyUrl(): string | undefined {
+    if (!this.options.base) return undefined;
+    return buildCallbackUrl({}, this.connectionId, { controlPrefix: this.options.callbackPrefix, baseUrl: this.options.base, instanceTag: this.tag });
+  }
+
   /** As a directed transport sees this instance's cluster subscription. */
   private subscriberRef(): SubscriberRef | undefined {
     if (!this.options.base) return undefined;

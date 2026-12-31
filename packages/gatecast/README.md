@@ -210,8 +210,9 @@ interface ServerOptions {
   /**
    * The cluster (docs/CLUSTER.md): instances announce themselves over the
    * transport and forward each other's pod-addressed callback and message URLs. Default
-   * 'auto': on only when a route uses a feature that needs it (today a
-   * route's `leadership`, docs/LEADERSHIP.md).
+   * 'auto': on only when a route uses a feature that needs it (a route's
+   * `leadership`, docs/LEADERSHIP.md, or `messaging.byReference`,
+   * docs/BY-REFERENCE.md).
    */
   cluster?: boolean | 'auto';
 
@@ -808,7 +809,7 @@ to do**. The capability fields are new in 3.0 and all default to off:
 |---|---|---|
 | `shouldHandle` | — | Matches host, path or headers. Never identity — see `matchPrincipal` |
 | `name` | the filename | What configuration names when scoping a rule (`DENY_PATHS=elastic:/x`) |
-| `messaging` | `false` | May hold a WebSocket **or** SSE connection |
+| `messaging` | `false` | May hold a WebSocket **or** SSE connection: `true`, or `{ byReference }` (below) |
 | `pubsub` | server default | Transport this route publishes through, by name |
 | `auth` | server default | Which scheme authenticates it; `false` opts out |
 | `authConfig` | — | Per-route settings merged over the global for that scheme |
@@ -828,6 +829,8 @@ export default {
 ```
 
 `leadership: { topics: { '<glob>': { eligible?, graceMs?, state? } } }` leads every exact topic a glob matches (first match wins). `eligible` is `'writers'` (default: members allowed to publish to the topic) or `'all'`; `graceMs` (default 0) keeps a disconnected leader's place for its principal. `state: true` or `{ maxBytes?, keepMs? }` gives the topic a state only the leader sets (`{ action: 'state', dataBase64, covers, term }`, or a binary POST to its message URL) and that every newcomer receives before the messages after it; `maxBytes` defaults to 1 MiB, `keepMs` (how long the state outlives the topic's last member) to 0. `gateway.leader(topic)` and `gateway.topicState(topic)` read them on the server. See `docs/LEADERSHIP.md`.
+
+`messaging: { byReference: { minBytes, ttlMs?, maxHeldBytes? } }` turns messaging on and sends frames larger than `minBytes` by reference: the server keeps the frame and sends `{ byRef: { url, bytes, contentType } }` in its place, and the client GETs `url` (the connection's message URL with `?ref=`) once, within `ttlMs` (default 30 s), through any pod. `maxHeldBytes` (default 16 MiB) bounds what one connection's kept frames hold; past it the oldest are dropped. Off by default; it turns the cluster on (`cluster: 'auto'`). See `docs/BY-REFERENCE.md`.
 
 ### Matching on who is asking
 

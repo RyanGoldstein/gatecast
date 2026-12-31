@@ -25,7 +25,8 @@ import { createServer as createNetServer, type Server as NetServer } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { LeaderChange } from '../../src/leadership.js';
+import { getLeadership, type LeaderChange } from '../../src/leadership.js';
+import { gapJoinersWait, type GapClient } from '../helpers/gap-joiners.js';
 import { startServer, type StartServerResult } from '../../src/server.js';
 
 const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
@@ -343,5 +344,290 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
     await subscribe(joiner, 'doc.2');
     expect(joiner.frames.find((f) => f.action === 'state')).toEqual(sent);
     for (const c of [leader, waiting, joiner]) c.close();
+  }, 20_000);
+});
+
+// ── Transport-only: the state moved between pods, and large frames by GET ──
+
+describe.runIf(rustBuilt)('the topic state moved between runtimes, and large frames by reference (transport-only)', () => {
+  const es = fakeElasticsearch();
+  const STATE = { topics: { 'doc.*': { state: { maxBytes: 4096 } } } };
+  const BY_REFERENCE = { minBytes: 400, ttlMs: 1500 };
+  let ts: StartServerResult;
+  let rust: ChildProcess;
+  let rustLog = '';
+  let tsPort: number;
+  let rustPort: number;
+
+  beforeAll(async () => {
+    const url = `http://127.0.0.1:${await listen(es.server)}`;
+    tsPort = await freePort();
+    ts = await startServer({
+      port: tsPort,
+      logPrefix: 'transfer-parity',
+      handlersDir: false,
+      hooks: { messaging: { byReference: BY_REFERENCE }, leadership: STATE },
+      backends: { default: 'http://127.0.0.1:9' },
+      pubsub: 'elasticsearch',
+      pubsubConfig: { elasticsearch: { url, index: 'subs' } },
+      callbackBaseUrl: `http://127.0.0.1:${tsPort}`,
+      clusterTiming: TIMING,
+    });
+    rustPort = await freePort();
+    const dir = mkdtempSync(join(tmpdir(), 'gc-transfer-'));
+    const config = join(dir, 'proxy.json');
+    writeFileSync(config, JSON.stringify({
+      port: rustPort,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: { byReference: BY_REFERENCE }, leadership: STATE }],
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
+      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
+      clusterTiming: TIMING,
+    }));
+    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
+      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    });
+    await until(() => [...es.docs.values()].filter((d) => d.topic === '$gatecast.cluster').length === 2, 'both cluster subscriptions');
+    // Each pod has heard the other's hello (its base) before anyone joins.
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill('SIGKILL');
+    if (process.env.XRT_RUST_LOG) writeFileSync(process.env.XRT_RUST_LOG, rustLog);
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+    es.server.close();
+  });
+
+  const states = (c: Client) => c.frames.filter((f) => f.action === 'state' && f._ref === undefined);
+  const byRefs = (c: Client) => c.frames.filter((f) => f.byRef !== undefined).map((f) => f.byRef as { url: string; bytes: number; contentType: string });
+  /** The same URL, sent to the other pod (which forwards it). */
+  const via = (url: string, port: number) => url.replace(/:\d+\//, `:${port}/`);
+
+  it('⚠ a joiner on one runtime gets the state a leader on the other set, moved by transfer; later joiners are served from the copy', async () => {
+    const a = await socket(`ws://127.0.0.1:${tsPort}/`);
+    expect((await subscribe(a, 'doc.1')).leader).toEqual({ connectionId: a.id, term: 1, you: true });
+    expect(states(a)).toEqual([{ topic: 'doc.1', action: 'state', state: null }]);
+    expect(await reply(a, { topic: 'doc.1', action: 'state', dataBase64: 'AQID', covers: 'c-1', term: 1, _ref: 'st' })).toMatchObject({ ok: true });
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+
+    const b = await socket(`ws://127.0.0.1:${rustPort}/`);
+    const started = Date.now();
+    await subscribe(b, 'doc.1');
+    expect(Date.now() - started, 'answered, not timed out').toBeLessThan(1500);
+    const moved = { topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: 'c-1', term: 1 } };
+    expect(states(b)).toEqual([moved]);
+    expect(b.frames.findIndex((f) => f.action === 'state')).toBeLessThan(b.frames.findIndex((f) => f.action === 'subscribed'));
+    const c = await socket(`ws://127.0.0.1:${rustPort}/`);
+    await subscribe(c, 'doc.1');
+    expect(states(c), 'from Rust\'s copy').toEqual([moved]);
+
+    // The other way: a Rust leader's state, to a TypeScript joiner.
+    const r = await socket(`ws://127.0.0.1:${rustPort}/`);
+    expect((await subscribe(r, 'doc.2')).leader).toEqual({ connectionId: r.id, term: 1, you: true });
+    expect(await reply(r, { topic: 'doc.2', action: 'state', dataBase64: 'BAUG', covers: 'c-2', term: 1, _ref: 'st' })).toMatchObject({ ok: true });
+    await new Promise((res) => setTimeout(res, 3 * TIMING.intervalMs));
+    const t = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(t, 'doc.2');
+    expect(states(t)).toEqual([{ topic: 'doc.2', action: 'state', state: { dataBase64: 'BAUG', covers: 'c-2', term: 1 } }]);
+    expect(await ts.topicState('doc.2')).toEqual({ bytes: Buffer.from([4, 5, 6]), covers: 'c-2', term: 1 });
+    for (const client of [a, b, c, r, t]) client.close();
+  }, 20_000);
+
+  it('⚠ no holder answers within 2 s: state: null, then the next state the leader sets (both ways)', async () => {
+    const a = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(a, 'doc.3');
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+    const b = await socket(`ws://127.0.0.1:${rustPort}/`);
+    const started = Date.now();
+    await subscribe(b, 'doc.3');
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
+    expect(states(b)).toEqual([{ topic: 'doc.3', action: 'state', state: null }]);
+    await until(() => a.frames.some((f) => f.action === 'stateWanted'), 'the TypeScript leader is asked');
+    await reply(a, { topic: 'doc.3', action: 'state', dataBase64: 'Bw==', covers: 'c-3', term: 1, _ref: 'st' });
+    await until(() => states(b).length === 2, 'the Rust subscriber is sent the next state');
+    expect(states(b)[1]).toEqual({ topic: 'doc.3', action: 'state', state: { dataBase64: 'Bw==', covers: 'c-3', term: 1 } });
+
+    const r = await socket(`ws://127.0.0.1:${rustPort}/`);
+    await subscribe(r, 'doc.4');
+    await new Promise((res) => setTimeout(res, 3 * TIMING.intervalMs));
+    const t = await socket(`ws://127.0.0.1:${tsPort}/`);
+    const from = Date.now();
+    await subscribe(t, 'doc.4');
+    expect(Date.now() - from).toBeGreaterThanOrEqual(1900);
+    expect(states(t)).toEqual([{ topic: 'doc.4', action: 'state', state: null }]);
+    await until(() => r.frames.some((f) => f.action === 'stateWanted'), 'the Rust leader is asked');
+    await reply(r, { topic: 'doc.4', action: 'state', dataBase64: 'CA==', covers: 'c-4', term: 1, _ref: 'st' });
+    await until(() => states(t).length === 2, 'the TypeScript subscriber is sent the next state');
+    expect(states(t)[1]).toEqual({ topic: 'doc.4', action: 'state', state: { dataBase64: 'CA==', covers: 'c-4', term: 1 } });
+    for (const client of [a, b, r, t]) client.close();
+  }, 20_000);
+
+  it('⚠ large frames go by reference: fetched through the other pod, once, by that connection only, within ttlMs', async () => {
+    const b = await socket(`ws://127.0.0.1:${rustPort}/`);
+    const c = await socket(`ws://127.0.0.1:${tsPort}/`);
+    // The publisher is a third connection: a publisher is not sent its own message.
+    const p = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(b, 'big.1');
+    await subscribe(c, 'big.1');
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+    const data = 'x'.repeat(1000);
+    await reply(p, { topic: 'big.1', data, _ref: 'p1' });
+    await until(() => byRefs(b).length === 1 && byRefs(c).length === 1, 'a byRef frame on each runtime');
+
+    for (const [who, own, other] of [[b, rustPort, tsPort], [c, tsPort, rustPort]] as const) {
+      const [ref] = byRefs(who);
+      expect(ref.url.startsWith(`${String(who.hello.messageUrl)}?ref=`), ref.url).toBe(true);
+      expect(ref.url).toContain(`:${own}/_/i/`);
+      expect(ref.contentType).toBe('application/json');
+      // Another connection's message URL with this ref: 404, and it is not used up.
+      const query = ref.url.slice(ref.url.indexOf('?'));
+      const stranger = who === b ? c : b;
+      expect((await fetch(`${String(stranger.hello.messageUrl)}${query}`)).status).toBe(404);
+      const got = await fetch(via(ref.url, other));
+      expect(got.status, `${ref.url} through the other pod`).toBe(200);
+      const text = await got.text();
+      expect(Buffer.byteLength(text)).toBe(ref.bytes);
+      expect(JSON.parse(text)).toMatchObject({ topic: 'big.1', data });
+      const again = await fetch(ref.url);
+      expect(again.status, 'single use').toBe(404);
+    }
+
+    // Past ttlMs: gone.
+    await reply(p, { topic: 'big.1', data, _ref: 'p2' });
+    await until(() => byRefs(b).length === 2 && byRefs(c).length === 2, 'the second byRef on each runtime');
+    await new Promise((r) => setTimeout(r, BY_REFERENCE.ttlMs + 200));
+    expect((await fetch(byRefs(b)[1].url)).status).toBe(404);
+    expect((await fetch(byRefs(c)[1].url)).status).toBe(404);
+    b.close(); c.close(); p.close();
+  }, 20_000);
+
+  it('⚠ a joiner\'s state larger than minBytes goes by reference, in the state\'s place', async () => {
+    const a = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(a, 'doc.9');
+    const dataBase64 = Buffer.alloc(900, 7).toString('base64');
+    expect(await reply(a, { topic: 'doc.9', action: 'state', dataBase64, covers: 'c-9', term: 1, _ref: 'st' })).toMatchObject({ ok: true });
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+    const b = await socket(`ws://127.0.0.1:${rustPort}/`);
+    await subscribe(b, 'doc.9');
+    const order = b.frames.map((f) => (f.byRef ? 'byRef' : String(f.action)));
+    expect(order).toEqual(['byRef', 'subscribed']);
+    const got = await fetch(via(byRefs(b)[0].url, tsPort));
+    expect(got.status).toBe(200);
+    expect(JSON.parse(await got.text())).toEqual({ topic: 'doc.9', action: 'state', state: { dataBase64, covers: 'c-9', term: 1 } });
+    a.close(); b.close();
+  }, 20_000);
+});
+
+describe.runIf(rustBuilt)('a joiner whose state is followed by a gap waits for the next state (transport-only)', () => {
+  const es = fakeElasticsearch();
+  const STATE = { topics: { 'doc.*': { state: {} } } };
+  const REPLAY = { maxMessages: 3 };
+  let ts: StartServerResult;
+  let rust: ChildProcess;
+  let rustLog = '';
+  let tsPort: number;
+  let rustPort: number;
+  let gate: { topic: string; reached: () => void; open: Promise<void> } | undefined;
+  const arm = (topic: string) => {
+    let reached!: () => void;
+    let open!: () => void;
+    const atGate = new Promise<void>((r) => { reached = r; });
+    gate = { topic, reached, open: new Promise<void>((r) => { open = r; }) };
+    return { atGate, open: () => { gate = undefined; open(); } };
+  };
+  const client = async (url: string): Promise<GapClient> => {
+    const c = await socket(url);
+    return { id: c.id, frames: c.frames, reply: (f) => reply(c, f), close: () => c.close() };
+  };
+
+  beforeAll(async () => {
+    const url = `http://127.0.0.1:${await listen(es.server)}`;
+    tsPort = await freePort();
+    ts = await startServer({
+      port: tsPort,
+      logPrefix: 'gap-parity',
+      handlersDir: false,
+      hooks: { messaging: true, replay: REPLAY, leadership: STATE },
+      backends: { default: 'http://127.0.0.1:9' },
+      pubsub: 'elasticsearch',
+      pubsubConfig: { elasticsearch: { url, index: 'subs' } },
+      callbackBaseUrl: `http://127.0.0.1:${tsPort}`,
+      clusterTiming: TIMING,
+    });
+    const leadership = getLeadership()!;
+    expect(leadership.mode).toBe('transport');
+    const joinTopic = leadership.join.bind(leadership);
+    leadership.join = async (entry, topic, eligible) => {
+      const g = gate;
+      if (g && g.topic === topic) { g.reached(); await g.open; }
+      return joinTopic(entry, topic, eligible);
+    };
+    rustPort = await freePort();
+    const dir = mkdtempSync(join(tmpdir(), 'gc-gap-'));
+    const config = join(dir, 'proxy.json');
+    writeFileSync(config, JSON.stringify({
+      port: rustPort,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
+      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
+      clusterTiming: TIMING,
+    }));
+    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
+      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    });
+    await until(() => [...es.docs.values()].filter((d) => d.topic === '$gatecast.cluster').length === 2, 'both cluster subscriptions');
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill('SIGKILL');
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+    es.server.close();
+  });
+
+  it('⚠ on one TypeScript pod of a transport fleet: a gap after the state waits; the leader holding the copy is still asked', async () => {
+    // Elasticsearch is directed: its pods' memory replay answers every resume
+    // with a gap, so the two causes are not told apart here (they are in
+    // memory, through Redis, and in Rust's transport test).
+    await gapJoinersWait(() => client(`ws://127.0.0.1:${tsPort}/`), arm, 'transport (TypeScript)', { directed: true });
+  }, 20_000);
+
+  it('⚠ across runtimes: a gap joiner on one waits, the leader on the other is asked, and its next state reaches the joiner (both ways)', async () => {
+    for (const [leaderPort, joinerPort, topic] of [[tsPort, rustPort, 'doc.x1'], [rustPort, tsPort, 'doc.x2']] as const) {
+      const way = leaderPort === tsPort ? 'TypeScript leader, Rust joiner' : 'Rust leader, TypeScript joiner';
+      const a = await socket(`ws://127.0.0.1:${leaderPort}/`);
+      const term = ((await subscribe(a, topic)).leader as { term: number }).term;
+      const publish = async (n: number) => ((await reply(a, { topic, n, _ref: `${topic}-p${n}` })).data as { id: string }).id;
+      const id0 = await publish(0);
+      expect(await reply(a, { topic, action: 'state', dataBase64: 'AQ==', covers: id0, term, _ref: `${topic}-st0` }), way).toMatchObject({ ok: true });
+      let last = '';
+      for (const n of [1, 2, 3]) last = await publish(n);
+      await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+
+      const b = await socket(`ws://127.0.0.1:${joinerPort}/`);
+      const joined = await subscribe(b, topic);
+      expect(joined.data, way).toMatchObject({ gap: true });
+      const states = () => b.frames.filter((f) => f.action === 'state' && f.topic === topic);
+      expect(states(), way).toMatchObject([{ state: { covers: id0 } }]);
+      await until(() => a.frames.some((f) => f.action === 'stateWanted' && f.topic === topic), `${way}: the leader asked`);
+      expect(await reply(a, { topic, action: 'state', dataBase64: 'Ag==', covers: last, term, _ref: `${topic}-st1` }), way).toMatchObject({ ok: true });
+      await until(() => states().length === 2, `${way}: the next state reaches the gap joiner`);
+      expect(states()[1], way).toEqual({ topic, action: 'state', state: { dataBase64: 'Ag==', covers: last, term } });
+      a.close(); b.close();
+    }
   }, 20_000);
 });

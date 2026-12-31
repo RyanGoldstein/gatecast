@@ -11,6 +11,7 @@ import type { AuthPathPolicy, PathFilter } from './paths.js';
 import type { OriginPolicy } from './origins.js';
 import type { ResolvedSurface } from './surfaces.js';
 import { logPrefix, logInfo } from './log.js';
+import { messagingEnabled } from './by-reference-rules.js';
 
 /**
  * A one-shot report, at startup, of what the proxy will and will not serve.
@@ -211,7 +212,7 @@ export function summaryData(input: PolicySummaryInput): PolicySummaryData {
       file,
       matches: describeShouldHandle(handler.shouldHandle),
       auth: describeRouteAuth(handler, input.defaultAuth),
-      messaging: handler.messaging === true,
+      messaging: messagingEnabled(handler.messaging),
       matchedOnCaller: handler.matchPrincipal !== undefined,
     })),
     availableAuth: [...input.availableAuth],

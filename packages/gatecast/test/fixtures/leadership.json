@@ -2246,6 +2246,73 @@
       }
     }
   ],
+  "joinWaits": [
+    {
+      "name": "sent state: null",
+      "stateConfigured": true,
+      "state": null,
+      "replyGap": false,
+      "waits": true
+    },
+    {
+      "name": "sent state: null, a resume that was a gap",
+      "stateConfigured": true,
+      "state": null,
+      "replyGap": true,
+      "waits": true
+    },
+    {
+      "name": "sent a state, then the replay after it",
+      "stateConfigured": true,
+      "state": {
+        "data": "AQID",
+        "covers": "lfx2a-3-ab12",
+        "term": 2
+      },
+      "replyGap": false,
+      "waits": false
+    },
+    {
+      "name": "sent a state whose covers was trimmed from replay",
+      "stateConfigured": true,
+      "state": {
+        "data": "AQID",
+        "covers": "lfx2a-3-ab12",
+        "term": 2
+      },
+      "replyGap": true,
+      "waits": true
+    },
+    {
+      "name": "sent a state, then more live messages than the hold keeps",
+      "stateConfigured": true,
+      "state": {
+        "data": "AQID",
+        "covers": "lfx2a-3-ab12",
+        "term": 2
+      },
+      "replyGap": true,
+      "waits": true
+    },
+    {
+      "name": "an exact resume: no state sent",
+      "stateConfigured": true,
+      "replyGap": false,
+      "waits": false
+    },
+    {
+      "name": "an exact resume whose hold overflowed: no state sent",
+      "stateConfigured": true,
+      "replyGap": true,
+      "waits": true
+    },
+    {
+      "name": "a led topic without state, a resume that was a gap",
+      "stateConfigured": false,
+      "replyGap": true,
+      "waits": false
+    }
+  ],
   "wanted": {
     "topic": "doc.1",
     "frame": "{\"topic\":\"doc.1\",\"action\":\"stateWanted\",\"stateWanted\":true}"
@@ -7677,5 +7744,362 @@
         0
       ]
     }
-  ]
+  ],
+  "transfer": {
+    "waitMs": 2000,
+    "books": [
+      {
+        "name": "joiners for one topic share a request; it is answered once",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r2",
+            "now": 500,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": true
+            },
+            "pending": 1
+          },
+          {
+            "op": "request",
+            "topic": "doc.2",
+            "id": "r3",
+            "now": 600,
+            "fresh": false,
+            "result": {
+              "id": "r3",
+              "shared": false
+            },
+            "pending": 2
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 900,
+            "result": "doc.1",
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 950,
+            "result": null,
+            "pending": 1
+          },
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r4",
+            "now": 1000,
+            "fresh": false,
+            "result": {
+              "id": "r4",
+              "shared": false
+            },
+            "pending": 2
+          }
+        ]
+      },
+      {
+        "name": "an answer after the wait is discarded",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 2000,
+            "result": null,
+            "pending": 0
+          },
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r2",
+            "now": 2000,
+            "fresh": false,
+            "result": {
+              "id": "r2",
+              "shared": false
+            },
+            "pending": 1
+          }
+        ]
+      },
+      {
+        "name": "an answer just in time is taken",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 1999,
+            "result": "doc.1",
+            "pending": 0
+          }
+        ]
+      },
+      {
+        "name": "the wait ends: the request is no longer pending, and is not answered",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "timeout",
+            "id": "r1",
+            "result": true,
+            "pending": 0
+          },
+          {
+            "op": "timeout",
+            "id": "r1",
+            "result": false,
+            "pending": 0
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 10,
+            "result": null,
+            "pending": 0
+          }
+        ]
+      },
+      {
+        "name": "an unknown id is never taken",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "nope",
+            "now": 10,
+            "result": null,
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 20,
+            "result": "doc.1",
+            "pending": 0
+          }
+        ]
+      },
+      {
+        "name": "a fresh request does not share; the older one is still answered",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r2",
+            "now": 100,
+            "fresh": true,
+            "result": {
+              "id": "r2",
+              "shared": false
+            },
+            "pending": 2
+          },
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r3",
+            "now": 200,
+            "fresh": false,
+            "result": {
+              "id": "r2",
+              "shared": true
+            },
+            "pending": 2
+          },
+          {
+            "op": "answer",
+            "id": "r1",
+            "now": 300,
+            "result": "doc.1",
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r2",
+            "now": 400,
+            "result": "doc.1",
+            "pending": 0
+          }
+        ]
+      },
+      {
+        "name": "expired requests are forgotten",
+        "steps": [
+          {
+            "op": "request",
+            "topic": "doc.1",
+            "id": "r1",
+            "now": 0,
+            "fresh": false,
+            "result": {
+              "id": "r1",
+              "shared": false
+            },
+            "pending": 1
+          },
+          {
+            "op": "request",
+            "topic": "doc.2",
+            "id": "r2",
+            "now": 1500,
+            "fresh": false,
+            "result": {
+              "id": "r2",
+              "shared": false
+            },
+            "pending": 2
+          },
+          {
+            "op": "expire",
+            "now": 2001,
+            "result": [
+              "r1"
+            ],
+            "pending": 1
+          },
+          {
+            "op": "answer",
+            "id": "r2",
+            "now": 2002,
+            "result": "doc.2",
+            "pending": 0
+          }
+        ]
+      }
+    ],
+    "wanted": [
+      {
+        "otherMembers": 0,
+        "keepMs": 0,
+        "wanted": false
+      },
+      {
+        "otherMembers": 1,
+        "keepMs": 0,
+        "wanted": true
+      },
+      {
+        "otherMembers": 0,
+        "keepMs": 1,
+        "wanted": true
+      },
+      {
+        "otherMembers": 3,
+        "keepMs": 60000,
+        "wanted": true
+      }
+    ],
+    "replyUrls": [
+      {
+        "replyUrl": "http://10.0.0.2:9001/_/i/abc/callback/cluster:x/sig",
+        "base": "http://10.0.0.2:9001",
+        "allowed": true
+      },
+      {
+        "replyUrl": "http://10.0.0.2:9001/_/i/abc/callback/cluster:x/sig",
+        "base": "http://10.0.0.2:9001/",
+        "allowed": true
+      },
+      {
+        "replyUrl": "http://10.0.0.2:90011/_/callback/x/sig",
+        "base": "http://10.0.0.2:9001",
+        "allowed": false
+      },
+      {
+        "replyUrl": "http://evil.example/_/callback/x/sig",
+        "base": "http://10.0.0.2:9001",
+        "allowed": false
+      },
+      {
+        "replyUrl": "http://10.0.0.2:9001",
+        "base": "http://10.0.0.2:9001",
+        "allowed": false
+      },
+      {
+        "replyUrl": "http://10.0.0.2:9001/x",
+        "base": null,
+        "allowed": false
+      },
+      {
+        "replyUrl": "http://10.0.0.2:9001/x",
+        "base": "",
+        "allowed": false
+      }
+    ]
+  }
 }

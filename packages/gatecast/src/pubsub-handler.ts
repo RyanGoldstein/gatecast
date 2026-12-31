@@ -29,7 +29,7 @@ import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './tele
 import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
 import { getLeadership } from './leadership.js';
-import { DEFAULT_HOLD_MAX, frameIds, joinWithState, wireLeader, type ReplayRead, type WireLeader } from './leadership-rules.js';
+import { DEFAULT_HOLD_MAX, frameIds, joinWaits, joinWithState, wireLeader, type ReplayRead, type TopicState, type WireLeader } from './leadership-rules.js';
 import { dropHold, holdLive, pushLive, releaseLive } from './join-hold.js';
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -317,6 +317,8 @@ async function handleSubscribe(
         // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
         // Eligibility is the publish decision now; revocation ends it.
         let leader: WireLeader | null | undefined;
+        // The state this joiner was sent (`null`: none yet); undefined when it was sent none.
+        let stateSent: TopicState | null | undefined;
         if (leadership && leadRule) {
           const eligible = leadRule.eligible === 'all'
             || (await decide(route, { ...topicAuthContext('subscribe', topic, entry, info, caller), action: 'publish' })).decision.allowed;
@@ -325,14 +327,14 @@ async function handleSubscribe(
           // gap: the state, then the replay after what it covers — or `null`,
           // and the subscriber waits for the next state the leader sets.
           if (leadRule.state && (!resumeGiven || resumed?.gap)) {
-            const state = await leadership.stateFor(topic);
+            const state = await leadership.stateFor(topic, entry.connectionId);
             const afterCovers: ReplayRead | undefined = !state ? undefined
               : route.replay ? await replaySince(topic, state.covers) : { gap: true };
             const joined = joinWithState(topic, state, resumeGiven, afterCovers);
             frames = joined.frames;
             resumed = joined.resumed;
             if (state) covered.push(state.covers);
-            if (!state) leadership.awaitState(entry.connectionId, topic);
+            stateSent = state;
           }
         }
         for (const frame of frames) entry.push(frame);
@@ -342,6 +344,11 @@ async function handleSubscribe(
           released = true;
           if (releaseLive(entry, topic, [...covered, ...frameIds(frames)]).overflowed) resumed = { replayed: resumed?.replayed ?? 0, gap: true };
         }
+        // On a topic with state: sent `state: null`, or any reply that says
+        // `gap: true` (`covers` trimmed from replay, the hold overflowed, an
+        // exact resume's hold among them): what it has is incomplete, so it
+        // waits for the next state the leader sets, and the leader is asked.
+        if (leadership && joinWaits(leadRule?.state !== undefined, stateSent, resumed?.gap === true)) leadership.awaitState(entry.connectionId, topic);
         if (at !== undefined) resumed = { ...resumed, at };
         getInstruments().subscriptionsActive.add(1);
         debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);

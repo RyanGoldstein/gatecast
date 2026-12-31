@@ -154,7 +154,9 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         // Default-deny: absent is false, and `true` must be the boolean, not a
         // string. `"messaging": "false"` is truthy in JavaScript and would have
         // opened the capability while reading as closed.
-        route.messaging = matches!(object.get("messaging"), Some(Value::Bool(true)));
+        // An object turns it on with options (`byReference`, docs/BY-REFERENCE.md).
+        route.messaging = crate::by_reference::messaging_enabled(object.get("messaging"));
+        route.by_reference = crate::by_reference::by_reference_rule(object.get("messaging")).map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         route.js_only = matches!(object.get("jsOnly"), Some(Value::Bool(true)));
         route.replay = object.get("replay").cloned();
         route.leadership = object.get("leadership").cloned();

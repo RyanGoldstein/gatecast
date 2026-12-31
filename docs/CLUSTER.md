@@ -1,6 +1,6 @@
 # The cluster
 
-Instances of one gateway know each other: each announces itself over the pub-sub transport, keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Topic leadership (docs/LEADERSHIP.md) builds on it, and later features (topic state, large messages fetched by GET) will. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
+Instances of one gateway know each other: each announces itself over the pub-sub transport, keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Topic leadership and the topic state (docs/LEADERSHIP.md) and large frames fetched by GET (docs/BY-REFERENCE.md) build on it. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
 
 ## When it runs
 
@@ -8,9 +8,9 @@ Only when something needs it: a deployment that uses none of its features sends 
 
 | `cluster` | The cluster |
 |---|---|
-| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md); later, messages fetched by reference (`messaging.byReference`). |
+| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md) and frames fetched by reference (`messaging.byReference`, docs/BY-REFERENCE.md). |
 | `true` | on |
-| `false` | off; a route with `leadership` then refuses to start |
+| `false` | off; a route with `leadership` then refuses to start; one with `messaging.byReference` runs, with plain message URLs (a ref is then fetched only from the pod that keeps it) |
 
 **Off:** no `hello`, no Redis lease, no `$gatecast.cluster` subscription on a directed transport, and callback URLs keep their plain form. A pod-addressed URL naming this instance is still served here; one naming any other instance answers 404. Topics under `$gatecast.` are reserved either way. `gatecast-server` run from the deprecated environment has no setting: `'auto'`.
 
@@ -38,7 +38,7 @@ With the app's Redis configured (`pubsubConfig.redis` / `pubsub.redis`), every i
 
 **Timing:** `clusterTiming: { intervalMs, leaseMs }` (TypeScript `startServer`, `gatecast-server`'s `"clusterTiming"`; Rust `Cluster::set_timing`) changes the 5-second interval and the 15-second lease: the `hello`s, the registry, the Redis lease and leadership's messages all follow it. It is meant for tests; in production keep the defaults, and the same values on every instance.
 
-**Other messages on `$gatecast.cluster`:** topic leadership's `leader` and `members` (docs/LEADERSHIP.md).
+**Other messages on `$gatecast.cluster`:** topic leadership's `leader`, `members`, `state.wanted`, `state.changed` and `state.request` (docs/LEADERSHIP.md). A message about one topic names it in `subject`, never `topic`: a directed transport (Elasticsearch) sets a delivery's `topic` to `$gatecast.cluster`, overwriting a field of that name.
 
 ## Gatecast's own topics
 
@@ -63,7 +63,7 @@ The instance named by the tag serves it as `{prefix}/callback/{connectionId}/{si
 - **Only to registered instances.** The destination is the base the instance announced (or leased), never an address taken from the URL, so the forwarder cannot be pointed at arbitrary hosts.
 - **Only endpoints the receiving surface itself serves.** A routed URL is matched as the endpoint it names: a surface that does not host `callback` neither serves nor forwards `/i/{tag}/callback/…`, so a public surface cannot reach another pod's internal one.
 - **The signature is checked by the instance that owns the connection**, with its own secret, as for any callback. A forwarder checks nothing but the route.
-- `callback` and `message` are routable: a connection's message POST (a topic state upload among them, docs/LEADERSHIP.md) reaches it through any pod as `{prefix}/i/{tag}/message/{connectionId}`. The route's auth is checked by the instance that owns the connection, on the forwarded request. Later features add their own endpoints.
+- `callback` and `message` are routable: a connection's message POST (a topic state upload among them, docs/LEADERSHIP.md) reaches it through any pod as `{prefix}/i/{tag}/message/{connectionId}`. The route's auth is checked by the instance that owns the connection, on the forwarded request. A GET on the message URL with `?ref=` (a frame kept by reference, docs/BY-REFERENCE.md) is routed the same way, query and all. The cluster's own callback URL (pseudo-connection `cluster:<instanceId>`) also takes state transfers (docs/LEADERSHIP.md).
 
 **Which URLs are pod-addressed:** with the cluster on, a transport and `callbackBaseUrl`, every connection's `callbackUrl` (the greeting's, and the one a directed transport records) takes the routed form, still on `callbackBaseUrl`: a backend may post it to that pod directly, as before, or to any pod. The greeting's `messageUrl` takes it too, `{base}{prefix}/i/{tag}/message/{connectionId}`, on the base it always had (the address the client reached, or the `message` surface's own port), so a client behind a load balancer reaches its connection whichever pod answers. Without `callbackBaseUrl` no other instance can reach this one, so both keep the plain form. The plain form is accepted in every case.
 

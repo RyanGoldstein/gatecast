@@ -16,6 +16,7 @@ import {
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import { connectionMetadata } from './auth/connection.js';
+import { byReferencePush } from './by-reference.js';
 import { GATECAST_BINARY, GATECAST_JSON, binaryToMessage, decodeBinaryFrame, messageToBinary, offeredProtocols } from './browser/protocols.js';
 import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from './graphql/ws-session.js';
 import type { GraphqlGuardPolicy } from './graphql/guard.js';
@@ -162,6 +163,10 @@ export function handleUpgrade(
     const callbackUrl = buildCallbackUrl(req.headers, entry.connectionId, controlUrls?.callback);
     const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
     entry.callbackUrl = callbackUrl;
+    // Large frames by reference (docs/BY-REFERENCE.md): every frame after the
+    // greeting, the replies to this socket's own frames too.
+    if (route.byReference) entry.push = byReferencePush(entry, push, route.byReference, messageUrl);
+    const send = (data: string): void => entry.push(data);
 
     // Start a long-lived span for the WS connection
     const wsSpan = getTracer().startSpan('proxy.ws.connection');
@@ -250,7 +255,7 @@ export function handleUpgrade(
       // acts on it. ⇄ Rust `handle_frame`.
       const messageLimited = await limitedAction(entry, 'messages', '', undefined);
       if (messageLimited) {
-        push(JSON.stringify(messageLimited));
+        send(JSON.stringify(messageLimited));
         return;
       }
 
@@ -297,7 +302,7 @@ export function handleUpgrade(
           entry.route, entry.connectionId, processedBody, pubsubHooks, caller,
         );
         if (pubsubResult) {
-          push(JSON.stringify(pubsubResult));
+          send(JSON.stringify(pubsubResult));
           return;
         }
 
@@ -321,7 +326,7 @@ export function handleUpgrade(
           // a rising rejection rate means the cap needs revisiting rather than
           // that something is broken.
           getInstruments().rpcRejected.add(1, { limit: rpcLimits.maxInFlight });
-          push(rpcErrorFrame(
+          send(rpcErrorFrame(
             ref, 429,
             `too many requests in flight on this connection (limit ${rpcLimits.maxInFlight})`,
           ));
@@ -382,7 +387,7 @@ export function handleUpgrade(
         }
         // An RPC caller gets a correlated failure; anything else keeps the
         // untagged shape it has always had.
-        push(ref ? rpcErrorFrame(ref, status, message) : JSON.stringify({ error: 'Internal proxy error' }));
+        send(ref ? rpcErrorFrame(ref, status, message) : JSON.stringify({ error: 'Internal proxy error' }));
       } finally {
         if (reserved) {
           releaseSlot(entry);

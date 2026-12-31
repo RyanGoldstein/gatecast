@@ -8,6 +8,8 @@ import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
 import { compileRouteOptions, type CompiledRouteOptions } from './route-options.js';
+import { BY_REFERENCE_CONTENT_TYPE, messagingEnabled, refQuery } from './by-reference-rules.js';
+import { takeRef } from './by-reference.js';
 import { FleetStore } from './rate-store.js';
 import { globMatch } from './glob.js';
 import { admitConnection, callerOf, connectionLimits, limitedAction } from './limits.js';
@@ -99,7 +101,7 @@ import { publishToSubscribers } from './publish.js';
 import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
 import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader, type TopicStateValue } from './leadership.js';
-import { leadershipRules, type LeadershipRule } from './leadership-rules.js';
+import { leadershipRules, TRANSFER_REQUEST_HEADER, type LeadershipRule } from './leadership-rules.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
@@ -798,8 +800,9 @@ export interface ServerOptions {
    * The cluster (docs/CLUSTER.md): instances announce themselves over the
    * pub-sub transport every 5 s and forward each other's pod-addressed
    * callback URLs. `'auto'` (default) runs it only when a route uses a
-   * feature that needs it (a route's `leadership`, docs/LEADERSHIP.md);
-   * `false` with `leadership` refuses to start.
+   * feature that needs it (a route's `leadership`, docs/LEADERSHIP.md, or
+   * `messaging.byReference`, docs/BY-REFERENCE.md); `false` with
+   * `leadership` refuses to start.
    * Off, nothing is published on `$gatecast.cluster` and callback URLs keep
    * their plain form.
    */
@@ -1333,7 +1336,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       const compiled = compileRouteOptions(options.hooks.name ?? 'hooks', options.hooks as import('./route-options.js').RouteOptionFields);
       routeCompiled.push(compiled);
       if (compiled.session?.mint) routeAuthNames = [...routeAuthNames, compiled.session.mint.auth];
-      hooksInput = { ...hooksInput, ipList: compiled.ipList, connectionCaps: compiled.caps, handoff: compiled.session, upstreamLog: compiled.upstreamLog };
+      hooksInput = {
+        ...hooksInput, ipList: compiled.ipList, connectionCaps: compiled.caps, handoff: compiled.session, upstreamLog: compiled.upstreamLog,
+        messaging: messagingEnabled(options.hooks.messaging), byReference: compiled.byReference,
+      };
     }
   } else {
     // Standalone usage — load route handlers from directory
@@ -1372,8 +1378,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // An endpoint nothing needs is not served — the smallest attack surface the
   // configuration actually justifies.
   const capabilities = {
-    messaging: routeEntries.some((entry) => entry.handler.messaging === true)
-      || options.hooks?.messaging === true,
+    messaging: routeEntries.some((entry) => messagingEnabled(entry.handler.messaging))
+      || messagingEnabled(options.hooks?.messaging),
     pubsub: routePubSub.length > 0
       || Boolean(options.pubsub)
       || (typeof options.hooks?.pubsub === 'string' && options.hooks.pubsub.length > 0),
@@ -2181,7 +2187,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       logPolicy({
         routes: routeEntries,
         programmaticHooks: Boolean(options.hooks),
-        hooks: options.hooks ? { auth: options.hooks.auth, messaging: options.hooks.messaging } : undefined,
+        hooks: options.hooks ? { auth: options.hooks.auth, messaging: messagingEnabled(options.hooks.messaging) } : undefined,
         sharedOn: attachTarget ? listeningOn : undefined,
         defaultAuth: auth.defaultPlugin,
         availableAuth: auth.discovered.map((entry) => entry.name),
@@ -2226,7 +2232,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     const planInputs = routeEntries.map((entry) => ({
       name: entry.handler.name ?? entry.file,
       hasHooks: hookMaskOf(entry.handler) !== HookMask.NONE,
-      messaging: entry.handler.messaging === true,
+      messaging: messagingEnabled(entry.handler.messaging),
       engine: entry.handler.engine,
     }));
     const planOptions = {
@@ -2534,6 +2540,14 @@ async function handleCallback(
   hooksInput: HooksInput,
   stripPrefix: string,
 ): Promise<void> {
+  // Another instance answering this one's `state.request` (docs/LEADERSHIP.md):
+  // raw bytes, read up to the topic's `maxBytes`.
+  const transfer = getCluster();
+  if (transfer && connectionId === transfer.connectionId && req.headers[TRANSFER_REQUEST_HEADER] !== undefined) {
+    await handleTransferAnswer(req, res, connectionId, signature);
+    return;
+  }
+
   // Collect body eagerly (needed for onRequest/onMessage)
   const rawBody = await controlBody(req, res);
   if (rawBody === undefined) return;
@@ -2918,6 +2932,119 @@ async function handleStateUpload(
 }
 
 /**
+ * Another instance's answer to this one's `state.request` (docs/LEADERSHIP.md),
+ * POSTed to its cluster callback URL: the signature first (403), then the
+ * request id — pending, once, in time — (404 otherwise, read nothing), the
+ * body up to the topic's `maxBytes` (413), `Gatecast-Covers` and
+ * `Gatecast-Term` (400). ⇄ Rust `serve_transfer_answer`.
+ */
+async function handleTransferAnswer(req: IncomingMessage, res: ServerResponse, connectionId: string, signature: string): Promise<void> {
+  const reply = (status: number, body: Record<string, unknown>): void => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (!verifySignature(connectionId, signature)) {
+    req.resume();
+    reply(403, { error: 'Invalid signature' });
+    return;
+  }
+  const header = (name: string): string | undefined => {
+    const value = req.headers[name];
+    return typeof value === 'string' ? value : undefined;
+  };
+  const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  const requestId = header(TRANSFER_REQUEST_HEADER) ?? '';
+  const covers = header('gatecast-covers');
+  const term = header('gatecast-term');
+  if (type !== 'application/octet-stream' || covers === undefined || term === undefined || !TERM.test(term)) {
+    req.resume();
+    reply(400, { error: 'invalid' });
+    return;
+  }
+  const leadership = getLeadership();
+  const limit = leadership?.transferLimit(requestId);
+  if (!leadership || limit === undefined) {
+    req.resume();
+    reply(404, { error: 'Not found' });
+    return;
+  }
+  const body = await readBounded(req, limit);
+  if (body === 'too-large') {
+    recordRefusal('body_too_large');
+    reply(413, { error: 'too_large' });
+    return;
+  }
+  if (!leadership.acceptTransfer(requestId, covers, Number(term), body)) {
+    reply(404, { error: 'Not found' });
+    return;
+  }
+  reply(200, { ok: true });
+}
+
+/**
+ * A GET for a frame kept by reference (docs/BY-REFERENCE.md): authorized as
+ * every message request (the route's auth on this request, `limits.rate` on
+ * messages, `onRequest`), then the frame — once. Unknown, used, expired and
+ * another connection's refs all answer the same 404. ⇄ Rust `serve_ref_get`.
+ */
+async function handleRefGet(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  query: string,
+  hooksInput: HooksInput,
+  stripPrefix: string,
+  authorize: RequestAuthorizer,
+  surface: ResolvedSurface,
+): Promise<void> {
+  const notFound = (): void => {
+    res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  };
+  const route = await resolveHooks(hooksInput, req);
+  if (!(await authorize(req, route, 'message', surface.name, surface.trusted))) {
+    getInstruments().httpUnauthorized.add(1);
+    recordRefusal(refusalOf(req));
+    logRejection(req, 403, rejectionOf(req), 'message');
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
+  }
+  getInstruments().httpAuthorized.add(1);
+  const limited = await limitedAction(getConnection(id), 'messages', '', undefined);
+  if (limited) {
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfterMs / 1000) });
+    res.end(JSON.stringify(limited));
+    return;
+  }
+  let path = req.url ?? '/';
+  if (stripPrefix && path.startsWith(stripPrefix)) path = path.slice(stripPrefix.length) || '/';
+  const reqCtx: Context = { method: req.method ?? 'GET', path, headers: { ...req.headers }, backend: route.backend ?? 'default', ...lazyBody(async () => Buffer.alloc(0)) };
+  const flow = assertFlow(await route.onRequest(reqCtx), route.name ?? path);
+  if (flow.kind === 'respond') {
+    res.writeHead(flow.status, flow.headers);
+    res.end(flow.body);
+    return;
+  }
+  if (flow.kind === 'reject') {
+    // Never the query: the ref is a single-use credential for the frame.
+    logWarn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path.split('?')[0]}: ${flow.reason}`);
+    res.writeHead(flow.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Forbidden' }));
+    return;
+  }
+  const refId = refQuery(query);
+  const body = refId === undefined ? undefined : takeRef(id, refId);
+  if (body === undefined) {
+    debug('[byref] GET connectionId=%s: not found', id);
+    notFound();
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': BY_REFERENCE_CONTENT_TYPE, 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+/**
  * A decoder for inbound publish bodies.
  *
  * Three outcomes: `undefined` declines (nothing claimed the body, so parse it as
@@ -3166,6 +3293,12 @@ async function tryControlSurface(
 
   // ── message ───────────────────────────────────────────────────────
   if (surface.endpoints.has('message') && proxyPath?.type === 'message') {
+    // A frame kept by reference, fetched once (docs/BY-REFERENCE.md).
+    if (req.method === 'GET' && url.includes('?')) {
+      if (!(await surfaceAllows('message'))) return true;
+      await handleRefGet(req, res, proxyPath.connectionId, url.slice(url.indexOf('?')), ctx.hooksInput, ctx.config.stripPrefix, ctx.authorize, surface);
+      return true;
+    }
     if (req.method !== 'POST') return methodNotAllowed();
     // Both gates run: the surface says who may use it at all, the route says who
     // may act on this connection.

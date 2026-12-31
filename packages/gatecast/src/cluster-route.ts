@@ -35,11 +35,15 @@ export type ClusterSetting = boolean | 'auto';
 
 /**
  * Whether any route uses a feature that needs the cluster: topic leadership
- * (`leadership`, docs/LEADERSHIP.md). Messages fetched by reference
- * (`messaging.byReference`) will too. ⇄ Rust `cluster_needed`.
+ * (`leadership`, docs/LEADERSHIP.md) or messages fetched by reference
+ * (`messaging.byReference`, docs/BY-REFERENCE.md). ⇄ Rust `cluster_needed`.
  */
 export function clusterNeeded(routes: readonly object[]): boolean {
-  return routes.some((route) => (route as { leadership?: unknown }).leadership !== undefined);
+  return routes.some((route) => {
+    const { leadership, messaging } = route as { leadership?: unknown; messaging?: unknown };
+    if (leadership !== undefined) return true;
+    return typeof messaging === 'object' && messaging !== null && (messaging as { byReference?: unknown }).byReference !== undefined;
+  });
 }
 
 /** Whether the cluster runs, given the `cluster` option and the routes. ⇄ Rust `cluster_enabled`. */

@@ -5,13 +5,14 @@
  * instances joined by a fake cluster); and a server answering subscribes with
  * the leader and pushing changes over the raw protocol.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
 
 import {
-  boardGetState, boardJoin, frameIds, heldToRelease, boardLeave, boardReap, boardRead, boardSetState, emptyBoard, graceHold, joinWithState, leadershipKeys,
-  leadershipRules, MEMBERS_MESSAGE_MAX_BYTES, membersMessages, mergeMemberParts, pickLeader, ruleFor, stateWantedFrame, wireLeader,
+  boardGetState, boardJoin, frameIds, heldToRelease, boardLeave, boardReap, boardRead, boardSetState, emptyBoard, graceHold, joinWithState, joinWaits, leadershipKeys,
+  leadershipRules, MEMBERS_MESSAGE_MAX_BYTES, membersMessages, mergeMemberParts, pickLeader, replyUrlAllowed, ruleFor, stateWantedFrame,
+  TRANSFER_WAIT_MS, TransferBook, transferWanted, wireLeader,
   type Board, type Member, type Outcome, type ReplayRead, type StateAnswer, type TopicState, type WireMember,
 } from '../src/leadership-rules.js';
 import { Leadership, getLeadership, leadershipScript, type LeaderChange } from '../src/leadership.js';
@@ -22,6 +23,7 @@ import { addSubscription } from '../src/topics.js';
 import { defaultHooks, lazyBody, type Context } from '../src/hooks.js';
 import type { ResolvedRoute } from '../src/proxy.js';
 import { startServer, type StartServerResult } from '../src/server.js';
+import { gapJoinersWait } from './helpers/gap-joiners.js';
 
 type Step =
   | { op: 'join'; member: { connectionId: string; principal?: string; eligible: boolean; instance: string }; now: number; join?: number; outcome: Outcome }
@@ -39,9 +41,16 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/leadership.json', im
   wire: { leader: { connectionId: string; principal?: string } | null; term: number; recipient: string; wire: unknown }[];
   stateBoards: { name: string; steps: StateStep[] }[];
   joins: { topic: string; state: TopicState | null; resumeGiven: boolean; afterCovers?: ReplayRead; frames: string[]; resumed?: unknown }[];
+  joinWaits: { name: string; stateConfigured: boolean; state?: TopicState | null; replyGap: boolean; waits: boolean }[];
   wanted: { topic: string; frame: string };
   members: { from: string; full: boolean; topics: [string, { members: WireMember[]; term: number }][]; round: number; maxBytes?: number; messages: string[] }[];
   held: { queued: (string | null)[]; covered: string[]; release: number[] }[];
+  transfer: {
+    waitMs: number;
+    books: { name: string; steps: ({ op: string; topic?: string; id?: string; now?: number; fresh?: boolean; result: unknown; pending: number })[] }[];
+    wanted: { otherMembers: number; keepMs: number; wanted: boolean }[];
+    replyUrls: { replyUrl: string; base: string | null; allowed: boolean }[];
+  };
 };
 
 type StateStep =
@@ -114,6 +123,15 @@ describe('the leadership rules (fixtures/leadership.json)', () => {
     expect(stateWantedFrame(fixture.wanted.topic)).toBe(fixture.wanted.frame);
   });
 
+  it('⚠ on a topic with state, a subscriber sent state: null, or whose reply says gap: true, waits for the next state', () => {
+    for (const c of fixture.joinWaits) expect(joinWaits(c.stateConfigured, c.state, c.replyGap), c.name).toBe(c.waits);
+    expect(fixture.joinWaits.filter((c) => c.waits).map((c) => c.name)).toEqual([
+      'sent state: null', 'sent state: null, a resume that was a gap',
+      'sent a state whose covers was trimmed from replay', 'sent a state, then more live messages than the hold keeps',
+      'an exact resume whose hold overflowed: no state sent',
+    ]);
+  });
+
   it('⚠ transport-only member lists go in parts under the transport cap, and put back together whole', () => {
     for (const c of fixture.members) {
       const messages = membersMessages(c.from, c.full, c.topics, c.round, c.maxBytes);
@@ -132,6 +150,23 @@ describe('the leadership rules (fixtures/leadership.json)', () => {
     expect(fixture.held.length).toBeGreaterThan(0);
     for (const c of fixture.held) expect(heldToRelease(c.queued, c.covered), JSON.stringify(c)).toEqual(c.release);
     expect(frameIds(['{"topic":"t","n":1,"id":"a"}', '{"topic":"t","action":"state","state":null}', 'not json'])).toEqual(['a']);
+  });
+
+  it('⚠ state requests: shared per topic, answered once and only in time; asked only when someone could hold it; answered only to the asker\'s base', () => {
+    expect(fixture.transfer.waitMs).toBe(TRANSFER_WAIT_MS);
+    for (const { name, steps } of fixture.transfer.books) {
+      const book = new TransferBook();
+      for (const step of steps) {
+        const got = step.op === 'request' ? book.request(step.topic!, step.id!, step.now!, step.fresh)
+          : step.op === 'answer' ? book.answer(step.id!, step.now!) ?? null
+          : step.op === 'timeout' ? book.timeout(step.id!)
+          : book.expire(step.now!);
+        expect(got, `${name}: ${JSON.stringify(step)}`).toEqual(step.result);
+        expect(book.size, `${name}: ${JSON.stringify(step)}`).toBe(step.pending);
+      }
+    }
+    for (const c of fixture.transfer.wanted) expect(transferWanted(c.otherMembers, c.keepMs)).toBe(c.wanted);
+    for (const c of fixture.transfer.replyUrls) expect(replyUrlAllowed(c.replyUrl, c.base ?? undefined), JSON.stringify(c)).toBe(c.allowed);
   });
 
   it('turns the cluster on, and the script is the Rust crate\'s file', () => {
@@ -400,9 +435,145 @@ describe('leadership without Redis on several instances (transport only, eventua
     expect(a.frames.filter((f) => f.action === 'stateWanted')).toHaveLength(1);
     expect(await one.setState(a.entry.connectionId, 'doc.5', 1, 'id-1', 'AQ==', 1)).toEqual({ ok: true, term: 1 });
     expect(await one.stateFor('doc.5')).toEqual({ data: 'AQ==', covers: 'id-1', term: 1 });
-    expect(await two.stateFor('doc.5'), 'no copy on two: moving it is a later step').toBeNull();
-    expect(fleet.sent.some((m) => m.op === 'state.changed' && m.topic === 'doc.5' && m.term === 1)).toBe(true);
+    expect(await two.stateFor('doc.5'), 'no copy on two, and no reply URL: nobody can answer it').toBeNull();
+    expect(fleet.sent.some((m) => m.op === 'state.changed' && m.subject === 'doc.5' && m.term === 1)).toBe(true);
   });
+});
+
+/**
+ * Instances whose cluster can be answered directly (`replyUrl`, a registered
+ * base): `fetch` to `http://<tag>.pod/…` reaches that instance's
+ * `acceptTransfer`, as its cluster callback would.
+ */
+function reachableFleet() {
+  const fleet = fakeFleet();
+  const leads = new Map<string, Leadership>();
+  const posts: { url: string; headers: Record<string, string>; body: Buffer }[] = [];
+  let paused = false;
+  const parked: (() => void)[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: { headers: Record<string, string>; body: Buffer }) => {
+    if (paused) await new Promise<void>((r) => parked.push(r));
+    posts.push({ url, headers: init.headers, body: init.body });
+    const target = leads.get(new URL(url).hostname.split('.')[0]);
+    const ok = target?.acceptTransfer(init.headers['gatecast-request'], init.headers['gatecast-covers'], Number(init.headers['gatecast-term']), Buffer.from(init.body));
+    return new Response(JSON.stringify(ok ? { ok: true } : { error: 'Not found' }), { status: ok ? 200 : 404 });
+  });
+  const cluster = (tag: string): Cluster => Object.assign(fleet.cluster(tag), {
+    replyUrl: `http://${tag}.pod/_/i/${tag}/callback/cluster:${tag}/sig`,
+    registry: { baseOf: (other: string) => `http://${other}.pod` },
+  }) as unknown as Cluster;
+  return {
+    ...fleet, leads, posts, cluster,
+    /** Hold answers in flight until `resume`. */
+    pause: () => { paused = true; },
+    resume: () => { paused = false; for (const r of parked.splice(0)) r(); },
+  };
+}
+
+describe('moving the state between instances (transport only)', () => {
+  const started: Leadership[] = [];
+  afterEach(async () => {
+    for (const l of started.splice(0)) await l.stop();
+    vi.unstubAllGlobals();
+  });
+  const stateRules = leadershipRules({ topics: { 'doc.*': { state: {} }, 'kept.*': { state: { keepMs: 60_000 } } } });
+  const make = (fleet: ReturnType<typeof reachableFleet>, tag: string) => {
+    const lead = new Leadership({ rules: stateRules, tag, cluster: fleet.cluster(tag), intervalMs: 40, leaseMs: 1000 });
+    lead.start();
+    started.push(lead);
+    fleet.leads.set(tag, lead);
+    return lead;
+  };
+  const requests = (fleet: ReturnType<typeof reachableFleet>, topic: string) => fleet.sent.filter((m) => m.op === 'state.request' && m.subject === topic);
+
+  it('⚠ a joiner without a copy gets the holder\'s; joiners share one request; the copy serves later joiners', async () => {
+    const fleet = reachableFleet();
+    const one = make(fleet, 'one'); const two = make(fleet, 'two');
+    const a = conn();
+    await subscribe(one, a, 'doc.1');
+    await one.setState(a.entry.connectionId, 'doc.1', 1, 'id-1', 'AQID', 3);
+    await new Promise((r) => setTimeout(r, 5));
+    const b = conn(); const c = conn();
+    await subscribe(two, b, 'doc.1');
+    await subscribe(two, c, 'doc.1');
+    const [sb, sc] = await Promise.all([two.stateFor('doc.1', b.entry.connectionId), two.stateFor('doc.1', c.entry.connectionId)]);
+    expect(sb).toEqual({ data: 'AQID', covers: 'id-1', term: 1 });
+    expect(sc).toEqual(sb);
+    expect(requests(fleet, 'doc.1')).toHaveLength(1);
+    expect(requests(fleet, 'doc.1')[0]).toMatchObject({ from: 'two', replyUrl: 'http://two.pod/_/i/two/callback/cluster:two/sig', requestId: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
+    expect(fleet.posts).toHaveLength(1);
+    expect(fleet.posts[0].headers).toMatchObject({ 'content-type': 'application/octet-stream', 'gatecast-covers': 'id-1', 'gatecast-term': '1' });
+    expect([...fleet.posts[0].body]).toEqual([1, 2, 3]);
+    // Kept: a later joiner is served from it, with no request.
+    const d = conn();
+    await subscribe(two, d, 'doc.1');
+    expect(await two.stateFor('doc.1', d.entry.connectionId)).toEqual(sb);
+    expect(requests(fleet, 'doc.1')).toHaveLength(1);
+    // A newer state on one drops two's copy.
+    await one.setState(a.entry.connectionId, 'doc.1', 1, 'id-2', 'BA==', 1);
+    expect(await two.stateFor('doc.1', d.entry.connectionId)).toEqual({ data: 'BA==', covers: 'id-2', term: 1 });
+    expect(requests(fleet, 'doc.1')).toHaveLength(2);
+  });
+
+  it('⚠ only an instance holding a copy answers, and only to the asker\'s registered base', async () => {
+    const fleet = reachableFleet();
+    const one = make(fleet, 'one'); make(fleet, 'two'); make(fleet, 'three');
+    const a = conn();
+    await subscribe(one, a, 'doc.2');
+    await one.setState(a.entry.connectionId, 'doc.2', 1, 'id-1', 'AQ==', 1);
+    // A request whose reply URL is not under the asker's base is ignored.
+    (one as unknown as { receive(m: ClusterMessage): void }).receive({ op: 'state.request', from: 'two', subject: 'doc.2', requestId: 'x'.repeat(22), replyUrl: 'http://evil.example/_/callback/x/y' });
+    (one as unknown as { receive(m: ClusterMessage): void }).receive({ op: 'state.request', from: 'two', subject: 'doc.9', requestId: 'y'.repeat(22), replyUrl: 'http://two.pod/_/x' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fleet.posts, 'neither answered: a foreign URL, a topic one holds no copy of').toHaveLength(0);
+    (one as unknown as { receive(m: ClusterMessage): void }).receive({ op: 'state.request', from: 'two', subject: 'doc.2', requestId: 'z'.repeat(22), replyUrl: 'http://two.pod/_/x' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fleet.posts.map((p) => p.url)).toEqual(['http://two.pod/_/x']);
+  });
+
+  it('⚠ no answer within the wait: null; a late answer is discarded; a wrong id is never taken; the next state reaches the waiting', async () => {
+    const fleet = reachableFleet();
+    const one = make(fleet, 'one'); const two = make(fleet, 'two');
+    const a = conn(); const b = conn();
+    await subscribe(one, a, 'doc.3');
+    await new Promise((r) => setTimeout(r, 5));
+    await subscribe(two, b, 'doc.3');
+    const started = Date.now();
+    expect(await two.stateFor('doc.3', b.entry.connectionId), 'one holds no copy: nobody answers').toBeNull();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
+    const [request] = requests(fleet, 'doc.3');
+    expect(two.acceptTransfer(request.requestId as string, 'id-1', 1, Buffer.from([1])), 'late').toBe(false);
+    two.awaitState(b.entry.connectionId, 'doc.3');
+    expect(a.frames.filter((f) => f.action === 'stateWanted')).toHaveLength(1);
+    // A wrong id is never taken; the right one once.
+    fleet.pause();
+    await one.setState(a.entry.connectionId, 'doc.3', 1, 'id-1', 'AQ==', 1);
+    await until(() => requests(fleet, 'doc.3').length === 2, 'two asks again for its waiting subscriber');
+    const second = requests(fleet, 'doc.3')[1].requestId as string;
+    expect(two.acceptTransfer('w'.repeat(22), 'id-1', 1, Buffer.from([9]))).toBe(false);
+    fleet.resume();
+    await until(() => b.frames.some((f) => f.action === 'state'), 'the waiting subscriber is sent the state');
+    expect(b.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.3', action: 'state', state: { dataBase64: 'AQ==', covers: 'id-1', term: 1 } }]);
+    expect(two.acceptTransfer(second, 'id-1', 1, Buffer.from([1])), 'used').toBe(false);
+  }, 10_000);
+
+  it('a topic nobody else is a member of, with no keepMs, is not asked about: null at once', async () => {
+    const fleet = reachableFleet();
+    make(fleet, 'one'); const two = make(fleet, 'two');
+    const b = conn();
+    await subscribe(two, b, 'doc.4');
+    const started = Date.now();
+    expect(await two.stateFor('doc.4', b.entry.connectionId)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(requests(fleet, 'doc.4')).toHaveLength(0);
+    // With a keepMs, someone may keep it after its last member: asked.
+    const c = conn();
+    await subscribe(two, c, 'kept.1');
+    const kept = two.stateFor('kept.1', c.entry.connectionId);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(requests(fleet, 'kept.1')).toHaveLength(1);
+    expect(await kept).toBeNull();
+  }, 10_000);
 });
 
 // ── Over the raw protocol ────────────────────────────────────────────────
@@ -526,15 +697,17 @@ describe('a server with topic state (memory, the raw protocol)', () => {
         leadership: { topics: { 'doc.*': { state: { maxBytes: 16 } } } },
       },
     });
+    // The gate is at the joiner's join (after it is subscribed and its
+    // resume's replay is read, before its state is read), as Rust's is.
     const leadership = getLeadership()!;
-    const read = leadership.stateFor.bind(leadership);
-    leadership.stateFor = async (topic: string) => {
+    const joinTopic = leadership.join.bind(leadership);
+    leadership.join = async (entry, topic, eligible) => {
       const g = gate;
       if (g && g.topic === topic) {
         g.reached();
         await g.open;
       }
-      return read(topic);
+      return joinTopic(entry, topic, eligible);
     };
   });
   afterAll(async () => { await server?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 }); });
@@ -627,6 +800,10 @@ describe('a server with topic state (memory, the raw protocol)', () => {
     a.close(); b.close();
   });
 
+  it('⚠ a joiner whose state is followed by a gap (covers trimmed, or the hold overflowed) waits for the next state; the leader is asked once per term', async () => {
+    await gapJoinersWait(() => socket(`ws://127.0.0.1:${port}/`), arm, 'memory');
+  });
+
   it('⚠ the binary upload: POSTed to the message URL, capped at maxBytes (413), fenced (409), and served to joiners', async () => {
     const a = await socket(`ws://127.0.0.1:${port}/`);
     await a.reply({ topic: 'doc.2', action: 'subscribe', _ref: 's' });
@@ -656,6 +833,46 @@ describe('a server with topic state (memory, the raw protocol)', () => {
     });
     expect(unknown.status).toBe(404);
     a.close(); b.close();
+  });
+});
+
+describe.runIf(process.env.LEADERSHIP_REDIS_URL)('gap joiners wait for the next state, through Redis (live)', () => {
+  let server: StartServerResult;
+  let port: number;
+  let gate: { topic: string; reached: () => void; open: Promise<void> } | undefined;
+  const arm = (topic: string) => {
+    let reached!: () => void;
+    let open!: () => void;
+    const atGate = new Promise<void>((r) => { reached = r; });
+    gate = { topic, reached, open: new Promise<void>((r) => { open = r; }) };
+    return { atGate, open: () => { gate = undefined; open(); } };
+  };
+
+  beforeAll(async () => {
+    port = await freePort();
+    server = await startServer({
+      port,
+      logPrefix: 'leadership-gap-redis',
+      handlersDir: false,
+      builtinPlugins: true,
+      backends: { default: 'http://127.0.0.1:9' },
+      pubsubConfig: { redis: { url: process.env.LEADERSHIP_REDIS_URL!, keyPrefix: `gctest-gap-${Date.now().toString(36)}:` } },
+      hooks: { messaging: true, replay: { maxMessages: 3 }, leadership: { topics: { 'doc.*': { state: {} } } } },
+    });
+    const leadership = getLeadership()!;
+    expect(leadership.mode).toBe('redis');
+    const joinTopic = leadership.join.bind(leadership);
+    leadership.join = async (entry, topic, eligible) => {
+      const g = gate;
+      if (g && g.topic === topic) { g.reached(); await g.open; }
+      return joinTopic(entry, topic, eligible);
+    };
+  });
+  afterAll(async () => { await server?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 }); });
+
+  it('⚠ a joiner whose state is followed by a gap (covers trimmed, or the hold overflowed) waits for the next state; the leader is asked once per term', async () => {
+    // The replay writes to Redis are in the background: 100 ms for them to land.
+    await gapJoinersWait(() => socket(`ws://127.0.0.1:${port}/`), arm, 'redis', { settleMs: 100 });
   });
 });
 

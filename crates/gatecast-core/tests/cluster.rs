@@ -117,3 +117,17 @@ fn the_cluster_runs_only_when_something_needs_it() {
     assert!(cluster_enabled(ClusterSetting::On, &[]));
     assert!(!cluster_enabled(ClusterSetting::Off, &routes));
 }
+
+#[test]
+fn the_cluster_runs_by_default_for_a_route_fetching_large_frames_by_reference() {
+    use gatecast_core::by_reference::ByReferenceRule;
+    use gatecast_core::cluster::{cluster_enabled, cluster_needed, ClusterSetting};
+    use gatecast_core::route::{Route, ShouldHandle};
+    let mut route = Route::new("all", ShouldHandle::path("/"));
+    route.messaging = true;
+    route.by_reference = Some(ByReferenceRule { min_bytes: 1024, ttl_ms: 30_000, max_held_bytes: 16 << 20 });
+    let routes = vec![route];
+    assert!(cluster_needed(&routes));
+    assert!(cluster_enabled(ClusterSetting::Auto, &routes));
+    assert!(!cluster_enabled(ClusterSetting::Off, &routes));
+}

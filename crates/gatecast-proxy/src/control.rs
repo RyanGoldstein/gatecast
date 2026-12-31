@@ -165,6 +165,8 @@ pub struct Admission {
     /// The client's address behind trusted proxies, for rate limits on what
     /// the connection sends.
     pub client_address: Option<String>,
+    /// The route's `messaging.byReference` (docs/BY-REFERENCE.md).
+    pub by_reference: Option<gatecast_core::by_reference::ByReferenceRule>,
 }
 
 /// The limits a control plane applies to what connections send
@@ -225,6 +227,10 @@ struct Meta {
     /// sleeping expiry task can tell it has been superseded.
     expiry_generation: u64,
     expires_at_ms: Option<u64>,
+    /// `messaging.byReference`, and the message URL kept frames are fetched
+    /// at (set with the connection details).
+    by_reference: Option<gatecast_core::by_reference::ByReferenceRule>,
+    message_url: Option<String>,
 }
 
 struct Inner {
@@ -235,6 +241,15 @@ struct Inner {
     /// Live messages held for joiners, by connection then exact topic, while
     /// what goes before them is prepared ([`ControlPlane::hold_live`]).
     holds: HashMap<String, HashMap<String, Hold>>,
+    /// Frames kept by reference, by connection (docs/BY-REFERENCE.md).
+    refs: HashMap<String, Refs>,
+}
+
+/// One connection's frames kept by reference.
+struct Refs {
+    store: gatecast_core::by_reference::RefStore<Bytes>,
+    /// A task drops what expires.
+    sweeping: bool,
 }
 
 /// A joiner's held live messages: `(replay id, frame)`, in order.
@@ -338,6 +353,7 @@ impl ControlPlane {
                 meta: HashMap::new(),
                 decisions: TopicDecisionCache::new(rules::MAX_CACHED_DECISIONS),
                 holds: HashMap::new(),
+                refs: HashMap::new(),
             }),
             key: SigningKey::new(secret),
             prefixes: {
@@ -777,6 +793,8 @@ impl ControlPlane {
                 client_address: admission.client_address,
                 expiry_generation: 0,
                 expires_at_ms: None,
+                by_reference: admission.by_reference,
+                message_url: None,
             },
         );
         crate::telemetry::instruments().connections_active.add(1, &[opentelemetry::KeyValue::new("transport", transport.as_str())]);
@@ -853,6 +871,7 @@ impl ControlPlane {
             inner.registry.remove(id);
             inner.senders.remove(id);
             inner.holds.remove(id);
+            inner.refs.remove(id);
             if let Some(meta) = inner.meta.remove(id) {
                 // also cancels any pending expiry
                 let i = crate::telemetry::instruments();
@@ -1185,6 +1204,9 @@ impl ControlPlane {
         };
         // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
         // Eligibility is the publish decision now; revocation ends it.
+        // `state_sent`: the state this joiner was sent (`Some(None)`: `null`).
+        let mut state_sent: Option<Option<gatecast_core::leadership::TopicState>> = None;
+        let mut state_configured = false;
         let leader = match self.leadership.get().cloned() {
             Some(leadership) => match leadership.rule_for(topic).cloned() {
                 Some(rule) => {
@@ -1194,8 +1216,9 @@ impl ControlPlane {
                     // that was a gap: the state, then the replay after what it
                     // covers — or `null`, and the subscriber waits for the
                     // next state the leader sets.
+                    state_configured = rule.state.is_some();
                     if rule.state.is_some() && (since.is_none() || resume_gap) {
-                        let state = leadership.state_for(topic).await;
+                        let state = leadership.state_for(topic, Some(id)).await;
                         let after_covers = match (&state, replay.as_ref()) {
                             (Some(state), Some(replay)) => replay.since(topic, &state.covers, directed).await,
                             _ => None,
@@ -1206,9 +1229,7 @@ impl ControlPlane {
                         if let Some(state) = &state {
                             covered.push(state.covers.clone());
                         }
-                        if state.is_none() {
-                            leadership.await_state(id, topic);
-                        }
+                        state_sent = Some(state);
                     }
                     Some(leader)
                 }
@@ -1226,6 +1247,16 @@ impl ControlPlane {
             data.insert("replayed".into(), replayed);
             data.insert("gap".into(), Value::Bool(true));
             resumed = Some(data);
+        }
+        // On a topic with state: sent `state: null`, or any reply that says
+        // `gap: true` (`covers` trimmed from replay, the hold overflowed, an
+        // exact resume's hold among them): what it has is incomplete, so it
+        // waits for the next state the leader sets, and the leader is asked.
+        let reply_gap = matches!(resumed.as_ref().and_then(|r| r.get("gap")), Some(Value::Bool(true)));
+        if gatecast_core::leadership::join_waits(state_configured, state_sent.as_ref().map(Option::as_ref), reply_gap) {
+            if let Some(leadership) = self.leadership.get().cloned() {
+                leadership.await_state(id, topic);
+            }
         }
         if let Some(at) = at {
             resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
@@ -1716,6 +1747,12 @@ impl ControlPlane {
         }
     }
 
+    /// The callback URL in its pod-addressed form, for instance `tag`.
+    pub fn routed_callback_url(&self, base_url: &str, id: &str, tag: &str) -> String {
+        let prefixes = self.prefixes.read().unwrap_or_else(|e| e.into_inner());
+        format!("{}{}/i/{tag}/callback/{id}/{}", base_url.trim_end_matches('/'), prefixes.0, self.key.sign(id))
+    }
+
     /// The callback URL in its plain form, whatever the cluster says.
     pub fn plain_callback_url(&self, base_url: &str, id: &str) -> String {
         let prefixes = self.prefixes.read().unwrap_or_else(|e| e.into_inner());
@@ -1731,6 +1768,76 @@ impl ControlPlane {
             Some(tag) => format!("{}{}/i/{tag}/message/{id}", base_url.trim_end_matches('/'), prefixes.1),
             None => format!("{}{}/message/{}", base_url.trim_end_matches('/'), prefixes.1, id),
         }
+    }
+
+    /// The connection was handed its message URL: frames kept by reference
+    /// are fetched there (docs/BY-REFERENCE.md).
+    pub fn set_message_url(&self, id: &str, url: &str) {
+        if let Some(meta) = self.inner.lock().expect("control plane lock").meta.get_mut(id) {
+            meta.message_url = Some(url.to_string());
+        }
+    }
+
+    /// A frame on its way to connection `id`, as it goes out: larger than the
+    /// route's `messaging.byReference.minBytes`, it is kept and a `byRef`
+    /// frame goes in its place. ⇄ TypeScript `byReferencePush`.
+    pub fn egress(self: &Arc<Self>, id: &str, frame: Bytes) -> Bytes {
+        use gatecast_core::by_reference::{by_ref_frame, by_ref_url, by_ref_wanted, new_ref_id, RefStore};
+        let mut inner = self.inner.lock().expect("control plane lock");
+        let Some(meta) = inner.meta.get(id) else { return frame };
+        let bytes = frame.len() as u64;
+        if !by_ref_wanted(bytes, meta.by_reference.as_ref()) {
+            return frame;
+        }
+        let (Some(rule), Some(message_url)) = (meta.by_reference, meta.message_url.clone()) else { return frame };
+        let ref_id = new_ref_id();
+        let refs = inner.refs.entry(id.to_string()).or_insert_with(|| Refs { store: RefStore::new(rule.max_held_bytes, rule.ttl_ms), sweeping: false });
+        let dropped = refs.store.put(&ref_id, frame, bytes, now_ms());
+        if !dropped.is_empty() {
+            gatecast_core::dp_debug!("[byref] connectionId={id} dropped {} kept frame(s)", dropped.len());
+        }
+        if !refs.sweeping {
+            refs.sweeping = true;
+            drop(inner);
+            self.sweep_refs(id);
+        }
+        Bytes::from(by_ref_frame(&by_ref_url(&message_url, &ref_id), bytes))
+    }
+
+    /// Drop connection `id`'s expired kept frames when they expire, while it keeps any.
+    fn sweep_refs(self: &Arc<Self>, id: &str) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (weak, id) = (Arc::downgrade(self), id.to_string());
+        runtime.spawn(async move {
+            loop {
+                let next = {
+                    let Some(plane) = weak.upgrade() else { return };
+                    let mut inner = plane.inner.lock().expect("control plane lock");
+                    let Some(refs) = inner.refs.get_mut(&id) else { return };
+                    refs.store.expire(now_ms());
+                    match refs.store.next_expiry() {
+                        Some(next) => next,
+                        None => {
+                            refs.sweeping = false;
+                            return;
+                        }
+                    }
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(next.saturating_sub(now_ms()) + 1)).await;
+            }
+        });
+    }
+
+    /// The frame kept for connection `id` as `ref_id`, once: `None` when
+    /// unknown, used, expired or another connection's. ⇄ TypeScript `takeRef`.
+    pub fn take_ref(&self, id: &str, ref_id: &str) -> Option<Bytes> {
+        let mut inner = self.inner.lock().expect("control plane lock");
+        inner.refs.get_mut(id)?.store.take(ref_id, now_ms())
+    }
+
+    /// For tests: the bytes kept for connection `id`.
+    pub fn held_ref_bytes(&self, id: &str) -> u64 {
+        self.inner.lock().expect("control plane lock").refs.get(id).map_or(0, |r| r.store.held_bytes())
     }
 
     /// The prefixes of the surfaces hosting `callback` and `message`, so the

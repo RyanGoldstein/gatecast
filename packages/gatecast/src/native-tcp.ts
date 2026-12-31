@@ -40,6 +40,7 @@ import { NativeTelemetrySink, traceMode, type NativeTelemetryEvent, type TraceMo
 import { readPem, requestsClientCert, requiresClientCert, tlsAlpn, type TlsOptions } from './tls.js';
 import type { ForwardedMode } from './forwarded.js';
 import type { UpstreamTlsOptions } from './upstream-tls.js';
+import { messagingEnabled } from './by-reference-rules.js';
 
 /** What the native addon provides for this. */
 export interface NativeTcpBindings {
@@ -133,7 +134,7 @@ function selectorJson(selector: AuthSelector): unknown {
 /** Why a route must be handed over, or undefined when Rust may serve it. */
 function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Record<string, unknown>>, auth: NativeAuth): string | undefined {
   if (hookMaskOf(handler as RouteHandler) !== HookMask.NONE) return 'hooks';
-  if (handler.messaging === true || handler.pubsub || handler.rpc || handler.onTopicAuth) return 'messaging';
+  if (messagingEnabled(handler.messaging) || handler.pubsub || handler.rpc || handler.onTopicAuth) return 'messaging';
   if (handler.transcode) return 'transcoding';
   if (handler.matchPrincipal || handler.authConfig) return 'per-route auth settings';
   // Hostname lists are Rust's too; a RegExp or a custom check is not.

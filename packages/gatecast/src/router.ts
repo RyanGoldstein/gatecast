@@ -13,6 +13,7 @@ import { logPrefix, logInfo, logWarn } from './log.js';
 import { routeTranscode } from './route-transcode.js';
 import { routeGraphql } from './graphql/stage.js';
 import { compileRouteOptions, routeOptions } from './route-options.js';
+import { messagingEnabled } from './by-reference-rules.js';
 
 
 /**
@@ -193,7 +194,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     backend: handler.backend,
     disconnectDelay: handler.disconnectDelay,
     auth: handler.auth,
-    messaging: handler.messaging,
+    messaging: messagingEnabled(handler.messaging),
     name: handler.name,
     authConfig: handler.authConfig,
     engine: handler.engine,
@@ -373,7 +374,7 @@ export async function loadHandlers(dir: string, prefix?: string): Promise<RouteH
 }
 
 /** A handler's IP lists, caps and session, as the resolved route carries them. */
-function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession; cors?: import('./cors-core.js').CorsPolicy; upstreamLog?: import('./upstream-log.js').UpstreamLog } {
+function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession; cors?: import('./cors-core.js').CorsPolicy; upstreamLog?: import('./upstream-log.js').UpstreamLog; byReference?: import('./by-reference-rules.js').ByReferenceRule } {
   const options = routeOptions(handler) ?? compileRouteOptions(handler.name ?? '?', handler);
-  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors, upstreamLog: options.upstreamLog };
+  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors, upstreamLog: options.upstreamLog, byReference: options.byReference };
 }

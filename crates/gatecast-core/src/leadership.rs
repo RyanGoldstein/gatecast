@@ -521,6 +521,20 @@ pub fn join_with_state(topic: &str, state: Option<&TopicState>, resume_given: bo
     }
 }
 
+/// Whether a subscriber of a led topic waits for the next state the leader
+/// sets (and the leader is asked, `stateWanted`). Only on a topic with state
+/// (`state_configured`); there, when it was sent `state: null`, or when its
+/// reply says `gap: true` — `covers` trimmed from replay, more live messages
+/// held than the hold keeps, or an exact resume whose hold overflowed.
+/// `sent` is what it was sent: `None` when no state frame was sent (an exact
+/// resume), `Some(None)` for `state: null`. ⇄ TypeScript `joinWaits`.
+pub fn join_waits(state_configured: bool, sent: Option<Option<&TopicState>>, reply_gap: bool) -> bool {
+    if !state_configured {
+        return false;
+    }
+    matches!(sent, Some(None)) || reply_gap
+}
+
 // ── Live messages held for a joiner ──────────────────────────────────────
 
 /// The most live messages held for one joiner while its state and replay are
@@ -698,4 +712,98 @@ pub fn wire_leader(leader: Option<&LeaderId>, term: u64, recipient: &str) -> Val
     object.insert("term".into(), Value::Number(term.to_string()));
     object.insert("you".into(), Value::Bool(leader.connection_id == recipient));
     Value::Object(object)
+}
+
+// ── Moving the state between instances (transport only) ──────────────────
+
+/// How long joiners wait for another instance's copy of the state; an answer
+/// after this is discarded. ⇄ TypeScript `TRANSFER_WAIT_MS`.
+pub const TRANSFER_WAIT_MS: u64 = 2000;
+
+/// The header a transfer answer names its request in.
+pub const TRANSFER_REQUEST_HEADER: &str = "gatecast-request";
+
+/// Whether an instance without a copy asks the others for one: only when one
+/// could hold it — another member of the topic anywhere, or a `keepMs`.
+/// ⇄ TypeScript `transferWanted`.
+pub fn transfer_wanted(other_members: usize, keep_ms: f64) -> bool {
+    other_members > 0 || keep_ms > 0.0
+}
+
+/// May a holder answer to `reply_url`, sent by an instance registered at
+/// `base`? Only under that base. ⇄ TypeScript `replyUrlAllowed`.
+pub fn reply_url_allowed(reply_url: &str, base: Option<&str>) -> bool {
+    match base {
+        None | Some("") => false,
+        Some(base) => reply_url.starts_with(&format!("{}/", base.trim_end_matches('/'))),
+    }
+}
+
+/// An instance's `state.request`s: one per topic at a time (concurrent
+/// joiners share it), each id answered once, and only while its joiners still
+/// wait ([`TRANSFER_WAIT_MS`]). ⇄ TypeScript `TransferBook`.
+#[derive(Debug, Default)]
+pub struct TransferBook {
+    by_topic: std::collections::HashMap<String, String>,
+    by_id: std::collections::HashMap<String, (String, u64)>,
+}
+
+impl TransferBook {
+    /// The request to wait on for `topic`: the pending one (shared, `true`),
+    /// or a new one as `id`. `fresh`: never the pending one — the state
+    /// changed since it was sent (its own waiters keep it).
+    pub fn request(&mut self, topic: &str, id: &str, now: u64, fresh: bool) -> (String, bool) {
+        self.expire(now);
+        if let Some(pending) = self.by_topic.get(topic).filter(|_| !fresh) {
+            return (pending.clone(), true);
+        }
+        self.by_topic.insert(topic.to_string(), id.to_string());
+        self.by_id.insert(id.to_string(), (topic.to_string(), now));
+        (id.to_string(), false)
+    }
+
+    /// An answer naming `id`: its topic when accepted — known, not yet
+    /// answered, in time. Used either way.
+    pub fn answer(&mut self, id: &str, now: u64) -> Option<String> {
+        let (topic, sent) = self.forget(id)?;
+        (now.saturating_sub(sent) < TRANSFER_WAIT_MS).then_some(topic)
+    }
+
+    /// The topic a pending `id` asks for, without using it.
+    pub fn topic_of(&self, id: &str, now: u64) -> Option<&str> {
+        let (topic, sent) = self.by_id.get(id)?;
+        (now.saturating_sub(*sent) < TRANSFER_WAIT_MS).then_some(topic.as_str())
+    }
+
+    /// The wait for `id` is over: whether it was still pending.
+    pub fn timeout(&mut self, id: &str) -> bool {
+        self.forget(id).is_some()
+    }
+
+    /// Forget the requests no longer waited on; their ids.
+    pub fn expire(&mut self, now: u64) -> Vec<String> {
+        let mut gone: Vec<String> = self.by_id.iter().filter(|(_, (_, sent))| now.saturating_sub(*sent) >= TRANSFER_WAIT_MS).map(|(id, _)| id.clone()).collect();
+        gone.sort();
+        for id in &gone {
+            self.forget(id);
+        }
+        gone
+    }
+
+    /// How many requests are pending.
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    fn forget(&mut self, id: &str) -> Option<(String, u64)> {
+        let (topic, sent) = self.by_id.remove(id)?;
+        if self.by_topic.get(&topic).is_some_and(|pending| pending == id) {
+            self.by_topic.remove(&topic);
+        }
+        Some((topic, sent))
+    }
 }

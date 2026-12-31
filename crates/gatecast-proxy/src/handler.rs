@@ -240,6 +240,12 @@ pub trait RouteHandler: Send + Sync {
         false
     }
 
+    /// `messaging.byReference` (docs/BY-REFERENCE.md): frames larger than
+    /// `min_bytes` go by reference, fetched by GET. **Default: none.**
+    fn by_reference(&self) -> Option<gatecast_core::by_reference::ByReferenceRule> {
+        None
+    }
+
     /// Replay (docs/REPLAY.md) — TypeScript's `RouteHandler.replay`, as its
     /// JSON: `true`, limits (`maxMessages`, `maxAgeMs`), and `topics` patterns.
     /// **Default off.**
@@ -461,6 +467,7 @@ pub fn routes_from(handlers: &[Arc<dyn RouteHandler>]) -> Vec<gatecast_core::rou
             route.backend = handler.backend().map(str::to_string);
             route.auth = handler.auth_selector();
             route.messaging = handler.messaging();
+            route.by_reference = handler.by_reference();
             route.replay = handler.replay();
             route.protocols = handler.protocols();
             // Checked by `start_server` (`route_options::check_handlers`); a

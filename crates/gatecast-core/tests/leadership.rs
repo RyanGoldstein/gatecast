@@ -4,7 +4,7 @@
 #![allow(non_snake_case)]
 
 use gatecast_core::leadership::{
-    frame_ids, grace_hold, held_to_release, join_with_state, leadership_rules, members_messages, merge_member_parts, pick_leader, redis_keys, rule_for, state_wanted_frame,
+    frame_ids, grace_hold, held_to_release, join_waits, join_with_state, leadership_rules, members_messages, merge_member_parts, pick_leader, redis_keys, rule_for, state_wanted_frame,
     wire_leader, Board, Joiner, LeaderId, Member, Outcome, StateAnswer, TopicState, MEMBERS_MESSAGE_MAX_BYTES,
 };
 use serde_json::Value as J;
@@ -173,6 +173,19 @@ fn a_joiner_is_sent_the_state_then_the_replay_after_it_or_a_gap_or_state_null() 
 }
 
 #[test]
+fn on_a_topic_with_state_a_subscriber_sent_state_null_or_whose_reply_says_gap_waits_for_the_next_state() {
+    let f = fixture();
+    let cases = f["joinWaits"].as_array().unwrap();
+    assert_eq!(cases.len(), 8);
+    for case in cases {
+        let state = case.get("state").map(topic_state);
+        let sent = state.as_ref().map(|s| s.as_ref());
+        let got = join_waits(case["stateConfigured"].as_bool().unwrap(), sent, case["replyGap"].as_bool().unwrap());
+        assert_eq!(got, case["waits"].as_bool().unwrap(), "{case}");
+    }
+}
+
+#[test]
 fn transport_only_member_lists_go_in_parts_under_the_cap_and_come_back_whole() {
     for case in fixture()["members"].as_array().unwrap() {
         let topics: Vec<(String, Vec<gatecast_core::json::Value>, u64)> = case["topics"]
@@ -296,4 +309,43 @@ fn live_messages_held_for_a_joiner_are_released_without_what_it_already_has() {
     }
     let frames = vec![r#"{"topic":"t","n":1,"id":"a"}"#.to_string(), r#"{"topic":"t","action":"state","state":null}"#.to_string(), "not json".to_string()];
     assert_eq!(frame_ids(&frames), ["a"]);
+}
+
+#[test]
+fn state_requests_are_shared_per_topic_answered_once_and_only_in_time() {
+    use gatecast_core::leadership::{reply_url_allowed, transfer_wanted, TransferBook, TRANSFER_WAIT_MS};
+    let f = fixture();
+    let transfer = &f["transfer"];
+    assert_eq!(transfer["waitMs"].as_u64().unwrap(), TRANSFER_WAIT_MS);
+    let books = transfer["books"].as_array().unwrap();
+    assert!(books.len() >= 5);
+    for scenario in books {
+        let mut book = TransferBook::default();
+        for step in scenario["steps"].as_array().unwrap() {
+            let at = format!("{} / {step}", scenario["name"]);
+            let id = || step["id"].as_str().unwrap();
+            match step["op"].as_str().unwrap() {
+                "request" => {
+                    let (got, shared) = book.request(step["topic"].as_str().unwrap(), id(), step["now"].as_u64().unwrap(), step["fresh"].as_bool().unwrap());
+                    assert_eq!(got, step["result"]["id"].as_str().unwrap(), "{at}");
+                    assert_eq!(shared, step["result"]["shared"].as_bool().unwrap(), "{at}");
+                }
+                "answer" => assert_eq!(book.answer(id(), step["now"].as_u64().unwrap()).as_deref(), step["result"].as_str(), "{at}"),
+                "timeout" => assert_eq!(book.timeout(id()), step["result"].as_bool().unwrap(), "{at}"),
+                "expire" => {
+                    let want: Vec<String> = step["result"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+                    assert_eq!(book.expire(step["now"].as_u64().unwrap()), want, "{at}");
+                }
+                other => panic!("unknown op {other}"),
+            }
+            assert_eq!(book.len() as u64, step["pending"].as_u64().unwrap(), "{at}");
+        }
+    }
+    for case in transfer["wanted"].as_array().unwrap() {
+        let got = transfer_wanted(case["otherMembers"].as_u64().unwrap() as usize, case["keepMs"].as_f64().unwrap());
+        assert_eq!(got, case["wanted"].as_bool().unwrap(), "{case}");
+    }
+    for case in transfer["replyUrls"].as_array().unwrap() {
+        assert_eq!(reply_url_allowed(case["replyUrl"].as_str().unwrap(), case["base"].as_str()), case["allowed"].as_bool().unwrap(), "{case}");
+    }
 }

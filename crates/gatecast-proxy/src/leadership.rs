@@ -20,9 +20,9 @@ use std::time::Duration;
 use gatecast_core::cluster::ClusterMessage;
 use gatecast_core::json::{Map, Value};
 use gatecast_core::leadership::{
-    grace_hold, member_live, members_messages, merge_member_parts, pick_leader, redis_keys, state_frame, state_wanted_frame, wire_leader, Board,
-    Eligible, Joiner, LeaderId, LeadershipRule, LeadershipRules, Member, Outcome, StateAnswer, TopicMembers, TopicState, LEADERSHIP_KEY_TTL_MS,
-    LEADERSHIP_LUA, MEMBERS_MESSAGE_MAX_BYTES,
+    grace_hold, member_live, members_messages, merge_member_parts, pick_leader, redis_keys, reply_url_allowed, state_frame, state_wanted_frame,
+    transfer_wanted, wire_leader, Board, Eligible, Joiner, LeaderId, LeadershipRule, LeadershipRules, Member, Outcome, StateAnswer, TopicMembers,
+    TopicState, TransferBook, LEADERSHIP_KEY_TTL_MS, LEADERSHIP_LUA, MEMBERS_MESSAGE_MAX_BYTES, TRANSFER_REQUEST_HEADER, TRANSFER_WAIT_MS,
 };
 
 use crate::cluster::Cluster;
@@ -157,13 +157,16 @@ struct State {
     local_count: HashMap<String, usize>,
     /// This instance's copy of each topic's state (Redis, transport).
     copies: HashMap<String, Copy>,
-    /// Subscribers told `state: null`, waiting for the next state.
+    /// Subscribers waiting for the next state: told `state: null`, or a state followed by a gap (`join_waits`).
     waiting: HashMap<String, HashSet<String>>,
     /// The term a `stateWanted` was last asked (or sent) for, per topic.
     wanted: HashMap<String, u64>,
     /// Multi-part `members` messages being put back together, per sender.
     parts: HashMap<String, Pending>,
     round: u64,
+    /// Transport: this instance's `state.request`s, and who waits on each.
+    transfers: TransferBook,
+    fetches: HashMap<String, Vec<tokio::sync::oneshot::Sender<Option<TopicState>>>>,
 }
 
 fn now_ms() -> u64 {
@@ -503,7 +506,7 @@ impl Leadership {
                 let mut message = Map::new();
                 message.insert("op".into(), Value::String("leader".into()));
                 message.insert("from".into(), Value::String(self.tag.clone()));
-                message.insert("topic".into(), Value::String(topic.to_string()));
+                message.insert("subject".into(), Value::String(topic.to_string()));
                 message.insert("term".into(), Value::Number(outcome.term.to_string()));
                 if let Some(leader) = &outcome.leader {
                     message.insert("leader".into(), leader_json(leader));
@@ -554,6 +557,17 @@ impl Leadership {
     }
 
     // ── Transport-only ───────────────────────────────────────────────────
+
+    /// A topic's members, here and as the others last told (transport).
+    fn members_of(state: &State, topic: &str) -> Vec<Member> {
+        let mut members: Vec<Member> = state.boards.get(topic).map(|b| b.members.clone()).unwrap_or_default();
+        for view in state.remote.values() {
+            if let Some((remote, _)) = view.topics.get(topic) {
+                members.extend(remote.iter().cloned());
+            }
+        }
+        members
+    }
 
     /// Work out the leader again; a change takes the highest term seen, plus one.
     fn recompute(&self, topic: &str, exclude: Option<&str>) {
@@ -613,18 +627,19 @@ impl Leadership {
     fn receive(self: &Arc<Self>, message: &ClusterMessage) {
         match (message.op.as_str(), self.mode) {
             ("state.changed", _) => {
-                let Some(Value::String(topic)) = message.fields.get("topic") else { return };
+                let Some(Value::String(topic)) = message.fields.get("subject") else { return };
                 let Some(term) = as_f64(message.fields.get("term")) else { return };
                 self.state_changed(topic, term as u64);
             }
+            ("state.request", LeadershipMode::Transport) => self.answer_request(message),
             ("state.wanted", _) => {
-                let (Some(Value::String(topic)), Some(Value::String(leader))) = (message.fields.get("topic"), message.fields.get("leader")) else {
+                let (Some(Value::String(topic)), Some(Value::String(leader))) = (message.fields.get("subject"), message.fields.get("leader")) else {
                     return;
                 };
                 self.push_state_wanted(topic, leader);
             }
             ("leader", LeadershipMode::Redis) => {
-                let Some(Value::String(topic)) = message.fields.get("topic") else { return };
+                let Some(Value::String(topic)) = message.fields.get("subject") else { return };
                 let Some(term) = as_f64(message.fields.get("term")) else { return };
                 let leader = match message.fields.get("leader") {
                     None => None,
@@ -705,10 +720,12 @@ impl Leadership {
 
     /// A topic's state as joiners are served it: memory, the board; Redis,
     /// Redis (this instance's copy when Redis fails); transport, this
-    /// instance's copy — without one, `None` (moving it between instances is
-    /// a later step). ⇄ TypeScript `Leadership.stateFor`.
-    pub async fn state_for(&self, topic: &str) -> Option<TopicState> {
-        self.rule_for(topic)?.state?;
+    /// instance's copy — or, without one, the copy of the instance holding
+    /// it, moved here (`state.request`; `None` when none answers within
+    /// [`TRANSFER_WAIT_MS`]). `joiner`: the member asking, not counted as one
+    /// that could hold it. ⇄ TypeScript `Leadership.stateFor`.
+    pub async fn state_for(&self, topic: &str, joiner: Option<&str>) -> Option<TopicState> {
+        let rule = self.rule_for(topic)?.state?;
         match self.mode {
             LeadershipMode::Memory => return self.lock().boards.get_mut(topic)?.get_state(now_ms() as f64),
             LeadershipMode::Redis => {
@@ -719,12 +736,137 @@ impl Leadership {
             }
             LeadershipMode::Transport => {}
         }
-        self.lock().copies.get(topic).map(|c| c.state.clone())
+        let others = {
+            let state = self.lock();
+            if let Some(copy) = state.copies.get(topic) {
+                return Some(copy.state.clone());
+            }
+            if self.mode != LeadershipMode::Transport {
+                return None;
+            }
+            Self::members_of(&state, topic).iter().filter(|m| Some(m.connection_id.as_str()) != joiner).count()
+        };
+        if !transfer_wanted(others, rule.keep_ms) {
+            return None;
+        }
+        self.fetch_state(topic, false).await
+    }
+
+    // ── Moving the state between instances (transport only) ──────────────
+
+    /// Ask the instance holding `topic`'s state for it: one `state.request`
+    /// per topic at a time (joiners share it; `fresh`, a new one — the state
+    /// changed since). The state, or `None` after [`TRANSFER_WAIT_MS`].
+    /// ⇄ TypeScript `Leadership.fetchState`.
+    async fn fetch_state(&self, topic: &str, fresh: bool) -> Option<TopicState> {
+        let cluster = self.cluster.clone()?;
+        let reply_url = cluster.reply_url()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (id, shared) = {
+            let mut state = self.lock();
+            let (id, shared) = state.transfers.request(topic, &gatecast_core::by_reference::new_ref_id(), now_ms(), fresh);
+            state.fetches.entry(id.clone()).or_default().push(tx);
+            (id, shared)
+        };
+        if !shared {
+            // The wait: when it is over, whoever still waits gets none.
+            let (weak, waited) = (self.plane.clone(), id.clone());
+            self.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(TRANSFER_WAIT_MS)).await;
+                let Some(plane) = weak.upgrade() else { return };
+                if let Some(leadership) = plane.leadership() {
+                    let mut state = leadership.lock();
+                    if state.transfers.timeout(&waited) {
+                        gatecast_core::dp_debug!("[leadership] state.request {waited}: no answer");
+                    }
+                    state.fetches.remove(&waited);
+                }
+            });
+            gatecast_core::dp_debug!("[leadership] topic={topic} state.request {id}");
+            let mut message = Map::new();
+            message.insert("op".into(), Value::String("state.request".into()));
+            message.insert("from".into(), Value::String(self.tag.clone()));
+            message.insert("subject".into(), Value::String(topic.to_string()));
+            message.insert("requestId".into(), Value::String(id));
+            message.insert("replyUrl".into(), Value::String(reply_url));
+            self.spawn(async move { cluster.send(message).await });
+        }
+        tokio::time::timeout(Duration::from_millis(TRANSFER_WAIT_MS + 1000), rx).await.ok()?.ok()?
+    }
+
+    /// Another instance asks for a topic's state: answered only by one
+    /// holding a copy, to the asker's own address. ⇄ TypeScript `answerRequest`.
+    fn answer_request(&self, message: &ClusterMessage) {
+        let (Some(Value::String(topic)), Some(Value::String(request_id)), Some(Value::String(reply_url))) =
+            (message.fields.get("subject"), message.fields.get("requestId"), message.fields.get("replyUrl"))
+        else {
+            return;
+        };
+        let Some(state) = self.lock().copies.get(topic).map(|c| c.state.clone()) else { return };
+        let Some(cluster) = self.cluster.clone() else { return };
+        if !reply_url_allowed(reply_url, cluster.base_known(&message.from).as_deref()) {
+            gatecast_core::dp_debug!("[leadership] topic={topic} state.request from {}: reply URL not under its base, ignored", message.from);
+            return;
+        }
+        gatecast_core::dp_debug!("[leadership] topic={topic} answering state.request {request_id} from {}", message.from);
+        let headers = vec![
+            ("content-type", "application/octet-stream".to_string()),
+            ("gatecast-covers", state.covers.clone()),
+            ("gatecast-term", state.term.to_string()),
+            (TRANSFER_REQUEST_HEADER, request_id.clone()),
+        ];
+        let body = gatecast_core::base64::decode(&state.data).unwrap_or_default();
+        let (url, topic, request_id) = (reply_url.clone(), topic.clone(), request_id.clone());
+        self.spawn(async move {
+            let status = cluster.post(&url, &headers, body, Duration::from_millis(TRANSFER_WAIT_MS)).await;
+            gatecast_core::dp_debug!("[leadership] topic={topic} state.request {request_id} answered: {status:?}");
+        });
+    }
+
+    /// The largest answer `request_id` may carry (its topic's `maxBytes`), or
+    /// `None` when it is not pending.
+    pub fn transfer_limit(&self, request_id: &str) -> Option<u64> {
+        let topic = self.lock().transfers.topic_of(request_id, now_ms())?.to_string();
+        self.rule_for(&topic)?.state.map(|s| s.max_bytes)
+    }
+
+    /// An answer to this instance's `state.request`: accepted once, while its
+    /// joiners wait. The state is kept here (unless a newer copy arrived) and
+    /// handed to them. False: unknown, already answered or too late.
+    /// ⇄ TypeScript `acceptTransfer`.
+    pub fn accept_transfer(&self, request_id: &str, covers: &str, term: u64, bytes: &[u8]) -> bool {
+        let topic;
+        let waiters;
+        let state = TopicState { data: gatecast_core::base64::encode(bytes), covers: covers.to_string(), term };
+        {
+            let mut guard = self.lock();
+            let Some(found) = guard.transfers.answer(request_id, now_ms()) else {
+                guard.fetches.remove(request_id);
+                return false;
+            };
+            topic = found;
+            waiters = guard.fetches.remove(request_id).unwrap_or_default();
+            if let Some(rule) = self.rule_for(&topic).and_then(|r| r.state) {
+                let newer = guard.copies.get(&topic).is_some_and(|c| c.state.term >= term);
+                if !newer {
+                    if let Some(task) = guard.copies.remove(&topic).and_then(|c| c.keep_task) {
+                        task.abort();
+                    }
+                    guard.copies.insert(topic.clone(), Copy { state: state.clone(), keep_ms: rule.keep_ms, keep_task: None });
+                }
+            }
+        }
+        self.keep_copy(&topic);
+        gatecast_core::dp_debug!("[leadership] topic={topic} state.request {request_id}: got {} bytes", bytes.len());
+        for waiter in waiters {
+            let _ = waiter.send(Some(state.clone()));
+        }
+        true
     }
 
     /// `ControlPlane::topic_state`: the bytes, what they cover and the setter's term.
     pub async fn topic_state(&self, topic: &str) -> Option<TopicStateValue> {
-        let state = self.state_for(topic).await?;
+        let state = self.state_for(topic, None).await?;
         Some(TopicStateValue { bytes: gatecast_core::base64::decode(&state.data).unwrap_or_default(), covers: state.covers, term: state.term })
     }
 
@@ -783,7 +925,7 @@ impl Leadership {
                         let mut message = Map::new();
                         message.insert("op".into(), Value::String("state.changed".into()));
                         message.insert("from".into(), Value::String(self.tag.clone()));
-                        message.insert("topic".into(), Value::String(topic.to_string()));
+                        message.insert("subject".into(), Value::String(topic.to_string()));
                         message.insert("term".into(), Value::Number(term.to_string()));
                         message.insert("covers".into(), Value::String(covers.to_string()));
                         self.spawn(async move { cluster.send(message).await });
@@ -800,9 +942,10 @@ impl Leadership {
         SetStateResult::Ok { term }
     }
 
-    /// A joiner was told `state: null`: it waits for the next state, and the
-    /// leader — unless it is the joiner — is asked for one (`stateWanted`,
-    /// once per term until a state is set). ⇄ TypeScript `Leadership.awaitState`.
+    /// A joiner was told `state: null`, or a state followed by a gap
+    /// (`join_waits`): it waits for the next state, and the leader — unless it
+    /// is the joiner — is asked for one (`stateWanted`, once per term until a
+    /// state is set). ⇄ TypeScript `Leadership.awaitState`.
     pub fn await_state(self: &Arc<Self>, id: &str, topic: &str) {
         self.lock().waiting.entry(topic.to_string()).or_default().insert(id.to_string());
         self.ask_leader(topic);
@@ -836,15 +979,15 @@ impl Leadership {
             let mut message = Map::new();
             message.insert("op".into(), Value::String("state.wanted".into()));
             message.insert("from".into(), Value::String(self.tag.clone()));
-            message.insert("topic".into(), Value::String(topic.to_string()));
+            message.insert("subject".into(), Value::String(topic.to_string()));
             message.insert("leader".into(), Value::String(leader));
             self.spawn(async move { cluster.send(message).await });
         }
     }
 
     /// Tell the leader's connection, when it is here, that its state is
-    /// wanted: once per term until a state is set; in transport mode, not
-    /// while this instance holds a copy.
+    /// wanted: once per term until a state is set. Asked even when a copy is
+    /// kept: a subscriber whose state was followed by a gap needs a newer one.
     fn push_state_wanted(&self, topic: &str, leader: &str) {
         {
             let mut state = self.lock();
@@ -854,9 +997,6 @@ impl Leadership {
             let Some(term) = state.known.get(topic).filter(|k| k.leader.as_ref().is_some_and(|l| l.connection_id == leader)).map(|k| k.term) else {
                 return;
             };
-            if self.mode == LeadershipMode::Transport && state.copies.contains_key(topic) {
-                return;
-            }
             if state.wanted.get(topic) == Some(&term) {
                 return;
             }
@@ -894,7 +1034,16 @@ impl Leadership {
         if self.mode == LeadershipMode::Redis && waiting {
             let (this, topic) = (Arc::clone(self), topic.to_string());
             self.spawn(async move {
-                if let Some(state) = this.state_for(&topic).await {
+                if let Some(state) = this.state_for(&topic, None).await {
+                    this.deliver_waiting(&topic, &state);
+                }
+            });
+        }
+        // Transport: subscribers waiting here get it from the instance holding it.
+        if self.mode == LeadershipMode::Transport && waiting {
+            let (this, topic) = (Arc::clone(self), topic.to_string());
+            self.spawn(async move {
+                if let Some(state) = this.fetch_state(&topic, true).await {
                     this.deliver_waiting(&topic, &state);
                 }
             });

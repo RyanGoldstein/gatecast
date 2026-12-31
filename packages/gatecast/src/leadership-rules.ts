@@ -401,6 +401,20 @@ export function joinWithState(topic: string, state: TopicState | null, resumeGiv
   return { frames: [stateFrame(topic, state)], resumed: { replayed: 0, gap: true } };
 }
 
+/**
+ * Whether a subscriber of a led topic waits for the next state the leader
+ * sets (and the leader is asked, `stateWanted`). Only on a topic with state
+ * (`stateConfigured`); there, when it was sent `state: null`, or when its
+ * reply says `gap: true` — `covers` trimmed from replay, more live messages
+ * held than the hold keeps, or an exact resume whose hold overflowed —
+ * since what it has is incomplete. `state` is what it was sent: `undefined`
+ * when no state frame was sent (an exact resume). ⇄ Rust `join_waits`.
+ */
+export function joinWaits(stateConfigured: boolean, state: TopicState | null | undefined, replyGap: boolean): boolean {
+  if (!stateConfigured) return false;
+  return state === null || replyGap;
+}
+
 // ── Transport-only member lists ──────────────────────────────────────────
 
 /** A member as `members` cluster messages carry it. */
@@ -534,4 +548,98 @@ export function mergeMemberParts(parts: ReadonlyArray<Record<string, unknown>>):
     }
   }
   return merged;
+}
+
+// ── Moving the state between instances (transport only) ───────────────────
+
+/**
+ * How long joiners wait for another instance's copy of the state; an answer
+ * after this is discarded. ⇄ Rust `TRANSFER_WAIT_MS`.
+ */
+export const TRANSFER_WAIT_MS = 2000;
+
+/** The header a transfer answer names its request in. */
+export const TRANSFER_REQUEST_HEADER = 'gatecast-request';
+
+/**
+ * Whether an instance without a copy asks the others for one: only when one
+ * could hold it — another member of the topic anywhere (the leader's instance
+ * keeps its copy while there are members), or a `keepMs` (kept after the last
+ * left). ⇄ Rust `transfer_wanted`.
+ */
+export function transferWanted(otherMembers: number, keepMs: number): boolean {
+  return otherMembers > 0 || keepMs > 0;
+}
+
+/**
+ * May a holder answer to `replyUrl`, sent by an instance registered at `base`?
+ * Only under that base — never an address a message alone names. ⇄ Rust
+ * `reply_url_allowed`.
+ */
+export function replyUrlAllowed(replyUrl: string, base: string | undefined): boolean {
+  if (base === undefined || base === '') return false;
+  return replyUrl.startsWith(`${base.replace(/\/+$/, '')}/`);
+}
+
+/**
+ * An instance's `state.request`s: one per topic at a time (concurrent joiners
+ * share it), each id answered once, and only while its joiners still wait
+ * (`TRANSFER_WAIT_MS`). ⇄ Rust `TransferBook`.
+ */
+export class TransferBook {
+  private readonly byTopic = new Map<string, string>();
+  private readonly byId = new Map<string, { topic: string; sent: number }>();
+
+  /**
+   * The request to wait on for `topic`: the pending one (shared), or a new one
+   * as `id`. `fresh`: never the pending one — the state changed since it was
+   * sent (its own waiters keep it).
+   */
+  request(topic: string, id: string, now: number, fresh = false): { id: string; shared: boolean } {
+    this.expire(now);
+    const pending = this.byTopic.get(topic);
+    if (pending !== undefined && !fresh) return { id: pending, shared: true };
+    this.byTopic.set(topic, id);
+    this.byId.set(id, { topic, sent: now });
+    return { id, shared: false };
+  }
+
+  /** An answer naming `id`: its topic when accepted — known, not yet answered, in time. Used either way. */
+  answer(id: string, now: number): string | undefined {
+    const pending = this.forget(id);
+    return pending && now - pending.sent < TRANSFER_WAIT_MS ? pending.topic : undefined;
+  }
+
+  /** The topic a pending `id` asks for, without using it (to size what is read). */
+  topicOf(id: string, now: number): string | undefined {
+    const pending = this.byId.get(id);
+    return pending && now - pending.sent < TRANSFER_WAIT_MS ? pending.topic : undefined;
+  }
+
+  /** The wait for `id` is over: whether it was still pending (its joiners get none). */
+  timeout(id: string): boolean {
+    return this.forget(id) !== undefined;
+  }
+
+  /** Forget the requests no longer waited on; their ids. */
+  expire(now: number): string[] {
+    const gone: string[] = [];
+    for (const [id, pending] of this.byId) if (now - pending.sent >= TRANSFER_WAIT_MS) gone.push(id);
+    gone.sort();
+    for (const id of gone) this.forget(id);
+    return gone;
+  }
+
+  /** How many requests are pending. */
+  get size(): number {
+    return this.byId.size;
+  }
+
+  private forget(id: string): { topic: string; sent: number } | undefined {
+    const pending = this.byId.get(id);
+    if (!pending) return undefined;
+    this.byId.delete(id);
+    if (this.byTopic.get(pending.topic) === id) this.byTopic.delete(pending.topic);
+    return pending;
+  }
 }

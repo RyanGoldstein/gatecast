@@ -1,0 +1,535 @@
+{
+  "defaults": {
+    "ttlMs": 30000,
+    "maxHeldBytes": 16777216
+  },
+  "options": [
+    {
+      "messaging": true,
+      "enabled": true,
+      "rule": null
+    },
+    {
+      "messaging": false,
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": null,
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": null,
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": "true",
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": 1,
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": [],
+      "enabled": false,
+      "rule": null
+    },
+    {
+      "messaging": {},
+      "enabled": true,
+      "rule": null
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 65536
+        }
+      },
+      "enabled": true,
+      "rule": {
+        "minBytes": 65536,
+        "ttlMs": 30000,
+        "maxHeldBytes": 16777216
+      }
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 1024,
+          "ttlMs": 5000,
+          "maxHeldBytes": 1048576
+        }
+      },
+      "enabled": true,
+      "rule": {
+        "minBytes": 1024,
+        "ttlMs": 5000,
+        "maxHeldBytes": 1048576
+      }
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 0
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference.minBytes must be a positive whole number"
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 1.5
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference.minBytes must be a positive whole number"
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": "1024"
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference.minBytes must be a positive whole number"
+    },
+    {
+      "messaging": {
+        "byReference": {}
+      },
+      "enabled": true,
+      "error": "messaging.byReference.minBytes is required"
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 10,
+          "ttlMs": -1
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference.ttlMs must be a positive whole number"
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 10,
+          "maxHeldBytes": 0
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference.maxHeldBytes must be a positive whole number"
+    },
+    {
+      "messaging": {
+        "byReference": {
+          "minBytes": 10,
+          "other": 1
+        }
+      },
+      "enabled": true,
+      "error": "messaging.byReference: unknown field \"other\""
+    },
+    {
+      "messaging": {
+        "byReference": true
+      },
+      "enabled": true,
+      "error": "messaging.byReference must be an object"
+    },
+    {
+      "messaging": {
+        "byReference": null
+      },
+      "enabled": true,
+      "error": "messaging.byReference must be an object"
+    },
+    {
+      "messaging": {
+        "other": 1
+      },
+      "enabled": true,
+      "error": "messaging: unknown field \"other\""
+    }
+  ],
+  "wanted": [
+    {
+      "bytes": 0,
+      "rule": {
+        "minBytes": 100,
+        "ttlMs": 30000,
+        "maxHeldBytes": 16777216
+      },
+      "wanted": false
+    },
+    {
+      "bytes": 100,
+      "rule": {
+        "minBytes": 100,
+        "ttlMs": 30000,
+        "maxHeldBytes": 16777216
+      },
+      "wanted": false
+    },
+    {
+      "bytes": 101,
+      "rule": {
+        "minBytes": 100,
+        "ttlMs": 30000,
+        "maxHeldBytes": 16777216
+      },
+      "wanted": true
+    },
+    {
+      "bytes": 1000000,
+      "rule": null,
+      "wanted": false
+    }
+  ],
+  "frames": [
+    {
+      "messageUrl": "https://app.example.com/_/i/ab12cd/message/c-1",
+      "refId": "AAAAAAAAAAAAAAAAAAAAAA",
+      "bytes": 70000,
+      "url": "https://app.example.com/_/i/ab12cd/message/c-1?ref=AAAAAAAAAAAAAAAAAAAAAA",
+      "frame": "{\"byRef\":{\"url\":\"https://app.example.com/_/i/ab12cd/message/c-1?ref=AAAAAAAAAAAAAAAAAAAAAA\",\"bytes\":70000,\"contentType\":\"application/json\"}}"
+    },
+    {
+      "messageUrl": "http://localhost:8080/_/message/c-2",
+      "refId": "abcdefghij_-KLMNOPQRST",
+      "bytes": 101,
+      "url": "http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST",
+      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST\",\"bytes\":101,\"contentType\":\"application/json\"}}"
+    }
+  ],
+  "queries": [
+    {
+      "query": "?ref=AAAAAAAAAAAAAAAAAAAAAA",
+      "ref": "AAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "query": "ref=abcdefghij_-KLMNOPQRST",
+      "ref": "abcdefghij_-KLMNOPQRST"
+    },
+    {
+      "query": "?x=1&ref=AAAAAAAAAAAAAAAAAAAAAA",
+      "ref": "AAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "query": "?ref=short",
+      "ref": null
+    },
+    {
+      "query": "?ref=AAAAAAAAAAAAAAAAAAAAAAA",
+      "ref": null
+    },
+    {
+      "query": "?ref=AAAAAAAAAAAAAAAAAAAA%3D%3D",
+      "ref": null
+    },
+    {
+      "query": "?refs=AAAAAAAAAAAAAAAAAAAAAA",
+      "ref": null
+    },
+    {
+      "query": "?ref",
+      "ref": null
+    },
+    {
+      "query": "",
+      "ref": null
+    },
+    {
+      "query": "?ref=AAAAAAAAAAAAAAAAAAAAAA&ref=BBBBBBBBBBBBBBBBBBBBBB",
+      "ref": "AAAAAAAAAAAAAAAAAAAAAA"
+    }
+  ],
+  "stores": [
+    {
+      "name": "single use",
+      "maxHeldBytes": 1000,
+      "ttlMs": 30000,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 10,
+          "now": 0,
+          "result": [],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 1,
+          "result": "body-a",
+          "heldBytes": 0,
+          "size": 0
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 2,
+          "result": null,
+          "heldBytes": 0,
+          "size": 0
+        }
+      ]
+    },
+    {
+      "name": "gone after its ttl",
+      "maxHeldBytes": 1000,
+      "ttlMs": 100,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 10,
+          "now": 0,
+          "result": [],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 100,
+          "result": null,
+          "heldBytes": 0,
+          "size": 0
+        },
+        {
+          "op": "put",
+          "id": "b",
+          "bytes": 10,
+          "now": 0,
+          "result": [],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "b",
+          "now": 99,
+          "result": "body-b",
+          "heldBytes": 0,
+          "size": 0
+        }
+      ]
+    },
+    {
+      "name": "expired frames are dropped as time passes",
+      "maxHeldBytes": 1000,
+      "ttlMs": 100,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 10,
+          "now": 0,
+          "result": [],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "put",
+          "id": "b",
+          "bytes": 20,
+          "now": 50,
+          "result": [],
+          "heldBytes": 30,
+          "size": 2
+        },
+        {
+          "op": "expire",
+          "now": 99,
+          "result": [],
+          "heldBytes": 30,
+          "size": 2
+        },
+        {
+          "op": "expire",
+          "now": 100,
+          "result": [
+            "a"
+          ],
+          "heldBytes": 20,
+          "size": 1
+        },
+        {
+          "op": "put",
+          "id": "c",
+          "bytes": 5,
+          "now": 150,
+          "result": [
+            "b"
+          ],
+          "heldBytes": 5,
+          "size": 1
+        },
+        {
+          "op": "expire",
+          "now": 1000,
+          "result": [
+            "c"
+          ],
+          "heldBytes": 0,
+          "size": 0
+        }
+      ]
+    },
+    {
+      "name": "past the budget the oldest are dropped",
+      "maxHeldBytes": 100,
+      "ttlMs": 30000,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 40,
+          "now": 0,
+          "result": [],
+          "heldBytes": 40,
+          "size": 1
+        },
+        {
+          "op": "put",
+          "id": "b",
+          "bytes": 40,
+          "now": 1,
+          "result": [],
+          "heldBytes": 80,
+          "size": 2
+        },
+        {
+          "op": "put",
+          "id": "c",
+          "bytes": 40,
+          "now": 2,
+          "result": [
+            "a"
+          ],
+          "heldBytes": 80,
+          "size": 2
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 3,
+          "result": null,
+          "heldBytes": 80,
+          "size": 2
+        },
+        {
+          "op": "take",
+          "id": "b",
+          "now": 4,
+          "result": "body-b",
+          "heldBytes": 40,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "c",
+          "now": 5,
+          "result": "body-c",
+          "heldBytes": 0,
+          "size": 0
+        }
+      ]
+    },
+    {
+      "name": "a frame larger than the budget is kept alone",
+      "maxHeldBytes": 100,
+      "ttlMs": 30000,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 40,
+          "now": 0,
+          "result": [],
+          "heldBytes": 40,
+          "size": 1
+        },
+        {
+          "op": "put",
+          "id": "b",
+          "bytes": 500,
+          "now": 1,
+          "result": [
+            "a"
+          ],
+          "heldBytes": 500,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 2,
+          "result": null,
+          "heldBytes": 500,
+          "size": 1
+        },
+        {
+          "op": "put",
+          "id": "c",
+          "bytes": 10,
+          "now": 3,
+          "result": [
+            "b"
+          ],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "b",
+          "now": 4,
+          "result": null,
+          "heldBytes": 10,
+          "size": 1
+        }
+      ]
+    },
+    {
+      "name": "an unknown id is not found, and takes nothing",
+      "maxHeldBytes": 1000,
+      "ttlMs": 30000,
+      "steps": [
+        {
+          "op": "put",
+          "id": "a",
+          "bytes": 10,
+          "now": 0,
+          "result": [],
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "z",
+          "now": 1,
+          "result": null,
+          "heldBytes": 10,
+          "size": 1
+        },
+        {
+          "op": "take",
+          "id": "a",
+          "now": 2,
+          "result": "body-a",
+          "heldBytes": 0,
+          "size": 0
+        }
+      ]
+    }
+  ]
+}

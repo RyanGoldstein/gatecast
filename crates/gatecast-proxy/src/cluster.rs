@@ -274,6 +274,32 @@ impl Cluster {
         }
     }
 
+    /// Where another instance answers this one directly (docs/LEADERSHIP.md,
+    /// a state transfer): its cluster callback URL, pod-addressed. `None`
+    /// without a base — nobody can reach it. ⇄ TypeScript `Cluster.replyUrl`.
+    pub fn reply_url(&self) -> Option<String> {
+        let base = self.base.as_deref()?;
+        let plane = self.plane.upgrade()?;
+        Some(plane.routed_callback_url(base, &self.connection_id, &self.tag))
+    }
+
+    /// POST `body` to `url` (another instance) with `headers`, within
+    /// `timeout`: its status, or `None` when it could not be reached.
+    pub async fn post(&self, url: &str, headers: &[(&str, String)], body: Vec<u8>, timeout: Duration) -> Option<StatusCode> {
+        let client = self.client.get_or_init(|| crate::upstream_client(None, None));
+        let uri = url.parse::<http::Uri>().ok()?;
+        let mut builder = Request::builder().method(http::Method::POST).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, value.as_str());
+        }
+        let body: UpstreamBody = http_body_util::Full::new(bytes::Bytes::from(body)).map_err(|never| match never {}).boxed();
+        let request = builder.body(body).ok()?;
+        let answer = tokio::time::timeout(timeout, client.request(request)).await.ok()?.ok()?;
+        let status = answer.status();
+        let _ = tokio::time::timeout(timeout, answer.into_body().collect()).await;
+        Some(status)
+    }
+
     fn subscriber_ref(&self, plane: &ControlPlane) -> Option<crate::pubsub::SubscriberRef> {
         let base = self.base.as_deref()?;
         Some(crate::pubsub::SubscriberRef {
