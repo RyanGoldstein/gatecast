@@ -1,0 +1,117 @@
+packages/gatecast/test/helpers/gap-joiners.ts
+  s_c839e404d51af9::t_d60d5851a2d66d 1-96
+  s_c839e404d51af9::t_80cf05241223eb 97-137
+crates/gatecast-core/src/by_reference.rs
+  s_c839e404d51af9::t_942351f1a4f934 1-197
+packages/gatecast/test/by-reference.test.ts
+  s_c839e404d51af9::t_a1bf74d03407ca 1-232
+  s_c839e404d51af9::t_ee65c0b9b6cec2 233-238
+packages/gatecast/src/by-reference.ts
+  s_c839e404d51af9::t_48887734c8630f 1-85
+  s_c839e404d51af9::t_f5b644ec754f6c 86
+packages/gatecast/src/by-reference-rules.ts
+  s_c839e404d51af9::t_3114e250563864 1-190
+docs/BY-REFERENCE.md
+  s_c839e404d51af9::t_dcd4bf94361221 1-75
+  s_c839e404d51af9::t_1258a4eb297860 76-77
+CHANGELOG.md
+  s_c839e404d51af9::t_122e010349843c 8-12
+crates/gatecast-core/src/cluster.rs
+  s_c839e404d51af9::t_d9f9f1c95ecc3d 46-47,49
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_4d0fcf84b426a3 157-159
+crates/gatecast-core/src/leadership.rs
+  s_c839e404d51af9::t_9db85b28298bbd 524-537,716-809
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_8ad2c5d32225a7 13
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_eeb8138aa5c255 268-270,307
+crates/gatecast-core/tests/by_reference.rs
+  s_c839e404d51af9::t_d2bae7f7726b52 1-116
+crates/gatecast-core/tests/cluster.rs
+  s_c839e404d51af9::t_0a964dd17f1db0 120-133
+crates/gatecast-core/tests/leadership.rs
+  s_c839e404d51af9::t_c3293db93b858f 7,175-187,313-351
+crates/gatecast-proxy/src/cluster.rs
+  s_c839e404d51af9::t_0d41850de865d1 277-302
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_4102ffb9237959 168-169,230-233,244-252,356,796-797,874,1207-1209,1219,1221,1232,1251-1260,1750-1755,1773-1842
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_b935947c293e60 243-248,470
+crates/gatecast-proxy/src/leadership.rs
+  s_c839e404d51af9::t_388baa82bb5801 23-25,160,167-169,509,561-571,630,634,636,642,723-728,739-864,869,928,945-948,982,989-990,1037-1046
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_0f9680e886857c 1419-1421,1423-1425,1455,1876,2055-2062,2726-2732,2772-2778,3183-3252
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_88ca13a38b441d 239-240,242-243,247,499-501,507
+crates/gatecast-proxy/tests/by_reference.rs
+  s_c839e404d51af9::t_e5f8d644396f51 1-90
+crates/gatecast-proxy/tests/leadership.rs
+  s_c839e404d51af9::t_53b61e7fbf8133 586,590,816-1200
+docs/CLUSTER.md
+  s_c839e404d51af9::t_62514df5170011 3,11,13,41,66
+docs/LEADERSHIP.md
+  s_c839e404d51af9::t_651c87f59042b2 112-117,122,128,136,138-155,189,257,260
+packages/gatecast/README.md
+  s_c839e404d51af9::t_badd98ee2ab33c 213-215,812,833-834
+packages/gatecast/src/cluster-route.ts
+  s_c839e404d51af9::t_5e81a840da8e1a 38-39,42-46
+packages/gatecast/src/cluster.ts
+  s_c839e404d51af9::t_c0727eaef479c7 130-139
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_63e5e017e4664e 417-420,422
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_540bd656a69bfd 174,176,178-182
+packages/gatecast/src/leadership-rules.ts
+  s_c839e404d51af9::t_896556cb7a5f65 404-417,552-645
+packages/gatecast/src/leadership.ts
+  s_c839e404d51af9::t_3751b7f3e17c68 17,27-28,258,260-262,296-301,423,502-505,507,512,558-560,562-564,573-668,707,718-721,743,748-749,772,782-785
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_0a04e3ddc5ea08 43,137
+packages/gatecast/src/policy-summary.ts
+  s_c839e404d51af9::t_4f1b9a84bd4576 14,215
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_4bdd53fd4ae451 42-43
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_bc5c14e2c79f94 32,320-321,330,337,347-351
+packages/gatecast/src/route-options.ts
+  s_c839e404d51af9::t_71f9688f6ec4cc 13,42-43,55,86
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_a0ccd43be1278e 16,197,377,379
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_4b61aa7a179271 11-12,104,803-805,1339-1342,1381-1382,2190,2235,2543-2550,2934-3046,3296-3301
+packages/gatecast/src/sse.ts
+  s_c839e404d51af9::t_39f24cdc94fbec 5,52-53
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_c6e7228ea2f519 19,166-169,258,305,329,390
+packages/gatecast/test/cluster.test.ts
+  s_c839e404d51af9::t_8d1007a887511a 99-106
+packages/gatecast/test/cross-runtime/leadership.parity.test.ts
+  s_c839e404d51af9::t_8b5d6e340a60d1 28-29,349-633
+packages/gatecast/test/fixtures/by-reference.json
+  s_c839e404d51af9::t_55692b80d10f70 1-535
+packages/gatecast/test/fixtures/leadership.json
+  s_c839e404d51af9::t_2811ac8fe20b0f 2249-2315,7747-8104
+packages/gatecast/test/leadership.test.ts
+  s_c839e404d51af9::t_32aea617cb1678 8,13-15,26,44,48-53,126-134,155-171,438-477,479-576,700-701,703-704,710,803-806,839-878
+scripts/gen-by-reference-fixture.mjs
+  s_c839e404d51af9::t_11c6e25882e3b7 1-95
+scripts/gen-leadership-fixture.mjs
+  s_c839e404d51af9::t_c10bf09dbd9c55 14,16,185-198,238-278,281-282
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "625c9511a06073c5e88154d9acf245a1a960477c",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
