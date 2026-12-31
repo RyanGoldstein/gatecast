@@ -95,6 +95,54 @@ export interface RpcResult {
   body: unknown;
 }
 
+// ── Topic leadership (docs/LEADERSHIP.md, "In the browser") ─────────────
+
+/** Who leads a topic, as this connection is told. */
+export interface TopicLeader {
+  connectionId: string;
+  principal?: string;
+  /** Rises with every change of leader. */
+  term: number;
+  /** This connection leads (on a shared connection: this browser). */
+  you: boolean;
+}
+
+/** A topic's state: the bytes its leader set, and the replay id they cover. */
+export interface TopicState {
+  data: Uint8Array;
+  covers: string;
+  term: number;
+}
+
+export interface LeadershipOptions {
+  /** The largest state frame `setState` sends over the connection; a larger state is POSTed. Default 1 MiB. */
+  socketMaxBytes?: number;
+}
+
+/** A topic's leadership: `client.leadership(topic)`. */
+export interface ITopicLeadership {
+  readonly topic: string;
+  /** Who leads, as last told; null when nobody does (or before the connection is told). */
+  readonly leader: TopicLeader | null;
+  /** This connection leads. */
+  readonly isLeader: boolean;
+  readonly closed: boolean;
+  /** The leader changed. */
+  on(event: 'change', handler: (leader: TopicLeader | null) => void): () => void;
+  /** The topic's state; a handler added later is given the last one at once. */
+  on(event: 'state', handler: (state: TopicState | null) => void): () => void;
+  /** This connection leads and a subscriber waits: set the state now. May fire in several tabs of a shared connection. */
+  on(event: 'stateWanted', handler: () => void): () => void;
+  /**
+   * Set the state (leader only), covering the messages up to replay id
+   * `covers`, under the current term. Rejects with an Error whose `code` (and
+   * message) is `'not_leader'` (with `leader`), `'too_large'` or `'invalid'`.
+   */
+  setState(data: Uint8Array, covers: string): Promise<void>;
+  /** Stop listening; the subscription is the app's. */
+  close(): void;
+}
+
 export interface IMessageClient {
   connect(): void;
   disconnect(): void;
@@ -111,6 +159,7 @@ export interface IMessageClient {
   onTopicMessage(pattern: string | RegExp, cb: (msg: IMessage) => void): void;
   on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
   on(event: 'disconnect', handler: () => void): () => void;
+  /** A transport error, or a message dropped because its `byRef` GET failed (`err.byRef`, `err.status`; docs/BY-REFERENCE.md). */
   on(event: 'error', handler: (err: unknown) => void): () => void;
   on(event: 'message', handler: (data: unknown) => void): () => void;
   on(event: 'topic', handler: (msg: IMessage) => void): () => void;
@@ -118,6 +167,8 @@ export interface IMessageClient {
   /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
   on(event: 'gap', handler: (topic: string) => void): () => void;
   addEventListener: IMessageClient['on'];
+  /** A topic's leadership (docs/LEADERSHIP.md): one per topic; subscribe to the topic to be told. */
+  leadership(topic: string, options?: LeadershipOptions): ITopicLeadership;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void;
   readonly isConnected: boolean;

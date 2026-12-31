@@ -7,16 +7,25 @@
  * directly: a page whose gateway is on another origin (the frame strategy).
  *
  * The page (`/page`) takes `?shared=<mode>` (set as `window.gatecastShared`,
- * the page-wide override) and `?brokenWorker=1` (a SharedWorker that never
- * starts), and exposes `window.demo = { client, got }`.
+ * the page-wide override), `?brokenWorker=1` (a SharedWorker that never
+ * starts) and `?failRefs=1` (its client sends `x-fail-byref`, so the gateway
+ * refuses its byRef GETs), and exposes `window.demo = { client, got, errors }`.
+ *
+ * Topics `doc.*` have a leader-held state, kept 60 s after the last member
+ * leaves (docs/LEADERSHIP.md); frames over
+ * 4 KiB go by reference (docs/BY-REFERENCE.md). `GET /__uploads` lists the
+ * topics of the state uploads (the binary POSTs) received so far.
  */
 import { createServer } from 'node:http';
-import { startServer } from '../../dist/index.js';
+import { next, reject, respond, startServer } from '../../dist/index.js';
+
+const uploads = [];
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test</title>
 <script>
   const params = new URLSearchParams(location.search);
   if (params.has('shared')) window.gatecastShared = params.get('shared');
+  const options = params.has('failRefs') ? { headers: { 'x-fail-byref': '1' } } : {};
   if (params.has('brokenWorker')) {
     window.SharedWorker = class {
       constructor() { this.port = new MessageChannel().port1; this.handlers = []; setTimeout(() => this.handlers.forEach((h) => h()), 10); }
@@ -26,9 +35,10 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test<
 </script>
 <script src="http://127.0.0.1:4791/_/client.js"></script>
 <script>
-  const client = MessageClient.init();
-  window.demo = { client, got: [] };
+  const client = MessageClient.init(options);
+  window.demo = { client, got: [], errors: [] };
   client.on('topic', (m) => window.demo.got.push(m.topic + ':' + JSON.stringify(m.data)));
+  client.on('error', (e) => { if (e && e.byRef) window.demo.errors.push({ message: e.message, status: e.status, bytes: e.byRef.bytes }); });
   client.connect();
 </script>`;
 
@@ -46,5 +56,16 @@ await startServer({
   backends: { default: 'http://127.0.0.1:4792' },
   // Both origins may connect; the second may embed the frame.
   allowedOrigins: ['http://127.0.0.1:4791', 'http://127.0.0.1:4792'],
-  hooks: { name: 'rooms', shouldHandle: '/', auth: false, messaging: true, onTopicAuth: () => true },
+  hooks: {
+    name: 'rooms', shouldHandle: '/', auth: false, onTopicAuth: () => true,
+    messaging: { byReference: { minBytes: 4096 } },
+    // keepMs: a state outlives its last member, as when the tab holding the socket closes.
+    leadership: { topics: { 'doc.*': { state: { maxBytes: 4 * 1024 * 1024, keepMs: 60_000 } } } },
+    onRequest: (ctx) => {
+      if (ctx.path === '/__uploads') return respond(200, Buffer.from(JSON.stringify(uploads)), { 'content-type': 'application/json' });
+      if (typeof ctx.headers['gatecast-topic'] === 'string') uploads.push(ctx.headers['gatecast-topic']);
+      if (ctx.method === 'GET' && ctx.headers['x-fail-byref'] !== undefined) return reject(403, 'refused by the test');
+      return next;
+    },
+  },
 });

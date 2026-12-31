@@ -247,6 +247,29 @@ A change is pushed to the topic's exact subscribers on every instance:
 
 `action: "leader"` marks it as gatecast's own frame, as `revoked` does: a frame with a topic and no action would read as a message on the topic. The connection whose subscribe caused the change learns of it from its reply, not from a push.
 
+## In the browser
+
+The browser client (`gatecast/client`, the served `client.js`) reads all of the above for the app:
+
+```ts
+const lead = client.leadership('doc.1');          // one per topic, like client.mesh()
+lead.on('change', (leader) => { /* { connectionId, principal?, term, you } | null */ });
+lead.on('state', (state) => { /* { data: Uint8Array, covers, term } | null */ });
+lead.on('stateWanted', () => lead.setState(snapshot(), lastId));
+await client.subscribe('doc.1');                  // the connection is told only once subscribed
+
+lead.leader; lead.isLeader;                       // as last told
+await lead.setState(bytes, covers);               // rejects 'not_leader' | 'too_large' | 'invalid'
+lead.close();                                     // stop listening; the subscription stays the app's
+```
+
+- **The frames are the leadership's.** `leader`, `state` (with `state`, no `dataBase64`) and `stateWanted` frames, and the subscribe reply's `leader`, go to `leadership()`, never to `on('topic')` or `onMessage()`. A published `action: 'state'` on a topic without state carries `dataBase64` and stays an ordinary message. An app that never calls `leadership()` sees its topic messages as before.
+- **What the connection was told is kept**, per topic: a `leadership()` opened after the subscribe starts with its leader, and a `state` handler added after a state arrived is given the last one at once.
+- **`setState(data, covers)`** sends under the term of the latest leader frame. It is refused at once (`not_leader`, with `leader`) when the connection was told it does not lead, and `invalid` when `data` is not bytes. When the frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB: under the 1 MiB message-body cap an SSE client's JSON POST meets, and the WebSocket's 8 MiB) it is the socket's `action: 'state'`; a binary socket carries the bytes as the frame's payload, and an empty state goes by POST there. Otherwise it is the upload POST above, with the credentials of a message POST. The refusals reject with an `Error` whose message and `code` are `not_leader` (with `leader`), `too_large` or `invalid`; 409, 413 and 400 map to the same.
+- **A disconnect ends it:** leadership is per connection, so on a close every topic's leader becomes `null` (`change`), and the reconnected connection is told afresh when it subscribes again.
+- **The shared connection** (docs/SHARED-CONNECTION.md) holds one socket per browser, so the leadership is the browser's: every tab that opened `leadership(topic)` sees the same leader (`you` in each tab), the same states and every `stateWanted`. `stateWanted` therefore may fire in several tabs; any of them may answer, and setting the same state twice in a term is harmless. `setState` from any tab goes through the shared socket (or its POST is made where the socket is), under the term the connection was last told, with the `socketMaxBytes` of the tab that opened the topic's leadership first.
+- **In code:** `TopicLeadership` (`packages/gatecast/src/browser/leadership.ts`), opened by `MessageClient.leadership` (`client.ts`) or, on the shared connection, by `SharedClient.leadership` through the hub's `leadership`, `leadershipClose` and `setState` calls and its `leadership` event (`shared/hub.ts`). The types are `ITopicLeadership`, `TopicLeader` and `TopicState` in `gatecast/react` and the served `client.d.ts`.
+
 ## On the server
 
 | | TypeScript | Rust |

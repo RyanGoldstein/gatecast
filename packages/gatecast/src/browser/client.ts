@@ -17,6 +17,10 @@ const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : u
 
 import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
 import { PeerMesh, type MeshOptions } from './peer-mesh';
+import {
+  TopicLeadership, leadershipFrame, setStateError, stateMessageBytes, toLeader, toState, uploadError,
+  type LeadershipOptions, type SetStateError, type TopicLeader, type TopicState,
+} from './leadership';
 // Types only: the shared connection builds on this module and registers itself.
 import type { SharedConnection as SharedConnectionClass } from './shared/strategies';
 
@@ -139,7 +143,7 @@ interface SharedStrategy {
 /** What a page's client is, however it is shared: `MessageClient`'s API. */
 type ConnectionLike = Pick<MessageClient,
   'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken'
-  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel'
+  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel' | 'leadership'
   | 'on' | 'off' | 'addEventListener' | 'onConnect' | 'onMessage' | 'onDisconnect' | 'onError' | 'onTopicMessage' | 'sharedMode'>;
 
 /** What a client needs of a session (`Session` from `./session`). */
@@ -157,7 +161,36 @@ interface PendingPubSub {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** Resolve with an error reply too: the caller reads it (`setState`). */
+  raw?: boolean;
 }
+
+/** What a `byRef` frame names (docs/BY-REFERENCE.md): the URL to GET, the kept frame's size and type. */
+interface ByRef { url: string; bytes: number; contentType: string }
+
+/** The `error` event for a `byRef` frame whose GET failed: the message is dropped, the frames behind it go on. */
+type ByRefError = Error & { byRef: ByRef; status?: number };
+
+/** One frame waiting its turn behind a `byRef` GET: done once its text (or its failure) is in. */
+interface Inbound {
+  frame?: string | Record<string, unknown>;
+  byRef?: ByRef;
+  error?: ByRefError;
+  done: boolean;
+}
+
+/** A `byRef` frame's reference, or undefined for any other frame. */
+function byRefOf(data: unknown): ByRef | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const ref = (data as Record<string, unknown>).byRef;
+  if (!ref || typeof ref !== 'object') return undefined;
+  const { url, bytes, contentType } = ref as Record<string, unknown>;
+  if (typeof url !== 'string') return undefined;
+  return { url, bytes: typeof bytes === 'number' ? bytes : 0, contentType: typeof contentType === 'string' ? contentType : 'application/json' };
+}
+
+/** A value a header can carry (printable ASCII): a topic or replay id that is not goes over the socket only. */
+const HEADER_SAFE = /^[\x20-\x7e]*$/;
 
 /** One in-flight `request()`, awaiting the frame carrying its `_ref`. */
 interface PendingRpc {
@@ -709,6 +742,14 @@ class MessageClient {
   private _onGapCbs: Callback[] = [];
   private _cursor = new ReplayCursor();
   private _pendingPubSub: Record<string, PendingPubSub> = {};
+  /** Open leaderships by topic — see `leadership()`. */
+  private _leaderships = new Map<string, TopicLeadership>();
+  /** What this connection was last told of each topic's leadership, for a `leadership()` opened later. */
+  private _leads = new Map<string, { leader: TopicLeader | null; state?: TopicState | null }>();
+  /** Frames held behind a `byRef` GET, in arrival order. */
+  private _inbox: Inbound[] = [];
+  /** Bumped on every close: a GET answering after it belongs to a connection that is gone. */
+  private _socketEpoch = 0;
   _pendingRpc: Record<string, PendingRpc> = {};
   _rpcSeq = 0;
 
@@ -926,6 +967,8 @@ class MessageClient {
     log.debug('subscribe', topic);
     return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), this._unavailableRetries).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
+      // A topic with leadership (docs/LEADERSHIP.md): the reply names its leader.
+      if (ack && typeof ack === 'object' && 'leader' in ack) this._leaderSeen(topic, toLeader((ack as Record<string, unknown>).leader));
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
@@ -939,6 +982,8 @@ class MessageClient {
     // peers; suspend the local mesh too, so `send` fails loudly instead of
     // relaying into a refusal. Re-subscribing rejoins it.
     this._meshes.get(topic)?.handleDisconnect();
+    // Unsubscribed, the connection leads nothing there and is told nothing more.
+    if (this._leads.get(topic)?.leader) this._leaderSeen(topic, null);
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
   }
 
@@ -991,6 +1036,81 @@ class MessageClient {
   }
 
   /**
+   * The leadership of `topic` (docs/LEADERSHIP.md, "In the browser"): who
+   * leads it, its state, and `setState` for the leader. One per topic, like
+   * `mesh()`; `close()` it to stop listening. Subscribe to the topic for the
+   * connection to be told anything: the leadership frames then come here, and
+   * never to the topic's message listeners.
+   */
+  leadership(topic: string, options?: LeadershipOptions): TopicLeadership {
+    let lead = this._leaderships.get(topic);
+    if (!lead || lead.closed) {
+      lead = new TopicLeadership(topic, {
+        setState: (t, data, covers, term, socketMaxBytes) => this._setState(t, data, covers, term, socketMaxBytes),
+        release: (t, closed) => { if (this._leaderships.get(t) === closed) this._leaderships.delete(t); },
+      }, this._leads.get(topic) ?? {}, options);
+      this._leaderships.set(topic, lead);
+    }
+    return lead;
+  }
+
+  /** A topic's leader, as told: kept for later, and passed to its open leadership. */
+  private _leaderSeen(topic: string, leader: TopicLeader | null): void {
+    const known = this._leads.get(topic);
+    if (known) known.leader = leader; else this._leads.set(topic, { leader });
+    this._leaderships.get(topic)?.handleLeader(leader);
+  }
+
+  /** A leadership frame from the gateway. */
+  private _leadershipFrame(topic: string, kind: 'leader' | 'state' | 'stateWanted', value: unknown): void {
+    if (kind === 'leader') { this._leaderSeen(topic, toLeader(value)); return; }
+    if (kind === 'stateWanted') { this._leaderships.get(topic)?.handleStateWanted(); return; }
+    const state = toState(value);
+    const known = this._leads.get(topic);
+    if (known) known.state = state; else this._leads.set(topic, { leader: null, state });
+    this._leaderships.get(topic)?.handleState(state);
+  }
+
+  /**
+   * Set `topic`'s state under `term`: the socket's `state` action when the
+   * frame fits `socketMaxBytes`, else the bytes POSTed to the message URL.
+   * Rejects with a `SetStateError` for the gateway's refusals.
+   */
+  private _setState(topic: string, data: Uint8Array, covers: string, term: number, socketMaxBytes: number): Promise<void> {
+    // A binary socket carries the bytes as the frame's payload, and an empty
+    // payload is no data at all: an empty state goes by POST there.
+    const emptyOnBinary = data.length === 0 && this._transport === 'websocket' && this._protocol === 'binary';
+    if (stateMessageBytes(topic, data, covers) <= socketMaxBytes && !emptyOnBinary) {
+      return this._sendPubSub({ topic, action: 'state', bytes: data, covers, term }, true).then((reply) => {
+        const r = reply as Record<string, unknown>;
+        if (r.action !== 'error') return;
+        throw typeof r.error === 'string' ? setStateError(r.error, r.leader) : pubSubError(r);
+      });
+    }
+    return this._uploadState(topic, data, covers, term);
+  }
+
+  /** The state as raw bytes, POSTed to the message URL (docs/LEADERSHIP.md, "Setting the state"). */
+  private _uploadState(topic: string, data: Uint8Array, covers: string, term: number): Promise<void> {
+    const url = this._messageUrl;
+    if (!url) return Promise.reject(new Error('Not connected'));
+    if (!HEADER_SAFE.test(topic) || !HEADER_SAFE.test(covers)) return Promise.reject(setStateError('invalid'));
+    return this._resolveToken().then((token) => {
+      const headers: Record<string, string> = Object.assign({}, this._headers, {
+        'Content-Type': 'application/octet-stream',
+        'Gatecast-Topic': topic,
+        'Gatecast-Covers': covers,
+        'Gatecast-Term': String(term),
+      });
+      if (token && !headers['Authorization'] && !headers['authorization']) headers['Authorization'] = 'Bearer ' + token;
+      return fetch(url, { method: 'POST', headers, credentials: this._withCredentials ? 'include' : 'same-origin', body: data as BodyInit });
+    }).then((res) => {
+      if (res.ok) return undefined;
+      return res.json().catch(() => undefined).then((body: unknown) => { throw uploadError(res.status, body); });
+    });
+  }
+
+  /**
    * Re-present a credential on the live connection.
    *
    * ⚠ A connection lives for hours; a token lives for minutes. At the token's
@@ -1018,6 +1138,10 @@ class MessageClient {
   /** Register an event listener. Returns an unsubscribe function. */
   on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
   on(event: 'disconnect', handler: () => void): () => void;
+  /**
+   * A transport error, or a message dropped because its `byRef` GET failed
+   * (an Error with `byRef` and the HTTP `status`; docs/BY-REFERENCE.md).
+   */
   on(event: 'error', handler: (err: unknown) => void): () => void;
   on(event: 'message', handler: (data: unknown) => void): () => void;
   on(event: 'topic', handler: (msg: Message) => void): () => void;
@@ -1123,7 +1247,8 @@ class MessageClient {
 
   // -- Internal: Pub-sub --
 
-  private _sendPubSub(msg: Message | Record<string, unknown>): Promise<unknown> {
+  /** Send `msg` with a fresh `_ref` and await its reply; `raw`: an error reply resolves too. */
+  private _sendPubSub(msg: Message | Record<string, unknown>, raw = false): Promise<unknown> {
     const ref = _generateRef();
     if (msg instanceof Message) msg._ref = ref;
     else msg = { ...msg, _ref: ref };
@@ -1131,6 +1256,7 @@ class MessageClient {
       this._pendingPubSub[ref] = {
         resolve,
         reject,
+        raw,
         timer: setTimeout(() => {
           delete this._pendingPubSub[ref];
           reject(new Error('Pub-sub operation timed out'));
@@ -1175,10 +1301,10 @@ class MessageClient {
       if (event.data instanceof ArrayBuffer) {
         const decoded = decodeBinaryFrame(new Uint8Array(event.data));
         if ('error' in decoded) { log.error('malformed binary frame', decoded.error); return; }
-        this._handleMessage(decoded.payload.length > 0 ? { ...decoded.header, bytes: decoded.payload } : decoded.header);
+        this._receive(decoded.payload.length > 0 ? { ...decoded.header, bytes: decoded.payload } : decoded.header);
         return;
       }
-      this._handleMessage(event.data);
+      this._receive(event.data);
     };
 
     ws.onerror = (event) => {
@@ -1221,7 +1347,7 @@ class MessageClient {
     };
 
     es.onmessage = (event) => {
-      this._handleMessage(event.data);
+      this._receive(event.data);
     };
 
     es.onerror = (event) => {
@@ -1235,6 +1361,84 @@ class MessageClient {
   }
 
   // -- Internal: Shared --
+
+  /**
+   * A frame off the socket, in order (docs/BY-REFERENCE.md): a `byRef` frame
+   * is fetched by GET and handled as if it had arrived here; the frames after
+   * it wait for it. A failed GET fires `error` naming the dropped message and
+   * releases the frames behind it.
+   */
+  private _receive(raw: string | Record<string, unknown>): void {
+    let frame: string | Record<string, unknown> = raw;
+    if (typeof raw === 'string') {
+      try { const parsed = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) frame = parsed; } catch { /* not JSON: as it is */ }
+    }
+    const byRef = byRefOf(frame);
+    if (!byRef && this._inbox.length === 0) { this._handleMessage(frame); return; }
+    const slot: Inbound = byRef ? { byRef, done: false } : { frame, done: true };
+    this._inbox.push(slot);
+    if (byRef) this._fetchByRef(slot, byRef, this._socketEpoch);
+  }
+
+  private _fetchByRef(slot: Inbound, byRef: ByRef, epoch: number): void {
+    const failed = (status: number | undefined, cause?: unknown): ByRefError => {
+      const err = new Error(`byRef fetch failed${status !== undefined ? ': ' + status : ''} (a ${byRef.bytes}-byte message was dropped)`) as ByRefError;
+      err.byRef = byRef;
+      if (status !== undefined) err.status = status;
+      if (cause !== undefined) (err as Error & { cause?: unknown }).cause = cause;
+      return err;
+    };
+    void this._resolveToken().then((token) => {
+      const headers: Record<string, string> = Object.assign({}, this._headers);
+      delete headers['Content-Type'];
+      delete headers['content-type'];
+      if (token && !headers['Authorization'] && !headers['authorization']) headers['Authorization'] = 'Bearer ' + token;
+      return fetch(byRef.url, { method: 'GET', headers, credentials: this._withCredentials ? 'include' : 'same-origin', cache: 'no-store' });
+    }).then((res) => {
+      if (!res.ok) throw failed(res.status);
+      return res.text();
+    }).then((text) => {
+      slot.frame = text;
+    }, (err: unknown) => {
+      slot.error = err instanceof Error && (err as ByRefError).byRef ? err as ByRefError : failed(undefined, err);
+    }).then(() => {
+      slot.done = true;
+      // The connection closed meanwhile: its held frames were dropped with it.
+      if (epoch === this._socketEpoch) this._drain();
+    });
+  }
+
+  /** Hand on the frames at the front of the inbox that are ready, in order. */
+  private _drain(): void {
+    while (this._inbox.length > 0 && this._inbox[0].done) {
+      const slot = this._inbox.shift()!;
+      if (slot.error) {
+        log.warn(slot.error.message);
+        _emit(this._onErrorCbs, slot.error);
+        continue;
+      }
+      let frame = slot.frame!;
+      if (slot.byRef && typeof frame === 'string') {
+        try { const parsed = JSON.parse(frame); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) frame = parsed; } catch { /* as it is */ }
+      }
+      this._handleMessage(frame);
+    }
+  }
+
+  /**
+   * The connection is gone: frames still held behind a `byRef` GET are
+   * dropped (the gateway dropped their kept frames too). Nothing in them was
+   * accepted, so a resume (docs/REPLAY.md) sends their messages again.
+   */
+  private _dropInbox(): void {
+    this._socketEpoch++;
+    this._inbox = [];
+  }
+
+  /** Every topic's leader is gone with the connection: leadership is per connection. */
+  private _leadersGone(): void {
+    for (const [topic, known] of this._leads) if (known.leader) this._leaderSeen(topic, null);
+  }
 
   private _handleMessage(raw: string | Record<string, unknown>): void {
     let data: Record<string, unknown> | string;
@@ -1278,7 +1482,7 @@ class MessageClient {
         const pending = this._pendingPubSub[ref];
         delete this._pendingPubSub[ref];
         clearTimeout(pending.timer);
-        if (data.action === 'error') {
+        if (data.action === 'error' && !pending.raw) {
           pending.reject(pubSubError(data));
         } else {
           pending.resolve(data);
@@ -1289,6 +1493,12 @@ class MessageClient {
 
     // A peer-mesh signal is for the mesh, never for topic listeners.
     if (data && typeof data === 'object' && this._routeSignal(data as Record<string, unknown>)) return;
+
+    // Leadership (docs/LEADERSHIP.md) is for `leadership()`, never for topic listeners.
+    if (data && typeof data === 'object') {
+      const lead = leadershipFrame(data as Record<string, unknown>);
+      if (lead) { this._leadershipFrame(lead.topic, lead.kind, lead.value); return; }
+    }
 
     // Incoming topic message — emit to onTopicMessage and on('topic') listeners
     if (data && typeof data === 'object' && data.action === 'expired') {
@@ -1334,6 +1544,8 @@ class MessageClient {
   private _handleClose(): void {
     log.warn('connection closed');
     this._disconnectMeshes();
+    this._dropInbox();
+    this._leadersGone();
     const wasConnected = this._connected;
     this._connected = false;
     this._connectionId = null;
@@ -1361,6 +1573,8 @@ class MessageClient {
   private _cleanup(): void {
     log.debug('cleanup');
     this._disconnectMeshes();
+    this._dropInbox();
+    this._leadersGone();
     if (this._conn) {
       this._conn.close();
       this._conn = null;
@@ -1720,10 +1934,11 @@ Object.defineProperty(MessageClient, 'connectionId', {
 // No side effects: `gatecast/client` imports this module, and so may a server
 // render. The served script installs `window.MessageClient` (global.ts).
 
-export { MessageClient, Message, Channel, PeerMesh };
+export { MessageClient, Message, Channel, PeerMesh, TopicLeadership };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
   SharedMode, SharedStrategy, ConnectionLike,
+  TopicLeader, TopicState, SetStateError, LeadershipOptions, ByRef, ByRefError,
 };

@@ -4,10 +4,11 @@
  * socket. The tab keeps what cannot travel — its session, its token, its
  * handlers — and answers the hub's session requests.
  */
-import { Message, createTopicMatcher, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
+import { Message, createTopicMatcher, TopicLeadership, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
-import { fromWireError, newTabId, toWireError, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage } from './protocol';
+import type { LeadershipOptions, TopicLeader, TopicState } from '../leadership';
+import { fromWireError, newTabId, toWireError, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent } from './protocol';
 
 type Callback = (...args: any[]) => void;
 interface TopicEntry { cb: (msg: Message) => void; match?: (topic: string) => boolean }
@@ -45,6 +46,8 @@ export class SharedClient {
   private _calls = new Map<number, { method: HubMethod; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** This tab's topics, made again on a new hub. */
   private _topics = new Set<string>();
+  /** This tab's open leaderships, opened again on a new hub. */
+  private _leads = new Map<string, { lead: TopicLeadership; options?: LeadershipOptions }>();
   /** `connect()` was called (and not `disconnect()`). */
   private _wantsConnection = false;
   /** A hub has answered this tab (`state`). */
@@ -118,6 +121,7 @@ export class SharedClient {
     for (const topic of this._topics) {
       void this._call('subscribe', [topic]).catch((err) => _emit(this._onError, err));
     }
+    for (const [topic, { lead, options }] of this._leads) this._openLeadership(topic, lead, options);
     for (const [id, call] of [...this._calls]) {
       if (call.method === 'publish' || call.method === 'send' || call.method === 'request') {
         this._calls.delete(id);
@@ -185,6 +189,36 @@ export class SharedClient {
   send(data: unknown): Promise<void> { return this._call('send', [data]) as Promise<void>; }
   sendMessage(data: unknown): Promise<void> { return this._call('sendMessage', [data]) as Promise<void>; }
   refreshToken(token: string): Promise<unknown> { return this._call('refreshToken', [token]); }
+
+  /**
+   * The topic's leadership, as `MessageClient.leadership()`: the connection's,
+   * so this browser's — every tab that opens it sees the same leader (`you`
+   * in each), the same states and each `stateWanted`; any of them may
+   * `setState`, through the shared socket.
+   */
+  leadership(topic: string, options?: LeadershipOptions): TopicLeadership {
+    const open = this._leads.get(topic);
+    if (open && !open.lead.closed) return open.lead;
+    const lead = new TopicLeadership(topic, {
+      setState: (t, data, covers) => this._call('setState', [t, data, covers]).then(() => undefined),
+      release: (t, closed) => {
+        if (this._leads.get(t)?.lead !== closed) return;
+        this._leads.delete(t);
+        void this._call('leadershipClose', [t]).catch(() => { /* the hub is gone or closing */ });
+      },
+    }, {}, options);
+    this._leads.set(topic, { lead, options });
+    this._openLeadership(topic, lead, options);
+    return lead;
+  }
+
+  /** Ask the hub for the leadership: what the connection already knows comes back. */
+  private _openLeadership(topic: string, lead: TopicLeadership, options?: LeadershipOptions): void {
+    this._call('leadership', options ? [topic, options] : [topic]).then((known) => {
+      const k = (known ?? {}) as { leader?: TopicLeader | null; state?: TopicState | null };
+      lead.seed(k.leader ?? null, k.state);
+    }, (err) => _emit(this._onError, err));
+  }
 
   /** The peer mesh needs its own connection's signaling: not on a shared one. */
   mesh(): never {
@@ -261,6 +295,15 @@ export class SharedClient {
       case 'revoked': this._topics.delete(payload as string); _emit(this._onRevoked, payload); return;
       case 'hub': if (!this.isLeader) this.rejoin(); return;
       case 'gap': _emit(this._onGap, payload); return;
+      case 'leadership': {
+        const { topic, kind, value } = payload as LeadershipEvent;
+        const lead = this._leads.get(topic)?.lead;
+        if (!lead) return;
+        if (kind === 'change') lead.handleLeader((value ?? null) as TopicLeader | null);
+        else if (kind === 'state') lead.handleState((value ?? null) as TopicState | null);
+        else lead.handleStateWanted();
+        return;
+      }
     }
   }
 

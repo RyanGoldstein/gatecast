@@ -8,19 +8,23 @@
  * - topic messages, `revoked` and `gap` go only to the tabs subscribed;
  * - each call's reply goes to the tab that made it;
  * - after a reconnect the hub resubscribes every counted topic itself;
- * - a tab that leaves (its `bye`, or its Web Lock freed) releases its topics.
+ * - a tab that leaves (its `bye`, or its Web Lock freed) releases its topics;
+ * - a topic's leadership is the connection's, so the browser's: each tab that
+ *   opens it gets its `change`, `state` and `stateWanted` events, and any of
+ *   them may set the state through it.
  *
  * It never holds a credential: before connecting it asks a tab to make the
  * session ready, or for a token, and the tab answers.
  */
 import { MessageClient, createTopicMatcher, publishMessage, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
+import type { LeadershipOptions, TopicLeadership, TopicState } from '../leadership';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
-import { toWireError, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type TabToHub } from './protocol';
+import { toWireError, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type TabToHub } from './protocol';
 
 /** What the hub needs of a client: `MessageClient`'s API, or a test double. */
 export type HubClient = Pick<MessageClient,
-  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl'> & { logLevel: string };
+  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership'> & { logLevel: string };
 
 export interface HubOptions {
   /** Reported to tabs (`client.sharedMode`): `'worker'`, `'frame'`, `'leader'`, or an app's own name. */
@@ -54,6 +58,14 @@ interface TabRecord {
   since: number;
 }
 
+/** A topic's leadership, opened by one or more tabs. */
+interface LeadRecord {
+  lead: TopicLeadership;
+  tabs: Set<string>;
+  /** The last state, for a tab that opens it later. */
+  state?: TopicState | null;
+}
+
 interface TopicRecord {
   tabs: Set<string>;
   match: (topic: string) => boolean;
@@ -67,6 +79,7 @@ export function createHub(hubOptions: HubOptions): Hub {
   const authTimeoutMs = hubOptions.authTimeoutMs ?? 15_000;
   const tabs = new Map<string, TabRecord>();
   const topics = new Map<string, TopicRecord>();
+  const leads = new Map<string, LeadRecord>();
   const links = new Map<HubLink, () => void>();
   const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let authSeq = 0;
@@ -200,8 +213,45 @@ export function createHub(hubOptions: HubOptions): Hub {
     return client ? client.unsubscribe(topic) : Promise.resolve({ topic, action: 'unsubscribed' });
   }
 
+  /**
+   * `tab` opens `topic`'s leadership: the hub's own, made with the first. Its
+   * events go to every tab that opened it — `stateWanted` too, so it may fire
+   * in several tabs (setting the same state twice in a term is harmless).
+   */
+  function openLeadership(tab: string, topic: string, options?: LeadershipOptions): LeadRecord {
+    let record = leads.get(topic);
+    if (!record) {
+      const lead = client!.leadership(topic, options);
+      const fresh: LeadRecord = { lead, tabs: new Set() };
+      const tell = (kind: LeadershipEvent['kind'], value?: unknown) => {
+        const payload: LeadershipEvent = value === undefined ? { topic, kind } : { topic, kind, value };
+        for (const t of fresh.tabs) event(t, 'leadership', payload);
+      };
+      lead.on('change', (leader) => tell('change', leader));
+      lead.on('state', (state) => { fresh.state = state; tell('state', state); });
+      lead.on('stateWanted', () => tell('stateWanted'));
+      leads.set(topic, fresh);
+      record = fresh;
+    }
+    record.tabs.add(tab);
+    return record;
+  }
+
+  function closeLeadership(tab: string, topic: string): void {
+    const record = leads.get(topic);
+    if (!record || !record.tabs.delete(tab) || record.tabs.size > 0) return;
+    leads.delete(topic);
+    record.lead.close();
+  }
+
   async function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
     if (!client) throw new Error('Not connected');
+    // Opening a leadership needs no socket: it is told once there is one.
+    if (method === 'leadership') {
+      const record = openLeadership(tab, args[0] as string, args[1] as LeadershipOptions | undefined);
+      return { leader: record.lead.leader, state: record.state };
+    }
+    if (method === 'leadershipClose') { closeLeadership(tab, args[0] as string); return undefined; }
     if (method !== 'logLevel') await whenConnected();
     if (!client) throw new Error('Not connected');
     switch (method) {
@@ -221,6 +271,11 @@ export function createHub(hubOptions: HubOptions): Hub {
       case 'sendMessage': return client.sendMessage(args[0]);
       case 'refreshToken': return client.refreshToken(args[0] as string);
       case 'logLevel': client.logLevel = String(args[0]); return undefined;
+      case 'setState': {
+        // Under the term the connection was last told, as `setState` always is.
+        const [topic, data, covers] = args as [string, Uint8Array, string];
+        return openLeadership(tab, topic).lead.setState(data, covers);
+      }
     }
   }
 
@@ -238,6 +293,7 @@ export function createHub(hubOptions: HubOptions): Hub {
     const record = tabs.get(tab);
     if (!record) return;
     for (const topic of [...record.topics]) void unsubscribe(tab, topic).catch(() => { /* the connection may be closing */ });
+    for (const [topic, lead] of [...leads]) if (lead.tabs.has(tab)) closeLeadership(tab, topic);
     tabs.delete(tab);
     if (![...tabs.values()].some((r) => r.connected) && client && started) {
       started = false;
@@ -318,6 +374,8 @@ export function createHub(hubOptions: HubOptions): Hub {
       links.clear();
       tabs.clear();
       topics.clear();
+      for (const record of leads.values()) record.lead.close();
+      leads.clear();
       if (client && started) client.disconnect();
       started = false;
     },

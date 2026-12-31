@@ -2310,6 +2310,32 @@ client.publish('user.42', { text: 'hello' }).then(function (ack) {
 client.unsubscribe('user.42');
 ```
 
+### Topic Leadership
+
+On a topic a route leads (`leadership`, docs/LEADERSHIP.md), `client.leadership(topic)` says who leads, hands over the topic's state, and lets the leader set it. One per topic per client, like `client.mesh()`. Subscribe to the topic itself for the connection to be told anything:
+
+```javascript
+var lead = client.leadership('doc.42');
+lead.on('change', function (leader) { console.log(leader && leader.you ? 'I lead' : 'someone else leads'); });
+lead.on('state', function (state) { if (state) load(state.data, state.covers); });  // Uint8Array, replay id, term
+lead.on('stateWanted', function () { lead.setState(snapshot(), lastPublishedId); });
+await client.subscribe('doc.42');
+
+lead.leader;    // { connectionId, principal?, term, you } | null
+lead.isLeader;  // leader.you
+await lead.setState(bytes, coversId);  // rejects 'not_leader' | 'too_large' | 'invalid' (err.code)
+lead.close();
+```
+
+- The `leader`, `state` and `stateWanted` frames go to the leadership, never to `on('topic')` or `onMessage()`; an app that never calls `leadership()` sees its topic messages as before.
+- `setState` uses the term of the latest leader frame. A state whose frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB) goes over the connection; a larger one is POSTed as bytes to the connection's message URL, with the same credentials as a message POST.
+- A `state` handler added after a state arrived is given the last one at once.
+- On the shared connection the leadership is the connection's, so the browser's: every tab that opened it sees the same leader (`you` in each) and the same states, `stateWanted` fires in each of them, and any of them may `setState` through the shared socket (setting the same state twice in a term is harmless).
+
+### Large Messages by Reference
+
+On a route with `messaging: { byReference }` (docs/BY-REFERENCE.md), a large frame arrives as `{ byRef: { url, bytes, contentType } }`. The client fetches it (with the message POST's credentials) and handles it as if it had arrived on the socket; the frames after it wait, so order holds. When the fetch fails, `on('error')` gets an `Error` with `byRef` and the HTTP `status`, the message is dropped, and the frames behind it go on. On the shared connection the fetch is made where the socket is (the SharedWorker or the leader tab).
+
 ### Message Class
 
 `MessageClient.Message` provides a structured way to create pub-sub messages:

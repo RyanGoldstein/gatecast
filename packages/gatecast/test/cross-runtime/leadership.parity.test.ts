@@ -15,9 +15,13 @@
  * after it; a waiting subscriber is sent it; and the publish ack carries the
  * replay id.
  *
+ * The browser client (`MessageClient.leadership()`, its byRef resolution)
+ * runs against both: a leader on one runtime uploads a large state by POST,
+ * and a joiner on the other is sent it by reference and resolves it.
+ *
  * Needs the Rust binary (`cargo build -p gatecast-server`); skipped without it.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
@@ -28,6 +32,8 @@ import { join } from 'node:path';
 import { getLeadership, type LeaderChange } from '../../src/leadership.js';
 import { gapJoinersWait, type GapClient } from '../helpers/gap-joiners.js';
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { MessageClient } from '../../src/browser/index';
+import type { TopicState } from '../../src/browser/leadership';
 
 const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
@@ -522,6 +528,38 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     expect(got.status).toBe(200);
     expect(JSON.parse(await got.text())).toEqual({ topic: 'doc.9', action: 'state', state: { dataBase64, covers: 'c-9', term: 1 } });
     a.close(); b.close();
+  }, 20_000);
+
+  it('⚠ the browser client on either runtime: a leader\'s large state goes by POST, a joiner on the other is sent it by reference and resolves it', async () => {
+    const connect = async (port: number): Promise<MessageClient> => {
+      const c = new MessageClient({ baseUrl: `http://127.0.0.1:${port}`, reconnect: false });
+      await new Promise<void>((resolve) => { const off = c.on('connect', () => { off(); resolve(); }); c.connect(); });
+      return c;
+    };
+    for (const [topic, leaderPort, joinerPort] of [['doc.xb1', rustPort, tsPort], ['doc.xb2', tsPort, rustPort]] as const) {
+      const leader = await connect(leaderPort);
+      const lead = leader.leadership(topic, { socketMaxBytes: 64 });
+      await leader.subscribe(topic);
+      expect(lead.isLeader, topic).toBe(true);
+      const posts = vi.spyOn(globalThis, 'fetch');
+      await lead.setState(new Uint8Array(900).fill(5), `c-${topic}`);
+      expect(posts.mock.calls.filter(([, init]) => (init?.headers as Record<string, string> | undefined)?.['Gatecast-Topic'] === topic), 'uploaded by POST').toHaveLength(1);
+      posts.mockRestore();
+      await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+
+      const joiner = await connect(joinerPort);
+      const states: (TopicState | null)[] = [];
+      joiner.leadership(topic).on('state', (s) => states.push(s));
+      const topics: string[] = [];
+      joiner.on('topic', (m) => topics.push(m.topic));
+      await joiner.subscribe(topic);
+      await until(() => states.length === 1, `${topic}: the joiner's state`);
+      expect(states[0], topic).toEqual({ data: new Uint8Array(900).fill(5), covers: `c-${topic}`, term: 1 });
+      // Transport-only, each instance numbers terms itself: compare who, not the term.
+      expect(joiner.leadership(topic).leader, topic).toMatchObject({ connectionId: leader.connectionId, you: false });
+      expect(topics, 'nothing reached the topic listeners').toEqual([]);
+      leader.disconnect(); joiner.disconnect();
+    }
   }, 20_000);
 });
 

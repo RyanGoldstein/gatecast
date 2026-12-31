@@ -31,10 +31,19 @@ export interface HubClientOptions {
 }
 
 /** The calls a tab makes on the hub's connection. */
-export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'logLevel';
+export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'logLevel'
+  /** A tab opens a topic's leadership (answers what the connection knows), closes it, sets the state. */
+  | 'leadership' | 'leadershipClose' | 'setState';
 
-/** An error as it crosses: its message, and `retryAfterMs` for `Unavailable`. */
-export interface WireError { message: string; retryAfterMs?: number }
+/**
+ * An error as it crosses: its message, `retryAfterMs` for `Unavailable`,
+ * `code` and `leader` for a refused `setState`, `byRef` and `status` for a
+ * message whose GET failed.
+ */
+export interface WireError { message: string; retryAfterMs?: number; code?: string; leader?: unknown; byRef?: unknown; status?: number }
+
+/** A leadership event for the tabs that opened the topic's leadership. */
+export interface LeadershipEvent { topic: string; kind: 'change' | 'state' | 'stateWanted'; value?: unknown }
 
 export type TabToHub =
   | { t: 'hello'; tab: string; options: HubClientOptions }
@@ -45,6 +54,8 @@ export type TabToHub =
 
 /** Events the hub passes on. `topic`, `revoked` and `gap` go only to the tabs subscribed. */
 export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direct' | 'expired' | 'revoked' | 'gap'
+  /** A `LeadershipEvent`: only to the tabs that opened that topic's leadership. */
+  | 'leadership'
   /** A new hub is up (a leader was elected): every tab announces itself to it again. */
   | 'hub';
 
@@ -58,15 +69,25 @@ export type HubMessage = TabToHub | HubToTab;
 
 export function toWireError(err: unknown): WireError {
   if (err instanceof Error) {
-    const retryAfterMs = (err as Error & { retryAfterMs?: unknown }).retryAfterMs;
-    return typeof retryAfterMs === 'number' ? { message: err.message, retryAfterMs } : { message: err.message };
+    const e = err as Error & { retryAfterMs?: unknown; code?: unknown; leader?: unknown; byRef?: unknown; status?: unknown };
+    const wire: WireError = { message: err.message };
+    if (typeof e.retryAfterMs === 'number') wire.retryAfterMs = e.retryAfterMs;
+    if (typeof e.code === 'string') wire.code = e.code;
+    if (e.leader !== undefined) wire.leader = e.leader;
+    if (e.byRef !== undefined) wire.byRef = e.byRef;
+    if (typeof e.status === 'number') wire.status = e.status;
+    return wire;
   }
   return { message: String(err) };
 }
 
 export function fromWireError(wire: WireError | undefined): Error {
-  const err = new Error(wire?.message ?? 'shared connection error') as Error & { retryAfterMs?: number };
+  const err = new Error(wire?.message ?? 'shared connection error') as Error & Omit<WireError, 'message'>;
   if (typeof wire?.retryAfterMs === 'number') err.retryAfterMs = wire.retryAfterMs;
+  if (typeof wire?.code === 'string') err.code = wire.code;
+  if (wire?.leader !== undefined) err.leader = wire.leader;
+  if (wire?.byRef !== undefined) err.byRef = wire.byRef;
+  if (typeof wire?.status === 'number') err.status = wire.status;
   return err;
 }
 

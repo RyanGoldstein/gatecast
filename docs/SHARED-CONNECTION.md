@@ -100,6 +100,16 @@ because tabs now share one connection's state:
 - **Closed tabs are noticed.** A tab that closes without saying so (crash,
   discard) is found by a port that throws, or by the leader's heartbeat for
   the BroadcastChannel. Its subscriptions are released.
+- **Topic leadership is the browser's** (docs/LEADERSHIP.md, "In the
+  browser"). It is per connection, and the hub holds the one connection: a
+  tab's `leadership(topic)` opens the hub's (calls `leadership`,
+  `leadershipClose`, `setState`), and the hub's `leadership` event passes
+  `change`, `state` and `stateWanted` to every tab that opened it, so
+  `stateWanted` may fire in several tabs. A tab opening it later is given the
+  leader and the last state the connection was told.
+- **Frames by reference are fetched in the hub** (docs/BY-REFERENCE.md, "The
+  client"): the hub's client resolves them in order before passing anything
+  on; a failed fetch's `error` (with `byRef` and `status`) goes to every tab.
 
 ## As an SDK
 

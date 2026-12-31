@@ -67,7 +67,14 @@ So one server keeps at most `maxHeldBytes` × open connections on routes with `b
 
 A client fetches `url` once and treats the body as the frame it replaces, keeping the frames after it until then, so order holds.
 
-The browser client (`gatecast/client`) does not resolve `byRef` frames yet: that comes with the next step of 0.6.0, before its release. It will hold the frames after a `byRef` until its GET answers, hand the app the message as if it had arrived on the socket, and fire an `error` event naming a message whose fetch failed.
+The browser client (`gatecast/client`, the served `client.js`) does this for every frame, over WebSocket (either protocol) and SSE:
+
+- **In order.** A `byRef` frame is fetched at once; every frame after it is held until it has been handled, so the app sees the frames in the order they were sent. Several `byRef` frames in a row are fetched together and handled in order. With nothing held, a frame is handled as it arrives.
+- **As if it had arrived on the socket.** The body is handled as the frame it replaces: a topic message reaches `on('topic')`, a reply settles its call (a subscribe, a publish, a `request()`), a leadership frame reaches `leadership()` (docs/LEADERSHIP.md).
+- **The GET** carries the credentials of a message POST: the `Authorization` header when the client has a token, the client's `headers` (without `Content-Type`), and `credentials: 'include'` with `withCredentials` (else `same-origin`). `cache: 'no-store'`.
+- **A failed GET** (any status but 200, or a network error) drops that message and fires `on('error')` with an `Error` naming it: its `byRef` (`url`, `bytes`, `contentType`) and the HTTP `status` when there was one. The frames behind it are then released.
+- **A close drops what is held.** The gateway drops a connection's kept frames when it closes, so frames still waiting behind a GET are dropped with the connection, and a GET that answers afterwards is ignored. None of them was handed to the app, so a resume (docs/REPLAY.md) sends their messages again.
+- **The shared connection** (docs/SHARED-CONNECTION.md): the GET is made where the socket is, in the SharedWorker or the leader tab, and the tabs get the frames as the hub passes them on, in order. An `error` for a failed GET goes to every tab.
 
 ## In code
 
@@ -75,3 +82,4 @@ The browser client (`gatecast/client`) does not resolve `byRef` frames yet: that
 |---|---|---|
 | The rules (pure, held to the fixture) | `by-reference-rules.ts`: `byReferenceRule`, `messagingEnabled`, `byRefWanted`, `byRefUrl`, `byRefFrame`, `refQuery`, `RefStore`, `BY_REFERENCE_DEFAULT_TTL_MS`, `BY_REFERENCE_DEFAULT_MAX_HELD_BYTES` | `gatecast_core::by_reference`: `by_reference_rule`, `messaging_enabled`, `by_ref_wanted`, `by_ref_url`, `by_ref_frame`, `ref_query`, `new_ref_id`, `RefStore`, `DEFAULT_TTL_MS`, `DEFAULT_MAX_HELD_BYTES`; `Route.by_reference` |
 | The runtime | `by-reference.ts`: `byReferencePush`, `takeRef` | `ControlPlane::egress`, `ControlPlane::take_ref` |
+| The browser client (one for both) | `browser/client.ts`: `MessageClient._receive`, `_fetchByRef`, `_drain` | |
