@@ -61,6 +61,8 @@ export interface ResolvedRoute extends ProxyHooks {
   handoff?: import('./session.js').ResolvedSession;
   /** `replay` as configured: its connections may resume (see replay.ts). */
   replay?: import('./replay.js').ReplayOption;
+  /** `leadership` as configured (docs/LEADERSHIP.md); the rules are gateway-wide. */
+  leadership?: import('./leadership-rules.js').LeadershipOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
   authConfig?: Readonly<Record<string, object>>;
   /** Which engine runs this route's stages — see `RouteHandler.engine`. */

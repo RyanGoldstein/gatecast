@@ -34,6 +34,7 @@ import type { RevokeOptions } from './topics.js';
 import type { TopicHandler } from './topic-handlers.js';
 import type { DrainOptions } from './drain.js';
 import type { Webhook } from './webhooks.js';
+import type { LeaderChange, TopicLeader } from './leadership.js';
 import { resolvePorts, servePorts, type ListenerAddress, type PortsOption } from './server-ports.js';
 
 export interface CreateServerOptions extends AttachOptions {
@@ -64,6 +65,8 @@ export interface GatecastEvents {
   publish: [message: PubSubMessage, info: ConnectionInfo];
   /** A webhook arrived under `webhooks.path` (already answered 202), body byte for byte. */
   webhook: [webhook: Webhook];
+  /** A topic's leader changed, as this instance sees it (docs/LEADERSHIP.md). */
+  leader: [change: LeaderChange];
 }
 
 export type GatecastListener<E extends keyof GatecastEvents> = (...args: GatecastEvents[E]) => void | Promise<void>;
@@ -79,6 +82,8 @@ export interface Gatecast {
   publish(topic: string, data: unknown): Promise<number>;
   /** Remove subscriptions from matching connections, and tell them (`revoked`). Returns how many were removed. */
   revoke(options: RevokeOptions): number;
+  /** Who leads `topic` (docs/LEADERSHIP.md), or null. */
+  leader(topic: string): Promise<TopicLeader | null>;
   /** The gateway itself: surfaces, auth, pub-sub, telemetry, as `startServer` returns them. */
   readonly gateway: StartServerResult;
   /** Stop the gateway (drains its connections) and give its paths back to the app. The server keeps running. */
@@ -162,8 +167,11 @@ export async function createServer(options: CreateServerOptions = {}, requestLis
           ? attached.gateway.on('topic', args[0] as TopicHandler)
           : attached.gateway.on('topic', args[0] as string | RegExp, args[1] as TopicHandler);
       }
+      // Leader changes come from the gateway itself, not from an option callback.
+      if (event === 'leader') return attached.gateway.on('leader', args[0] as (change: LeaderChange) => void);
       return listeners.add(event, args[0] as GatecastListener<typeof event>);
     },
+    leader: (topic) => attached.gateway.leader(topic),
     publish: (topic, data) => attached.publish(topic, data),
     revoke: (revokeOptions) => attached.gateway.revoke(revokeOptions),
     gateway: attached.gateway,

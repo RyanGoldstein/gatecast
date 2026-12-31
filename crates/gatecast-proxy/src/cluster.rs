@@ -64,6 +64,8 @@ pub struct Cluster {
     listeners: Mutex<Vec<ClusterListener>>,
     client: std::sync::OnceLock<crate::HttpClient>,
     timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    interval_ms: std::sync::atomic::AtomicU64,
+    lease_ms: std::sync::atomic::AtomicU64,
 }
 
 fn now_ms() -> u64 {
@@ -103,7 +105,51 @@ impl Cluster {
             listeners: Mutex::new(Vec::new()),
             client: std::sync::OnceLock::new(),
             timer: Mutex::new(None),
+            interval_ms: std::sync::atomic::AtomicU64::new(HELLO_INTERVAL_MS),
+            lease_ms: std::sync::atomic::AtomicU64::new(LEASE_MS),
         }
+    }
+
+    /// How often to announce and renew the lease, and how long an instance
+    /// lasts unheard (defaults 5000 and 15000 ms; shorter in tests). Before `start`.
+    pub fn set_timing(&self, interval_ms: u64, lease_ms: u64) {
+        self.interval_ms.store(interval_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.lease_ms.store(lease_ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.registry.lock().unwrap_or_else(|e| e.into_inner()).set_lease_ms(lease_ms.max(1));
+    }
+
+    pub fn interval_ms(&self) -> u64 {
+        self.interval_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn lease_ms(&self) -> u64 {
+        self.lease_ms.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The transport is attached: messages cross instances.
+    pub fn active(&self) -> bool {
+        self.plane.upgrade().is_some_and(|plane| plane.transport_name().is_some())
+    }
+
+    /// Of `tags`, the instances whose Redis lease is gone; `None` when that
+    /// cannot be known (no Redis, or it failed) — then nobody is gone.
+    pub async fn gone_by_lease(&self, tags: &[String]) -> Option<Vec<String>> {
+        let lease = self.lease.as_ref().filter(|l| l.up())?;
+        let mut gone = Vec::new();
+        for tag in tags {
+            if *tag == self.tag {
+                continue;
+            }
+            match lease.lists.get(&lease_key(&lease.key_base, tag)).await {
+                Ok(None) => gone.push(tag.clone()),
+                Ok(Some(_)) => {}
+                Err(_) => {
+                    lease.down();
+                    return None;
+                }
+            }
+        }
+        Some(gone)
     }
 
     /// This instance's routing tag.
@@ -169,7 +215,7 @@ impl Cluster {
         }
         let lease = self.lease.as_ref().filter(|l| l.up())?;
         match lease.lists.get(&lease_key(&lease.key_base, tag)).await {
-            Ok(value) => value,
+            Ok(value) => value.filter(|base| !base.is_empty()),
             Err(_) => {
                 lease.down();
                 None
@@ -180,8 +226,11 @@ impl Cluster {
     async fn announce(&self) {
         self.registry.lock().unwrap_or_else(|e| e.into_inner()).expire(now_ms());
         self.send(hello_message(&self.tag, self.base.as_deref())).await;
-        if let (Some(lease), Some(base)) = (self.lease.as_ref().filter(|l| l.up()), self.base.as_deref()) {
-            if lease.lists.set_px(&lease_key(&lease.key_base, &self.tag), base, LEASE_MS).await.is_err() {
+        // Every instance keeps a lease, with its address or none: leadership
+        // reaps the members of an instance whose lease is gone.
+        if let Some(lease) = self.lease.as_ref().filter(|l| l.up()) {
+            let base = self.base.as_deref().unwrap_or("");
+            if lease.lists.set_px(&lease_key(&lease.key_base, &self.tag), base, self.lease_ms()).await.is_err() {
                 lease.down();
             }
         }
@@ -203,7 +252,8 @@ impl Cluster {
         self.announce().await;
         let weak = Arc::downgrade(self);
         let handle = tokio::spawn(async move {
-            let mut every = tokio::time::interval(Duration::from_millis(HELLO_INTERVAL_MS));
+            let Some(interval) = weak.upgrade().map(|c| c.interval_ms()) else { return };
+            let mut every = tokio::time::interval(Duration::from_millis(interval));
             every.tick().await;
             loop {
                 every.tick().await;

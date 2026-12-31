@@ -363,6 +363,18 @@ impl RedisLists {
         }
     }
 
+    /// `EVAL script` with `keys` and `args`, answering the script's text reply.
+    pub(crate) async fn eval_text(&self, script: &str, keys: &[String], args: &[String]) -> Result<String, String> {
+        let count = keys.len().to_string();
+        let mut call: Vec<&[u8]> = vec![b"EVAL", script.as_bytes(), count.as_bytes()];
+        call.extend(keys.iter().map(|k| k.as_bytes()));
+        call.extend(args.iter().map(|a| a.as_bytes()));
+        match self.call(&call).await? {
+            Reply::Error(why) => Err(format!("redis: {why}")),
+            reply => text(&reply).ok_or_else(|| "redis: the script answered something else".to_string()),
+        }
+    }
+
     /// `SET key value PX ttl_ms`.
     pub(crate) async fn set_px(&self, key: &str, value: &str, ttl_ms: u64) -> Result<(), String> {
         self.call(&[b"SET", key.as_bytes(), value.as_bytes(), b"PX", ttl_ms.to_string().as_bytes()]).await.map(|_| ())

@@ -34,12 +34,12 @@ export const ROUTABLE_ENDPOINTS: readonly string[] = ['callback'];
 export type ClusterSetting = boolean | 'auto';
 
 /**
- * Whether any route uses a feature that needs the cluster. No feature does
- * yet: topic leadership (`leadership`) and messages fetched by reference
- * (`messaging.byReference`) will. ⇄ Rust `cluster_needed`.
+ * Whether any route uses a feature that needs the cluster: topic leadership
+ * (`leadership`, docs/LEADERSHIP.md). Messages fetched by reference
+ * (`messaging.byReference`) will too. ⇄ Rust `cluster_needed`.
  */
-export function clusterNeeded(_routes: readonly object[]): boolean {
-  return false;
+export function clusterNeeded(routes: readonly object[]): boolean {
+  return routes.some((route) => (route as { leadership?: unknown }).leadership !== undefined);
 }
 
 /** Whether the cluster runs, given the `cluster` option and the routes. ⇄ Rust `cluster_enabled`. */
@@ -185,10 +185,13 @@ export class ClusterRegistry {
   private readonly heardAt = new Map<string, { base?: string; at: number }>();
   readonly ownTag: string;
   private readonly ownBase: string | undefined;
+  private readonly leaseMs: number;
 
-  constructor(ownTag: string, ownBase?: string) {
+  /** `leaseMs`: how long an instance stays without a `hello` (default `LEASE_MS`). */
+  constructor(ownTag: string, ownBase?: string, leaseMs: number = LEASE_MS) {
     this.ownTag = ownTag;
     this.ownBase = ownBase;
+    this.leaseMs = leaseMs;
   }
 
   /** A `hello` from `tag` at `now`. */
@@ -197,21 +200,21 @@ export class ClusterRegistry {
     this.heardAt.set(tag, { base, at: now });
   }
 
-  /** Drop instances not heard from within `LEASE_MS` of `now`. */
+  /** Drop instances not heard from within the lease of `now`. */
   expire(now: number): void {
-    for (const [tag, seen] of this.heardAt) if (now - seen.at >= LEASE_MS) this.heardAt.delete(tag);
+    for (const [tag, seen] of this.heardAt) if (now - seen.at >= this.leaseMs) this.heardAt.delete(tag);
   }
 
   /** The base URL `tag` is reached at, at `now`. */
   baseOf(tag: string, now: number): string | undefined {
     if (tag === this.ownTag) return this.ownBase;
     const seen = this.heardAt.get(tag);
-    if (!seen || now - seen.at >= LEASE_MS) return undefined;
+    if (!seen || now - seen.at >= this.leaseMs) return undefined;
     return seen.base;
   }
 
   /** Every live instance other than this one, sorted. */
   others(now: number): string[] {
-    return [...this.heardAt].filter(([, seen]) => now - seen.at < LEASE_MS).map(([tag]) => tag).sort();
+    return [...this.heardAt].filter(([, seen]) => now - seen.at < this.leaseMs).map(([tag]) => tag).sort();
   }
 }

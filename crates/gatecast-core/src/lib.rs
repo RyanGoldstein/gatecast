@@ -12,6 +12,7 @@ pub mod log;
 pub mod broadcast;
 pub mod client_address;
 pub mod cluster;
+pub mod leadership;
 pub mod altsvc;
 pub mod forwarded;
 pub mod h3eligible;

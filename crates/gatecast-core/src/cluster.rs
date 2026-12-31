@@ -42,11 +42,11 @@ pub enum ClusterSetting {
     Off,
 }
 
-/// Whether any route uses a feature that needs the cluster. No feature does
-/// yet: topic leadership (`leadership`) and messages fetched by reference
-/// (`messaging.byReference`) will. ⇄ TypeScript `clusterNeeded`.
-pub fn cluster_needed(_routes: &[crate::route::Route]) -> bool {
-    false
+/// Whether any route uses a feature that needs the cluster: topic leadership
+/// (`leadership`, docs/LEADERSHIP.md). Messages fetched by reference
+/// (`messaging.byReference`) will too. ⇄ TypeScript `clusterNeeded`.
+pub fn cluster_needed(routes: &[crate::route::Route]) -> bool {
+    crate::leadership::routes_use_leadership(routes)
 }
 
 /// Whether the cluster runs, given the setting and the routes. ⇄ TypeScript `clusterEnabled`.
@@ -239,11 +239,17 @@ pub struct ClusterRegistry {
     own_tag: String,
     own_base: Option<String>,
     heard: HashMap<String, (Option<String>, u64)>,
+    lease_ms: u64,
 }
 
 impl ClusterRegistry {
     pub fn new(own_tag: &str, own_base: Option<&str>) -> Self {
-        ClusterRegistry { own_tag: own_tag.to_string(), own_base: own_base.map(str::to_string), heard: HashMap::new() }
+        ClusterRegistry { own_tag: own_tag.to_string(), own_base: own_base.map(str::to_string), heard: HashMap::new(), lease_ms: LEASE_MS }
+    }
+
+    /// How long an instance stays without a `hello` (default `LEASE_MS`). ⇄ TypeScript's third constructor argument.
+    pub fn set_lease_ms(&mut self, lease_ms: u64) {
+        self.lease_ms = lease_ms;
     }
 
     pub fn own_tag(&self) -> &str {
@@ -258,9 +264,9 @@ impl ClusterRegistry {
         self.heard.insert(tag.to_string(), (base.map(str::to_string), now));
     }
 
-    /// Drop instances not heard from within `LEASE_MS` of `now`.
+    /// Drop instances not heard from within the lease of `now`.
     pub fn expire(&mut self, now: u64) {
-        self.heard.retain(|_, (_, at)| now.saturating_sub(*at) < LEASE_MS);
+        self.heard.retain(|_, (_, at)| now.saturating_sub(*at) < self.lease_ms);
     }
 
     /// The base URL `tag` is reached at, at `now`.
@@ -269,7 +275,7 @@ impl ClusterRegistry {
             return self.own_base.clone();
         }
         match self.heard.get(tag) {
-            Some((base, at)) if now.saturating_sub(*at) < LEASE_MS => base.clone(),
+            Some((base, at)) if now.saturating_sub(*at) < self.lease_ms => base.clone(),
             _ => None,
         }
     }
@@ -279,7 +285,7 @@ impl ClusterRegistry {
         let mut out: Vec<String> = self
             .heard
             .iter()
-            .filter(|(_, (_, at))| now.saturating_sub(*at) < LEASE_MS)
+            .filter(|(_, (_, at))| now.saturating_sub(*at) < self.lease_ms)
             .map(|(tag, _)| tag.clone())
             .collect();
         out.sort();

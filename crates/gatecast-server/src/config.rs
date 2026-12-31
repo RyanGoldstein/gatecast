@@ -115,6 +115,10 @@ pub struct ServerConfig {
     /// `"auto"` (default: on only when a route uses a feature that needs it).
     #[serde(default, deserialize_with = "cluster_setting")]
     pub cluster: gatecast_core::cluster::ClusterSetting,
+    /// The cluster's timing — gatecast's `clusterTiming`:
+    /// `{ intervalMs?, leaseMs? }` (defaults 5000 and 15000; shorter in tests).
+    #[serde(default, rename = "clusterTiming")]
+    pub cluster_timing: Option<ClusterTimingConfig>,
     /// What a connection keeps from its handshake — `connectionMetadata`.
     #[serde(default, rename = "connectionMetadata")]
     pub connection_metadata: ConnectionMetadataConfig,
@@ -137,6 +141,14 @@ pub struct ServerConfig {
     /// How the proxy presents itself to backends — TypeScript's `upstreamTls`.
     #[serde(default, rename = "upstreamTls")]
     pub upstream_tls: Option<UpstreamTlsFileConfig>,
+}
+
+/// `clusterTiming`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ClusterTimingConfig {
+    pub interval_ms: Option<u64>,
+    pub lease_ms: Option<u64>,
 }
 
 /// `cluster`: `true`, `false` or `"auto"`, as TypeScript's `boolean | 'auto'`.
@@ -657,6 +669,16 @@ mod tests {
         assert_eq!(parse(r#"{"backend":"x","cluster":false}"#).unwrap(), ClusterSetting::Off);
         let err = parse(r#"{"backend":"x","cluster":"yes"}"#).unwrap_err();
         assert!(err.to_string().contains("cluster must be"), "{err}");
+    }
+
+    #[test]
+    fn clusterTiming_takes_intervalMs_and_leaseMs_and_nothing_else() {
+        let parse = |json: &str| serde_json::from_str::<ServerConfig>(json).map(|c| c.cluster_timing);
+        assert!(parse(r#"{"backend":"x"}"#).unwrap().is_none());
+        let timing = parse(r#"{"backend":"x","clusterTiming":{"intervalMs":100,"leaseMs":300}}"#).unwrap().unwrap();
+        assert_eq!((timing.interval_ms, timing.lease_ms), (Some(100), Some(300)));
+        let err = parse(r#"{"backend":"x","clusterTiming":{"lease":300}}"#).unwrap_err();
+        assert!(err.to_string().contains("lease"), "{err}");
     }
 
     #[test]

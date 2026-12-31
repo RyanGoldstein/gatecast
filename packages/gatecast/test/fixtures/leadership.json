@@ -1,0 +1,1448 @@
+{
+  "rules": [
+    {
+      "option": {
+        "topics": {
+          "doc.*": {}
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.*",
+          "eligible": "writers",
+          "graceMs": 0,
+          "state": {
+            "maxBytes": 1048576,
+            "keepMs": 0
+          }
+        }
+      ]
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.**": {
+            "graceMs": 2000
+          }
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.**",
+          "eligible": "writers",
+          "graceMs": 2000,
+          "state": {
+            "maxBytes": 1048576,
+            "keepMs": 0
+          }
+        }
+      ]
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": true,
+          "room.**": {
+            "eligible": "all",
+            "graceMs": 5000,
+            "state": {
+              "maxBytes": 4096,
+              "keepMs": 60000
+            }
+          }
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.*",
+          "eligible": "writers",
+          "graceMs": 0,
+          "state": {
+            "maxBytes": 1048576,
+            "keepMs": 0
+          }
+        },
+        {
+          "pattern": "room.**",
+          "eligible": "all",
+          "graceMs": 5000,
+          "state": {
+            "maxBytes": 4096,
+            "keepMs": 60000
+          }
+        }
+      ]
+    },
+    {
+      "option": {
+        "topics": {}
+      },
+      "rules": []
+    },
+    {
+      "option": "yes",
+      "error": "leadership must be an object: { topics: { \"<glob>\": { … } } }"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {}
+        },
+        "extra": 1
+      },
+      "error": "leadership: unknown field \"extra\""
+    },
+    {
+      "option": {
+        "topics": []
+      },
+      "error": "leadership.topics must be an object of topic globs"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "eligible": "readers"
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].eligible must be \"writers\" or \"all\""
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "graceMs": -1
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].graceMs must be a number of milliseconds, 0 or more"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "graceMs": "5"
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].graceMs must be a number of milliseconds, 0 or more"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "state": {
+              "maxBytes": 0
+            }
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].state.maxBytes must be a whole number of bytes, more than 0"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "state": {
+              "maxBytes": 1.5
+            }
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].state.maxBytes must be a whole number of bytes, more than 0"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "state": {
+              "keepMs": -5
+            }
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].state.keepMs must be a number of milliseconds, 0 or more"
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "state": {
+              "other": 1
+            }
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"].state: unknown field \"other\""
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": {
+            "mode": "x"
+          }
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"]: unknown field \"mode\""
+    },
+    {
+      "option": {
+        "topics": {
+          "doc.*": 3
+        }
+      },
+      "error": "leadership.topics[\"doc.*\"] must be an object or true"
+    },
+    {
+      "option": {
+        "topics": {
+          "": {}
+        }
+      },
+      "error": "leadership.topics[\"\"]: a topic glob cannot be empty"
+    }
+  ],
+  "ruleFor": {
+    "option": "{\"topics\":{\"doc.secret\":{\"eligible\":\"all\"},\"doc.*\":{},\"doc.**\":{\"graceMs\":20},\"room.**\":{\"graceMs\":10}}}",
+    "rules": [
+      {
+        "pattern": "doc.secret",
+        "eligible": "all",
+        "graceMs": 0,
+        "state": {
+          "maxBytes": 1048576,
+          "keepMs": 0
+        }
+      },
+      {
+        "pattern": "doc.*",
+        "eligible": "writers",
+        "graceMs": 0,
+        "state": {
+          "maxBytes": 1048576,
+          "keepMs": 0
+        }
+      },
+      {
+        "pattern": "doc.**",
+        "eligible": "writers",
+        "graceMs": 20,
+        "state": {
+          "maxBytes": 1048576,
+          "keepMs": 0
+        }
+      },
+      {
+        "pattern": "room.**",
+        "eligible": "writers",
+        "graceMs": 10,
+        "state": {
+          "maxBytes": 1048576,
+          "keepMs": 0
+        }
+      }
+    ],
+    "cases": [
+      {
+        "topic": "doc.1",
+        "pattern": "doc.*"
+      },
+      {
+        "topic": "doc.secret",
+        "pattern": "doc.secret"
+      },
+      {
+        "topic": "room.a.b",
+        "pattern": "room.**"
+      },
+      {
+        "topic": "chat.1",
+        "pattern": null
+      },
+      {
+        "topic": "doc.*",
+        "pattern": null
+      },
+      {
+        "topic": "room.**",
+        "pattern": null
+      },
+      {
+        "topic": "doc.1.x",
+        "pattern": "doc.**"
+      },
+      {
+        "topic": "doc.a.b.c",
+        "pattern": "doc.**"
+      },
+      {
+        "topic": "doc",
+        "pattern": null
+      },
+      {
+        "topic": "docs.1",
+        "pattern": null
+      },
+      {
+        "topic": "doc.**",
+        "pattern": null
+      }
+    ]
+  },
+  "pick": [
+    {
+      "members": [],
+      "now": 0,
+      "leader": null
+    },
+    {
+      "members": [
+        {
+          "connectionId": "c2",
+          "eligible": true,
+          "instance": "a",
+          "join": 2
+        },
+        {
+          "connectionId": "c1",
+          "eligible": true,
+          "instance": "a",
+          "join": 1
+        }
+      ],
+      "now": 0,
+      "leader": "c1"
+    },
+    {
+      "members": [
+        {
+          "connectionId": "c1",
+          "eligible": false,
+          "instance": "a",
+          "join": 1
+        },
+        {
+          "connectionId": "c2",
+          "eligible": true,
+          "instance": "a",
+          "join": 2
+        }
+      ],
+      "now": 0,
+      "leader": "c2"
+    },
+    {
+      "members": [
+        {
+          "connectionId": "c1",
+          "eligible": false,
+          "instance": "a",
+          "join": 1
+        },
+        {
+          "connectionId": "c2",
+          "eligible": false,
+          "instance": "a",
+          "join": 2
+        }
+      ],
+      "now": 0,
+      "leader": null
+    },
+    {
+      "members": [
+        {
+          "connectionId": "c1",
+          "eligible": true,
+          "instance": "a",
+          "join": 1,
+          "heldUntil": 100,
+          "principal": "u1"
+        },
+        {
+          "connectionId": "c2",
+          "eligible": true,
+          "instance": "a",
+          "join": 2
+        }
+      ],
+      "now": 50,
+      "leader": "c1"
+    },
+    {
+      "members": [
+        {
+          "connectionId": "c1",
+          "eligible": true,
+          "instance": "a",
+          "join": 1,
+          "heldUntil": 100,
+          "principal": "u1"
+        },
+        {
+          "connectionId": "c2",
+          "eligible": true,
+          "instance": "a",
+          "join": 2
+        }
+      ],
+      "now": 100,
+      "leader": "c2"
+    },
+    {
+      "members": [
+        {
+          "connectionId": "z",
+          "eligible": true,
+          "instance": "b",
+          "join": 5
+        },
+        {
+          "connectionId": "y",
+          "eligible": true,
+          "instance": "a",
+          "join": 5
+        },
+        {
+          "connectionId": "x",
+          "eligible": true,
+          "instance": "b",
+          "join": 5
+        }
+      ],
+      "now": 0,
+      "leader": "y"
+    },
+    {
+      "members": [
+        {
+          "connectionId": "b",
+          "eligible": true,
+          "instance": "a",
+          "join": 5
+        },
+        {
+          "connectionId": "a",
+          "eligible": true,
+          "instance": "a",
+          "join": 5
+        }
+      ],
+      "now": 0,
+      "leader": "a"
+    }
+  ],
+  "grace": [
+    {
+      "isLeader": true,
+      "principal": "u1",
+      "graceMs": 5000,
+      "now": 1000,
+      "holdUntil": 6000
+    },
+    {
+      "isLeader": true,
+      "principal": null,
+      "graceMs": 5000,
+      "now": 1000,
+      "holdUntil": null
+    },
+    {
+      "isLeader": false,
+      "principal": "u1",
+      "graceMs": 5000,
+      "now": 1000,
+      "holdUntil": null
+    },
+    {
+      "isLeader": true,
+      "principal": "u1",
+      "graceMs": 0,
+      "now": 1000,
+      "holdUntil": null
+    }
+  ],
+  "keys": [
+    {
+      "keyBase": "gatecast",
+      "topic": "doc.1",
+      "keys": [
+        "gatecast:lead:{doc.1}:m",
+        "gatecast:lead:{doc.1}:d",
+        "gatecast:lead:{doc.1}:s"
+      ]
+    },
+    {
+      "keyBase": "app:prod",
+      "topic": "room.a.b",
+      "keys": [
+        "app:prod:lead:{room.a.b}:m",
+        "app:prod:lead:{room.a.b}:d",
+        "app:prod:lead:{room.a.b}:s"
+      ]
+    }
+  ],
+  "boards": [
+    {
+      "name": "the first eligible joiner leads; an orderly leave hands over at once",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 4,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c3",
+          "now": 5,
+          "outcome": {
+            "changed": false,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "read",
+          "outcome": {
+            "changed": false,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "readers never lead; the first writer does",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "r1",
+            "eligible": false,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": false,
+            "term": 0
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "w1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "w1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "r2",
+            "eligible": false,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "w1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "w1",
+          "now": 4,
+          "outcome": {
+            "changed": true,
+            "term": 2
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "w2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 5,
+          "outcome": {
+            "changed": true,
+            "term": 3,
+            "leader": {
+              "connectionId": "w2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the last member leaving leaves no leader; the term and the numbers go on",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 2,
+          "outcome": {
+            "changed": true,
+            "term": 2
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": true,
+            "term": 3,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 4,
+          "outcome": {
+            "changed": false,
+            "term": 3,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c2",
+          "now": 5,
+          "outcome": {
+            "changed": true,
+            "term": 4,
+            "leader": {
+              "connectionId": "c3"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "re-subscribing updates eligibility and keeps the place",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": false,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 4,
+          "outcome": {
+            "changed": true,
+            "term": 3,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "grace: a leader that disconnects keeps its place; its principal reclaims it",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "principal": "u2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 10,
+          "holdUntil": 1010,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "principal": "u3",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 20,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c4",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 500,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c4",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "read",
+          "outcome": {
+            "changed": false,
+            "term": 2,
+            "leader": {
+              "connectionId": "c4",
+              "principal": "u1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "grace runs out: the place is reaped and the next member leads",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "principal": "u2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 10,
+          "holdUntil": 1010,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "reap",
+          "dead": [],
+          "now": 1009,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "reap",
+          "dead": [],
+          "now": 1010,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2",
+              "principal": "u2"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c9",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1100,
+          "outcome": {
+            "changed": false,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2",
+              "principal": "u2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "grace holds only the leader, and only with a principal",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "principal": "u2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c2",
+          "now": 3,
+          "holdUntil": 1000,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 4,
+          "holdUntil": 1000,
+          "outcome": {
+            "changed": true,
+            "term": 2
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "principal": "u2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 5,
+          "outcome": {
+            "changed": true,
+            "term": 3,
+            "leader": {
+              "connectionId": "c3",
+              "principal": "u2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another principal does not reclaim a held place",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 2,
+          "holdUntil": 100,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "principal": "u2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 4,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c3",
+              "principal": "u1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a place whose grace ran out is not reclaimed: its principal joins anew",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "c1",
+          "now": 3,
+          "holdUntil": 100,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "c1",
+              "principal": "u1"
+            }
+          }
+        },
+        {
+          "op": "reap",
+          "dead": [],
+          "now": 200,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c3",
+            "principal": "u1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 201,
+          "outcome": {
+            "changed": false,
+            "term": 2,
+            "leader": {
+              "connectionId": "c2"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reaping a gone instance hands its leader over",
+      "redis": true,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "a1",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 1,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "a1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "b1",
+            "eligible": true,
+            "instance": "b"
+          },
+          "now": 2,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "a1"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "a2",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 3,
+          "outcome": {
+            "changed": false,
+            "term": 1,
+            "leader": {
+              "connectionId": "a1"
+            }
+          }
+        },
+        {
+          "op": "reap",
+          "dead": [
+            "a"
+          ],
+          "now": 4,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "b1"
+            }
+          }
+        },
+        {
+          "op": "reap",
+          "dead": [
+            "b"
+          ],
+          "now": 5,
+          "outcome": {
+            "changed": true,
+            "term": 3
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "c1",
+            "eligible": true,
+            "instance": "c"
+          },
+          "now": 6,
+          "outcome": {
+            "changed": true,
+            "term": 4,
+            "leader": {
+              "connectionId": "c1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "transport only: places are subscribe times; ties by instance, then connection",
+      "redis": false,
+      "steps": [
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "y",
+            "eligible": true,
+            "instance": "b"
+          },
+          "now": 100,
+          "join": 100,
+          "outcome": {
+            "changed": true,
+            "term": 1,
+            "leader": {
+              "connectionId": "y"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "x",
+            "eligible": true,
+            "instance": "a"
+          },
+          "now": 100,
+          "join": 100,
+          "outcome": {
+            "changed": true,
+            "term": 2,
+            "leader": {
+              "connectionId": "x"
+            }
+          }
+        },
+        {
+          "op": "join",
+          "member": {
+            "connectionId": "z",
+            "eligible": true,
+            "instance": "c"
+          },
+          "now": 90,
+          "join": 90,
+          "outcome": {
+            "changed": true,
+            "term": 3,
+            "leader": {
+              "connectionId": "z"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "z",
+          "now": 101,
+          "outcome": {
+            "changed": true,
+            "term": 4,
+            "leader": {
+              "connectionId": "x"
+            }
+          }
+        },
+        {
+          "op": "leave",
+          "connectionId": "x",
+          "now": 102,
+          "outcome": {
+            "changed": true,
+            "term": 5,
+            "leader": {
+              "connectionId": "y"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "wire": [
+    {
+      "leader": {
+        "connectionId": "c1",
+        "principal": "u1"
+      },
+      "term": 3,
+      "recipient": "c1",
+      "wire": {
+        "connectionId": "c1",
+        "principal": "u1",
+        "term": 3,
+        "you": true
+      }
+    },
+    {
+      "leader": {
+        "connectionId": "c1"
+      },
+      "term": 1,
+      "recipient": "c2",
+      "wire": {
+        "connectionId": "c1",
+        "term": 1,
+        "you": false
+      }
+    },
+    {
+      "leader": null,
+      "term": 4,
+      "recipient": "c1",
+      "wire": null
+    }
+  ]
+}

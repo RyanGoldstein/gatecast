@@ -502,6 +502,13 @@ export interface RouteHandler {
   replay?: import('./replay.js').ReplayOption;
 
   /**
+   * Topic leadership: per topic glob, the eligible member subscribed longest
+   * leads, cluster-wide — `{ topics: { 'doc.*': { eligible?, graceMs?, state? } } }`.
+   * Turns the cluster on. See `docs/LEADERSHIP.md`.
+   */
+  leadership?: import('./leadership-rules.js').LeadershipOption;
+
+  /**
    * Evaluation priority — lower numbers run first.
    * Handlers without a priority are evaluated after all prioritized handlers,
    * in alphabetical filename order.

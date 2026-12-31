@@ -208,6 +208,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     // Compiled once per handler (counters persist); here only if start-up did not.
     ...compiledOptions(handler),
     replay: handler.replay,
+    leadership: handler.leadership,
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable
     // downstream.

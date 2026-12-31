@@ -210,9 +210,16 @@ interface ServerOptions {
   /**
    * The cluster (docs/CLUSTER.md): instances announce themselves over the
    * transport and forward each other's pod-addressed callback URLs. Default
-   * 'auto': on only when a route uses a feature that needs it (none yet).
+   * 'auto': on only when a route uses a feature that needs it (today a
+   * route's `leadership`, docs/LEADERSHIP.md).
    */
   cluster?: boolean | 'auto';
+
+  /**
+   * The cluster's interval and lease, default 5000 and 15000 ms. For tests;
+   * keep the defaults, the same on every instance, in production.
+   */
+  clusterTiming?: { intervalMs?: number; leaseMs?: number };
 }
 ```
 

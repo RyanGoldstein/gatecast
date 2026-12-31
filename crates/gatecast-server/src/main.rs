@@ -772,7 +772,8 @@ async fn main() {
     let cluster_redis = pubsub.as_ref().ok().map(|c| c.redis.clone());
     let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
     // The deprecated environment has no setting: the cluster runs only when a route needs it.
-    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, cluster_redis.as_ref());
+    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, None, cluster_redis.as_ref());
+    let leadership = enable_leadership(&config, cluster.as_ref(), cluster_redis.as_ref());
     log_policy_summary(&config, port, transport.is_some());
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
@@ -792,6 +793,9 @@ async fn main() {
     if let Some(cluster) = &cluster {
         cluster.start().await;
     }
+    if let Some(leadership) = &leadership {
+        leadership.start();
+    }
 
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
@@ -802,6 +806,9 @@ async fn main() {
     tokio::select! {
         _ = server.serve() => {}
         _ = tokio::signal::ctrl_c() => gatecast_core::dp_info!("gatecast-server: shutting down"),
+    }
+    if let Some(leadership) = &leadership {
+        leadership.stop().await;
     }
     if let Some(cluster) = &cluster {
         cluster.stop().await;
@@ -1329,7 +1336,8 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
-    let cluster = enable_cluster(&proxy, config.cluster, Some(&pubsub.redis));
+    let cluster = enable_cluster(&proxy, config.cluster, config.cluster_timing.as_ref(), Some(&pubsub.redis));
+    let leadership = enable_leadership(&proxy, cluster.as_ref(), Some(&pubsub.redis));
     log_policy_summary(&proxy, config.port, transport.is_some());
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
@@ -1350,6 +1358,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     start_transport(&transport).await;
     if let Some(cluster) = &cluster {
         cluster.start().await;
+    }
+    if let Some(leadership) = &leadership {
+        leadership.start();
     }
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
@@ -1385,6 +1396,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             drain,
         )
         .await;
+    if let Some(leadership) = &leadership {
+        leadership.stop().await;
+    }
     if let Some(cluster) = &cluster {
         cluster.stop().await;
     }
@@ -1512,6 +1526,7 @@ fn attach_transport(
 fn enable_cluster(
     config: &gatecast_proxy::ProxyConfig,
     setting: gatecast_core::cluster::ClusterSetting,
+    timing: Option<&config::ClusterTimingConfig>,
     redis: Option<&gatecast_proxy::pubsub::RedisConfig>,
 ) -> Option<std::sync::Arc<gatecast_proxy::cluster::Cluster>> {
     let control = config.control.as_ref()?;
@@ -1521,11 +1536,51 @@ fn enable_cluster(
     let base = gatecast_proxy::cluster_base(config);
     let redis = redis.and_then(|r| r.url.as_deref().map(|url| (url, r.key_prefix.as_deref())));
     let cluster = control.enable_cluster(base.as_deref(), redis);
+    if let Some(timing) = timing {
+        cluster.set_timing(
+            timing.interval_ms.unwrap_or(gatecast_core::cluster::HELLO_INTERVAL_MS),
+            timing.lease_ms.unwrap_or(gatecast_core::cluster::LEASE_MS),
+        );
+    }
     match cluster.base() {
         Some(base) => gatecast_core::dp_info!("gatecast-server:   cluster: on (instance {}, reached at {base})", cluster.tag()),
         None => gatecast_core::dp_info!("gatecast-server:   cluster: on (instance {}, no callbackBaseUrl: known, not routable)", cluster.tag()),
     }
     Some(cluster)
+}
+
+/// Topic leadership (docs/LEADERSHIP.md) from the routes' `leadership`: kept
+/// in the app's Redis when one is configured, else by the transport, else in
+/// memory. It needs the cluster: a configuration that forces it off is refused.
+fn enable_leadership(
+    config: &gatecast_proxy::ProxyConfig,
+    cluster: Option<&std::sync::Arc<gatecast_proxy::cluster::Cluster>>,
+    redis: Option<&gatecast_proxy::pubsub::RedisConfig>,
+) -> Option<std::sync::Arc<gatecast_proxy::leadership::Leadership>> {
+    let rules = match gatecast_core::leadership::LeadershipRules::from_routes(policy_routes(config)) {
+        Ok(rules) if rules.is_empty() => return None,
+        Ok(rules) => rules,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    };
+    let control = config.control.as_ref()?;
+    let Some(cluster) = cluster else {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — leadership needs the cluster (docs/LEADERSHIP.md): remove \"cluster\": false");
+        std::process::exit(2);
+    };
+    let redis = redis.and_then(|r| r.url.as_deref().map(|url| (url, r.key_prefix.as_deref())));
+    let count = rules.rules.len();
+    let leadership = gatecast_proxy::leadership::Leadership::new(control, rules, std::sync::Arc::clone(cluster), redis);
+    let kept = match leadership.mode() {
+        gatecast_proxy::leadership::LeadershipMode::Redis => "in Redis",
+        gatecast_proxy::leadership::LeadershipMode::Transport => "by the transport (eventually agreed: docs/LEADERSHIP.md)",
+        gatecast_proxy::leadership::LeadershipMode::Memory => "in memory (one instance)",
+    };
+    gatecast_core::dp_info!("gatecast-server:   leadership: {count} topic rule{}, kept {kept}", if count == 1 { "" } else { "s" });
+    control.set_leadership(std::sync::Arc::clone(&leadership));
+    Some(leadership)
 }
 
 /// The configured routes, in the router's precedence.

@@ -60,6 +60,10 @@ export interface ClusterOptions {
   pubsub?: PubSubRuntime;
   /** The app's Redis, for leases. */
   redis?: { url: string; keyBase: string };
+  /** How often to announce and renew the lease (default `HELLO_INTERVAL_MS`); shorter in tests. */
+  intervalMs?: number;
+  /** How long an instance lasts unheard, and its lease (default `LEASE_MS`). */
+  leaseMs?: number;
 }
 
 /** Handlers for cluster messages other than `hello` (later steps add them). */
@@ -79,7 +83,38 @@ export class Cluster {
   constructor(private readonly options: ClusterOptions) {
     this.tag = instanceTag(options.instanceId);
     this.connectionId = `cluster:${options.instanceId}`;
-    this.registry = new ClusterRegistry(this.tag, options.base);
+    this.registry = new ClusterRegistry(this.tag, options.base, this.leaseMs);
+  }
+
+  /** How often this instance announces itself. */
+  get intervalMs(): number {
+    return this.options.intervalMs ?? HELLO_INTERVAL_MS;
+  }
+
+  /** How long an instance lasts unheard. */
+  get leaseMs(): number {
+    return this.options.leaseMs ?? LEASE_MS;
+  }
+
+  /**
+   * Of `tags`, the instances whose Redis lease is gone; undefined when that
+   * cannot be known (no Redis, or it failed) — then nobody is gone.
+   */
+  async goneByLease(tags: readonly string[]): Promise<string[] | undefined> {
+    if (!this.options.redis) return undefined;
+    const client = await this.client();
+    if (!client) return undefined;
+    try {
+      const gone: string[] = [];
+      for (const tag of tags) {
+        if (tag === this.tag) continue;
+        if ((await bounded(client.get(leaseKey(this.options.redis.keyBase, tag)))) === null) gone.push(tag);
+      }
+      return gone;
+    } catch {
+      this.down();
+      return undefined;
+    }
   }
 
   /** The transport is active: messages cross instances. */
@@ -111,7 +146,7 @@ export class Cluster {
       else logWarn(`${logPrefix()}: cluster: a directed transport needs callbackBaseUrl to reach this instance; other instances will not hear from it`);
     }
     await this.announce();
-    this.timer = setInterval(() => { void this.announce(); }, HELLO_INTERVAL_MS);
+    this.timer = setInterval(() => { void this.announce(); }, this.intervalMs);
     this.timer.unref?.();
   }
 
@@ -175,7 +210,7 @@ export class Cluster {
     if (!client) return undefined;
     try {
       const value = await bounded(client.get(leaseKey(this.options.redis.keyBase, tag)));
-      return value ?? undefined;
+      return value || undefined;
     } catch {
       this.down();
       return undefined;
@@ -186,11 +221,13 @@ export class Cluster {
   private async announce(): Promise<void> {
     this.registry.expire(Date.now());
     await this.send(helloMessage(this.tag, this.options.base));
-    if (this.options.redis && this.options.base) {
+    // Every instance keeps a lease, with its address or none: leadership
+    // reaps the members of an instance whose lease is gone.
+    if (this.options.redis) {
       const client = await this.client();
       if (!client) return;
       try {
-        await bounded(client.set(leaseKey(this.options.redis.keyBase, this.tag), this.options.base, { PX: LEASE_MS }));
+        await bounded(client.set(leaseKey(this.options.redis.keyBase, this.tag), this.options.base ?? '', { PX: this.leaseMs }));
       } catch {
         this.down();
       }

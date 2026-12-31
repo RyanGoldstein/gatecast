@@ -97,6 +97,8 @@ import { configureReplay, recordForReplay, replayRules, setReplayDirected } from
 import { publishToSubscribers } from './publish.js';
 import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
+import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader } from './leadership.js';
+import { leadershipRules, type LeadershipRule } from './leadership-rules.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
@@ -795,11 +797,19 @@ export interface ServerOptions {
    * The cluster (docs/CLUSTER.md): instances announce themselves over the
    * pub-sub transport every 5 s and forward each other's pod-addressed
    * callback URLs. `'auto'` (default) runs it only when a route uses a
-   * feature that needs it — none yet — so it is off unless set to `true`.
+   * feature that needs it (a route's `leadership`, docs/LEADERSHIP.md);
+   * `false` with `leadership` refuses to start.
    * Off, nothing is published on `$gatecast.cluster` and callback URLs keep
    * their plain form.
    */
   cluster?: ClusterSetting;
+
+  /**
+   * The cluster's timing: how often an instance announces itself (and renews
+   * its lease, and broadcasts its topic members), and how long one lasts
+   * unheard. Defaults 5000 and 15000 ms; shorter in tests.
+   */
+  clusterTiming?: { intervalMs?: number; leaseMs?: number };
 }
 
 // ── Result ───────────────────────────────────────────────────────────
@@ -819,7 +829,11 @@ export interface StartServerResult {
   auth: AuthRuntime;
   on(event: 'topic', handler: TopicHandler): () => void;
   on(event: 'topic', pattern: string | RegExp, handler: TopicHandler): () => void;
+  /** A topic's leader changed (docs/LEADERSHIP.md), on this instance's view. */
+  on(event: 'leader', listener: (change: LeaderChange) => void): () => void;
   off(event: 'topic', handler: TopicHandler): void;
+  /** Who leads `topic` (docs/LEADERSHIP.md), or null: none, or no rule leads it. */
+  leader(topic: string): Promise<TopicLeader | null>;
   /**
    * Remove live subscriptions NOW — a revocation event's hook. Matching
    * clients are told (`{ action: 'revoked', topic }`), and the principal's
@@ -1463,14 +1477,38 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     ...routeEntries.map((entry) => entry.handler),
     ...(options.hooks && typeof options.hooks === 'object' ? [options.hooks] : []),
   ];
+  // Topic leadership (docs/LEADERSHIP.md): every route's rules, in the
+  // router's precedence, checked now — a malformed one fails startServer.
+  const leadRules: LeadershipRule[] = [];
+  for (const entry of routeEntries) {
+    try {
+      leadRules.push(...leadershipRules(entry.handler.leadership));
+    } catch (err) {
+      throw new Error(`route "${entry.handler.name ?? entry.file}": ${(err as Error).message}`);
+    }
+  }
+  if (options.hooks && typeof options.hooks === 'object') {
+    try {
+      leadRules.push(...leadershipRules(options.hooks.leadership));
+    } catch (err) {
+      throw new Error(`route "${options.hooks.name ?? 'hooks'}": ${(err as Error).message}`);
+    }
+  }
   const clusterRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
-  const cluster = clusterEnabled(options.cluster, clusterRoutes)
+  const sharedRedis = clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined;
+  const clusterOn = clusterEnabled(options.cluster, clusterRoutes);
+  if (leadRules.length > 0 && !clusterOn) {
+    throw new Error('leadership needs the cluster (docs/LEADERSHIP.md): remove `cluster: false`');
+  }
+  const cluster = clusterOn
     ? new Cluster({
         instanceId,
         base: callbackBaseUrl ? deriveControlUrls({}, surfaces, callbackBaseUrl).callback.baseUrl : undefined,
         callbackPrefix: surfaceFor(surfaces, 'callback')?.prefix ?? DEFAULT_PREFIX,
         pubsub,
-        redis: clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined,
+        redis: sharedRedis,
+        intervalMs: options.clusterTiming?.intervalMs,
+        leaseMs: options.clusterTiming?.leaseMs,
       })
     : undefined;
   if (cluster) {
@@ -1479,6 +1517,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   }
   // Callback URLs name their instance once another can forward to it.
   const routedTag = cluster?.active && cluster.base ? cluster.tag : undefined;
+
+  const leadership = cluster && leadRules.length > 0
+    ? new Leadership({ rules: leadRules, tag: cluster.tag, cluster, redis: sharedRedis, intervalMs: cluster.intervalMs, leaseMs: cluster.leaseMs })
+    : undefined;
+  setLeadership(leadership);
+  if (leadership) {
+    logInfo(`${logPrefix()}: leadership: ${leadRules.length} topic rule${leadRules.length === 1 ? '' : 's'}, kept ${leadership.mode === 'redis' ? 'in Redis' : leadership.mode === 'transport' ? 'by the transport (eventually agreed: docs/LEADERSHIP.md)' : 'in memory (one instance)'}`);
+  }
 
   // Signals cross pods through the transport directly — not through a
   // consumer's `onPublish`, which is for content, and may store or index it.
@@ -1575,6 +1621,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // OTHER pods keep reaching the connection through its callback — the
   // revocation would hold on this pod only.
   const stopWatchingRevocations = onSubscriptionsRevoked((entry, patterns) => {
+    leadership?.revoked(entry, patterns);
     for (const pattern of patterns) {
       void pubsub.unsubscribed(pattern, {
         connectionId: entry.connectionId,
@@ -1588,6 +1635,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // A directed transport must forget a connection when it closes, or it keeps
   // delivering to a dead pod address.
   const stopWatchingConnections = onConnectionClosed((entry) => {
+    leadership?.disconnected(entry);
     void pubsub.connectionClosed({
       connectionId: entry.connectionId,
       callbackUrl: entry.callbackUrl,
@@ -2217,7 +2265,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       });
     }
 
-    pubsub.start().then(() => cluster?.start()).catch((err) => {
+    pubsub.start().then(() => cluster?.start()).then(() => leadership?.start()).catch((err) => {
       logError(`${logPrefix()}: pub-sub start error:`, err);
     });
   };
@@ -2341,10 +2389,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
     stopWatchingConnections();
     stopWatchingRevocations();
-    (cluster ? cluster.stop().catch(() => {}) : Promise.resolve()).then(() => pubsub.stop()).catch((err) => {
+    (leadership ? leadership.stop().catch(() => {}) : Promise.resolve())
+      .then(() => cluster?.stop().catch(() => {}))
+      .then(() => pubsub.stop()).catch((err) => {
       logError(`${logPrefix()}: pub-sub stop error:`, err);
     });
     if (cluster && getCluster() === cluster) setCluster(undefined);
+    if (leadership && getLeadership() === leadership) setLeadership(undefined);
     auth.stop().catch((err) => {
       logError(`${logPrefix()}: auth stop error:`, err);
     });
@@ -2362,7 +2413,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     telemetry: telemetryClient,
     pubsub,
     auth,
-    on(event: 'topic', ...args: unknown[]): () => void {
+    on(event: 'topic' | 'leader', ...args: unknown[]): () => void {
+      if (event === 'leader') return leadership?.on(args[0] as (change: LeaderChange) => void) ?? (() => {});
       if (event !== 'topic') return () => {};
       let handler: TopicHandler;
       let pattern: string | RegExp | undefined;
@@ -2380,6 +2432,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       return removed;
     },
     forgetTopicDecisions,
+    leader: async (topic: string) => (leadership?.ruleFor(topic) ? leadership.leader(topic) : null),
     off(event: 'topic', handler: TopicHandler): void {
       if (event !== 'topic') return;
       removeTopicHandler(handler);

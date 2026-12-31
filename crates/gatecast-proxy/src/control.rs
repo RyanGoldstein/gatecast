@@ -103,6 +103,10 @@ pub struct ControlPlane {
     pubsub: std::sync::OnceLock<crate::pubsub::Attached>,
     /// This instance's place in the cluster (docs/CLUSTER.md), once enabled.
     cluster: std::sync::OnceLock<Arc<crate::cluster::Cluster>>,
+    /// Topic leadership (docs/LEADERSHIP.md), when a route asks for it.
+    leadership: std::sync::OnceLock<Arc<crate::leadership::Leadership>>,
+    /// Leader changes, for `leader_changes()`.
+    leader_tx: tokio::sync::broadcast::Sender<crate::leadership::LeaderChange>,
 }
 
 /// A server-side topic handler: called with the topic and the message as
@@ -288,6 +292,49 @@ impl ControlPlane {
             instance_id: gatecast_core::messaging::random_connection_id(),
             pubsub: std::sync::OnceLock::new(),
             cluster: std::sync::OnceLock::new(),
+            leadership: std::sync::OnceLock::new(),
+            leader_tx: tokio::sync::broadcast::channel(256).0,
+        }
+    }
+
+    // ── Topic leadership (docs/LEADERSHIP.md) ───────────────────────────
+
+    /// Install topic leadership. The first one wins.
+    pub fn set_leadership(&self, leadership: Arc<crate::leadership::Leadership>) {
+        let _ = self.leadership.set(leadership);
+    }
+
+    pub fn leadership(&self) -> Option<&Arc<crate::leadership::Leadership>> {
+        self.leadership.get()
+    }
+
+    /// Who leads `topic`, or `None`: nobody, or no rule leads it. ⇄ TypeScript `gateway.leader`.
+    pub async fn leader(&self, topic: &str) -> Option<crate::leadership::TopicLeader> {
+        let leadership = self.leadership.get()?.clone();
+        leadership.rule_for(topic)?;
+        leadership.leader(topic).await
+    }
+
+    /// Every leader change this instance sees. ⇄ TypeScript `gateway.on('leader', …)`.
+    pub fn leader_changes(&self) -> tokio::sync::broadcast::Receiver<crate::leadership::LeaderChange> {
+        self.leader_tx.subscribe()
+    }
+
+    pub(crate) fn leader_changed(&self, change: crate::leadership::LeaderChange) {
+        let _ = self.leader_tx.send(change);
+    }
+
+    /// Push a frame, made per recipient, to the connections subscribed to
+    /// exactly `topic` (never a pattern's): leadership is per exact topic.
+    pub(crate) fn push_to_exact_subscribers(&self, topic: &str, exclude: Option<&str>, frame: impl Fn(&str) -> String) {
+        let inner = self.inner.lock().expect("control plane lock");
+        for id in inner.registry.recipients(topic, exclude) {
+            if !inner.registry.subscriptions_of(&id).iter().any(|p| p == topic) {
+                continue;
+            }
+            if let Some(tx) = inner.senders.get(&id) {
+                let _ = tx.send(Bytes::from(frame(&id)));
+            }
         }
     }
 
@@ -723,6 +770,9 @@ impl ControlPlane {
     /// Drop a connection: its mesh peers are told, it leaves every index, and
     /// `on_disconnected` runs after the route's `disconnect_delay_ms`.
     pub fn close(&self, id: &str) {
+        if let Some(leadership) = self.leadership.get() {
+            leadership.disconnected(id);
+        }
         let hook = self.hook_info(id);
         let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
         let (byes, subscriber) = {
@@ -1054,8 +1104,28 @@ impl ControlPlane {
         if let Some(at) = at {
             resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
         }
+        // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
+        // Eligibility is the publish decision now; revocation ends it.
+        let leader = match self.leadership.get().cloned() {
+            Some(leadership) => match leadership.rule_for(topic).map(crate::leadership::eligible_without_decision) {
+                Some(all) => {
+                    let eligible = all || self.decide(id, "publish", topic, None).await.allowed();
+                    Some(leadership.join(id, self.principal_of(id), topic, eligible).await)
+                }
+                None => None,
+            },
+            None => None,
+        };
         gatecast_core::dp_debug!("[pubsub] subscribe connectionId={id} topic={topic}");
-        reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object))
+        match leader {
+            None => reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object)),
+            Some(leader) => {
+                let reply = reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object));
+                let Some(Value::Object(mut fields)) = gatecast_core::json::parse(&reply) else { return reply };
+                fields.insert("leader".into(), leader);
+                Value::Object(fields).to_string()
+            }
+        }
     }
 
     /// `{action:"unsubscribe", topic}` — decided too, as in TypeScript.
@@ -1072,6 +1142,10 @@ impl ControlPlane {
         }
         self.unsubscribe(id, topic);
         self.notify_subscription(id, topic, false);
+        // …and gives up its place in the topic's leadership.
+        if let Some(leadership) = self.leadership.get().cloned() {
+            leadership.leave(id, topic, false).await;
+        }
         let i = crate::telemetry::instruments();
         i.pubsub_actions.add(1, &[opentelemetry::KeyValue::new("action", "unsubscribe")]);
         i.subscriptions_active.add(-1, &[]);
@@ -1272,6 +1346,7 @@ impl ControlPlane {
         // publishes on OTHER pods keep reaching this connection through its
         // callback — revocation would hold on one pod only.
         let mut dropped: Vec<(String, crate::pubsub::SubscriberRef)> = Vec::new();
+        let mut revoked: Vec<(String, String)> = Vec::new();
         let mut byes = Vec::new();
         for id in inner.registry.ids() {
             if connection_id.is_some_and(|c| c != id) {
@@ -1294,6 +1369,7 @@ impl ControlPlane {
                 if let Some(subscriber) = self.subscriber_ref(&inner, &id) {
                     dropped.push((pattern.clone(), subscriber));
                 }
+                revoked.push((id.clone(), pattern.clone()));
                 removed += 1;
                 crate::telemetry::instruments().subscriptions_active.add(-1, &[]);
                 revoked_here = true;
@@ -1308,6 +1384,11 @@ impl ControlPlane {
             inner.decisions.forget(Some(principal));
         }
         drop(inner);
+        if let Some(leadership) = self.leadership.get() {
+            for (id, pattern) in &revoked {
+                leadership.revoked(id, std::slice::from_ref(pattern));
+            }
+        }
         for (topic, bye) in byes {
             self.forward(&topic, bye);
         }

@@ -1,6 +1,6 @@
 # The cluster
 
-Instances of one gateway know each other: each announces itself over the pub-sub transport, keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Later features (topic leadership, topic state, large messages fetched by GET) build on it. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
+Instances of one gateway know each other: each announces itself over the pub-sub transport, keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Topic leadership (docs/LEADERSHIP.md) builds on it, and later features (topic state, large messages fetched by GET) will. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
 
 ## When it runs
 
@@ -8,9 +8,9 @@ Only when something needs it: a deployment that uses none of its features sends 
 
 | `cluster` | The cluster |
 |---|---|
-| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`). None does yet; topic leadership (`leadership`) and messages fetched by reference (`messaging.byReference`) will. |
+| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md); later, messages fetched by reference (`messaging.byReference`). |
 | `true` | on |
-| `false` | off |
+| `false` | off; a route with `leadership` then refuses to start |
 
 **Off:** no `hello`, no Redis lease, no `$gatecast.cluster` subscription on a directed transport, and callback URLs keep their plain form. A pod-addressed URL naming this instance is still served here; one naming any other instance answers 404. Topics under `$gatecast.` are reserved either way. `gatecast-server` run from the deprecated environment has no setting: `'auto'`.
 
@@ -34,7 +34,11 @@ Every 5 seconds (and once at start) an instance publishes `{ "op": "hello", "fro
 - **Your own transport plugin** sees these publishes (only with the cluster on) beside content, on `$gatecast.cluster`. They go to the transport directly, never through `onPublish` (which is for content).
 - An instance ignores its own `hello`; unknown `op`s are ignored, not refused, so later features can add messages.
 
-With the app's Redis configured (`pubsubConfig.redis` / `pubsub.redis`), an instance with an address also keeps a **lease**: `<keyBase>:inst:<tag>` = its base, set every 5 seconds to expire after 15. An instance that has not heard a `hello` from a tag asks Redis before giving up on it.
+With the app's Redis configured (`pubsubConfig.redis` / `pubsub.redis`), every instance also keeps a **lease**: `<keyBase>:inst:<tag>` = its base (empty without one), set every 5 seconds to expire after 15, and deleted on an orderly stop. An instance that has not heard a `hello` from a tag asks Redis before giving up on it, and topic leadership reaps the members of an instance whose lease is gone.
+
+**Timing:** `clusterTiming: { intervalMs, leaseMs }` (TypeScript `startServer`, `gatecast-server`'s `"clusterTiming"`; Rust `Cluster::set_timing`) changes the 5-second interval and the 15-second lease: the `hello`s, the registry, the Redis lease and leadership's messages all follow it. It is meant for tests; in production keep the defaults, and the same values on every instance.
+
+**Other messages on `$gatecast.cluster`:** topic leadership's `leader` and `members` (docs/LEADERSHIP.md).
 
 ## Gatecast's own topics
 

@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 buildSync({
@@ -49,3 +49,7 @@ writeFileSync(resolve(root, 'dist/served', CLIENT_TYPES_FILE), clientTypes(readF
 
 const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
 execFileSync(process.execPath, [tsc, '-p', resolve(root, 'src/browser/tsconfig.build.json')], { stdio: 'inherit' });
+
+// Topic leadership's Redis script lives in the Rust core crate; both runtimes
+// load that one file (docs/LEADERSHIP.md). `leadership.ts` reads dist's copy.
+copyFileSync(resolve(root, '../../crates/gatecast-core/src/leadership.lua'), resolve(root, 'dist/leadership.lua'));

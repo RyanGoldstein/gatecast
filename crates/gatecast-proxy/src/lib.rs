@@ -30,6 +30,7 @@ pub mod auth_config;
 pub mod chunks;
 pub mod client_message;
 pub mod cluster;
+pub mod leadership;
 pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;

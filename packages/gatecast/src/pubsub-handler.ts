@@ -28,6 +28,8 @@ import { debug } from './debug.js';
 import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './telemetry.js';
 import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
+import { getLeadership } from './leadership.js';
+import type { WireLeader } from './leadership-rules.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -77,6 +79,8 @@ export interface PubSubResponse {
   data?: unknown;
   /** With `data: 'Unavailable'`: when the client may retry, in ms. */
   retryAfterMs?: number;
+  /** A subscribe to a led topic (docs/LEADERSHIP.md): who leads it, or null. */
+  leader?: WireLeader | null;
 }
 
 // ── Decision cache ─────────────────────────────────────────────────────
@@ -286,6 +290,17 @@ async function handleSubscribe(
         }
       }
       if (at !== undefined) resumed = { ...resumed, at };
+
+      // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
+      // Eligibility is the publish decision now; revocation ends it.
+      let leader: WireLeader | null | undefined;
+      const leadership = getLeadership();
+      const leadRule = leadership?.ruleFor(topic);
+      if (leadership && leadRule) {
+        const eligible = leadRule.eligible === 'all'
+          || (await decide(route, { ...topicAuthContext('subscribe', topic, entry, info, caller), action: 'publish' })).decision.allowed;
+        leader = await leadership.join(entry, topic, eligible);
+      }
       getInstruments().subscriptionsActive.add(1);
       debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
 
@@ -297,7 +312,9 @@ async function handleSubscribe(
       }
 
       span.end();
-      return resumed ? { topic, action: 'subscribed', _ref, data: resumed } : { topic, action: 'subscribed', _ref };
+      const reply: PubSubResponse = resumed ? { topic, action: 'subscribed', _ref, data: resumed } : { topic, action: 'subscribed', _ref };
+      if (leader !== undefined) reply.leader = leader;
+      return reply;
     } catch (err) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
       span.end();
@@ -341,6 +358,8 @@ async function handleUnsubscribe(
       removeSubscription(entry.connectionId, topic);
       // A member that stops reading a topic leaves its mesh, and its peers are told.
       pruneMeshes(entry, 'unsubscribed');
+      // …and gives up its place in the topic's leadership.
+      await getLeadership()?.leave(entry.connectionId, topic, false);
       getInstruments().pubsubActions.add(1, { action: 'unsubscribe' });
       getInstruments().subscriptionsActive.add(-1);
       debug('[pubsub] unsubscribe connectionId=%s topic=%s', entry.connectionId, topic);
