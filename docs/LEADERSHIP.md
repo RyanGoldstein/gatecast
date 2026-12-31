@@ -1,6 +1,6 @@
 # Topic leadership
 
-For each topic a route names, gatecast picks one subscribed connection as the topic's **leader**: the eligible member that subscribed longest. Every subscriber is told who leads and is told again when that changes, so an app can give one client a job (save the document, run the timer, answer newcomers) without electing anything itself. Off unless a route turns it on. Both runtimes implement this page; `test/fixtures/leadership.json` holds their rules to each other and `test/cross-runtime/leadership.parity.test.ts` holds a mixed fleet to it.
+For each topic a route names, gatecast picks one subscribed connection as the topic's **leader**: the eligible member that subscribed longest. Every subscriber is told who leads and is told again when that changes, so an app can give one client a job (save the document, run the timer, answer newcomers) without electing anything itself. A topic can also have a **state** that only its leader sets and that every newcomer receives first, then the messages after it (below). Off unless a route turns it on. Both runtimes implement this page; `test/fixtures/leadership.json` holds their rules to each other and `test/cross-runtime/leadership.parity.test.ts` holds a mixed fleet to it.
 
 ## Turning it on
 
@@ -10,7 +10,7 @@ On a route, by topic glob, as `replay` is set: a TypeScript handler's `leadershi
 leadership: {
   topics: {
     'doc.secret': { eligible: 'all' },   // first match wins
-    'doc.*': { graceMs: 5000 },
+    'doc.*': { graceMs: 5000, state: { maxBytes: 262144, keepMs: 604800000 } },
     'room.**': {},
   },
 }
@@ -20,11 +20,13 @@ leadership: {
 |---|---|---|
 | `eligible` | `'writers'` | `'writers'`: members whose `publish` to the topic was allowed when they subscribed. `'all'`: every member. |
 | `graceMs` | `0` | how long a leader that disconnects keeps its place (below) |
-| `state` | `{ maxBytes: 1048576, keepMs: … }` | parsed and checked, not used yet: leader-held topic state comes later |
+| `state` | none | the topic has a leader-held state (below). `true` or `{}` for the defaults; `{ maxBytes, keepMs }` |
+| `state.maxBytes` | `1048576` (1 MiB) | the largest state, in bytes (decoded) |
+| `state.keepMs` | `0` | how long the state is kept after the last member leaves; `0` drops it with the last member |
 
 - **Globs** are the topic globs of `replay.topics` and topic authorization, with the same matcher: `*` matches within one segment, `**` across segments (`'doc.*'` leads `doc.a`; `'doc.**'` leads `doc.a` and `doc.a.b`; neither leads `doc`).
 - **One policy for the gateway:** every route's rules, in the router's precedence (the default route last), form one list; a topic is led under the first glob that matches it.
-- **Checked at startup:** an unknown field, a wrong type, a negative `graceMs` or a `maxBytes` that is not a positive whole number refuses to start, naming the route and the glob (`route "docs": leadership.topics["doc.*"].eligible must be "writers" or "all"`).
+- **Checked at startup:** an unknown field, a wrong type, a negative `graceMs` or `keepMs`, or a `maxBytes` that is not a positive whole number refuses to start, naming the route and the glob (`route "docs": leadership.topics["doc.*"].eligible must be "writers" or "all"`).
 - **It needs the cluster** (docs/CLUSTER.md). `cluster: 'auto'` (the default) turns the cluster on for any route with `leadership`; `cluster: false` with `leadership` refuses to start.
 
 ## Exact topics only
@@ -50,6 +52,96 @@ With `graceMs`, a **leader** whose connection closes keeps its place for that lo
 - An unsubscribe or a revocation is never held, whatever `graceMs` says.
 - In transport-only mode (below) a held place is reclaimed only through the instance that held it. On another instance the same principal joins as a new member.
 
+## Topic state
+
+With `state` on its rule, a topic has one **state**: bytes its leader sets, naming the replay id of the last message they include (`covers`). A subscriber that joins fresh receives the state, then the recorded messages after `covers`, then live messages, so a newcomer catches up from a snapshot and not from the whole history. gatecast never reads the bytes.
+
+### Setting it
+
+The leader sends, on its socket (or an SSE client on its message URL, as JSON):
+
+```json
+{ "topic": "doc.1", "action": "state", "dataBase64": "AQID", "covers": "lz3k…-1-a1b2c3", "term": 3, "_ref": "st" }
+```
+
+- `covers` is the replay id of the last message the state includes. The publish ack carries the id of the message just published, `{ "action": "published", "data": { "recipients": 2, "id": "lz3k…" } }` (both runtimes, when replay recorded it), so the leader can name its own last publish. `covers` is not checked: an id replay does not know is a gap for the joiner (below), and `""` means "no messages yet" only in that sense.
+- `term` is the term of the leadership the sender was told it holds. The set is **fenced**: it succeeds only for the current leader naming the current term, so a leader that has just lost its place cannot overwrite its successor's state. With Redis the check is made by the Lua script, atomically with the write.
+- The answers:
+
+```json
+{ "topic": "doc.1", "action": "state", "_ref": "st", "ok": true }
+{ "topic": "doc.1", "action": "error", "_ref": "st", "error": "not_leader", "leader": { "connectionId": "c-…", "term": 4, "you": false } }
+{ "topic": "doc.1", "action": "error", "_ref": "st", "error": "too_large" }
+{ "topic": "doc.1", "action": "error", "_ref": "st", "error": "invalid" }
+```
+
+  `not_leader` carries who leads now (`null` when nobody does); `too_large` is a state over `maxBytes` (decoded); `invalid` is a frame without base64 `dataBase64`, string `covers` and a whole-number `term`.
+- On a topic **without** `state` in its rule, `{ action: "state" }` is not intercepted: it is an ordinary publish, as before this feature.
+- **No new authorization.** Being the leader is the permission: with `eligible: 'writers'`, that means the route allowed this connection to publish to the topic when it subscribed.
+
+### Large states: the upload POST
+
+A state bigger than the socket's frame limit is POSTed as raw bytes to the connection's own **message URL** (the `messageUrl` of its greeting, `{prefix}/message/{connectionId}`, or its pod-addressed form `{prefix}/i/{tag}/message/{connectionId}`, which any pod forwards to the one holding the connection: docs/CLUSTER.md):
+
+```
+POST {messageUrl}
+Content-Type: application/octet-stream
+Gatecast-Topic: doc.1
+Gatecast-Covers: lz3k…-1-a1b2c3
+Gatecast-Term: 3
+
+<bytes>
+```
+
+- It is authorized as every message POST: the route's auth on this request, `limits.rate` on messages and `onRequest`. `onMessage` does not run: the body is not a message.
+- The body is capped at the topic's `maxBytes`, not the 1 MiB control-body cap; a body over it is refused before authorization, as every oversized control body is.
+- The answer is the socket answer above (without `_ref`), with the status: `200` ok, `409` `not_leader`, `413` `too_large`, `400` `invalid` (a missing `Gatecast-Covers`, a `Gatecast-Term` that is not a whole number, or a topic without `state`), `404` an unknown connection. `Gatecast-Topic` is used as sent (no percent-decoding).
+- A POST is told apart from a JSON message POST only by `Content-Type: application/octet-stream` together with `Gatecast-Topic`; anything else on the message URL is a message, as before.
+
+### Joining
+
+A subscriber that subscribes to a topic with state **with no `since`, or whose resume is a gap**, is sent, before the subscribe reply:
+
+1. `{ "topic": "doc.1", "action": "state", "state": { "dataBase64": "AQID", "covers": "lz3k…", "term": 3 } }`;
+2. the recorded messages after `covers`, as a resume sends them;
+3. live messages: those published while 1 and 2 were prepared first (below), then the reply, `{ "action": "subscribed", "data": { "replayed": 2 }, "leader": … }`, and the rest as they come.
+
+- **Nothing overtakes the state, nothing comes twice.** The joiner is subscribed before its state is read, so nothing published meanwhile is missed; while the state and the replay after it are prepared (a Redis read can take milliseconds), the live messages for it on that topic are **held** in a queue of its own and sent after the replay. Those the state or the replay already carries are dropped: by replay id, everything in the queue up to the last one the replay sent or the state covers, since it was recorded before the replay was read. A message with no replay id (the topic is not recorded) is always sent.
+- **The queue is bounded** by replay's `maxMessages` for the topic (1000 when replay does not record it). Past that, what it held is dropped, holding goes on from the next message, and the reply says `"gap": true`: the joiner has the state, possibly some replay, then live messages from where the queue was cut. So many messages within one join also outrun replay's own window, which is a gap anyway.
+
+- **`covers` trimmed from replay** (or a route without replay): the state is followed by no messages and the reply says `{ "replayed": 0, "gap": true }`: the client reconciles from live messages. Set the state more often than replay's retention.
+- **No state yet:** the joiner is sent `{ "topic": "doc.1", "action": "state", "state": null }`, then whatever its resume gives. It is **waiting**: the next state the leader sets is pushed to it, `{ "action": "state", "state": { … } }`, once. Subscribers that are not waiting are not sent later states; they follow live messages.
+- **An exact resume** (`since` replay knows) is sent no state: the messages after `since` are all it needs.
+- The state frame says `action: "state"` for the reason `leader` frames do: a frame with a topic and no action would read as a message on the topic.
+
+### Asking the leader: `stateWanted`
+
+When a subscriber is waiting and someone else leads, the leader's connection is sent:
+
+```json
+{ "topic": "doc.1", "action": "stateWanted", "stateWanted": true }
+```
+
+It should set the state now, as it does on its timer. It is sent at most **once per topic per term** until a state is set: more waiting subscribers do not send it again, and a new leader is asked when subscribers are still waiting. A joiner that is itself the leader is not asked. When the leader is on another instance, the waiting instance publishes `{ op: 'state.wanted', from, topic, leader }` on `$gatecast.cluster` and the leader's instance sends the frame.
+
+### Where the state is kept
+
+| Leadership kept | The state is kept | A joiner elsewhere gets |
+|---|---|---|
+| in Redis | in Redis, `<keyPrefix>:lead:{<topic>}:t` (below), and in memory on the leader's instance | the state, read from Redis |
+| in memory (one instance) | in memory | the state |
+| by the transport | in memory on the leader's instance only | `state: null` and waits: moving the state between instances without Redis is a later step (the callback transfer) |
+
+Each set publishes `{ op: 'state.changed', from, topic, term, covers }` on `$gatecast.cluster`: instances drop an older copy, and with Redis, subscribers waiting there are sent the new state.
+
+### After the last member leaves: `keepMs`
+
+- `keepMs: 0` (the default): the state is dropped with the last member.
+- `keepMs > 0`: the state is kept for that long after the last member leaves. The first member to join within it receives the kept state (and leads, being the only member); the countdown stops while there are members and starts again from the next last leave.
+- **In memory** a timer drops it; a restart loses it.
+- **With Redis** the state key's expiry is the countdown: while the topic has members the key lives as long as the membership keys (10 minutes, refreshed by every step and by the 5-second sweep, or `keepMs` if longer); after the last leave it expires `keepMs` later. The `:s` key (the term) is kept at least as long, so the term keeps rising across the gap.
+- **Transport-only**: the leader's instance keeps its copy for `keepMs` after the topic's last member anywhere leaves.
+
 ## Where membership is kept
 
 | The gateway has | Membership is kept | Who leads is |
@@ -62,17 +154,18 @@ The mode is logged at startup: `leadership: 2 topic rules, kept in Redis` (or `b
 
 ### Redis
 
-Membership lives in three keys per topic, sharing the `{<topic>}` hash tag so that a Redis Cluster keeps them in one slot:
+Membership (and a topic's state) lives in four keys per topic, sharing the `{<topic>}` hash tag so that a Redis Cluster keeps them in one slot:
 
 | Key | Type | Holds |
 |---|---|---|
 | `<keyPrefix>:lead:{<topic>}:m` | sorted set | connection id → join number |
 | `<keyPrefix>:lead:{<topic>}:d` | hash | connection id → `{ c, p?, e, i, j, h? }` (principal, eligible, instance tag, join number, held until) |
 | `<keyPrefix>:lead:{<topic>}:s` | hash | `seq` (the last join number), `term`, `leader` |
+| `<keyPrefix>:lead:{<topic>}:t` | hash | the topic state: `data` (base64), `covers`, `term`, `keep` (`keepMs`), `until` (when a kept state runs out) |
 
 `<keyPrefix>` follows replay's convention (default `proxy:connections`). Every `join`, `leave` and `reap` keeps the keys for 10 more minutes; since each instance with members reaps every 5 seconds, they live as long as the topic has members.
 
-- **Changed only by one Lua script**, `leadership.lua`, that both runtimes load (Rust embeds it from `gatecast-core`; the npm package ships it as `dist/leadership.lua`). Its steps are `join`, `leave`, `reap`, `read` and `instances`; each runs atomically, so the join numbers (from the topic's counter, never a clock) and the term are exact, and every instance sees the same leader at the same moment.
+- **Changed only by one Lua script**, `leadership.lua`, that both runtimes load (Rust embeds it from `gatecast-core`; the npm package ships it as `dist/leadership.lua`). Its steps are `join`, `leave`, `reap`, `read`, `instances`, `state` (a fenced set) and `getstate`; each runs atomically, so the join numbers (from the topic's counter, never a clock) and the term are exact, and every instance sees the same leader at the same moment.
 - **Telling the others:** a step that changed the leader makes its instance publish `{ op: 'leader', from, topic, term, leader? }` on `$gatecast.cluster`; each instance pushes it to its own subscribers.
 - **An instance that crashes** leaves its members behind. Every instance keeps a lease while it runs (`<keyPrefix>:inst:<tag>`, refreshed every 5 s, expiring after 15 s, docs/CLUSTER.md), and every 5 s each instance with members in a topic asks the script which instances hold members there, checks their leases, and reaps the members of those whose lease is gone. A crashed instance's leader hands over within about 15 to 20 seconds.
 - **When Redis fails** (each step is bounded at one second, then Redis is left alone for 30 seconds), the steps are skipped: a subscribe is answered from what the instance last knew, and a join, leave or reap made meanwhile is not recorded. Leadership is right again once Redis is back and the members subscribe again; a member that subscribed while Redis was down is not a member until then.
@@ -82,6 +175,7 @@ Membership lives in three keys per topic, sharing the `{<topic>}` hash tag so th
 Without Redis there is no shared store. Each instance keeps its own members and tells the others:
 
 - **Every 5 seconds, and on every change,** each instance publishes `{ op: 'members', from, full, topics: { <topic>: { members: [{ c, p?, e, j, h? }], term } } }` on `$gatecast.cluster`. `full` messages list every topic the instance has members in; the others replace what they knew of that instance with it.
+- **In parts of at most 6,000 bytes:** a list that would be bigger goes as several messages, `{ op: 'members', from, full, round, part, parts, topics }`, each with whole members (a topic's list may span parts). The others apply a round only once they have all its parts, merged; a newer round from the same instance replaces an incomplete one. A single member bigger than that (a very long principal) goes alone, over the limit.
 - **Order** is by subscribe time (the subscribing instance's clock, in milliseconds), then instance tag, then connection id. With no shared counter, clocks are all there is to compare.
 - **An instance not heard from for 15 seconds** is dropped with all its members, and whoever is next leads. A crashed instance's leader hands over within about 15 seconds; an orderly stop sends its members' leaves first, so it hands over at once.
 - **Each instance works out the leader itself** from its own members and the others' last messages, and tells its own subscribers when its answer changes.
@@ -109,7 +203,7 @@ Use it when acting twice is harmless:
 **Use Redis when exactly one leader matters** (a single writer, a lock, anything that must not happen twice). With Redis, the leader is decided atomically in one place and there is no such window.
 
 Also note:
-- A `members` message lists every member of every topic an instance has, so it grows with the members. Transports cap message sizes (Postgres `NOTIFY` at 8 KB, SNS at 256 KB): with many members per instance, use Redis.
+- Member lists are sent in parts of at most 6,000 bytes, under Postgres `NOTIFY`'s 8 KB limit and SNS's 256 KB. A lost part loses its whole round until the next one, 5 seconds later; with many members per instance the lists are many messages every 5 seconds, so prefer Redis there.
 
 ## The wire
 
@@ -137,12 +231,13 @@ A change is pushed to the topic's exact subscribers on every instance:
 
 | | TypeScript | Rust |
 |---|---|---|
+| The topic state | `await gateway.topicState(topic)`: `{ bytes: Buffer, covers, term }` or `null` | `ControlPlane::topic_state(topic).await` → `Option<TopicStateValue { bytes, covers, term }>` |
 | Who leads a topic | `await gateway.leader(topic)` (`startServer`'s result, `createServer`'s `Gatecast`): `{ connectionId, principal?, term }` or `null` (nobody, or no rule leads it) | `ControlPlane::leader(topic).await` → `Option<TopicLeader>` |
 | Changes | `gateway.on('leader', ({ topic, leader, previous }) => …)`, returns an unsubscribe function | `ControlPlane::leader_changes()`: a `tokio::sync::broadcast::Receiver<LeaderChange>` |
-| The rules (pure, held to the fixture) | `leadershipRules`, `leadershipRuleFor`, `pickLeader`, `graceHold`, `boardJoin`/`boardLeave`/`boardReap`/`boardRead`, `leadershipKeys`, `wireLeader` | `gatecast_core::leadership`: `LeadershipRules`, `leadership_rules`, `rule_for`, `pick_leader`, `grace_hold`, `Board`, `redis_keys`, `wire_leader`, `LEADERSHIP_LUA` |
+| The rules (pure, held to the fixture) | `leadershipRules`, `leadershipRuleFor`, `pickLeader`, `graceHold`, `boardJoin`/`boardLeave`/`boardReap`/`boardRead`/`boardSetState`/`boardGetState`, `joinWithState`, `stateFrame`, `stateWantedFrame`, `membersMessages`/`mergeMemberParts`, `leadershipKeys`, `wireLeader` | `gatecast_core::leadership`: `LeadershipRules`, `leadership_rules`, `rule_for`, `pick_leader`, `grace_hold`, `Board` (`set_state`, `get_state`), `join_with_state`, `state_frame`, `state_wanted_frame`, `members_messages`/`merge_member_parts`, `redis_keys`, `wire_leader`, `LEADERSHIP_LUA` |
 | The runtime | `Leadership` (`leadership.ts`) | `gatecast_proxy::leadership::Leadership`; `ControlPlane::set_leadership` |
 
-- In Redis mode `leader(topic)` reads Redis; otherwise it answers from the instance's own view.
+- In Redis mode `leader(topic)` and `topicState(topic)` read Redis; otherwise they answer from the instance's own view (transport-only: `topicState` is `null` on an instance without a copy).
 - A change event fires on **every instance that sees it**, each for its own view: with three instances, a handover fires three events, one per instance. Handle it on one instance (or make the handler idempotent) when it must run once.
 
 A Rust embedder that runs its own `ControlPlane` (rather than `gatecast-server`) builds the rules with `LeadershipRules::from_routes(routes)`, enables the cluster, then calls `Leadership::new(&plane, rules, cluster, redis)`, `plane.set_leadership(…)` and `leadership.start()`; on shutdown, `leadership.stop().await` before `cluster.stop().await`.

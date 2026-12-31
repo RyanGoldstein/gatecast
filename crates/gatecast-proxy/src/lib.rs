@@ -2725,6 +2725,11 @@ async fn serve_control(
                 ));
             };
             gatecast_core::dp_debug!("[server] message connectionId={connection_id} surface={surface_name}");
+            // A leader's topic state as raw bytes (docs/LEADERSHIP.md):
+            // capped at the topic's `maxBytes`, not the control-body limit.
+            if let Some(upload) = state_upload(&parts.headers) {
+                return Ok(serve_state_upload(&control, &connection_id, parts, body, upload, config, peer).await);
+            }
             let bytes = match collect_bounded(body).await {
                 Ok(bytes) => bytes,
                 Err(response) => return Ok(response),
@@ -3066,31 +3071,100 @@ async fn serve_config(
     }
 }
 
-/// An SSE client's message — TypeScript's `handleMessage`: the route's auth,
-/// `on_request`, `on_message` (which may name another connection), then a
-/// pub-sub action (200, reply also pushed) or a forward to the backend (202).
-async fn serve_message(
+fn message_json(status: StatusCode, text: String) -> Response<ProxyBody> {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(
+            Full::new(Bytes::from(text))
+                .map_err(|never| match never {})
+                .boxed(),
+        )
+        .expect("message reply builds")
+}
+
+/// The `Gatecast-*` headers of a state upload, as sent (checked after authorization).
+struct StateUpload {
+    topic: String,
+    covers: Option<String>,
+    term: Option<String>,
+}
+
+/// A message POST that carries a topic state: `Content-Type:
+/// application/octet-stream` and a `Gatecast-Topic` header. ⇄ TypeScript `stateUpload`.
+fn state_upload(headers: &http::HeaderMap) -> Option<StateUpload> {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let content_type = text("content-type")?;
+    if !content_type.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/octet-stream") {
+        return None;
+    }
+    Some(StateUpload { topic: text("gatecast-topic")?, covers: text("gatecast-covers"), term: text("gatecast-term") })
+}
+
+/// A `Gatecast-Term` header: a whole number, as TypeScript's `TERM` reads it.
+fn upload_term(text: &str) -> Option<u64> {
+    let ok = text == "0" || (!text.is_empty() && text.len() <= 15 && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit()));
+    ok.then(|| text.parse().ok()).flatten()
+}
+
+/// The leader's state POSTed as raw bytes to its message URL — TypeScript's
+/// `handleStateUpload`. Read up to the topic's `maxBytes` (413 `too_large`
+/// past it, before authorization, as every oversized control body), then
+/// authorized as every message POST (the route's auth, `limits.rate`,
+/// `on_request`; not `on_message`), then set: 200 `ok`, 409 `not_leader`,
+/// 400 `invalid`.
+async fn serve_state_upload(
     control: &Arc<crate::control::ControlPlane>,
     id: &str,
     parts: &http::request::Parts,
-    body: Bytes,
+    body: UpstreamBody,
+    upload: StateUpload,
     config: &ProxyConfig,
     peer: Option<SocketAddr>,
 ) -> Response<ProxyBody> {
-    let json = |status: StatusCode, text: String| {
-        Response::builder()
-            .status(status)
-            .header("content-type", "application/json")
-            .body(
-                Full::new(Bytes::from(text))
-                    .map_err(|never| match never {})
-                    .boxed(),
-            )
-            .expect("message reply builds")
-    };
+    use http_body_util::BodyExt;
+    let topic = upload.topic.as_str();
+    let rule = control.leadership().and_then(|l| l.rule_for(topic)).and_then(|r| r.state);
+    let limit = rule.map(|r| r.max_bytes).unwrap_or(MAX_CONTROL_BODY_BYTES);
+    let invalid = || crate::control::state_reply(topic, None, id, &crate::leadership::SetStateResult::Invalid);
     crate::telemetry::instruments()
         .messages_received
         .add(1, &[opentelemetry::KeyValue::new("transport", "sse")]);
+    let bytes = match http_body_util::Limited::new(body, limit as usize).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+            return message_json(StatusCode::PAYLOAD_TOO_LARGE, crate::control::state_reply(topic, None, id, &crate::leadership::SetStateResult::TooLarge));
+        }
+    };
+    if let Err(response) = message_preamble(control, id, parts, config, peer).await {
+        return response;
+    }
+    if control.message_route(id).is_none() {
+        return error_response(StatusCode::NOT_FOUND, "Connection not found");
+    }
+    let (Some(covers), Some(term)) = (upload.covers.as_deref(), upload.term.as_deref().and_then(upload_term)) else {
+        return message_json(StatusCode::BAD_REQUEST, invalid());
+    };
+    if rule.is_none() {
+        return message_json(StatusCode::BAD_REQUEST, invalid());
+    }
+    let (status, reply) = control.state_upload(id, topic, term, covers, &bytes).await;
+    message_json(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), reply)
+}
+
+/// What every message POST goes through first, as TypeScript's
+/// `handleMessage`: the route's auth on this request, `limits.rate` on
+/// messages, and `on_request`. The headers to forward, or the answer.
+#[allow(clippy::result_large_err)] // the answer is returned at once, as `serve_message` did inline
+async fn message_preamble(
+    control: &Arc<crate::control::ControlPlane>,
+    id: &str,
+    parts: &http::request::Parts,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+) -> Result<Vec<(String, String)>, Response<ProxyBody>> {
+    let json = message_json;
     let path = parts
         .uri
         .path_and_query()
@@ -3150,7 +3224,7 @@ async fn serve_message(
                 parts.uri.path(),
                 None,
             );
-            return error_response(StatusCode::FORBIDDEN, "Forbidden");
+            return Err(error_response(StatusCode::FORBIDDEN, "Forbidden"));
         }
         crate::telemetry::instruments().http_authorized.add(1, &[]);
     }
@@ -3160,7 +3234,7 @@ async fn serve_message(
     if let Some((reply, retry_after_secs)) = control.limited_for(id, gatecast_core::rate_limit::Counted::Messages, "", None).await {
         let mut response = json(StatusCode::TOO_MANY_REQUESTS, reply);
         response.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from(retry_after_secs));
-        return response;
+        return Err(response);
     }
 
     // `on_request`, as for any request on the route.
@@ -3185,13 +3259,13 @@ async fn serve_message(
                 for (name, value) in &headers {
                     response = response.header(name, value);
                 }
-                return response
+                return Err(response
                     .body(Full::new(body).map_err(|never| match never {}).boxed())
-                    .expect("hook response builds");
+                    .expect("hook response builds"));
             }
             crate::module::Flow::Reject { status, reason } => {
                 gatecast_core::dp_error!("gatecast-proxy: route rejected message for {id}: {reason}");
-                return error_response(status, "Forbidden");
+                return Err(error_response(status, "Forbidden"));
             }
             crate::module::Flow::Next => {
                 forward_headers = ctx
@@ -3207,6 +3281,28 @@ async fn serve_message(
             }
         }
     }
+    Ok(forward_headers)
+}
+
+/// An SSE client's message — TypeScript's `handleMessage`: the route's auth,
+/// `on_request`, `on_message` (which may name another connection), then a
+/// pub-sub action (200, reply also pushed) or a forward to the backend (202).
+async fn serve_message(
+    control: &Arc<crate::control::ControlPlane>,
+    id: &str,
+    parts: &http::request::Parts,
+    body: Bytes,
+    config: &ProxyConfig,
+    peer: Option<SocketAddr>,
+) -> Response<ProxyBody> {
+    let json = message_json;
+    crate::telemetry::instruments()
+        .messages_received
+        .add(1, &[opentelemetry::KeyValue::new("transport", "sse")]);
+    let forward_headers = match message_preamble(control, id, parts, config, peer).await {
+        Ok(headers) => headers,
+        Err(response) => return response,
+    };
 
     let (outbound, remapped) =
         crate::websocket::on_message(control, id, body, forward_headers).await;

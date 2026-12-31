@@ -316,6 +316,11 @@ export function recordForReplay(topic: string, message: Record<string, unknown>)
   return withId;
 }
 
+/** How many messages replay keeps for `topic`, or undefined when it does not record it. */
+export function replayMaxMessages(topic: string): number | undefined {
+  return store?.limitsFor(topic)?.maxMessages;
+}
+
 /** What a resume answers: the frames to send, or a gap. */
 export type ReplayAnswer = { frames: string[] } | { gap: true };
 

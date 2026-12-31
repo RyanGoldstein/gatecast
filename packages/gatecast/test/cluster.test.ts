@@ -14,6 +14,7 @@ import {
   isReservedTopic, parseRoutedPath, routeDecision, routedUrl,
 } from '../src/cluster-route.js';
 import { getCluster } from '../src/cluster.js';
+import { buildCallbackUrl, buildMessageUrl } from '../src/connections.js';
 import { publishToSubscribers } from '../src/publish.js';
 import { startServer, type StartServerResult } from '../src/server.js';
 import type { PubSubPlugin, SubscriberRef } from '../src/pubsub/types.js';
@@ -50,6 +51,14 @@ describe('the cluster rules (fixtures/cluster.json)', () => {
 
   it('routed URLs', () => {
     for (const c of fixture.routedUrls) expect(routedUrl(c.base, c.prefix, c.tag, c.rest)).toBe(c.url);
+  });
+
+  it('⚠ connection URLs: pod-addressed with an instance tag, plain without; a configured base is kept', () => {
+    const headers = { host: 'app.example', 'x-forwarded-proto': 'https' };
+    expect(buildMessageUrl(headers, 'c1', { controlPrefix: '/_' })).toBe('https://app.example/_/message/c1');
+    expect(buildMessageUrl(headers, 'c1', { controlPrefix: '/_', instanceTag: 'pod7' })).toBe('https://app.example/_/i/pod7/message/c1');
+    expect(buildMessageUrl(headers, 'c1', { controlPrefix: '/_', baseUrl: 'http://ctl:4000', instanceTag: 'pod7' })).toBe('http://ctl:4000/_/i/pod7/message/c1');
+    expect(buildCallbackUrl(headers, 'c1', { controlPrefix: '/_', instanceTag: 'pod7' })).toMatch(/^https:\/\/app\.example\/_\/i\/pod7\/callback\/c1\//);
   });
 
   it('cluster messages', () => {
@@ -105,14 +114,14 @@ async function until(check: () => boolean, what = 'condition'): Promise<void> {
 }
 
 type Frame = Record<string, unknown>;
-async function socket(url: string): Promise<{ id: string; callbackUrl: string; send(f: Frame): void; frames: Frame[]; close(): void }> {
+async function socket(url: string): Promise<{ id: string; callbackUrl: string; messageUrl: string; send(f: Frame): void; frames: Frame[]; close(): void }> {
   const ws = new WebSocket(url, 'gatecast.json.v1');
   const frames: Frame[] = [];
   ws.onmessage = (e) => frames.push(JSON.parse(String(e.data)) as Frame);
   await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error(url)); });
   await until(() => frames.length > 0, 'greeting');
   const hello = frames.shift()!;
-  return { id: hello.connectionId as string, callbackUrl: hello.callbackUrl as string, send: (f) => ws.send(JSON.stringify(f)), frames, close: () => ws.close() };
+  return { id: hello.connectionId as string, callbackUrl: hello.callbackUrl as string, messageUrl: hello.messageUrl as string, send: (f) => ws.send(JSON.stringify(f)), frames, close: () => ws.close() };
 }
 
 describe('a server in a cluster (broadcast transport)', () => {
@@ -176,6 +185,18 @@ describe('a server in a cluster (broadcast transport)', () => {
     // The old form still works.
     const plain = client.callbackUrl.replace(`/i/${tag}`, '');
     expect((await fetch(plain, { method: 'POST', body: '{"hi":2}', headers: { 'content-type': 'application/json' } })).status).toBe(202);
+    client.close();
+  });
+
+  it('⚠ hands out a pod-addressed message URL, and serves it (the plain form too)', async () => {
+    const client = await socket(`ws://127.0.0.1:${port}/`);
+    const tag = getCluster()!.tag;
+    expect(client.messageUrl).toBe(`http://127.0.0.1:${port}/_/i/${tag}/message/${client.id}`);
+    const post = (url: string, ref: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ topic: 'room', action: 'subscribe', _ref: ref }) });
+    const routed = await post(client.messageUrl, 'r1');
+    expect([routed.status, await routed.json()]).toEqual([200, { topic: 'room', action: 'subscribed', _ref: 'r1' }]);
+    const plain = await post(client.messageUrl.replace(`/i/${tag}`, ''), 'r2');
+    expect(plain.status).toBe(200);
     client.close();
   });
 
@@ -294,6 +315,7 @@ describe('a server with the cluster off (the default)', () => {
   it('⚠ sends nothing on the cluster topic, and hands out plain callback URLs', async () => {
     const client = await socket(`ws://127.0.0.1:${port}/`);
     expect(client.callbackUrl).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/_/callback/`));
+    expect(client.messageUrl).toBe(`http://127.0.0.1:${port}/_/message/${client.id}`);
     await new Promise((r) => setTimeout(r, 50));
     expect(published).not.toContain(CLUSTER_TOPIC);
     client.close();

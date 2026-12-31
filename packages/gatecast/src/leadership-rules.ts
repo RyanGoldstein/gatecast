@@ -18,8 +18,12 @@ export interface LeadershipTopicOption {
   eligible?: 'writers' | 'all';
   /** How long a leader that disconnects keeps its place for a reconnect with the same principal. Default 0. */
   graceMs?: number;
-  /** The leader-held topic state (a later step): parsed and checked now, not yet used. */
-  state?: { maxBytes?: number; keepMs?: number };
+  /**
+   * The leader-held topic state (docs/LEADERSHIP.md): opaque bytes only the
+   * leader sets, handed to joiners before the replay after them. On only when
+   * given (`{}` or `true` for the defaults).
+   */
+  state?: { maxBytes?: number; keepMs?: number } | true;
 }
 
 /** A route's `leadership`: settings per topic glob, first match wins. */
@@ -35,7 +39,8 @@ export interface LeadershipRule {
   pattern: string;
   eligible: 'writers' | 'all';
   graceMs: number;
-  state: { maxBytes: number; keepMs: number };
+  /** The topic state's settings; absent: the topic has no state. ⇄ Rust `StateRule`. */
+  state?: { maxBytes: number; keepMs: number };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -61,8 +66,10 @@ export function leadershipRules(option: unknown): LeadershipRule[] {
     if (eligible !== 'writers' && eligible !== 'all') throw new Error(`${at}.eligible must be "writers" or "all"`);
     const graceMs = settings.graceMs ?? 0;
     if (!nonNegative(graceMs)) throw new Error(`${at}.graceMs must be a number of milliseconds, 0 or more`);
-    const state = settings.state ?? {};
-    if (!isObject(state)) throw new Error(`${at}.state must be an object`);
+    const rule: LeadershipRule = { pattern, eligible, graceMs };
+    if (settings.state === undefined || settings.state === null) return rule;
+    const state = settings.state === true ? {} : settings.state;
+    if (!isObject(state)) throw new Error(`${at}.state must be an object or true`);
     for (const key of Object.keys(state)) {
       if (key !== 'maxBytes' && key !== 'keepMs') throw new Error(`${at}.state: unknown field "${key}"`);
     }
@@ -70,7 +77,8 @@ export function leadershipRules(option: unknown): LeadershipRule[] {
     if (typeof maxBytes !== 'number' || !Number.isInteger(maxBytes) || maxBytes <= 0) throw new Error(`${at}.state.maxBytes must be a whole number of bytes, more than 0`);
     const keepMs = state.keepMs ?? 0;
     if (!nonNegative(keepMs)) throw new Error(`${at}.state.keepMs must be a number of milliseconds, 0 or more`);
-    return { pattern, eligible, graceMs, state: { maxBytes, keepMs } };
+    rule.state = { maxBytes, keepMs };
+    return rule;
   });
 }
 
@@ -145,7 +153,20 @@ export interface LeaderId {
   principal?: string;
 }
 
-/** One topic's membership: what Redis keeps in its three keys, and memory in one object. */
+/**
+ * A topic's state as a store keeps it: the bytes (base64), the replay id they
+ * cover, the term of the leader that set them, how long they are kept after
+ * the last member leaves, and — once nobody is left — until when.
+ */
+export interface StoredState {
+  data: string;
+  covers: string;
+  term: number;
+  keepMs: number;
+  until?: number;
+}
+
+/** One topic's membership: what Redis keeps in its four keys, and memory in one object. */
 export interface Board {
   /** The last join number given. */
   seq: number;
@@ -153,6 +174,8 @@ export interface Board {
   term: number;
   leader?: LeaderId;
   members: Member[];
+  /** The leader-held state, when one was set (docs/LEADERSHIP.md). */
+  state?: StoredState;
 }
 
 /** What a step answers: did the leader change, the term, and who leads. ⇄ Lua's JSON reply. */
@@ -173,7 +196,29 @@ function settle(board: Board, now: number): Outcome {
     board.term += 1;
     board.leader = next ? leaderIdOf(next) : undefined;
   }
+  settleState(board, now);
   return { changed, term: board.term, ...(board.leader ? { leader: { ...board.leader } } : {}) };
+}
+
+/**
+ * The state after a step: with members, it stays (and any countdown stops);
+ * with none, it is dropped, or kept for its `keepMs` from the moment the last
+ * one left. A countdown that ran out drops it.
+ */
+function settleState(board: Board, now: number): void {
+  const state = board.state;
+  if (!state) return;
+  if (state.until !== undefined && state.until <= now) {
+    delete board.state;
+    return;
+  }
+  if (board.members.length > 0) {
+    delete state.until;
+  } else if (state.keepMs <= 0) {
+    delete board.state;
+  } else if (state.until === undefined) {
+    state.until = now + state.keepMs;
+  }
 }
 
 function leaderIdOf(member: Member): LeaderId {
@@ -246,13 +291,51 @@ export function boardRead(board: Board): Outcome {
   return { changed: false, term: board.term, ...(board.leader ? { leader: { ...board.leader } } : {}) };
 }
 
+// ── The topic state ──────────────────────────────────────────────────────
+
+/** A topic's state as served: the bytes (base64), the replay id they cover, the setter's term. ⇄ Rust `TopicState`. */
+export interface TopicState {
+  data: string;
+  covers: string;
+  term: number;
+}
+
+/** What setting the state answers. ⇄ Rust `StateAnswer`, Lua `state`. */
+export type StateAnswer =
+  | { ok: true; term: number }
+  | { ok: false; term: number; leader?: LeaderId };
+
 /**
- * A topic's three Redis keys (members, details, state), under the app's key
- * base, sharing the `{<topic>}` hash tag. ⇄ Rust `redis_keys`.
+ * The leader sets the topic's state: only the current leader, naming its
+ * current term (fencing: a leader that has just lost its place cannot
+ * overwrite its successor's state). ⇄ Rust `Board::set_state`, Lua `state`.
  */
-export function leadershipKeys(keyBase: string, topic: string): [string, string, string] {
+export function boardSetState(
+  board: Board, connectionId: string, term: number, covers: string, data: string, keepMs: number, now: number,
+): StateAnswer {
+  settleState(board, now);
+  if (board.leader?.connectionId !== connectionId || board.term !== term) {
+    return { ok: false, term: board.term, ...(board.leader ? { leader: { ...board.leader } } : {}) };
+  }
+  board.state = { data, covers, term, keepMs };
+  settleState(board, now);
+  return { ok: true, term };
+}
+
+/** The topic's state, or null: none set, dropped, or its keep ran out. ⇄ Rust `Board::get_state`, Lua `getstate`. */
+export function boardGetState(board: Board, now: number): TopicState | null {
+  settleState(board, now);
+  const state = board.state;
+  return state ? { data: state.data, covers: state.covers, term: state.term } : null;
+}
+
+/**
+ * A topic's four Redis keys (members, details, leader state, topic state),
+ * under the app's key base, sharing the `{<topic>}` hash tag. ⇄ Rust `redis_keys`.
+ */
+export function leadershipKeys(keyBase: string, topic: string): [string, string, string, string] {
   const base = `${keyBase}:lead:{${topic}}`;
-  return [`${base}:m`, `${base}:d`, `${base}:s`];
+  return [`${base}:m`, `${base}:d`, `${base}:s`, `${base}:t`];
 }
 
 /** How long a topic's keys live untouched: refreshed by every step, and by the sweep while it has members. */
@@ -277,4 +360,178 @@ export function wireLeader(leader: LeaderId | undefined, term: number, recipient
     term,
     you: leader.connectionId === recipient,
   };
+}
+
+/** `state` as a client is told: `{ dataBase64, covers, term }`, or null. ⇄ Rust `wire_state`. */
+export function wireState(state: TopicState | null): { dataBase64: string; covers: string; term: number } | null {
+  return state ? { dataBase64: state.data, covers: state.covers, term: state.term } : null;
+}
+
+/** The frame carrying a topic's state (or `null`: none available). ⇄ Rust `state_frame`. */
+export function stateFrame(topic: string, state: TopicState | null): string {
+  return JSON.stringify({ topic, action: 'state', state: wireState(state) });
+}
+
+/** The frame asking a leader to set its topic's state now. ⇄ Rust `state_wanted_frame`. */
+export function stateWantedFrame(topic: string): string {
+  return JSON.stringify({ topic, action: 'stateWanted', stateWanted: true });
+}
+
+/** A replay read: the frames after an id, or a gap. */
+export type ReplayRead = { frames: string[] } | { gap: true };
+
+/** What a joiner of a topic with state is sent before its reply, and what the reply's `data` says. */
+export interface StateJoin {
+  frames: string[];
+  resumed?: { replayed: number; gap?: true };
+}
+
+/**
+ * A joiner that gets the state (no `since`, or a resume that was a gap):
+ * the state, then the replay after `covers` — or, when `covers` is no longer
+ * in replay, a gap (the reply's `data.gap`). With no state: `state: null`,
+ * and the reply says what the resume said (a gap when there was one).
+ * ⇄ Rust `join_with_state`.
+ */
+export function joinWithState(topic: string, state: TopicState | null, resumeGiven: boolean, afterCovers: ReplayRead | undefined): StateJoin {
+  if (!state) return resumeGiven ? { frames: [stateFrame(topic, null)], resumed: { replayed: 0, gap: true } } : { frames: [stateFrame(topic, null)] };
+  if (afterCovers && 'frames' in afterCovers) {
+    return { frames: [stateFrame(topic, state), ...afterCovers.frames], resumed: { replayed: afterCovers.frames.length } };
+  }
+  return { frames: [stateFrame(topic, state)], resumed: { replayed: 0, gap: true } };
+}
+
+// ── Transport-only member lists ──────────────────────────────────────────
+
+/** A member as `members` cluster messages carry it. */
+export interface WireMember { c: string; p?: string; e: boolean; j: number; h?: number }
+
+/**
+ * The most bytes one `members` cluster message takes, serialized: well under
+ * the smallest transport cap (Postgres NOTIFY, 8000 bytes), with room for the
+ * transport's own envelope. ⇄ Rust `MEMBERS_MESSAGE_MAX_BYTES`.
+ */
+export const MEMBERS_MESSAGE_MAX_BYTES = 6000;
+
+/**
+ * The most live messages held for one joiner while its state and replay are
+ * prepared, when replay does not record the topic (otherwise replay's own
+ * `maxMessages` for it). ⇄ Rust `DEFAULT_HOLD_MAX`.
+ */
+export const DEFAULT_HOLD_MAX = 1000;
+
+/**
+ * Which held live messages a joiner is sent once its state and replay are:
+ * by position in the queue, in order. `queued` holds each message's replay id
+ * (`null` when replay did not record it); `covered` the ids already sent or
+ * included (the replay frames sent, the state's `covers` or the resume's
+ * `since`). Everything up to the last covered one in the queue was recorded
+ * before the replay was read, so it is in the state or the replay: dropped,
+ * as is any later covered one. ⇄ Rust `held_to_release`.
+ */
+export function heldToRelease(queued: readonly (string | null)[], covered: readonly string[]): number[] {
+  const seen = new Set(covered);
+  let last = -1;
+  queued.forEach((id, i) => { if (id !== null && seen.has(id)) last = i; });
+  const out: number[] = [];
+  queued.forEach((id, i) => { if (i > last && (id === null || !seen.has(id))) out.push(i); });
+  return out;
+}
+
+/** The replay ids in `frames` (recorded messages, as sent). */
+export function frameIds(frames: readonly string[]): string[] {
+  const ids: string[] = [];
+  for (const frame of frames) {
+    try {
+      const id = (JSON.parse(frame) as { id?: unknown }).id;
+      if (typeof id === 'string') ids.push(id);
+    } catch { /* not JSON: no id */ }
+  }
+  return ids;
+}
+
+/** Room kept for `round`, `part` and `parts` in a message that is one of several. */
+const PART_FIELDS_BYTES = 64;
+
+const utf8 = (text: string): number => Buffer.byteLength(text, 'utf8');
+
+/**
+ * An instance's members of `topics` as `members` cluster messages, each at
+ * most `maxBytes` serialized (a single member larger than that goes alone).
+ * One message is the step-2 shape; several carry `round`, `part` and `parts`,
+ * and the others apply them only once they have every part. A topic's members
+ * may span parts. ⇄ Rust `members_messages`.
+ */
+export function membersMessages(
+  from: string,
+  full: boolean,
+  topics: ReadonlyArray<[string, { members: WireMember[]; term: number }]>,
+  round: number,
+  maxBytes: number = MEMBERS_MESSAGE_MAX_BYTES,
+): Record<string, unknown>[] {
+  const budget = maxBytes - utf8(JSON.stringify({ op: 'members', from, full, topics: {} })) - PART_FIELDS_BYTES;
+  const parts: Record<string, { members: WireMember[]; term: number }>[] = [];
+  let current: Record<string, { members: WireMember[]; term: number }> = {};
+  let entries = 0;
+  let size = 0;
+  const flush = () => {
+    parts.push(current);
+    current = {};
+    entries = 0;
+    size = 0;
+  };
+  for (const [topic, { members, term }] of topics) {
+    const overhead = utf8(JSON.stringify(topic)) + utf8(`:{"members":[],"term":${term}}`);
+    let open = false;
+    const openEntry = (extra: number): void => {
+      const need = (entries > 0 ? 1 : 0) + overhead + extra;
+      if (size + need > budget && entries > 0) flush();
+      size += (entries > 0 ? 1 : 0) + overhead;
+      current[topic] = { members: [], term };
+      entries += 1;
+      open = true;
+    };
+    if (members.length === 0) openEntry(0);
+    for (const member of members) {
+      const bytes = utf8(JSON.stringify(member));
+      if (open) {
+        const entry = current[topic];
+        const need = (entry.members.length > 0 ? 1 : 0) + bytes;
+        if (size + need > budget) {
+          flush();
+          open = false;
+        }
+      }
+      if (!open) openEntry(bytes);
+      const entry = current[topic];
+      size += (entry.members.length > 0 ? 1 : 0) + bytes;
+      entry.members.push(member);
+    }
+  }
+  if (entries > 0 || parts.length === 0) flush();
+  if (parts.length === 1) return [{ op: 'members', from, full, topics: parts[0] }];
+  return parts.map((part, n) => ({ op: 'members', from, full, round, part: n, parts: parts.length, topics: part }));
+}
+
+/**
+ * The parts of one round put back together, in part order: a topic's members
+ * concatenated, its term the highest. ⇄ Rust `merge_member_parts`.
+ */
+export function mergeMemberParts(parts: ReadonlyArray<Record<string, unknown>>): Record<string, { members: unknown[]; term: number }> {
+  const merged: Record<string, { members: unknown[]; term: number }> = {};
+  for (const topics of parts) {
+    for (const [topic, value] of Object.entries(topics)) {
+      const entry = value as { members?: unknown; term?: unknown };
+      if (!entry || !Array.isArray(entry.members)) continue;
+      const term = typeof entry.term === 'number' ? entry.term : 0;
+      const into = merged[topic];
+      if (into) {
+        into.members.push(...entry.members);
+        into.term = Math.max(into.term, term);
+      } else {
+        merged[topic] = { members: [...entry.members], term };
+      }
+    }
+  }
+  return merged;
 }

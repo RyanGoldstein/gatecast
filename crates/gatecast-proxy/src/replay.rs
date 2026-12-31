@@ -167,6 +167,11 @@ impl Replay {
         });
     }
 
+    /// How many messages replay keeps for `topic`, or `None` when it does not record it.
+    pub fn max_messages(&self, topic: &str) -> Option<usize> {
+        limits_for(&self.rules, topic).map(|l| l.max_messages)
+    }
+
     /// May connections on this route resume?
     pub fn resumes(&self, route: &str) -> bool {
         self.resuming.contains(route)

@@ -273,7 +273,41 @@
         "peer2": "https://10.0.0.3"
       },
       "decision": {
+        "kind": "local",
+        "path": "/_/message/c1"
+      }
+    },
+    {
+      "url": "/_/i/peer1/message/c1",
+      "prefix": "/_",
+      "ownTag": "me",
+      "hopped": false,
+      "hosted": [
+        "callback"
+      ],
+      "registered": {
+        "peer1": "http://10.0.0.2:4000",
+        "peer2": "https://10.0.0.3"
+      },
+      "decision": {
         "kind": "none"
+      }
+    },
+    {
+      "url": "/_/i/peer1/message/c1",
+      "prefix": "/_",
+      "ownTag": "me",
+      "hopped": false,
+      "hosted": [
+        "message"
+      ],
+      "registered": {
+        "peer1": "http://10.0.0.2:4000",
+        "peer2": "https://10.0.0.3"
+      },
+      "decision": {
+        "kind": "forward",
+        "url": "http://10.0.0.2:4000/_/i/peer1/message/c1"
       }
     },
     {

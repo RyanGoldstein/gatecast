@@ -20,8 +20,9 @@ use std::time::Duration;
 use gatecast_core::cluster::ClusterMessage;
 use gatecast_core::json::{Map, Value};
 use gatecast_core::leadership::{
-    grace_hold, member_live, pick_leader, redis_keys, wire_leader, Board, Eligible, Joiner, LeaderId, LeadershipRule, LeadershipRules, Member,
-    Outcome, LEADERSHIP_KEY_TTL_MS, LEADERSHIP_LUA,
+    grace_hold, member_live, members_messages, merge_member_parts, pick_leader, redis_keys, state_frame, state_wanted_frame, wire_leader, Board,
+    Eligible, Joiner, LeaderId, LeadershipRule, LeadershipRules, Member, Outcome, StateAnswer, TopicMembers, TopicState, LEADERSHIP_KEY_TTL_MS,
+    LEADERSHIP_LUA, MEMBERS_MESSAGE_MAX_BYTES,
 };
 
 use crate::cluster::Cluster;
@@ -42,6 +43,29 @@ pub struct LeaderChange {
     pub topic: String,
     pub leader: Option<TopicLeader>,
     pub previous: Option<TopicLeader>,
+}
+
+/// A topic's state as the server sees it. ⇄ TypeScript `TopicStateValue`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicStateValue {
+    pub bytes: Vec<u8>,
+    /// The replay id the state covers.
+    pub covers: String,
+    /// The term of the leader that set it.
+    pub term: u64,
+}
+
+/// What setting the state answers. ⇄ TypeScript `SetStateResult`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetStateResult {
+    /// Set, by the leader of this term.
+    Ok { term: u64 },
+    /// Not the current leader, or not its current term: who leads, and its term.
+    NotLeader { term: u64, leader: Option<LeaderId> },
+    /// Larger than the topic's `maxBytes`.
+    TooLarge,
+    /// The topic has no state (or the request was malformed).
+    Invalid,
 }
 
 /// Where membership is kept.
@@ -99,6 +123,21 @@ struct Known {
     leader: Option<LeaderId>,
 }
 
+/// This instance's copy of a topic's state (Redis, transport).
+struct Copy {
+    state: TopicState,
+    keep_ms: f64,
+    /// Counting down its keep (transport: nobody is left anywhere).
+    keep_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// A multi-part `members` message being put back together.
+struct Pending {
+    round: u64,
+    parts: u64,
+    got: std::collections::BTreeMap<u64, Map>,
+}
+
 struct RemoteView {
     heard: u64,
     topics: HashMap<String, (Vec<Member>, u64)>,
@@ -114,6 +153,17 @@ struct State {
     /// Topics with a held (disconnected) member of this instance's.
     held: HashSet<String>,
     remote: HashMap<String, RemoteView>,
+    /// How many of this instance's connections are members of each topic.
+    local_count: HashMap<String, usize>,
+    /// This instance's copy of each topic's state (Redis, transport).
+    copies: HashMap<String, Copy>,
+    /// Subscribers told `state: null`, waiting for the next state.
+    waiting: HashMap<String, HashSet<String>>,
+    /// The term a `stateWanted` was last asked (or sent) for, per topic.
+    wanted: HashMap<String, u64>,
+    /// Multi-part `members` messages being put back together, per sender.
+    parts: HashMap<String, Pending>,
+    round: u64,
 }
 
 fn now_ms() -> u64 {
@@ -314,7 +364,13 @@ impl Leadership {
     /// its reply (`{ connectionId, principal?, term, you }` or `null`).
     pub async fn join(self: &Arc<Self>, id: &str, principal: Option<String>, topic: &str, eligible: bool) -> Value {
         let now = now_ms();
-        self.lock().joined.entry(id.to_string()).or_default().insert(topic.to_string(), principal.clone());
+        {
+            let mut state = self.lock();
+            let fresh = state.joined.entry(id.to_string()).or_default().insert(topic.to_string(), principal.clone()).is_none();
+            if fresh {
+                *state.local_count.entry(topic.to_string()).or_default() += 1;
+            }
+        }
         let joiner = Joiner { connection_id: id.to_string(), principal: principal.clone(), eligible, instance: self.tag.clone() };
         match self.mode {
             LeadershipMode::Redis => {
@@ -350,6 +406,18 @@ impl Leadership {
             if topics.is_empty() {
                 state.joined.remove(id);
             }
+            match state.local_count.get_mut(topic) {
+                Some(n) if *n > 1 => *n -= 1,
+                _ => {
+                    state.local_count.remove(topic);
+                }
+            }
+            if let Some(waiting) = state.waiting.get_mut(topic) {
+                waiting.remove(id);
+                if waiting.is_empty() {
+                    state.waiting.remove(topic);
+                }
+            }
             principal
         };
         let leads = self.lock().known.get(topic).and_then(|k| k.leader.as_ref()).is_some_and(|l| l.connection_id == id);
@@ -366,10 +434,16 @@ impl Leadership {
                 if let Some(outcome) = self.redis.as_ref().expect("redis mode").step(topic, "leave", now, args).await {
                     self.settled(topic, &outcome, None);
                 }
+                // Redis keeps the state for whoever joins next; this instance's copy goes with its last member.
+                let mut state = self.lock();
+                if !state.local_count.contains_key(topic) && !state.held.contains(topic) {
+                    state.copies.remove(topic);
+                }
             }
             LeadershipMode::Memory => {
                 let outcome = self.lock().boards.entry(topic.to_string()).or_default().leave(id, hold, now as f64);
                 self.accept(topic, outcome.term, outcome.leader, None);
+                self.drop_kept_state_at(topic);
             }
             LeadershipMode::Transport => {
                 {
@@ -459,6 +533,10 @@ impl Leadership {
             "[leadership] topic={topic} leader={} term={term}",
             leader.as_ref().map(|l| l.connection_id.as_str()).unwrap_or("-")
         );
+        // A new leader is asked for the state subscribers here still wait for.
+        if leader.is_some() && self.lock().waiting.contains_key(topic) {
+            self.ask_leader(topic);
+        }
         let Some(plane) = self.plane.upgrade() else { return };
         plane.push_to_exact_subscribers(topic, exclude, |recipient| {
             let mut frame = Map::new();
@@ -479,6 +557,7 @@ impl Leadership {
 
     /// Work out the leader again; a change takes the highest term seen, plus one.
     fn recompute(&self, topic: &str, exclude: Option<&str>) {
+        self.keep_copy(topic);
         let next = {
             let state = self.lock();
             let mut members: Vec<Member> = state.boards.get(topic).map(|b| b.members.clone()).unwrap_or_default();
@@ -507,31 +586,43 @@ impl Leadership {
             return;
         }
         let Some(cluster) = self.cluster.clone() else { return };
-        let mut out = Map::new();
-        {
-            let state = self.lock();
+        let (out, round) = {
+            let mut state = self.lock();
+            let mut out: Vec<TopicMembers> = Vec::new();
             for topic in topics {
                 let mut members = state.boards.get(topic).map(|b| b.members.clone()).unwrap_or_default();
                 if full && members.is_empty() {
                     continue;
                 }
                 members.sort_by(gatecast_core::leadership::compare_members);
-                let mut entry = Map::new();
-                entry.insert("members".into(), Value::Array(members.iter().map(member_wire).collect()));
-                entry.insert("term".into(), Value::Number(state.known.get(topic).map(|k| k.term).unwrap_or(0).to_string()));
-                out.insert(topic.clone(), Value::Object(entry));
+                let term = state.known.get(topic).map(|k| k.term).unwrap_or(0);
+                out.push((topic.clone(), members.iter().map(member_wire).collect(), term));
             }
-        }
-        let mut message = Map::new();
-        message.insert("op".into(), Value::String("members".into()));
-        message.insert("from".into(), Value::String(self.tag.clone()));
-        message.insert("full".into(), Value::Bool(full));
-        message.insert("topics".into(), Value::Object(out));
-        self.spawn(async move { cluster.send(message).await });
+            state.round += 1;
+            (out, state.round)
+        };
+        // In parts small enough for any transport (Postgres NOTIFY stops at 8000 bytes).
+        let messages = members_messages(&self.tag, full, &out, round, MEMBERS_MESSAGE_MAX_BYTES);
+        self.spawn(async move {
+            for message in messages {
+                cluster.send(message).await;
+            }
+        });
     }
 
-    fn receive(&self, message: &ClusterMessage) {
+    fn receive(self: &Arc<Self>, message: &ClusterMessage) {
         match (message.op.as_str(), self.mode) {
+            ("state.changed", _) => {
+                let Some(Value::String(topic)) = message.fields.get("topic") else { return };
+                let Some(term) = as_f64(message.fields.get("term")) else { return };
+                self.state_changed(topic, term as u64);
+            }
+            ("state.wanted", _) => {
+                let (Some(Value::String(topic)), Some(Value::String(leader))) = (message.fields.get("topic"), message.fields.get("leader")) else {
+                    return;
+                };
+                self.push_state_wanted(topic, leader);
+            }
             ("leader", LeadershipMode::Redis) => {
                 let Some(Value::String(topic)) = message.fields.get("topic") else { return };
                 let Some(term) = as_f64(message.fields.get("term")) else { return };
@@ -556,8 +647,34 @@ impl Leadership {
                 let full = matches!(message.fields.get("full"), Some(Value::Bool(true)));
                 let affected: Vec<String> = {
                     let mut state = self.lock();
+                    state.remote.entry(message.from.clone()).or_insert_with(|| RemoteView { heard: 0, topics: HashMap::new() }).heard = now_ms();
+                    // One of several parts: applied once every part of its round is here.
+                    let merged;
+                    let topics = match message.fields.get("parts") {
+                        None => topics,
+                        Some(parts) => {
+                            let (Some(round), Some(part), Some(parts)) = (as_f64(message.fields.get("round")), as_f64(message.fields.get("part")), as_f64(Some(parts)))
+                            else {
+                                return;
+                            };
+                            if part.fract() != 0.0 || parts.fract() != 0.0 || part < 0.0 || part >= parts || parts > 10_000.0 {
+                                return;
+                            }
+                            let (round, part, parts) = (round as u64, part as u64, parts as u64);
+                            let pending = state.parts.entry(message.from.clone()).or_insert_with(|| Pending { round, parts, got: Default::default() });
+                            if pending.round != round || pending.parts != parts {
+                                *pending = Pending { round, parts, got: Default::default() };
+                            }
+                            pending.got.insert(part, topics.clone());
+                            if (pending.got.len() as u64) < parts {
+                                return;
+                            }
+                            let pending = state.parts.remove(&message.from).expect("pending parts");
+                            merged = merge_member_parts(&pending.got.values().collect::<Vec<_>>());
+                            &merged
+                        }
+                    };
                     let view = state.remote.entry(message.from.clone()).or_insert_with(|| RemoteView { heard: 0, topics: HashMap::new() });
-                    view.heard = now_ms();
                     let mut affected: Vec<String> = if full { view.topics.keys().cloned().collect() } else { Vec::new() };
                     if full {
                         view.topics.clear();
@@ -584,6 +701,260 @@ impl Leadership {
         }
     }
 
+    // ── The topic state ──────────────────────────────────────────────────
+
+    /// A topic's state as joiners are served it: memory, the board; Redis,
+    /// Redis (this instance's copy when Redis fails); transport, this
+    /// instance's copy — without one, `None` (moving it between instances is
+    /// a later step). ⇄ TypeScript `Leadership.stateFor`.
+    pub async fn state_for(&self, topic: &str) -> Option<TopicState> {
+        self.rule_for(topic)?.state?;
+        match self.mode {
+            LeadershipMode::Memory => return self.lock().boards.get_mut(topic)?.get_state(now_ms() as f64),
+            LeadershipMode::Redis => {
+                let args = vec!["getstate".to_string(), now_ms().to_string(), LEADERSHIP_KEY_TTL_MS.to_string()];
+                if let Some(reply) = self.redis.as_ref().expect("redis mode").run(topic, args).await {
+                    return gatecast_core::json::parse(&reply).as_ref().and_then(TopicState::from_lua);
+                }
+            }
+            LeadershipMode::Transport => {}
+        }
+        self.lock().copies.get(topic).map(|c| c.state.clone())
+    }
+
+    /// `ControlPlane::topic_state`: the bytes, what they cover and the setter's term.
+    pub async fn topic_state(&self, topic: &str) -> Option<TopicStateValue> {
+        let state = self.state_for(topic).await?;
+        Some(TopicStateValue { bytes: gatecast_core::base64::decode(&state.data).unwrap_or_default(), covers: state.covers, term: state.term })
+    }
+
+    /// The leader sets the topic's state (`data` base64; `bytes` its decoded
+    /// size): refused past `maxBytes`, or by the store's fence (only the
+    /// current leader, naming its current term). On success this instance
+    /// keeps a copy, the others are told, and waiting subscribers get it.
+    /// ⇄ TypeScript `Leadership.setState`.
+    pub async fn set_state(self: &Arc<Self>, id: &str, topic: &str, term: u64, covers: &str, data: &str, bytes: usize) -> SetStateResult {
+        let Some(rule) = self.rule_for(topic).and_then(|r| r.state) else { return SetStateResult::Invalid };
+        if bytes as u64 > rule.max_bytes {
+            return SetStateResult::TooLarge;
+        }
+        let now = now_ms();
+        let answer = match self.mode {
+            LeadershipMode::Memory => self.lock().boards.entry(topic.to_string()).or_default().set_state(id, term, covers, data, rule.keep_ms, now as f64),
+            _ => {
+                let mut answer = None;
+                if let (LeadershipMode::Redis, Some(redis)) = (self.mode, &self.redis) {
+                    let args = vec![
+                        "state".to_string(),
+                        now.to_string(),
+                        LEADERSHIP_KEY_TTL_MS.to_string(),
+                        id.to_string(),
+                        term.to_string(),
+                        covers.to_string(),
+                        data.to_string(),
+                        number_text(rule.keep_ms),
+                    ];
+                    if let Some(reply) = redis.run(topic, args).await {
+                        answer = gatecast_core::json::parse(&reply).as_ref().and_then(StateAnswer::from_lua);
+                    }
+                }
+                // Transport only (or Redis down): fenced by what this instance knows.
+                let answer = answer.unwrap_or_else(|| {
+                    let state = self.lock();
+                    let known = state.known.get(topic);
+                    let leads = known.and_then(|k| k.leader.as_ref()).is_some_and(|l| l.connection_id == id);
+                    match known {
+                        Some(k) if leads && k.term == term => StateAnswer { ok: true, term, leader: None },
+                        _ => StateAnswer { ok: false, term: known.map(|k| k.term).unwrap_or(0), leader: known.and_then(|k| k.leader.clone()) },
+                    }
+                });
+                if answer.ok {
+                    {
+                        let mut state = self.lock();
+                        if let Some(previous) = state.copies.remove(topic) {
+                            if let Some(task) = previous.keep_task {
+                                task.abort();
+                            }
+                        }
+                        let copy = Copy { state: TopicState { data: data.to_string(), covers: covers.to_string(), term }, keep_ms: rule.keep_ms, keep_task: None };
+                        state.copies.insert(topic.to_string(), copy);
+                    }
+                    if let Some(cluster) = self.cluster.clone() {
+                        let mut message = Map::new();
+                        message.insert("op".into(), Value::String("state.changed".into()));
+                        message.insert("from".into(), Value::String(self.tag.clone()));
+                        message.insert("topic".into(), Value::String(topic.to_string()));
+                        message.insert("term".into(), Value::Number(term.to_string()));
+                        message.insert("covers".into(), Value::String(covers.to_string()));
+                        self.spawn(async move { cluster.send(message).await });
+                    }
+                }
+                answer
+            }
+        };
+        if !answer.ok {
+            return SetStateResult::NotLeader { term: answer.term, leader: answer.leader };
+        }
+        self.lock().wanted.remove(topic);
+        self.deliver_waiting(topic, &TopicState { data: data.to_string(), covers: covers.to_string(), term });
+        SetStateResult::Ok { term }
+    }
+
+    /// A joiner was told `state: null`: it waits for the next state, and the
+    /// leader — unless it is the joiner — is asked for one (`stateWanted`,
+    /// once per term until a state is set). ⇄ TypeScript `Leadership.awaitState`.
+    pub fn await_state(self: &Arc<Self>, id: &str, topic: &str) {
+        self.lock().waiting.entry(topic.to_string()).or_default().insert(id.to_string());
+        self.ask_leader(topic);
+    }
+
+    /// Ask the topic's leader for its state, when a subscriber other than the leader waits.
+    fn ask_leader(&self, topic: &str) {
+        let (leader, term, local) = {
+            let state = self.lock();
+            let Some(known) = state.known.get(topic) else { return };
+            let Some(leader) = known.leader.as_ref().map(|l| l.connection_id.clone()) else { return };
+            let Some(waiting) = state.waiting.get(topic) else { return };
+            if waiting.iter().all(|id| *id == leader) {
+                return;
+            }
+            let local = state.joined.get(&leader).is_some_and(|t| t.contains_key(topic));
+            (leader, known.term, local)
+        };
+        if local {
+            self.push_state_wanted(topic, &leader);
+            return;
+        }
+        {
+            let mut state = self.lock();
+            if state.wanted.get(topic) == Some(&term) {
+                return;
+            }
+            state.wanted.insert(topic.to_string(), term);
+        }
+        if let Some(cluster) = self.cluster.clone() {
+            let mut message = Map::new();
+            message.insert("op".into(), Value::String("state.wanted".into()));
+            message.insert("from".into(), Value::String(self.tag.clone()));
+            message.insert("topic".into(), Value::String(topic.to_string()));
+            message.insert("leader".into(), Value::String(leader));
+            self.spawn(async move { cluster.send(message).await });
+        }
+    }
+
+    /// Tell the leader's connection, when it is here, that its state is
+    /// wanted: once per term until a state is set; in transport mode, not
+    /// while this instance holds a copy.
+    fn push_state_wanted(&self, topic: &str, leader: &str) {
+        {
+            let mut state = self.lock();
+            if !state.joined.get(leader).is_some_and(|t| t.contains_key(topic)) {
+                return;
+            }
+            let Some(term) = state.known.get(topic).filter(|k| k.leader.as_ref().is_some_and(|l| l.connection_id == leader)).map(|k| k.term) else {
+                return;
+            };
+            if self.mode == LeadershipMode::Transport && state.copies.contains_key(topic) {
+                return;
+            }
+            if state.wanted.get(topic) == Some(&term) {
+                return;
+            }
+            state.wanted.insert(topic.to_string(), term);
+        }
+        gatecast_core::dp_debug!("[leadership] topic={topic} stateWanted leader={leader}");
+        if let Some(plane) = self.plane.upgrade() {
+            plane.push(leader, state_wanted_frame(topic).as_bytes());
+        }
+    }
+
+    /// Waiting subscribers here receive `state`, and wait no more.
+    fn deliver_waiting(&self, topic: &str, state: &TopicState) {
+        let Some(waiting) = self.lock().waiting.remove(topic) else { return };
+        let Some(plane) = self.plane.upgrade() else { return };
+        let frame = state_frame(topic, Some(state));
+        for id in waiting {
+            plane.push(&id, frame.as_bytes());
+        }
+    }
+
+    /// Another instance's leader set the state: an older copy here is
+    /// dropped; with Redis, waiting subscribers here get it.
+    fn state_changed(self: &Arc<Self>, topic: &str, term: u64) {
+        let waiting = {
+            let mut state = self.lock();
+            if state.copies.get(topic).is_some_and(|c| c.state.term <= term) {
+                if let Some(task) = state.copies.remove(topic).and_then(|c| c.keep_task) {
+                    task.abort();
+                }
+            }
+            state.wanted.remove(topic);
+            state.waiting.contains_key(topic)
+        };
+        if self.mode == LeadershipMode::Redis && waiting {
+            let (this, topic) = (Arc::clone(self), topic.to_string());
+            self.spawn(async move {
+                if let Some(state) = this.state_for(&topic).await {
+                    this.deliver_waiting(&topic, &state);
+                }
+            });
+        }
+    }
+
+    /// Transport mode: this instance's copy stays while the topic has members
+    /// anywhere; once it has none, it is kept for `keepMs`, then dropped.
+    fn keep_copy(&self, topic: &str) {
+        let mut state = self.lock();
+        if !state.copies.contains_key(topic) {
+            return;
+        }
+        let anywhere = state.boards.get(topic).is_some_and(|b| !b.members.is_empty())
+            || state.remote.values().any(|v| v.topics.get(topic).is_some_and(|(m, _)| !m.is_empty()));
+        let copy = state.copies.get_mut(topic).expect("a copy");
+        if anywhere {
+            if let Some(task) = copy.keep_task.take() {
+                task.abort();
+            }
+            return;
+        }
+        if copy.keep_ms <= 0.0 {
+            state.copies.remove(topic);
+            return;
+        }
+        if copy.keep_task.is_some() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (weak, topic_name, wait, term) = (self.plane.clone(), topic.to_string(), copy.keep_ms as u64, copy.state.term);
+        let handle = runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let Some(plane) = weak.upgrade() else { return };
+            if let Some(leadership) = plane.leadership() {
+                let mut state = leadership.lock();
+                if state.copies.get(&topic_name).is_some_and(|c| c.state.term == term && c.keep_task.is_some()) {
+                    state.copies.remove(&topic_name);
+                }
+            }
+        });
+        copy.keep_task = Some(handle);
+    }
+
+    /// Memory mode: a state kept after the last member left is dropped when its keep runs out.
+    fn drop_kept_state_at(&self, topic: &str) {
+        let Some(until) = self.lock().boards.get(topic).and_then(|b| b.state.as_ref()).and_then(|s| s.until) else { return };
+        let wait = (until as u64).saturating_sub(now_ms()) + 1;
+        let (weak, topic) = (self.plane.clone(), topic.to_string());
+        self.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let Some(plane) = weak.upgrade() else { return };
+            if let Some(leadership) = plane.leadership() {
+                if let Some(board) = leadership.lock().boards.get_mut(&topic) {
+                    board.get_state(now_ms() as f64);
+                }
+            }
+        });
+    }
+
     // ── The sweep ────────────────────────────────────────────────────────
 
     async fn reap(&self, topic: &str, gone: Vec<String>) {
@@ -597,6 +968,7 @@ impl Leadership {
             LeadershipMode::Memory => {
                 let outcome = self.lock().boards.entry(topic.to_string()).or_default().reap(&gone, now as f64);
                 self.accept(topic, outcome.term, outcome.leader, None);
+                self.drop_kept_state_at(topic);
             }
             LeadershipMode::Transport => {
                 if let Some(board) = self.lock().boards.get_mut(topic) {
@@ -703,11 +1075,12 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/gatecast/test/fixtures/leadership.json");
         let fixture = gatecast_core::json::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         let Some(Value::Array(boards)) = fixture.as_object().unwrap().get("boards") else { panic!("no boards") };
-        for scenario in boards {
+        let Some(Value::Array(state_boards)) = fixture.as_object().unwrap().get("stateBoards") else { panic!("no stateBoards") };
+        let redis_boards = boards.iter().filter(|b| matches!(b.as_object().unwrap().get("redis"), Some(Value::Bool(true))));
+        let mut replayed = 0;
+        for scenario in redis_boards.chain(state_boards.iter()) {
             let scenario = scenario.as_object().unwrap();
-            if !matches!(scenario.get("redis"), Some(Value::Bool(true))) {
-                continue;
-            }
+            replayed += 1;
             let name = text(scenario.get("name"));
             let keys = redis_keys(&format!("gctest-{}", gatecast_core::messaging::random_connection_id()), "doc.1");
             let Some(Value::Array(steps)) = scenario.get("steps") else { panic!("no steps") };
@@ -735,9 +1108,39 @@ mod tests {
                         let Some(Value::Array(dead)) = step.get("dead") else { panic!("no dead") };
                         args.extend(dead.iter().map(|d| text(Some(d))));
                     }
+                    "setState" => {
+                        args[0] = "state".into();
+                        for field in ["connectionId", "term", "covers", "data", "keepMs"] {
+                            args.push(text(step.get(field)));
+                        }
+                    }
+                    "getState" => args[0] = "getstate".into(),
                     _ => {}
                 }
                 let reply = lists.eval_text(LEADERSHIP_LUA, &keys, &args).await.unwrap();
+                let leader_of = |l: Option<&Value>| {
+                    l.map(|l| {
+                        let l = l.as_object().unwrap();
+                        (text(l.get("connectionId")), l.get("principal").map(|p| text(Some(p))))
+                    })
+                };
+                if op == "getState" {
+                    let got = TopicState::from_lua(&gatecast_core::json::parse(&reply).unwrap()).map(|s| (s.data, s.covers, s.term.to_string()));
+                    let want = match step.get("state") {
+                        Some(Value::Object(s)) => Some((text(s.get("data")), text(s.get("covers")), text(s.get("term")))),
+                        _ => None,
+                    };
+                    assert_eq!(got, want, "{name}, step {n}");
+                    continue;
+                }
+                if op == "setState" {
+                    let got = StateAnswer::from_lua(&gatecast_core::json::parse(&reply).unwrap()).unwrap();
+                    let want = step.get("answer").unwrap().as_object().unwrap();
+                    assert_eq!(got.ok, matches!(want.get("ok"), Some(Value::Bool(true))), "{name}, step {n}");
+                    assert_eq!(got.term.to_string(), text(want.get("term")), "{name}, step {n}");
+                    assert_eq!(got.leader.map(|l| (l.connection_id, l.principal)), leader_of(want.get("leader")), "{name}, step {n}");
+                    continue;
+                }
                 let got = Outcome::from_lua(&gatecast_core::json::parse(&reply).unwrap()).unwrap();
                 let want = step.get("outcome").unwrap().as_object().unwrap();
                 assert_eq!(got.changed, matches!(want.get("changed"), Some(Value::Bool(true))), "{name}, step {n}");
@@ -749,5 +1152,6 @@ mod tests {
                 assert_eq!(got.leader.map(|l| (l.connection_id, l.principal)), leader, "{name}, step {n}");
             }
         }
+        assert!(replayed > state_boards.len(), "the state boards were replayed");
     }
 }

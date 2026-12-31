@@ -22,10 +22,12 @@ import type { ConnectionEntry } from './connections.js';
 import type { Cluster } from './cluster.js';
 import type { ClusterMessage } from './cluster-route.js';
 import {
-  boardJoin, boardLeave, boardReap, boardRead, compareMembers, emptyBoard, graceHold, leadershipKeys, LEADERSHIP_KEY_TTL_MS,
-  memberLive, pickLeader, ruleFor, wireLeader,
-  type Board, type LeaderId, type LeadershipRule, type Member, type Outcome, type WireLeader,
+  boardGetState, boardJoin, boardLeave, boardReap, boardRead, boardSetState, compareMembers, emptyBoard, graceHold, leadershipKeys,
+  LEADERSHIP_KEY_TTL_MS, memberLive, membersMessages, mergeMemberParts, pickLeader, ruleFor, stateFrame, stateWantedFrame, wireLeader,
+  type Board, type LeaderId, type LeadershipRule, type Member, type Outcome, type StateAnswer, type TopicState, type WireLeader,
+  type WireMember,
 } from './leadership-rules.js';
+import { getConnection } from './connections.js';
 
 /** Who leads a topic, as the server sees it. */
 export interface TopicLeader {
@@ -42,6 +44,20 @@ export interface LeaderChange {
 }
 
 export type LeadershipMode = 'memory' | 'redis' | 'transport';
+
+/** `gateway.topicState(topic)`: a topic's state as the server sees it. */
+export interface TopicStateValue {
+  bytes: Buffer;
+  /** The replay id the state covers. */
+  covers: string;
+  /** The term of the leader that set it. */
+  term: number;
+}
+
+/** What setting the state answers: as the store says, or refused before it was asked. */
+export type SetStateResult =
+  | StateAnswer
+  | { ok: false; error: 'too_large' | 'invalid' };
 
 // ── The script ───────────────────────────────────────────────────────────
 
@@ -152,10 +168,25 @@ class RedisBoards {
   }
 }
 
-// ── Transport-only: what the others said ─────────────────────────────────
+/** The Lua `state` reply as an answer. */
+function stateAnswerOf(reply: string): StateAnswer {
+  const parsed = JSON.parse(reply) as { ok: boolean; term: number; leader?: { c: string; p?: string } };
+  if (parsed.ok) return { ok: true, term: parsed.term };
+  return {
+    ok: false,
+    term: parsed.term,
+    ...(parsed.leader ? { leader: parsed.leader.p !== undefined ? { connectionId: parsed.leader.c, principal: parsed.leader.p } : { connectionId: parsed.leader.c } } : {}),
+  };
+}
 
-/** A member as `members` messages carry it. */
-interface WireMember { c: string; p?: string; e: boolean; j: number; h?: number }
+/** The Lua `getstate` reply as a state. */
+function topicStateOf(reply: string): TopicState | null {
+  const parsed = JSON.parse(reply) as { data?: unknown; covers?: unknown; term?: unknown } | null;
+  if (!parsed || typeof parsed.data !== 'string' || typeof parsed.covers !== 'string' || typeof parsed.term !== 'number') return null;
+  return { data: parsed.data, covers: parsed.covers, term: parsed.term };
+}
+
+// ── Transport-only: what the others said ─────────────────────────────────
 
 interface RemoteView {
   heard: number;
@@ -214,6 +245,21 @@ export class Leadership {
   /** The topics with a held (disconnected) member of this instance's. */
   private readonly held = new Set<string>();
   private readonly remote = new Map<string, RemoteView>();
+  /** How many of this instance's connections are members of each topic. */
+  private readonly localCount = new Map<string, number>();
+  /**
+   * This instance's copy of each topic's state (redis, transport): the copy
+   * its own leader set. Kept while the topic has members (transport: anywhere;
+   * redis: here), then for `keepMs` (transport), or dropped (redis: Redis keeps it).
+   */
+  private readonly copies = new Map<string, { state: TopicState; keepMs: number; timer?: NodeJS.Timeout }>();
+  /** Subscribers that were told `state: null`, waiting for the next state. */
+  private readonly waiting = new Map<string, Set<string>>();
+  /** The term a `stateWanted` was last asked (or sent) for, per topic: once per term until a state is set. */
+  private readonly wanted = new Map<string, number>();
+  /** Multi-part `members` messages being put back together, per sender. */
+  private readonly parts = new Map<string, { round: number; parts: number; got: Map<number, Record<string, unknown>> }>();
+  private round = 0;
   private readonly redis: RedisBoards | undefined;
   private readonly listeners = new Set<(change: LeaderChange) => void>();
   private readonly timers = new Set<NodeJS.Timeout>();
@@ -271,6 +317,7 @@ export class Leadership {
     const principal = entry.principal?.id;
     let topics = this.joined.get(entry.connectionId);
     if (!topics) { topics = new Map(); this.joined.set(entry.connectionId, topics); }
+    if (!topics.has(topic)) this.localCount.set(topic, (this.localCount.get(topic) ?? 0) + 1);
     topics.set(topic, principal);
     const joiner = { connectionId: entry.connectionId, ...(principal !== undefined ? { principal } : {}), eligible, instance: this.options.tag };
     if (this.mode === 'redis') {
@@ -298,6 +345,10 @@ export class Leadership {
     const principal = topics.get(topic);
     topics.delete(topic);
     if (topics.size === 0) this.joined.delete(connectionId);
+    const left = (this.localCount.get(topic) ?? 1) - 1;
+    if (left > 0) this.localCount.set(topic, left); else this.localCount.delete(topic);
+    this.waiting.get(topic)?.delete(connectionId);
+    if (this.waiting.get(topic)?.size === 0) this.waiting.delete(topic);
     const now = Date.now();
     const rule = this.ruleFor(topic);
     const leads = this.known.get(topic)?.leader?.connectionId === connectionId;
@@ -306,9 +357,12 @@ export class Leadership {
     if (this.mode === 'redis') {
       const outcome = await this.redis!.step(topic, 'leave', now, [connectionId, hold !== undefined ? String(hold) : '']);
       if (outcome) this.settled(topic, outcome);
+      // Redis keeps the state for whoever joins next; this instance's copy goes with its last member.
+      if (!this.localCount.has(topic) && !this.held.has(topic)) this.copies.delete(topic);
     } else if (this.mode === 'memory') {
       const outcome = boardLeave(this.board(topic), connectionId, hold, now);
       this.accept(topic, outcome.term, outcome.leader);
+      this.dropKeptStateAt(topic);
     } else {
       const board = this.board(topic);
       const member = board.members.find((m) => m.connectionId === connectionId);
@@ -376,6 +430,8 @@ export class Leadership {
       if (!subscriber.subscriptions.some((s) => s.pattern === topic)) continue;
       subscriber.push(JSON.stringify({ topic, action: 'leader', leader: wireLeader(leader, term, subscriber.connectionId) }));
     }
+    // A new leader is asked for the state subscribers here still wait for.
+    if (leader && this.waiting.has(topic)) this.askLeader(topic);
     const change: LeaderChange = {
       topic,
       leader: leader ? { ...leader, term } : null,
@@ -401,6 +457,7 @@ export class Leadership {
 
   /** Work out the leader again; a change takes the highest term seen, plus one. */
   private recompute(topic: string, exclude?: string): void {
+    this.keepCopy(topic);
     const next = pickLeader(this.membersOf(topic), Date.now());
     const known = this.known.get(topic);
     if (next?.connectionId === known?.leader?.connectionId) return;
@@ -414,15 +471,28 @@ export class Leadership {
   private broadcast(topics: readonly string[], full: boolean): void {
     const cluster = this.options.cluster;
     if (!cluster || this.mode !== 'transport') return;
-    const out: Record<string, { members: WireMember[]; term: number }> = {};
+    const out: [string, { members: WireMember[]; term: number }][] = [];
     for (const topic of topics) {
       const members = (this.boards.get(topic)?.members ?? []).slice().sort(compareMembers).map(toWire);
-      if (!full || members.length > 0) out[topic] = { members, term: this.known.get(topic)?.term ?? 0 };
+      if (!full || members.length > 0) out.push([topic, { members, term: this.known.get(topic)?.term ?? 0 }]);
     }
-    void cluster.send({ op: 'members', from: this.options.tag, full, topics: out });
+    // In parts small enough for any transport (Postgres NOTIFY stops at 8000 bytes).
+    this.round += 1;
+    for (const message of membersMessages(this.options.tag, full, out, this.round)) {
+      void cluster.send(message as ClusterMessage);
+    }
   }
 
   private receive(message: ClusterMessage): void {
+    if (message.op === 'state.changed') {
+      this.stateChanged(message);
+      return;
+    }
+    if (message.op === 'state.wanted') {
+      const { topic, leader } = message as ClusterMessage & { topic?: unknown; leader?: unknown };
+      if (typeof topic === 'string' && typeof leader === 'string') this.pushStateWanted(topic, leader);
+      return;
+    }
     if (message.op === 'leader' && this.mode === 'redis') {
       const { topic, term, leader } = message as ClusterMessage & { topic?: unknown; term?: unknown; leader?: { connectionId?: unknown; principal?: unknown } };
       if (typeof topic !== 'string' || typeof term !== 'number') return;
@@ -432,11 +502,26 @@ export class Leadership {
       return;
     }
     if (message.op !== 'members' || this.mode !== 'transport') return;
-    const { topics, full } = message as ClusterMessage & { topics?: unknown; full?: unknown };
+    const { full, round, part, parts } = message as ClusterMessage & { full?: unknown; round?: unknown; part?: unknown; parts?: unknown };
+    let topics = (message as { topics?: unknown }).topics;
     if (!topics || typeof topics !== 'object' || Array.isArray(topics)) return;
     let view = this.remote.get(message.from);
     if (!view) { view = { heard: 0, topics: new Map() }; this.remote.set(message.from, view); }
     view.heard = Date.now();
+    // One of several parts: applied once every part of its round is here.
+    if (parts !== undefined) {
+      if (typeof round !== 'number' || typeof part !== 'number' || typeof parts !== 'number') return;
+      if (!Number.isInteger(part) || !Number.isInteger(parts) || part < 0 || part >= parts || parts > 10_000) return;
+      let pending = this.parts.get(message.from);
+      if (!pending || pending.round !== round || pending.parts !== parts) {
+        pending = { round, parts, got: new Map() };
+        this.parts.set(message.from, pending);
+      }
+      pending.got.set(part, topics as Record<string, unknown>);
+      if (pending.got.size < parts) return;
+      this.parts.delete(message.from);
+      topics = mergeMemberParts([...pending.got.entries()].sort(([a], [b]) => a - b).map(([, t]) => t));
+    }
     const affected = new Set<string>(full === true ? view.topics.keys() : []);
     if (full === true) view.topics.clear();
     for (const [topic, value] of Object.entries(topics as Record<string, unknown>)) {
@@ -450,6 +535,175 @@ export class Leadership {
     for (const topic of affected) this.recompute(topic);
   }
 
+  // ── The topic state ───────────────────────────────────────────────────
+
+  /**
+   * A topic's state as joiners are served it: memory, the board; Redis, Redis
+   * (this instance's copy when Redis fails); transport, this instance's copy —
+   * an instance without one answers null (the transfer between instances is
+   * a later step).
+   */
+  async stateFor(topic: string): Promise<TopicState | null> {
+    if (!this.ruleFor(topic)?.state) return null;
+    if (this.mode === 'memory') {
+      const board = this.boards.get(topic);
+      return board ? boardGetState(board, Date.now()) : null;
+    }
+    if (this.mode === 'redis') {
+      const reply = await this.redis!.run(topic, ['getstate', String(Date.now()), String(LEADERSHIP_KEY_TTL_MS)]);
+      if (reply !== undefined) return topicStateOf(reply);
+    }
+    return this.copies.get(topic)?.state ?? null;
+  }
+
+  /** `gateway.topicState(topic)`: the state's bytes, what they cover and the setter's term, or null. */
+  async topicState(topic: string): Promise<TopicStateValue | null> {
+    const state = await this.stateFor(topic);
+    return state ? { bytes: Buffer.from(state.data, 'base64'), covers: state.covers, term: state.term } : null;
+  }
+
+  /**
+   * The leader sets the topic's state (`data` base64; `bytes` its decoded
+   * size). Refused when larger than the topic's `maxBytes`, or by the store's
+   * fence: only the current leader, naming its current term. On success, this
+   * instance keeps a copy, the others are told, and waiting subscribers get it.
+   */
+  async setState(connectionId: string, topic: string, term: number, covers: string, data: string, bytes: number): Promise<SetStateResult> {
+    const rule = this.ruleFor(topic)?.state;
+    if (!rule) return { ok: false, error: 'invalid' };
+    if (bytes > rule.maxBytes) return { ok: false, error: 'too_large' };
+    const now = Date.now();
+    let answer: StateAnswer | undefined;
+    if (this.mode === 'memory') {
+      answer = boardSetState(this.board(topic), connectionId, term, covers, data, rule.keepMs, now);
+    } else {
+      if (this.mode === 'redis') {
+        const reply = await this.redis!.run(topic, ['state', String(now), String(LEADERSHIP_KEY_TTL_MS), connectionId, String(term), covers, data, String(rule.keepMs)]);
+        if (reply !== undefined) answer = stateAnswerOf(reply);
+      }
+      // Transport only (or Redis down): fenced by what this instance knows.
+      if (!answer) {
+        const known = this.known.get(topic);
+        answer = known?.leader?.connectionId === connectionId && known.term === term
+          ? { ok: true, term }
+          : { ok: false, term: known?.term ?? 0, ...(known?.leader ? { leader: { ...known.leader } } : {}) };
+      }
+      if (answer.ok) {
+        const previous = this.copies.get(topic);
+        if (previous?.timer) clearTimeout(previous.timer);
+        this.copies.set(topic, { state: { data, covers, term }, keepMs: rule.keepMs });
+        void this.options.cluster?.send({ op: 'state.changed', from: this.options.tag, topic, term, covers });
+      }
+    }
+    if (answer.ok) {
+      this.wanted.delete(topic);
+      this.deliverWaiting(topic, { data, covers, term });
+    }
+    return answer;
+  }
+
+  /**
+   * A joiner was told `state: null`: it waits for the next state the leader
+   * sets; and the leader — unless it is the joiner — is asked for one
+   * (`stateWanted`, once per term until a state is set).
+   */
+  awaitState(connectionId: string, topic: string): void {
+    let set = this.waiting.get(topic);
+    if (!set) { set = new Set(); this.waiting.set(topic, set); }
+    set.add(connectionId);
+    this.askLeader(topic);
+  }
+
+  /** Ask the topic's leader for its state, when a subscriber other than the leader is waiting. */
+  private askLeader(topic: string): void {
+    const known = this.known.get(topic);
+    const leader = known?.leader?.connectionId;
+    if (!known || !leader) return;
+    const waiting = this.waiting.get(topic);
+    if (!waiting || [...waiting].every((id) => id === leader)) return;
+    if (this.joined.get(leader)?.has(topic)) {
+      this.pushStateWanted(topic, leader);
+      return;
+    }
+    if (this.wanted.get(topic) === known.term) return;
+    this.wanted.set(topic, known.term);
+    void this.options.cluster?.send({ op: 'state.wanted', from: this.options.tag, topic, leader });
+  }
+
+  /**
+   * Tell the leader's connection, when it is here, that its state is wanted:
+   * once per term until a state is set. In transport mode an instance holding
+   * a copy is not asked again (the copy is moved to the others in a later step).
+   */
+  private pushStateWanted(topic: string, leader: string): void {
+    if (!this.joined.get(leader)?.has(topic)) return;
+    const known = this.known.get(topic);
+    if (!known || known.leader?.connectionId !== leader) return;
+    if (this.mode === 'transport' && this.copies.has(topic)) return;
+    if (this.wanted.get(topic) === known.term) return;
+    this.wanted.set(topic, known.term);
+    debug('[leadership] topic=%s stateWanted leader=%s', topic, leader);
+    getConnection(leader)?.push(stateWantedFrame(topic));
+  }
+
+  /** Waiting subscribers here receive `state`, and wait no more. */
+  private deliverWaiting(topic: string, state: TopicState): void {
+    const waiting = this.waiting.get(topic);
+    if (!waiting) return;
+    this.waiting.delete(topic);
+    const frame = stateFrame(topic, state);
+    for (const id of waiting) getConnection(id)?.push(frame);
+  }
+
+  /** Another instance's leader set the state: an older copy here is dropped; with Redis, waiting subscribers here get it. */
+  private stateChanged(message: ClusterMessage): void {
+    const { topic, term } = message as ClusterMessage & { topic?: unknown; term?: unknown };
+    if (typeof topic !== 'string' || typeof term !== 'number') return;
+    const copy = this.copies.get(topic);
+    if (copy && copy.state.term <= term) {
+      if (copy.timer) clearTimeout(copy.timer);
+      this.copies.delete(topic);
+    }
+    this.wanted.delete(topic);
+    if (this.mode === 'redis' && this.waiting.has(topic)) {
+      void this.stateFor(topic).then((state) => { if (state) this.deliverWaiting(topic, state); });
+    }
+  }
+
+  /**
+   * Transport mode: this instance's copy stays while the topic has members
+   * anywhere; once it has none, it is kept for `keepMs`, then dropped.
+   */
+  private keepCopy(topic: string): void {
+    const copy = this.copies.get(topic);
+    if (!copy) return;
+    if (this.membersOf(topic).length > 0) {
+      if (copy.timer) { clearTimeout(copy.timer); delete copy.timer; }
+      return;
+    }
+    if (copy.keepMs <= 0) { this.copies.delete(topic); return; }
+    if (copy.timer) return;
+    copy.timer = setTimeout(() => {
+      this.timers.delete(copy.timer!);
+      if (this.copies.get(topic) === copy) this.copies.delete(topic);
+    }, copy.keepMs);
+    copy.timer.unref?.();
+    this.timers.add(copy.timer);
+  }
+
+  /** Memory mode: a state kept after the last member left is dropped when its keep runs out. */
+  private dropKeptStateAt(topic: string): void {
+    const until = this.boards.get(topic)?.state?.until;
+    if (until === undefined) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      const board = this.boards.get(topic);
+      if (board) boardGetState(board, Date.now());
+    }, Math.max(0, until - Date.now()) + 1);
+    timer.unref?.();
+    this.timers.add(timer);
+  }
+
   // ── The sweep ─────────────────────────────────────────────────────────
 
   private async reap(topic: string, gone: readonly string[]): Promise<void> {
@@ -460,6 +714,7 @@ export class Leadership {
     } else if (this.mode === 'memory') {
       const outcome = boardReap(this.board(topic), gone, now);
       this.accept(topic, outcome.term, outcome.leader);
+      this.dropKeptStateAt(topic);
     } else {
       const board = this.boards.get(topic);
       if (board) board.members = board.members.filter((m) => memberLive(m, now));

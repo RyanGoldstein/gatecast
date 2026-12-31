@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use crate::json::{Map, Value};
 
 /// The Redis script both runtimes run: `join`, `leave`, `reap`, `read`,
-/// `instances` (see its header). TypeScript loads the same file.
+/// `instances`, `state`, `getstate` (see its header). TypeScript loads the same file.
 pub const LEADERSHIP_LUA: &str = include_str!("leadership.lua");
 
 /// How long a topic's keys live untouched. ⇄ TypeScript `LEADERSHIP_KEY_TTL_MS`.
@@ -44,9 +44,17 @@ pub struct LeadershipRule {
     pub pattern: String,
     pub eligible: Eligible,
     pub grace_ms: f64,
-    /// The leader-held state (a later step): parsed and checked, not yet used.
-    pub state_max_bytes: u64,
-    pub state_keep_ms: f64,
+    /// The topic state's settings; `None`: the topic has no state.
+    pub state: Option<StateRule>,
+}
+
+/// A led topic's state settings (docs/LEADERSHIP.md). ⇄ TypeScript `LeadershipRule.state`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateRule {
+    /// The largest state accepted, in bytes.
+    pub max_bytes: u64,
+    /// How long the state is kept after the last member leaves (0: dropped then).
+    pub keep_ms: f64,
 }
 
 /// Every route's rules, in the router's precedence (first match wins).
@@ -128,25 +136,32 @@ pub fn leadership_rules(option: Option<&Value>) -> Result<Vec<LeadershipRule>, S
             Some(v) => number(v).filter(|n| *n >= 0.0).ok_or_else(|| format!("{at}.graceMs must be a number of milliseconds, 0 or more"))?,
         };
         let state = match field(settings, "state") {
-            None => &empty,
-            Some(Value::Object(object)) => object,
-            Some(_) => return Err(format!("{at}.state must be an object")),
+            None => None,
+            Some(Value::Bool(true)) => Some(&empty),
+            Some(Value::Object(object)) => Some(object),
+            Some(_) => return Err(format!("{at}.state must be an object or true")),
         };
-        if let Some(key) = state.keys().find(|k| !matches!(k.as_str(), "maxBytes" | "keepMs")) {
-            return Err(format!("{at}.state: unknown field \"{key}\""));
-        }
-        let state_max_bytes = match field(state, "maxBytes") {
-            None => DEFAULT_STATE_MAX_BYTES,
-            Some(v) => number(v)
-                .filter(|n| *n > 0.0 && n.fract() == 0.0)
-                .map(|n| n as u64)
-                .ok_or_else(|| format!("{at}.state.maxBytes must be a whole number of bytes, more than 0"))?,
+        let state = match state {
+            None => None,
+            Some(state) => {
+                if let Some(key) = state.keys().find(|k| !matches!(k.as_str(), "maxBytes" | "keepMs")) {
+                    return Err(format!("{at}.state: unknown field \"{key}\""));
+                }
+                let max_bytes = match field(state, "maxBytes") {
+                    None => DEFAULT_STATE_MAX_BYTES,
+                    Some(v) => number(v)
+                        .filter(|n| *n > 0.0 && n.fract() == 0.0)
+                        .map(|n| n as u64)
+                        .ok_or_else(|| format!("{at}.state.maxBytes must be a whole number of bytes, more than 0"))?,
+                };
+                let keep_ms = match field(state, "keepMs") {
+                    None => 0.0,
+                    Some(v) => number(v).filter(|n| *n >= 0.0).ok_or_else(|| format!("{at}.state.keepMs must be a number of milliseconds, 0 or more"))?,
+                };
+                Some(StateRule { max_bytes, keep_ms })
+            }
         };
-        let state_keep_ms = match field(state, "keepMs") {
-            None => 0.0,
-            Some(v) => number(v).filter(|n| *n >= 0.0).ok_or_else(|| format!("{at}.state.keepMs must be a number of milliseconds, 0 or more"))?,
-        };
-        rules.push(LeadershipRule { pattern: pattern.clone(), eligible, grace_ms, state_max_bytes, state_keep_ms });
+        rules.push(LeadershipRule { pattern: pattern.clone(), eligible, grace_ms, state });
     }
     Ok(rules)
 }
@@ -248,6 +263,18 @@ impl Outcome {
     }
 }
 
+/// A topic's state as a store keeps it. ⇄ TypeScript `StoredState`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredState {
+    /// The bytes, base64.
+    pub data: String,
+    pub covers: String,
+    pub term: u64,
+    pub keep_ms: f64,
+    /// Once nobody is left: kept until then.
+    pub until: Option<f64>,
+}
+
 /// One topic's membership. ⇄ TypeScript `Board`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Board {
@@ -255,6 +282,8 @@ pub struct Board {
     pub term: u64,
     pub leader: Option<LeaderId>,
     pub members: Vec<Member>,
+    /// The leader-held state, when one was set.
+    pub state: Option<StoredState>,
 }
 
 /// A joiner: everything but its place.
@@ -274,7 +303,45 @@ impl Board {
             self.term += 1;
             self.leader = next;
         }
+        self.settle_state(now);
         Outcome { changed, term: self.term, leader: self.leader.clone() }
+    }
+
+    /// The state after a step: kept with members; with none, dropped or kept
+    /// for its `keep_ms` from then; a countdown that ran out drops it.
+    /// ⇄ TypeScript `settleState`, Lua `settle_state`.
+    fn settle_state(&mut self, now: f64) {
+        let Some(state) = self.state.as_mut() else { return };
+        if state.until.is_some_and(|until| until <= now) {
+            self.state = None;
+            return;
+        }
+        if !self.members.is_empty() {
+            state.until = None;
+        } else if state.keep_ms <= 0.0 {
+            self.state = None;
+        } else if state.until.is_none() {
+            state.until = Some(now + state.keep_ms);
+        }
+    }
+
+    /// The leader sets the state: only the current leader, naming its
+    /// current term. ⇄ TypeScript `boardSetState`, Lua `state`.
+    pub fn set_state(&mut self, connection_id: &str, term: u64, covers: &str, data: &str, keep_ms: f64, now: f64) -> StateAnswer {
+        self.settle_state(now);
+        if self.leader.as_ref().map(|l| l.connection_id.as_str()) != Some(connection_id) || self.term != term {
+            return StateAnswer { ok: false, term: self.term, leader: self.leader.clone() };
+        }
+        self.state = Some(StoredState { data: data.to_string(), covers: covers.to_string(), term, keep_ms, until: None });
+        self.settle_state(now);
+        StateAnswer { ok: true, term, leader: None }
+    }
+
+    /// The state, or `None`: none set, dropped, or its keep ran out.
+    /// ⇄ TypeScript `boardGetState`, Lua `getstate`.
+    pub fn get_state(&mut self, now: f64) -> Option<TopicState> {
+        self.settle_state(now);
+        self.state.as_ref().map(|s| TopicState { data: s.data.clone(), covers: s.covers.clone(), term: s.term })
     }
 
     /// ⇄ TypeScript `boardJoin`, Lua `join`.
@@ -340,10 +407,281 @@ impl Board {
     }
 }
 
-/// A topic's three Redis keys (members, details, state). ⇄ TypeScript `leadershipKeys`.
-pub fn redis_keys(key_base: &str, topic: &str) -> [String; 3] {
+/// A topic's four Redis keys (members, details, leader state, topic state).
+/// ⇄ TypeScript `leadershipKeys`.
+pub fn redis_keys(key_base: &str, topic: &str) -> [String; 4] {
     let base = format!("{key_base}:lead:{{{topic}}}");
-    [format!("{base}:m"), format!("{base}:d"), format!("{base}:s")]
+    [format!("{base}:m"), format!("{base}:d"), format!("{base}:s"), format!("{base}:t")]
+}
+
+// ── The topic state ──────────────────────────────────────────────────────
+
+/// A topic's state as served: the bytes (base64), the replay id they cover,
+/// the setter's term. ⇄ TypeScript `TopicState`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicState {
+    pub data: String,
+    pub covers: String,
+    pub term: u64,
+}
+
+impl TopicState {
+    /// The Lua `getstate` reply (`{ data, covers, term }` or `null`).
+    pub fn from_lua(value: &Value) -> Option<TopicState> {
+        let Value::Object(object) = value else { return None };
+        match (object.get("data"), object.get("covers"), object.get("term").and_then(number)) {
+            (Some(Value::String(data)), Some(Value::String(covers)), Some(term)) => {
+                Some(TopicState { data: data.clone(), covers: covers.clone(), term: term as u64 })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What setting the state answers. ⇄ TypeScript `StateAnswer`, Lua `state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateAnswer {
+    pub ok: bool,
+    /// The leader's term: the one set (ok), or the current one (refused).
+    pub term: u64,
+    /// Refused: who leads now.
+    pub leader: Option<LeaderId>,
+}
+
+impl StateAnswer {
+    /// The Lua `state` reply (`{ ok, term, leader?: { c, p? } }`).
+    pub fn from_lua(value: &Value) -> Option<StateAnswer> {
+        let Value::Object(object) = value else { return None };
+        let ok = matches!(object.get("ok"), Some(Value::Bool(true)));
+        let outcome = Outcome::from_lua(value)?;
+        Some(StateAnswer { ok, term: outcome.term, leader: if ok { None } else { outcome.leader } })
+    }
+}
+
+/// `state` as a client is told: `{ dataBase64, covers, term }`, or null. ⇄ TypeScript `wireState`.
+pub fn wire_state(state: Option<&TopicState>) -> Value {
+    let Some(state) = state else { return Value::Null };
+    let mut object = Map::new();
+    object.insert("dataBase64".into(), Value::String(state.data.clone()));
+    object.insert("covers".into(), Value::String(state.covers.clone()));
+    object.insert("term".into(), Value::Number(state.term.to_string()));
+    Value::Object(object)
+}
+
+/// The frame carrying a topic's state (or `null`). ⇄ TypeScript `stateFrame`.
+pub fn state_frame(topic: &str, state: Option<&TopicState>) -> String {
+    let mut object = Map::new();
+    object.insert("topic".into(), Value::String(topic.to_string()));
+    object.insert("action".into(), Value::String("state".into()));
+    object.insert("state".into(), wire_state(state));
+    Value::Object(object).to_string()
+}
+
+/// The frame asking a leader to set its state now. ⇄ TypeScript `stateWantedFrame`.
+pub fn state_wanted_frame(topic: &str) -> String {
+    let mut object = Map::new();
+    object.insert("topic".into(), Value::String(topic.to_string()));
+    object.insert("action".into(), Value::String("stateWanted".into()));
+    object.insert("stateWanted".into(), Value::Bool(true));
+    Value::Object(object).to_string()
+}
+
+/// What a joiner of a topic with state is sent before its reply, and the
+/// reply's `data` (`{ replayed, gap? }`), when it has one. ⇄ TypeScript `StateJoin`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateJoin {
+    pub frames: Vec<String>,
+    pub resumed: Option<Map>,
+}
+
+fn resumed(replayed: usize, gap: bool) -> Map {
+    let mut data = Map::new();
+    data.insert("replayed".into(), Value::Number(replayed.to_string()));
+    if gap {
+        data.insert("gap".into(), Value::Bool(true));
+    }
+    data
+}
+
+/// A joiner that gets the state: the state, then the replay after `covers`
+/// (`after_covers`: `Some(frames)`, or `None` for a gap). With no state:
+/// `state: null`, and a gap when a resume was given. ⇄ TypeScript `joinWithState`.
+pub fn join_with_state(topic: &str, state: Option<&TopicState>, resume_given: bool, after_covers: Option<Vec<String>>) -> StateJoin {
+    let Some(state) = state else {
+        return StateJoin { frames: vec![state_frame(topic, None)], resumed: resume_given.then(|| resumed(0, true)) };
+    };
+    match after_covers {
+        Some(frames) => {
+            let n = frames.len();
+            let mut all = vec![state_frame(topic, Some(state))];
+            all.extend(frames);
+            StateJoin { frames: all, resumed: Some(resumed(n, false)) }
+        }
+        None => StateJoin { frames: vec![state_frame(topic, Some(state))], resumed: Some(resumed(0, true)) },
+    }
+}
+
+// ── Live messages held for a joiner ──────────────────────────────────────
+
+/// The most live messages held for one joiner while its state and replay are
+/// prepared, when replay does not record the topic (otherwise replay's own
+/// `maxMessages` for it). ⇄ TypeScript `DEFAULT_HOLD_MAX`.
+pub const DEFAULT_HOLD_MAX: usize = 1000;
+
+/// Which held live messages a joiner is sent once its state and replay are:
+/// by position in the queue, in order. `queued` holds each message's replay id
+/// (`None` when replay did not record it); `covered` the ids already sent or
+/// included (the replay frames sent, the state's `covers` or the resume's
+/// `since`). Everything up to the last covered one in the queue was recorded
+/// before the replay was read, so it is in the state or the replay: dropped,
+/// as is any later covered one. ⇄ TypeScript `heldToRelease`.
+pub fn held_to_release(queued: &[Option<&str>], covered: &[String]) -> Vec<usize> {
+    let is_covered = |id: &Option<&str>| id.is_some_and(|id| covered.iter().any(|c| c == id));
+    let last = queued.iter().rposition(is_covered);
+    queued
+        .iter()
+        .enumerate()
+        .filter(|(i, id)| last.is_none_or(|last| *i > last) && !is_covered(id))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The replay ids in `frames` (recorded messages, as sent). ⇄ TypeScript `frameIds`.
+pub fn frame_ids(frames: &[String]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|f| match crate::json::parse(f) {
+            Some(Value::Object(o)) => match o.get("id") {
+                Some(Value::String(id)) => Some(id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+// ── Transport-only member lists ──────────────────────────────────────────
+
+/// The most bytes one `members` cluster message takes, serialized.
+/// ⇄ TypeScript `MEMBERS_MESSAGE_MAX_BYTES`.
+pub const MEMBERS_MESSAGE_MAX_BYTES: usize = 6000;
+
+/// Room kept for `round`, `part` and `parts` in a message that is one of several.
+const PART_FIELDS_BYTES: usize = 64;
+
+fn members_envelope(from: &str, full: bool) -> Map {
+    let mut message = Map::new();
+    message.insert("op".into(), Value::String("members".into()));
+    message.insert("from".into(), Value::String(from.to_string()));
+    message.insert("full".into(), Value::Bool(full));
+    message
+}
+
+/// One topic's members, as `members_messages` takes them: the topic, its
+/// members as the wire writes them (`{ c, p?, e, j, h? }`), and its term.
+pub type TopicMembers = (String, Vec<Value>, u64);
+
+/// An instance's members as `members` cluster messages, each at most
+/// `max_bytes` serialized (a single larger member goes alone); several carry
+/// `round`, `part` and `parts`. ⇄ TypeScript `membersMessages`.
+pub fn members_messages(from: &str, full: bool, topics: &[TopicMembers], round: u64, max_bytes: usize) -> Vec<Map> {
+    let mut empty = members_envelope(from, full);
+    empty.insert("topics".into(), Value::Object(Map::new()));
+    let budget = max_bytes as i64 - Value::Object(empty).to_string().len() as i64 - PART_FIELDS_BYTES as i64;
+    let mut parts: Vec<Vec<(String, Vec<Value>, u64)>> = Vec::new();
+    let mut current: Vec<(String, Vec<Value>, u64)> = Vec::new();
+    let mut size: i64 = 0;
+    for (topic, members, term) in topics {
+        let overhead = (Value::String(topic.clone()).to_string().len() + format!(":{{\"members\":[],\"term\":{term}}}").len()) as i64;
+        let mut open = false;
+        let open_entry = |current: &mut Vec<(String, Vec<Value>, u64)>, parts: &mut Vec<Vec<(String, Vec<Value>, u64)>>, size: &mut i64, extra: i64| {
+            let comma = i64::from(!current.is_empty());
+            if *size + comma + overhead + extra > budget && !current.is_empty() {
+                parts.push(std::mem::take(current));
+                *size = 0;
+            }
+            *size += i64::from(!current.is_empty()) + overhead;
+            current.push((topic.clone(), Vec::new(), *term));
+        };
+        if members.is_empty() {
+            open_entry(&mut current, &mut parts, &mut size, 0);
+        }
+        for member in members {
+            let bytes = member.to_string().len() as i64;
+            if open {
+                let entry = current.last().expect("an open entry");
+                let need = i64::from(!entry.1.is_empty()) + bytes;
+                if size + need > budget {
+                    parts.push(std::mem::take(&mut current));
+                    size = 0;
+                    open = false;
+                }
+            }
+            if !open {
+                open_entry(&mut current, &mut parts, &mut size, bytes);
+                open = true;
+            }
+            let entry = current.last_mut().expect("an open entry");
+            size += i64::from(!entry.1.is_empty()) + bytes;
+            entry.1.push(member.clone());
+        }
+    }
+    if !current.is_empty() || parts.is_empty() {
+        parts.push(current);
+    }
+    let count = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(n, part)| {
+            let mut message = members_envelope(from, full);
+            if count > 1 {
+                message.insert("round".into(), Value::Number(round.to_string()));
+                message.insert("part".into(), Value::Number(n.to_string()));
+                message.insert("parts".into(), Value::Number(count.to_string()));
+            }
+            let mut topics = Map::new();
+            for (topic, members, term) in part {
+                let mut entry = Map::new();
+                entry.insert("members".into(), Value::Array(members));
+                entry.insert("term".into(), Value::Number(term.to_string()));
+                topics.insert(topic, Value::Object(entry));
+            }
+            message.insert("topics".into(), Value::Object(topics));
+            message
+        })
+        .collect()
+}
+
+/// The parts of one round put back together, in part order: a topic's
+/// members concatenated, its term the highest. ⇄ TypeScript `mergeMemberParts`.
+pub fn merge_member_parts(parts: &[&Map]) -> Map {
+    let mut merged = Map::new();
+    for topics in parts {
+        for (topic, value) in topics.iter() {
+            let Value::Object(entry) = value else { continue };
+            let Some(Value::Array(members)) = entry.get("members") else { continue };
+            let term = entry.get("term").and_then(number).unwrap_or(0.0);
+            match merged.get_mut(topic) {
+                Some(Value::Object(into)) => {
+                    if let Some(Value::Array(list)) = into.get_mut("members") {
+                        list.extend(members.iter().cloned());
+                    }
+                    let before = into.get("term").and_then(number).unwrap_or(0.0);
+                    if term > before {
+                        into.insert("term".into(), Value::Number(format!("{}", term as u64)));
+                    }
+                }
+                _ => {
+                    let mut entry = Map::new();
+                    entry.insert("members".into(), Value::Array(members.clone()));
+                    entry.insert("term".into(), Value::Number(format!("{}", term as u64)));
+                    merged.insert(topic.clone(), Value::Object(entry));
+                }
+            }
+        }
+    }
+    merged
 }
 
 // ── The wire ─────────────────────────────────────────────────────────────

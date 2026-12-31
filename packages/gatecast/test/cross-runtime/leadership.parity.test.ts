@@ -9,6 +9,12 @@
  * A Redis transport would make Redis the store (leadership's Redis mode), and
  * the fake Redis has no EVAL; the live Redis suites cover that mode.
  *
+ * With `LEADERSHIP_REDIS_URL` set (a scratch Redis), the same pair on the
+ * Redis transport — Redis the store — share a topic's state: a joiner on one
+ * runtime receives the state its leader set on the other, then the replay
+ * after it; a waiting subscriber is sent it; and the publish ack carries the
+ * replay id.
+ *
  * Needs the Rust binary (`cargo build -p gatecast-server`); skipped without it.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -101,7 +107,7 @@ function fakeElasticsearch(): { server: HttpServer; docs: Map<string, Doc> } {
 
 // ── Clients ───────────────────────────────────────────────────────────────
 
-interface Client { id: string; send(f: Frame): void; frames: Frame[]; leader(): Frame | null | undefined; close(): void }
+interface Client { id: string; hello: Frame; send(f: Frame): void; frames: Frame[]; leader(): Frame | null | undefined; close(): void }
 
 /** A raw-protocol client; `leader()` is the last leader it was told (reply or push). */
 async function socket(url: string): Promise<Client> {
@@ -116,7 +122,7 @@ async function socket(url: string): Promise<Client> {
   await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = () => reject(new Error(`ws ${url}`)); });
   await until(() => frames.length > 0, 'greeting');
   const hello = frames.shift()!;
-  return { id: hello.connectionId as string, send: (f) => ws.send(JSON.stringify(f)), frames, leader: () => leader, close: () => ws.close() };
+  return { id: hello.connectionId as string, hello, send: (f) => ws.send(JSON.stringify(f)), frames, leader: () => leader, close: () => ws.close() };
 }
 
 async function subscribe(client: Client, topic: string): Promise<Frame> {
@@ -217,4 +223,125 @@ describe.runIf(rustBuilt)('topic leadership across runtimes (transport-only)', (
     expect((await ts.leader('doc.1'))!.term).toBeGreaterThan(term);
     for (const client of [a, b, c]) client.close();
   }, 30_000);
+});
+
+const REDIS_URL = process.env.LEADERSHIP_REDIS_URL;
+
+async function reply(client: Client, frame: Frame): Promise<Frame> {
+  client.send(frame);
+  await until(() => client.frames.some((f) => f._ref === frame._ref), `reply ${String(frame._ref)}`);
+  return client.frames.find((f) => f._ref === frame._ref)!;
+}
+
+describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', () => {
+  const keyPrefix = `gc-leader-parity-${Date.now().toString(36)}:`;
+  const STATE_LEADERSHIP = { topics: { 'doc.*': { state: { maxBytes: 64 } } } };
+  let ts: StartServerResult;
+  let rust: ChildProcess;
+  let rustLog = '';
+  let tsPort: number;
+  let rustPort: number;
+
+  beforeAll(async () => {
+    tsPort = await freePort();
+    ts = await startServer({
+      port: tsPort,
+      logPrefix: 'leadership-state-parity',
+      handlersDir: false,
+      builtinPlugins: true,
+      hooks: { messaging: true, replay: true, leadership: STATE_LEADERSHIP },
+      backends: { default: 'http://127.0.0.1:9' },
+      pubsubConfig: { redis: { url: REDIS_URL!, keyPrefix } },
+      callbackBaseUrl: `http://127.0.0.1:${tsPort}`,
+      clusterTiming: TIMING,
+    });
+
+    rustPort = await freePort();
+    const dir = mkdtempSync(join(tmpdir(), 'gc-leadership-state-'));
+    const config = join(dir, 'proxy.json');
+    writeFileSync(config, JSON.stringify({
+      port: rustPort,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: true, replay: true, leadership: STATE_LEADERSHIP }],
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      pubsub: { redis: { url: REDIS_URL, keyPrefix } },
+      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
+      clusterTiming: TIMING,
+    }));
+    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
+      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    });
+    // Both pods' cluster subscriptions are up before anyone joins.
+    await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill('SIGKILL');
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+
+  it('⚠ a joiner on Rust receives the state a TypeScript leader set, then the replay after it; both acks carry the replay id', async () => {
+    const a = await socket(`ws://127.0.0.1:${tsPort}/`);
+    expect((await subscribe(a, 'doc.1')).leader).toEqual({ connectionId: a.id, term: 1, you: true });
+    expect(a.frames.find((f) => f.action === 'state')).toEqual({ topic: 'doc.1', action: 'state', state: null });
+    const p1 = await reply(a, { topic: 'doc.1', n: 1, _ref: 'p1' });
+    expect(p1).toMatchObject({ action: 'published', data: { recipients: 0, id: expect.any(String) } });
+    const id1 = (p1.data as { id: string }).id;
+    expect(await reply(a, { topic: 'doc.1', action: 'state', dataBase64: 'AQID', covers: id1, term: 1, _ref: 'st' }))
+      .toEqual({ topic: 'doc.1', action: 'state', _ref: 'st', ok: true });
+    await reply(a, { topic: 'doc.1', n: 2, _ref: 'p2' });
+    // Replay writes to Redis are in the background.
+    await new Promise((r) => setTimeout(r, 200));
+
+    const b = await socket(`ws://127.0.0.1:${rustPort}/`);
+    const subscribed = await subscribe(b, 'doc.1');
+    expect(subscribed).toMatchObject({ data: { replayed: 1 }, leader: { connectionId: a.id, term: 1, you: false } });
+    const order = b.frames.map((f) => (f.action === 'state' ? 'state' : f.action === 'subscribed' ? 'reply' : `n${String(f.n)}`));
+    expect(order).toEqual(['state', 'n2', 'reply']);
+    expect(b.frames[0]).toEqual({ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: id1, term: 1 } });
+    // Rust's publish ack carries its replay id too.
+    expect(await reply(b, { topic: 'doc.1', n: 3, _ref: 'p3' })).toMatchObject({ action: 'published', data: { id: expect.any(String) } });
+    expect(await ts.topicState('doc.1')).toEqual({ bytes: Buffer.from([1, 2, 3]), covers: id1, term: 1 });
+    a.close(); b.close();
+  }, 20_000);
+
+  it('⚠ a TypeScript subscriber waits; the Rust leader is asked, uploads its state as bytes, and the waiting one is sent it', async () => {
+    const leader = await socket(`ws://127.0.0.1:${rustPort}/`);
+    expect((await subscribe(leader, 'doc.2')).leader).toEqual({ connectionId: leader.id, term: 1, you: true });
+    const waiting = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(waiting, 'doc.2');
+    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null }]);
+    await until(() => leader.frames.some((f) => f.action === 'stateWanted'), 'the Rust leader is asked');
+    expect(leader.frames.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.2', action: 'stateWanted', stateWanted: true }]);
+
+    const post = (who: Client, bytes: Buffer, headers: Record<string, string>) => fetch(String(who.hello.messageUrl), {
+      method: 'POST', body: bytes, headers: { 'content-type': 'application/octet-stream', 'gatecast-topic': 'doc.2', ...headers },
+    });
+    const big = await post(leader, Buffer.alloc(65), { 'gatecast-covers': 'x', 'gatecast-term': '1' });
+    expect([big.status, await big.json()]).toEqual([413, { topic: 'doc.2', action: 'error', error: 'too_large' }]);
+    const notLeader = await post(waiting, Buffer.from([9]), { 'gatecast-covers': 'x', 'gatecast-term': '1' });
+    expect([notLeader.status, await notLeader.json()]).toEqual([409, { topic: 'doc.2', action: 'error', error: 'not_leader', leader: { connectionId: leader.id, term: 1, you: false } }]);
+    // Both pods hand out pod-addressed message URLs; the Rust leader's,
+    // posted to the TypeScript pod, is forwarded to Rust.
+    expect(String(leader.hello.messageUrl)).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${rustPort}/_/i/[a-z0-9]+/message/${leader.id}$`));
+    expect(String(waiting.hello.messageUrl)).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${tsPort}/_/i/[a-z0-9]+/message/${waiting.id}$`));
+    const ok = await fetch(String(leader.hello.messageUrl).replace(`:${rustPort}/`, `:${tsPort}/`), {
+      method: 'POST', body: Buffer.from([0, 255, 7]),
+      headers: { 'content-type': 'application/octet-stream', 'gatecast-topic': 'doc.2', 'gatecast-covers': 'id-x', 'gatecast-term': '1' },
+    });
+    expect([ok.status, await ok.json()]).toEqual([200, { topic: 'doc.2', action: 'state', ok: true }]);
+    const sent = { topic: 'doc.2', action: 'state', state: { dataBase64: 'AP8H', covers: 'id-x', term: 1 } };
+    await until(() => waiting.frames.filter((f) => f.action === 'state').length === 2, 'the waiting subscriber is sent it');
+    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null }, sent]);
+    // A joiner on TypeScript reads it from Redis.
+    const joiner = await socket(`ws://127.0.0.1:${tsPort}/`);
+    await subscribe(joiner, 'doc.2');
+    expect(joiner.frames.find((f) => f.action === 'state')).toEqual(sent);
+    for (const c of [leader, waiting, joiner]) c.close();
+  }, 20_000);
 });

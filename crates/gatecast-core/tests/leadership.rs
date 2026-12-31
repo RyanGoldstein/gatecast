@@ -4,7 +4,8 @@
 #![allow(non_snake_case)]
 
 use gatecast_core::leadership::{
-    grace_hold, leadership_rules, pick_leader, redis_keys, rule_for, wire_leader, Board, Joiner, LeaderId, Member, Outcome,
+    frame_ids, grace_hold, held_to_release, join_with_state, leadership_rules, members_messages, merge_member_parts, pick_leader, redis_keys, rule_for, state_wanted_frame,
+    wire_leader, Board, Joiner, LeaderId, Member, Outcome, StateAnswer, TopicState, MEMBERS_MESSAGE_MAX_BYTES,
 };
 use serde_json::Value as J;
 
@@ -53,8 +54,14 @@ fn the_route_option_parses_or_names_what_is_wrong() {
                     assert_eq!(g.pattern, w["pattern"].as_str().unwrap());
                     assert_eq!(g.eligible.as_str(), w["eligible"].as_str().unwrap());
                     assert_eq!(g.grace_ms, w["graceMs"].as_f64().unwrap());
-                    assert_eq!(g.state_max_bytes, w["state"]["maxBytes"].as_u64().unwrap());
-                    assert_eq!(g.state_keep_ms, w["state"]["keepMs"].as_f64().unwrap());
+                    match w.get("state") {
+                        None => assert_eq!(g.state, None, "{}", case["option"]),
+                        Some(state) => {
+                            let got = g.state.expect("a state rule");
+                            assert_eq!(got.max_bytes, state["maxBytes"].as_u64().unwrap());
+                            assert_eq!(got.keep_ms, state["keepMs"].as_f64().unwrap());
+                        }
+                    }
                 }
             }
         }
@@ -106,6 +113,129 @@ fn redis_keys_share_the_topics_hash_tag() {
     }
 }
 
+fn topic_state(s: &J) -> Option<TopicState> {
+    s.as_object().map(|s| TopicState {
+        data: s["data"].as_str().unwrap().into(),
+        covers: s["covers"].as_str().unwrap().into(),
+        term: s["term"].as_u64().unwrap(),
+    })
+}
+
+#[test]
+fn the_topic_state_step_by_step_fenced_by_term_dropped_or_kept_after_the_last_member() {
+    for scenario in fixture()["stateBoards"].as_array().unwrap() {
+        let name = scenario["name"].as_str().unwrap();
+        let mut board = Board::default();
+        for (n, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
+            let now = step["now"].as_f64().unwrap_or(0.0);
+            match step["op"].as_str().unwrap() {
+                "setState" => {
+                    let got = board.set_state(
+                        step["connectionId"].as_str().unwrap(),
+                        step["term"].as_u64().unwrap(),
+                        step["covers"].as_str().unwrap(),
+                        step["data"].as_str().unwrap(),
+                        step["keepMs"].as_f64().unwrap(),
+                        now,
+                    );
+                    let a = &step["answer"];
+                    let want = StateAnswer {
+                        ok: a["ok"].as_bool().unwrap(),
+                        term: a["term"].as_u64().unwrap(),
+                        leader: a.get("leader").map(|l| LeaderId {
+                            connection_id: l["connectionId"].as_str().unwrap().into(),
+                            principal: l["principal"].as_str().map(String::from),
+                        }),
+                    };
+                    assert_eq!(got, want, "{name}, step {n}");
+                }
+                "getState" => assert_eq!(board.get_state(now), topic_state(&step["state"]), "{name}, step {n}"),
+                _ => assert_eq!(step_board(&mut board, step), outcome(&step["outcome"]), "{name}, step {n}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_joiner_is_sent_the_state_then_the_replay_after_it_or_a_gap_or_state_null() {
+    let f = fixture();
+    for case in f["joins"].as_array().unwrap() {
+        let state = topic_state(&case["state"]);
+        let after = case.get("afterCovers").and_then(|a| a.get("frames")).map(|frames| {
+            frames.as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        });
+        let got = join_with_state(case["topic"].as_str().unwrap(), state.as_ref(), case["resumeGiven"].as_bool().unwrap(), after);
+        let want: Vec<&str> = case["frames"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        assert_eq!(got.frames, want, "{case}");
+        assert_eq!(got.resumed.map(gatecast_core::json::Value::Object), case.get("resumed").map(core), "{case}");
+    }
+    assert_eq!(state_wanted_frame(f["wanted"]["topic"].as_str().unwrap()), f["wanted"]["frame"].as_str().unwrap());
+}
+
+#[test]
+fn transport_only_member_lists_go_in_parts_under_the_cap_and_come_back_whole() {
+    for case in fixture()["members"].as_array().unwrap() {
+        let topics: Vec<(String, Vec<gatecast_core::json::Value>, u64)> = case["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t[0].as_str().unwrap().to_string(), t[1]["members"].as_array().unwrap().iter().map(wire_member).collect(), t[1]["term"].as_u64().unwrap()))
+            .collect();
+        let max = case["maxBytes"].as_u64().map(|m| m as usize).unwrap_or(MEMBERS_MESSAGE_MAX_BYTES);
+        let messages = members_messages(case["from"].as_str().unwrap(), case["full"].as_bool().unwrap(), &topics, case["round"].as_u64().unwrap(), max);
+        let got: Vec<String> = messages.iter().map(|m| gatecast_core::json::Value::Object(m.clone()).to_string()).collect();
+        let want: Vec<&str> = case["messages"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+        assert_eq!(got, want, "{} round {}", case["from"], case["round"]);
+        let parts: Vec<&gatecast_core::json::Map> = messages
+            .iter()
+            .map(|m| match m.get("topics") {
+                Some(gatecast_core::json::Value::Object(t)) => t,
+                _ => panic!("no topics"),
+            })
+            .collect();
+        let merged = merge_member_parts(&parts);
+        assert_eq!(merged.len(), topics.len());
+        for ((topic, members, term), (merged_topic, entry)) in topics.iter().zip(merged.iter()) {
+            assert_eq!(topic, merged_topic);
+            let entry = entry.as_object().unwrap();
+            assert_eq!(entry.get("members"), Some(&gatecast_core::json::Value::Array(members.clone())));
+            assert_eq!(entry.get("term"), Some(&gatecast_core::json::Value::Number(term.to_string())));
+        }
+    }
+}
+
+/// A member as the wire writes it, `{ c, p?, e, j, h? }` in that order (serde_json sorts keys).
+fn wire_member(m: &J) -> gatecast_core::json::Value {
+    let mut object = gatecast_core::json::Map::new();
+    for key in ["c", "p", "e", "j", "h"] {
+        if let Some(v) = m.get(key) {
+            object.insert(key.into(), core(v));
+        }
+    }
+    gatecast_core::json::Value::Object(object)
+}
+
+fn step_board(board: &mut Board, step: &J) -> Outcome {
+    match step["op"].as_str().unwrap() {
+        "join" => {
+            let m = &step["member"];
+            let joiner = Joiner {
+                connection_id: m["connectionId"].as_str().unwrap().into(),
+                principal: m["principal"].as_str().map(String::from),
+                eligible: m["eligible"].as_bool().unwrap(),
+                instance: m["instance"].as_str().unwrap().into(),
+            };
+            board.join(&joiner, step["now"].as_f64().unwrap(), step["join"].as_f64())
+        }
+        "leave" => board.leave(step["connectionId"].as_str().unwrap(), step["holdUntil"].as_f64(), step["now"].as_f64().unwrap()),
+        "reap" => {
+            let dead: Vec<String> = step["dead"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().into()).collect();
+            board.reap(&dead, step["now"].as_f64().unwrap())
+        }
+        _ => board.read(),
+    }
+}
+
 #[test]
 fn the_state_machine_step_by_step() {
     for scenario in fixture()["boards"].as_array().unwrap() {
@@ -151,4 +281,19 @@ fn what_a_client_is_told() {
 fn a_route_with_a_malformed_option_is_refused_when_routes_are_parsed() {
     let err = gatecast_core::config::parse_routes(r#"[{"name":"docs","path":"/","leadership":{"topics":{"doc.*":{"eligible":"readers"}}}}]"#).unwrap_err();
     assert!(err.to_string().contains("ROUTES[0] (docs): leadership.topics[\"doc.*\"].eligible must be"), "{err}");
+}
+
+#[test]
+fn live_messages_held_for_a_joiner_are_released_without_what_it_already_has() {
+    let f = fixture();
+    let cases = f["held"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let queued: Vec<Option<&str>> = case["queued"].as_array().unwrap().iter().map(|q| q.as_str()).collect();
+        let covered: Vec<String> = case["covered"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+        let want: Vec<usize> = case["release"].as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as usize).collect();
+        assert_eq!(held_to_release(&queued, &covered), want, "{case}");
+    }
+    let frames = vec![r#"{"topic":"t","n":1,"id":"a"}"#.to_string(), r#"{"topic":"t","action":"state","state":null}"#.to_string(), "not json".to_string()];
+    assert_eq!(frame_ids(&frames), ["a"]);
 }

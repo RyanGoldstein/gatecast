@@ -209,7 +209,7 @@ interface ServerOptions {
 
   /**
    * The cluster (docs/CLUSTER.md): instances announce themselves over the
-   * transport and forward each other's pod-addressed callback URLs. Default
+   * transport and forward each other's pod-addressed callback and message URLs. Default
    * 'auto': on only when a route uses a feature that needs it (today a
    * route's `leadership`, docs/LEADERSHIP.md).
    */
@@ -815,6 +815,8 @@ to do**. The capability fields are new in 3.0 and all default to off:
 | `matchPrincipal` | — | Extra condition on **who** is asking |
 | `rpc` | server default | Per-connection RPC limits |
 | `backend` | `"default"` | Where matched requests are forwarded |
+| `replay` | off | Records topic messages so a client can resume with `since` |
+| `leadership` | off | One subscriber per topic leads, optionally holding the topic's state (below) |
 
 ```ts
 export default {
@@ -824,6 +826,8 @@ export default {
   pubsub: 'redis',          // cross-instance delivery
 } satisfies RouteHandler;
 ```
+
+`leadership: { topics: { '<glob>': { eligible?, graceMs?, state? } } }` leads every exact topic a glob matches (first match wins). `eligible` is `'writers'` (default: members allowed to publish to the topic) or `'all'`; `graceMs` (default 0) keeps a disconnected leader's place for its principal. `state: true` or `{ maxBytes?, keepMs? }` gives the topic a state only the leader sets (`{ action: 'state', dataBase64, covers, term }`, or a binary POST to its message URL) and that every newcomer receives before the messages after it; `maxBytes` defaults to 1 MiB, `keepMs` (how long the state outlives the topic's last member) to 0. `gateway.leader(topic)` and `gateway.topicState(topic)` read them on the server. See `docs/LEADERSHIP.md`.
 
 ### Matching on who is asking
 
@@ -1308,11 +1312,11 @@ Any JSON message with a string `topic` property is treated as a pub-sub message.
 ```json
 { "topic": "user.42", "action": "subscribed", "_ref": "abc123" }
 { "topic": "user.42", "action": "unsubscribed", "_ref": "def456" }
-{ "topic": "user.42", "action": "published", "_ref": "ghi789", "data": { "recipients": 3 } }
+{ "topic": "user.42", "action": "published", "_ref": "ghi789", "data": { "recipients": 3, "id": "lz3k…-1-a1b2c3" } }
 { "topic": "user.42", "action": "error", "_ref": "abc123", "data": "Forbidden" }
 ```
 
-`Forbidden` is the answer. `Unavailable` (with `retryAfterMs`) means the topic authorizer could not answer — a backend timing out, often a cold one — and is worth asking again: the browser client does so by itself for `subscribe` and `publish`, after `retryAfterMs` (capped at 30 s), up to `unavailableRetries` times (default 3, `0` to hand the refusal straight back). A refusal reaching the caller is an `Error` whose message is the reason and which carries `retryAfterMs` when the gateway sent one.
+`id` is the message's replay id, present when the route's `replay` recorded it. `Forbidden` is the answer. `Unavailable` (with `retryAfterMs`) means the topic authorizer could not answer — a backend timing out, often a cold one — and is worth asking again: the browser client does so by itself for `subscribe` and `publish`, after `retryAfterMs` (capped at 30 s), up to `unavailableRetries` times (default 3, `0` to hand the refusal straight back). A refusal reaching the caller is an `Error` whose message is the reason and which carries `retryAfterMs` when the gateway sent one.
 
 **Server to client (incoming topic message):**
 

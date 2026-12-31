@@ -232,6 +232,73 @@ struct Inner {
     senders: HashMap<String, Sender>,
     meta: HashMap<String, Meta>,
     decisions: TopicDecisionCache<TopicAuthDecision>,
+    /// Live messages held for joiners, by connection then exact topic, while
+    /// what goes before them is prepared ([`ControlPlane::hold_live`]).
+    holds: HashMap<String, HashMap<String, Hold>>,
+}
+
+/// A joiner's held live messages: `(replay id, frame)`, in order.
+struct Hold {
+    queue: Vec<(Option<String>, Bytes)>,
+    max: usize,
+    overflowed: bool,
+}
+
+impl Inner {
+    /// A live message on `topic` for connection `id`: sent, or queued while
+    /// held. Whether it went to a live connection. ⇄ TypeScript `pushLive`.
+    fn send_live(&mut self, id: &str, topic: &str, message_id: Option<&str>, payload: &Bytes) -> bool {
+        let Some(tx) = self.senders.get(id) else { return false };
+        let hold = if self.holds.is_empty() { None } else { self.holds.get_mut(id).and_then(|t| t.get_mut(topic)) };
+        let Some(hold) = hold else { return tx.send(payload.clone()).is_ok() };
+        if hold.queue.len() >= hold.max {
+            // Too many to keep: what was queued is dropped (the joiner is
+            // told of a gap) and holding goes on from this one.
+            hold.queue.clear();
+            hold.overflowed = true;
+        }
+        hold.queue.push((message_id.map(str::to_string), payload.clone()));
+        true
+    }
+
+    fn drop_hold(&mut self, id: &str, topic: &str) -> Option<Hold> {
+        let topics = self.holds.get_mut(id)?;
+        let hold = topics.remove(topic);
+        if topics.is_empty() {
+            self.holds.remove(id);
+        }
+        hold
+    }
+}
+
+/// Drops a joiner's hold if its subscribe ends without releasing it (the
+/// future dropped part-way): nothing is held back for good.
+struct HoldGuard<'a> {
+    plane: &'a ControlPlane,
+    id: &'a str,
+    topic: &'a str,
+    armed: bool,
+}
+
+impl Drop for HoldGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Ok(mut inner) = self.plane.inner.lock() {
+                inner.drop_hold(self.id, self.topic);
+            }
+        }
+    }
+}
+
+/// A recorded message's replay id.
+fn message_id(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(o) => match o.get("id") {
+            Some(Value::String(id)) => Some(id.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// What happened to a delivery, so the caller can answer with the right status.
@@ -270,6 +337,7 @@ impl ControlPlane {
                 senders: HashMap::new(),
                 meta: HashMap::new(),
                 decisions: TopicDecisionCache::new(rules::MAX_CACHED_DECISIONS),
+                holds: HashMap::new(),
             }),
             key: SigningKey::new(secret),
             prefixes: {
@@ -551,7 +619,7 @@ impl ControlPlane {
         // Recorded for replay — keeping the id the publishing instance gave it.
         let value = Value::Object(self.record(topic, message));
         let payload = Bytes::from(value.to_string());
-        let inner = self.inner.lock().expect("control plane lock");
+        let mut inner = self.inner.lock().expect("control plane lock");
         if let Some(signal) = as_signal(&payload) {
             return deliver_signal(&inner, topic, &signal.from, signal.to.as_deref(), &payload);
         }
@@ -559,10 +627,8 @@ impl ControlPlane {
         let recipients = recipients_timed(&inner.registry, topic, None);
         let found = recipients.len();
         for id in recipients {
-            if let Some(tx) = inner.senders.get(&id) {
-                if tx.send(payload.clone()).is_ok() {
-                    delivered += 1;
-                }
+            if inner.send_live(&id, topic, message_id(&value), &payload) {
+                delivered += 1;
             }
         }
         drop(inner);
@@ -786,6 +852,7 @@ impl ControlPlane {
             let subscriptions = inner.registry.subscriptions_of(id).len() as i64;
             inner.registry.remove(id);
             inner.senders.remove(id);
+            inner.holds.remove(id);
             if let Some(meta) = inner.meta.remove(id) {
                 // also cancels any pending expiry
                 let i = crate::telemetry::instruments();
@@ -857,6 +924,7 @@ impl ControlPlane {
                 gatecast_core::dp_debug!("[topics] removeSubscription connectionId={id} pattern={topic}");
             }
             inner.registry.unsubscribe(id, topic);
+            inner.drop_hold(id, topic);
             let mut byes = Vec::new();
             for stale in inner.registry.stale_meshes(id) {
                 byes.extend(leave_and_announce(&mut inner, id, &stale, "unsubscribed").map(|bye| (stale, bye)));
@@ -1052,6 +1120,30 @@ impl ControlPlane {
         let replay = self.replay.get().filter(|r| r.resumes(&route)).cloned();
         let pattern = gatecast_core::replay::is_topic_pattern(topic);
         let at = (replay.is_some() && pattern).then(now_millis);
+        // A resume: an id (one topic), or `{ topics, at }` (a pattern). One
+        // that cannot be read — or a shape for the other kind of topic — is a gap.
+        let since = since.filter(|s| match s {
+            Value::String(s) => !s.is_empty(),
+            Value::Object(_) => true,
+            _ => false,
+        });
+        // Live messages wait while what goes before them is prepared (an exact
+        // topic's resume, or its state and the replay after it): queued from
+        // the moment of subscribing, sent after it, without what it already
+        // carries.
+        let state_rule = self.leadership.get().and_then(|l| l.rule_for(topic)).is_some_and(|r| r.state.is_some());
+        let held = !pattern
+            && (since.is_some() || state_rule)
+            && self.hold_live(
+                id,
+                topic,
+                self.replay.get().and_then(|r| r.max_messages(topic)).unwrap_or(gatecast_core::leadership::DEFAULT_HOLD_MAX),
+            );
+        let mut guard = HoldGuard { plane: self, id, topic, armed: held };
+        let mut covered: Vec<String> = match since {
+            Some(Value::String(s)) => vec![s.clone()],
+            _ => Vec::new(),
+        };
         if !self.subscribe(id, topic) {
             return not_found(topic, reference);
         }
@@ -1061,18 +1153,13 @@ impl ControlPlane {
         i.subscriptions_active.add(1, &[]);
         let t = topic.to_string();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_subscribe(&t, &info).await });
-        // A resume: an id (one topic), or `{ topics, at }` (a pattern). One
-        // that cannot be read — or a shape for the other kind of topic — is a gap.
-        let since = since.filter(|s| match s {
-            Value::String(s) => !s.is_empty(),
-            Value::Object(_) => true,
-            _ => false,
-        });
+        let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
+        let mut frames: Vec<String> = Vec::new();
+        let mut resume_gap = false;
         let mut resumed = match since {
             None => None,
             Some(since) => {
-                let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
-                let frames = match (replay.as_ref(), since) {
+                let answer = match (replay.as_ref(), since) {
                     (None, _) => None,
                     (Some(replay), Value::String(since)) if !pattern => replay.since(topic, since, directed).await,
                     (Some(replay), since) if pattern => match gatecast_core::replay::pattern_since(since) {
@@ -1082,40 +1169,67 @@ impl ControlPlane {
                     _ => None,
                 };
                 let mut data = gatecast_core::json::Map::new();
-                match frames {
-                    Some(frames) => {
-                        // Sent before the reply, as TypeScript does.
-                        let inner = self.inner.lock().expect("control plane lock");
-                        if let Some(tx) = inner.senders.get(id) {
-                            for frame in &frames {
-                                let _ = tx.send(Bytes::from(frame.clone()));
-                            }
-                        }
-                        data.insert("replayed".into(), Value::Number(frames.len().to_string()));
+                match answer {
+                    Some(answer) => {
+                        data.insert("replayed".into(), Value::Number(answer.len().to_string()));
+                        frames = answer;
                     }
                     None => {
                         data.insert("replayed".into(), Value::Number("0".into()));
                         data.insert("gap".into(), Value::Bool(true));
+                        resume_gap = true;
                     }
                 }
                 Some(data)
             }
         };
-        if let Some(at) = at {
-            resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
-        }
         // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
         // Eligibility is the publish decision now; revocation ends it.
         let leader = match self.leadership.get().cloned() {
-            Some(leadership) => match leadership.rule_for(topic).map(crate::leadership::eligible_without_decision) {
-                Some(all) => {
-                    let eligible = all || self.decide(id, "publish", topic, None).await.allowed();
-                    Some(leadership.join(id, self.principal_of(id), topic, eligible).await)
+            Some(leadership) => match leadership.rule_for(topic).cloned() {
+                Some(rule) => {
+                    let eligible = crate::leadership::eligible_without_decision(&rule) || self.decide(id, "publish", topic, None).await.allowed();
+                    let leader = leadership.join(id, self.principal_of(id), topic, eligible).await;
+                    // The topic's state, for a joiner with no resume or one
+                    // that was a gap: the state, then the replay after what it
+                    // covers — or `null`, and the subscriber waits for the
+                    // next state the leader sets.
+                    if rule.state.is_some() && (since.is_none() || resume_gap) {
+                        let state = leadership.state_for(topic).await;
+                        let after_covers = match (&state, replay.as_ref()) {
+                            (Some(state), Some(replay)) => replay.since(topic, &state.covers, directed).await,
+                            _ => None,
+                        };
+                        let joined = gatecast_core::leadership::join_with_state(topic, state.as_ref(), since.is_some(), after_covers);
+                        frames = joined.frames;
+                        resumed = joined.resumed;
+                        if let Some(state) = &state {
+                            covered.push(state.covers.clone());
+                        }
+                        if state.is_none() {
+                            leadership.await_state(id, topic);
+                        }
+                    }
+                    Some(leader)
                 }
                 None => None,
             },
             None => None,
         };
+        // Sent before the reply, as TypeScript does; then the live messages
+        // that waited, without what was just sent. Too many to keep, and the
+        // joiner is told of a gap.
+        guard.armed = false;
+        if self.send_and_release(id, topic, frames, covered, held) {
+            let replayed = resumed.as_ref().and_then(|r| r.get("replayed").cloned()).unwrap_or(Value::Number("0".into()));
+            let mut data = gatecast_core::json::Map::new();
+            data.insert("replayed".into(), replayed);
+            data.insert("gap".into(), Value::Bool(true));
+            resumed = Some(data);
+        }
+        if let Some(at) = at {
+            resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
+        }
         gatecast_core::dp_debug!("[pubsub] subscribe connectionId={id} topic={topic}");
         match leader {
             None => reply_envelope(topic, "subscribed", reference, resumed.map(Value::Object)),
@@ -1126,6 +1240,40 @@ impl ControlPlane {
                 Value::Object(fields).to_string()
             }
         }
+    }
+
+    /// Start holding `topic`'s live messages for connection `id` (at most
+    /// `max`), while what a joiner is sent before them is prepared. False when
+    /// they already are (another subscribe of it is preparing). ⇄ TypeScript
+    /// `holdLive`.
+    fn hold_live(&self, id: &str, topic: &str, max: usize) -> bool {
+        let mut inner = self.inner.lock().expect("control plane lock");
+        let topics = inner.holds.entry(id.to_string()).or_default();
+        if topics.contains_key(topic) {
+            return false;
+        }
+        topics.insert(topic.to_string(), Hold { queue: Vec::new(), max: max.max(1), overflowed: false });
+        true
+    }
+
+    /// Send `frames`, then stop holding: what was queued, in order, without
+    /// what `covered` (ids already sent or included) and the frames show the
+    /// joiner has — all under one lock, so no live message overtakes them.
+    /// Whether the queue overflowed (a gap). ⇄ TypeScript `releaseLive`.
+    fn send_and_release(&self, id: &str, topic: &str, frames: Vec<String>, mut covered: Vec<String>, held: bool) -> bool {
+        covered.extend(gatecast_core::leadership::frame_ids(&frames));
+        let mut inner = self.inner.lock().expect("control plane lock");
+        let hold = if held { inner.drop_hold(id, topic) } else { None };
+        let Some(tx) = inner.senders.get(id) else { return false };
+        for frame in frames {
+            let _ = tx.send(Bytes::from(frame));
+        }
+        let Some(hold) = hold else { return false };
+        let ids: Vec<Option<&str>> = hold.queue.iter().map(|(id, _)| id.as_deref()).collect();
+        for i in gatecast_core::leadership::held_to_release(&ids, &covered) {
+            let _ = tx.send(hold.queue[i].1.clone());
+        }
+        hold.overflowed
     }
 
     /// `{action:"unsubscribe", topic}` — decided too, as in TypeScript.
@@ -1180,7 +1328,7 @@ impl ControlPlane {
             return refusal_reply(topic, reference, &decision);
         }
         let (delivered, found, stamped_value) = {
-            let inner = self.inner.lock().expect("control plane lock");
+            let mut inner = self.inner.lock().expect("control plane lock");
             let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
             // `echo: true`: the publisher's own connection gets a copy too (a
             // connection several tabs share); stripped from what is delivered.
@@ -1196,10 +1344,8 @@ impl ControlPlane {
             let recipients = recipients_timed(&inner.registry, topic, (!echo).then_some(id));
             let found = recipients.len();
             for recipient in recipients {
-                if let Some(tx) = inner.senders.get(&recipient) {
-                    if tx.send(stamped.clone()).is_ok() {
-                        delivered += 1;
-                    }
+                if inner.send_live(&recipient, topic, message_id(&stamped_value), &stamped) {
+                    delivered += 1;
                 }
             }
             (delivered, found, stamped_value)
@@ -1213,11 +1359,70 @@ impl ControlPlane {
         gatecast_core::dp_debug!("[pubsub] publish id={id} topic={topic} recipients={found}");
         let raw_message = message.clone();
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_publish(&raw_message, &info).await });
+        // The replay id, when replay recorded one: a leader can name its own
+        // last publish as its state's `covers` (docs/LEADERSHIP.md).
+        let recorded = match &stamped_value {
+            Value::Object(m) => m.get("id").filter(|id| matches!(id, Value::String(_))).cloned(),
+            _ => None,
+        };
         self.dispatch_topic(topic, &stamped_value);
         self.forward_content(topic, stamped_value);
         let mut data = gatecast_core::json::Map::new();
         data.insert("recipients".to_string(), Value::Number(delivered.to_string()));
+        if let Some(id) = recorded {
+            data.insert("id".to_string(), id);
+        }
         reply_envelope(topic, "published", reference, Some(Value::Object(data)))
+    }
+
+    /// `{ action: "state", topic, dataBase64, covers, term }` — the leader
+    /// sets its topic's state (docs/LEADERSHIP.md). `None` when the topic has
+    /// no state: then it is an ordinary publish, as before. Answers
+    /// `{ topic, action: "state", _ref, ok: true }` or `{ topic, action:
+    /// "error", _ref, error: "not_leader" (with `leader`) | "too_large" |
+    /// "invalid" }`. ⇄ TypeScript `handleSetState`.
+    pub async fn state_action(&self, id: &str, topic: &str, reference: Option<&str>, message: &gatecast_core::json::Map) -> Option<String> {
+        let leadership = self.leadership.get().cloned()?;
+        leadership.rule_for(topic)?.state?;
+        if !self.exists(id) {
+            return Some(not_found(topic, reference));
+        }
+        let term = match message.get("term") {
+            Some(Value::Number(n)) => n.parse::<f64>().ok().filter(|t| t.fract() == 0.0 && *t >= 0.0 && *t <= 9_007_199_254_740_991.0),
+            _ => None,
+        };
+        let (Some(Value::String(data)), Some(Value::String(covers)), Some(term)) = (message.get("dataBase64"), message.get("covers"), term) else {
+            return Some(state_reply(topic, reference, id, &crate::leadership::SetStateResult::Invalid));
+        };
+        let Some(bytes) = gatecast_core::base64::decode(data) else {
+            return Some(state_reply(topic, reference, id, &crate::leadership::SetStateResult::Invalid));
+        };
+        let result = leadership.set_state(id, topic, term as u64, covers, data, bytes.len()).await;
+        Some(state_reply(topic, reference, id, &result))
+    }
+
+    /// The leader-held state of `topic` (docs/LEADERSHIP.md), or `None`.
+    /// ⇄ TypeScript `gateway.topicState`.
+    pub async fn topic_state(&self, topic: &str) -> Option<crate::leadership::TopicStateValue> {
+        let leadership = self.leadership.get()?.clone();
+        leadership.topic_state(topic).await
+    }
+
+    /// The binary state upload (a message POST): set as `state_action` would,
+    /// answered with the HTTP status for it. ⇄ TypeScript `handleStateUpload`.
+    pub async fn state_upload(&self, id: &str, topic: &str, term: u64, covers: &str, body: &[u8]) -> (u16, String) {
+        let Some(leadership) = self.leadership.get().cloned() else {
+            return (400, state_reply(topic, None, id, &crate::leadership::SetStateResult::Invalid));
+        };
+        let data = gatecast_core::base64::encode(body);
+        let result = leadership.set_state(id, topic, term, covers, &data, body.len()).await;
+        let status = match result {
+            crate::leadership::SetStateResult::Ok { .. } => 200,
+            crate::leadership::SetStateResult::NotLeader { .. } => 409,
+            crate::leadership::SetStateResult::TooLarge => 413,
+            crate::leadership::SetStateResult::Invalid => 400,
+        };
+        (status, state_reply(topic, None, id, &result))
     }
 
     /// `{action:"auth", token}` — re-present a credential on a live connection.
@@ -1517,9 +1722,15 @@ impl ControlPlane {
         gatecast_core::messaging::callback_url(base_url, &prefixes.0, id, &self.key)
     }
 
+    /// Where the connection's client POSTs its messages. Pod-addressed, as
+    /// the callback URL, when the cluster can route to this instance
+    /// (docs/CLUSTER.md): any instance forwards it here.
     pub fn message_url(&self, base_url: &str, id: &str) -> String {
         let prefixes = self.prefixes.read().unwrap_or_else(|e| e.into_inner());
-        format!("{}{}/message/{}", base_url.trim_end_matches('/'), prefixes.1, id)
+        match self.routed_tag() {
+            Some(tag) => format!("{}{}/i/{tag}/message/{id}", base_url.trim_end_matches('/'), prefixes.1),
+            None => format!("{}{}/message/{}", base_url.trim_end_matches('/'), prefixes.1, id),
+        }
     }
 
     /// The prefixes of the surfaces hosting `callback` and `message`, so the
@@ -1667,7 +1878,8 @@ impl ControlPlane {
             )
             .await;
             let content_type = reply_headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
-            if self.push(&id, gatecast_core::rpc::format_for_push(content_type, &final_body).as_bytes()) {
+            let frame = Bytes::from(gatecast_core::rpc::format_for_push(content_type, &final_body));
+            if self.inner.lock().expect("control plane lock").send_live(&id, topic, message_id(&value), &frame) {
                 delivered += 1;
             }
         }
@@ -1688,14 +1900,12 @@ impl ControlPlane {
         let bytes = Bytes::from(value.to_string());
         let mut delivered = 0;
         let found = {
-            let inner = self.inner.lock().expect("control plane lock");
+            let mut inner = self.inner.lock().expect("control plane lock");
             let recipients = recipients_timed(&inner.registry, topic, None);
             let found = recipients.len();
             for id in recipients {
-                if let Some(tx) = inner.senders.get(&id) {
-                    if tx.send(bytes.clone()).is_ok() {
-                        delivered += 1;
-                    }
+                if inner.send_live(&id, topic, message_id(&value), &bytes) {
+                    delivered += 1;
                 }
             }
             found
@@ -1708,7 +1918,7 @@ impl ControlPlane {
     }
 
     pub fn publish(&self, topic: &str, sender_id: &str, is_internal: bool, body: &[u8]) -> Delivery {
-        let inner = self.inner.lock().expect("control plane lock");
+        let mut inner = self.inner.lock().expect("control plane lock");
         let author = match authorize_publish(&inner.registry, sender_id, None, is_internal) {
             Ok(author) => author,
             Err(PublishRefusal::Unattributable) => return Delivery::Unattributable,
@@ -1750,10 +1960,8 @@ impl ControlPlane {
         };
         let mut delivered = 0;
         for id in recipients_timed(&inner.registry, topic, exclude) {
-            if let Some(tx) = inner.senders.get(&id) {
-                if tx.send(message.clone()).is_ok() {
-                    delivered += 1;
-                }
+            if inner.send_live(&id, topic, message_id(&stamped_value), &message) {
+                delivered += 1;
             }
         }
         drop(inner);
@@ -1771,6 +1979,34 @@ fn denial(decision: &TopicAuthDecision) -> &'static str {
     } else {
         "denied"
     }
+}
+
+/// The reply to a state set: `{ topic, action: "state", _ref, ok: true }`, or
+/// `{ topic, action: "error", _ref, error, leader? }`. ⇄ TypeScript `setStateReply`.
+pub(crate) fn state_reply(topic: &str, reference: Option<&str>, recipient: &str, result: &crate::leadership::SetStateResult) -> String {
+    use crate::leadership::SetStateResult;
+    let mut fields = gatecast_core::json::Map::new();
+    fields.insert("topic".to_string(), Value::String(topic.to_string()));
+    fields.insert("action".to_string(), Value::String(if matches!(result, SetStateResult::Ok { .. }) { "state" } else { "error" }.into()));
+    if let Some(reference) = reference {
+        fields.insert("_ref".to_string(), Value::String(reference.to_string()));
+    }
+    match result {
+        SetStateResult::Ok { .. } => {
+            fields.insert("ok".to_string(), Value::Bool(true));
+        }
+        SetStateResult::NotLeader { term, leader } => {
+            fields.insert("error".to_string(), Value::String("not_leader".into()));
+            fields.insert("leader".to_string(), gatecast_core::leadership::wire_leader(leader.as_ref(), *term, recipient));
+        }
+        SetStateResult::TooLarge => {
+            fields.insert("error".to_string(), Value::String("too_large".into()));
+        }
+        SetStateResult::Invalid => {
+            fields.insert("error".to_string(), Value::String("invalid".into()));
+        }
+    }
+    Value::Object(fields).to_string()
 }
 
 fn not_found(topic: &str, reference: Option<&str>) -> String {

@@ -29,7 +29,7 @@ pub const LEASE_MS: u64 = 15_000;
 pub const HOP_HEADER: &str = "gatecast-hop";
 
 /// The endpoints a routed URL may name. ⇄ TypeScript `ROUTABLE_ENDPOINTS`.
-pub const ROUTABLE_ENDPOINTS: [&str; 1] = ["callback"];
+pub const ROUTABLE_ENDPOINTS: [&str; 2] = ["callback", "message"];
 
 /// The server's `cluster` setting: on, off, or (the default) on only when a
 /// route uses a feature that needs it. ⇄ TypeScript `ClusterSetting`

@@ -63,9 +63,9 @@ The instance named by the tag serves it as `{prefix}/callback/{connectionId}/{si
 - **Only to registered instances.** The destination is the base the instance announced (or leased), never an address taken from the URL, so the forwarder cannot be pointed at arbitrary hosts.
 - **Only endpoints the receiving surface itself serves.** A routed URL is matched as the endpoint it names: a surface that does not host `callback` neither serves nor forwards `/i/{tag}/callback/…`, so a public surface cannot reach another pod's internal one.
 - **The signature is checked by the instance that owns the connection**, with its own secret, as for any callback. A forwarder checks nothing but the route.
-- Today only `callback` is routable; later features add their own endpoints.
+- `callback` and `message` are routable: a connection's message POST (a topic state upload among them, docs/LEADERSHIP.md) reaches it through any pod as `{prefix}/i/{tag}/message/{connectionId}`. The route's auth is checked by the instance that owns the connection, on the forwarded request. Later features add their own endpoints.
 
-**Which callback URLs are pod-addressed:** with the cluster on, a transport and `callbackBaseUrl`, every connection's `callbackUrl` (the greeting's, and the one a directed transport records) takes the routed form, still on `callbackBaseUrl`. A backend may then post it to that pod directly, as before, or to any pod. Without `callbackBaseUrl` no other instance can reach this one, so URLs keep the plain form. The plain form is accepted in every case.
+**Which URLs are pod-addressed:** with the cluster on, a transport and `callbackBaseUrl`, every connection's `callbackUrl` (the greeting's, and the one a directed transport records) takes the routed form, still on `callbackBaseUrl`: a backend may post it to that pod directly, as before, or to any pod. The greeting's `messageUrl` takes it too, `{base}{prefix}/i/{tag}/message/{connectionId}`, on the base it always had (the address the client reached, or the `message` surface's own port), so a client behind a load balancer reaches its connection whichever pod answers. Without `callbackBaseUrl` no other instance can reach this one, so both keep the plain form. The plain form is accepted in every case.
 
 ## In code
 

@@ -52,7 +52,7 @@ A process with nothing in memory — a server-side subscriber after a restart �
 
 `data.gap: true` (with `replayed: 0`) when it cannot resume exactly: `since` is unknown or aged out, the topic is not recorded, or the route has no `replay`. The client then emits `gap` (`client.on('gap', topic => …)`; `useTopic`'s `onGap`) — the app reloads that topic's state. A subscribe without `since` is answered as before.
 
-A message published while the replay is being sent can arrive twice (live and replayed); the client drops a repeated id.
+Live messages on the topic published while the replay is read wait for it: the gateway subscribes the connection first, holds its live messages for that topic in a queue (bounded by the topic's `maxMessages`; past it, the reply says `gap: true`), and sends them after the replay, without the ones the replay already carried. A message from another instance that reaches this one only after the replay was sent can still arrive twice (live and replayed); the client drops a repeated id. Pattern resumes are not held.
 
 ### Patterns (`chat.*`)
 

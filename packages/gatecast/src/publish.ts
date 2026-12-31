@@ -1,6 +1,7 @@
 import { logError } from './log.js';
 import { recordForReplay } from './replay.js';
 import { findSubscribers } from './topics.js';
+import { pushLive } from './join-hold.js';
 import { deliverSignal, isSignal } from './peer-mesh.js';
 import { dispatchToTopicHandlers } from './topic-handlers.js';
 import { debug } from './debug.js';
@@ -28,7 +29,7 @@ export function publishToSubscribers(topic: string, message: Record<string, unkn
   const payload = JSON.stringify(recorded);
 
   for (const subscriber of subscribers) {
-    subscriber.push(payload);
+    pushLive(subscriber, topic, recorded.id, payload);
   }
 
   getInstruments().pubsubFanout.add(subscribers.length);

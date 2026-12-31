@@ -34,7 +34,7 @@ import type { RevokeOptions } from './topics.js';
 import type { TopicHandler } from './topic-handlers.js';
 import type { DrainOptions } from './drain.js';
 import type { Webhook } from './webhooks.js';
-import type { LeaderChange, TopicLeader } from './leadership.js';
+import type { LeaderChange, TopicLeader, TopicStateValue } from './leadership.js';
 import { resolvePorts, servePorts, type ListenerAddress, type PortsOption } from './server-ports.js';
 
 export interface CreateServerOptions extends AttachOptions {
@@ -84,6 +84,8 @@ export interface Gatecast {
   revoke(options: RevokeOptions): number;
   /** Who leads `topic` (docs/LEADERSHIP.md), or null. */
   leader(topic: string): Promise<TopicLeader | null>;
+  /** The leader-held state of `topic` (docs/LEADERSHIP.md), or null. */
+  topicState(topic: string): Promise<TopicStateValue | null>;
   /** The gateway itself: surfaces, auth, pub-sub, telemetry, as `startServer` returns them. */
   readonly gateway: StartServerResult;
   /** Stop the gateway (drains its connections) and give its paths back to the app. The server keeps running. */
@@ -172,6 +174,7 @@ export async function createServer(options: CreateServerOptions = {}, requestLis
       return listeners.add(event, args[0] as GatecastListener<typeof event>);
     },
     leader: (topic) => attached.gateway.leader(topic),
+    topicState: (topic) => attached.gateway.topicState(topic),
     publish: (topic, data) => attached.publish(topic, data),
     revoke: (revokeOptions) => attached.gateway.revoke(revokeOptions),
     gateway: attached.gateway,

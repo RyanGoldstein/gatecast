@@ -85,6 +85,8 @@ async fn it_ANNOUNCES_itself_with_where_it_is_reached_and_hands_out_pod_addresse
     );
     let url = plane.callback_url("http://10.0.0.7:3000", "a");
     assert!(url.starts_with(&format!("http://10.0.0.7:3000/_proxy/i/{}/callback/a/", cluster.tag())), "{url}");
+    // The message URL too, on the base the client reached.
+    assert_eq!(plane.message_url("https://app.example", "a"), format!("https://app.example/_proxy/i/{}/message/a", cluster.tag()));
     cluster.stop().await;
 }
 
@@ -93,6 +95,7 @@ async fn without_a_base_callbacks_keep_their_plain_form() {
     let (plane, _) = plane(false);
     plane.enable_cluster(None, None);
     assert!(plane.callback_url("http://h", "a").starts_with("http://h/_proxy/callback/a/"));
+    assert_eq!(plane.message_url("http://h", "a"), "http://h/_proxy/message/a");
 }
 
 #[tokio::test]
@@ -246,6 +249,7 @@ async fn with_the_cluster_OFF_callbacks_are_plain_nothing_is_announced_and_only_
     let mut c = plane.open_admitted("c1".into(), Transport::WebSocket, Admission { route: "all".into(), ..Admission::default() });
     let plain = plane.callback_url(&format!("http://{here}"), "c1");
     assert!(plain.starts_with(&format!("http://{here}/_proxy/callback/c1/")), "{plain}");
+    assert_eq!(plane.message_url(&format!("http://{here}"), "c1"), format!("http://{here}/_proxy/message/c1"));
 
     // A pod-addressed URL naming this instance is still served here.
     let tag = gatecast_core::cluster::instance_tag(plane.instance_id());

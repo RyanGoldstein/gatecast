@@ -171,8 +171,9 @@ export interface ControlUrlOptions {
   /** Override the scheme://host base URL (e.g. for separate control servers). */
   baseUrl?: string;
   /**
-   * This instance's routing tag: callback URLs take the pod-addressed form
-   * `{base}{prefix}/i/{tag}/callback/…`, which any instance forwards here
+   * This instance's routing tag: callback and message URLs take the
+   * pod-addressed form `{base}{prefix}/i/{tag}/callback/…` (`…/message/…`),
+   * which any instance forwards here
    * (docs/CLUSTER.md). Set only when other instances can reach this one.
    */
   instanceTag?: string;
@@ -202,12 +203,16 @@ export function buildCallbackUrl(headers: HttpHeaders, connectionId: string, opt
  */
 export function buildMessageUrl(headers: HttpHeaders, connectionId: string, options?: ControlUrlOptions): string {
   const prefix = options?.controlPrefix ?? '/_';
+  // Pod-addressed with the cluster on (docs/CLUSTER.md): any pod forwards it here.
+  const path = options?.instanceTag
+    ? `${prefix}/i/${options.instanceTag}/message/${connectionId}`
+    : `${prefix}/message/${connectionId}`;
   if (options?.baseUrl) {
-    return `${options.baseUrl}${prefix}/message/${connectionId}`;
+    return `${options.baseUrl}${path}`;
   }
   const host = headers.host ?? 'localhost';
   const scheme = (headers['x-forwarded-proto'] as string) ?? 'http';
-  return `${scheme}://${host}${prefix}/message/${connectionId}`;
+  return `${scheme}://${host}${path}`;
 }
 
 /**

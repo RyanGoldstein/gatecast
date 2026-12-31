@@ -1,4 +1,4 @@
-import { isTopicPattern, patternSince, recordForReplay, replayPatternSince, replaySince } from './replay.js';
+import { isTopicPattern, patternSince, recordForReplay, replayMaxMessages, replayPatternSince, replaySince } from './replay.js';
 import type { ConnectionInfo, TopicAuthContext, TopicAuthDecision } from './hooks.js';
 import { TopicDecisionCache, decisionKey, refusalData, stampPublish, reauthAllowed } from './messaging-rules.js';
 import {
@@ -29,7 +29,8 @@ import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './tele
 import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
 import { getLeadership } from './leadership.js';
-import type { WireLeader } from './leadership-rules.js';
+import { DEFAULT_HOLD_MAX, frameIds, joinWithState, wireLeader, type ReplayRead, type WireLeader } from './leadership-rules.js';
+import { dropHold, holdLive, pushLive, releaseLive } from './join-hold.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -81,6 +82,10 @@ export interface PubSubResponse {
   retryAfterMs?: number;
   /** A subscribe to a led topic (docs/LEADERSHIP.md): who leads it, or null. */
   leader?: WireLeader | null;
+  /** A topic state set (`action: 'state'`). */
+  ok?: true;
+  /** Why a topic state was refused: `not_leader` (with `leader`), `too_large`, `invalid`. */
+  error?: 'not_leader' | 'too_large' | 'invalid';
 }
 
 // ── Decision cache ─────────────────────────────────────────────────────
@@ -218,6 +223,12 @@ export async function tryHandlePubSub(
     return handleSignal(route, id, parsed, topic, _ref, caller);
   }
 
+  // The leader-held topic state (docs/LEADERSHIP.md), only on a topic with
+  // one: elsewhere `action: 'state'` stays an ordinary publish, as before.
+  if (action === 'state' && getLeadership()?.ruleFor(topic)?.state) {
+    return handleSetState(id, parsed, topic, _ref);
+  }
+
   // Any other action or no action → publish
   return handlePublish(route, id, parsed, topic, _ref, serverHooks, caller);
 }
@@ -268,53 +279,88 @@ async function handleSubscribe(
       // clock as live delivery begins — where the client's next resume of the
       // pattern starts new topics from (docs/REPLAY.md).
       const at = route.replay && isTopicPattern(topic) ? Date.now() : undefined;
-      addSubscription(entry.connectionId, topic);
-      getInstruments().pubsubActions.add(1, { action: 'subscribe' });
-
-      // Resuming: what was published since the client's last message, sent
-      // before the reply — or a gap (see replay.ts, docs/REPLAY.md).
-      let resumed: { replayed?: number; gap?: true; at?: number } | undefined;
       // A resume: an id (one topic), or `{ topics, at }` (a pattern). One that
       // cannot be read — or a shape for the other kind of topic — is a gap.
-      if ((typeof since === 'string' && since !== '') || (since !== null && typeof since === 'object')) {
-        const pattern = isTopicPattern(topic) ? patternSince(since) : undefined;
-        const answer = !route.replay ? { gap: true as const }
-          : pattern ? await replayPatternSince(topic, pattern)
-          : typeof since === 'string' ? await replaySince(topic, since)
-          : { gap: true as const };
-        if ('frames' in answer) {
-          for (const frame of answer.frames) entry.push(frame);
-          resumed = { replayed: answer.frames.length };
-        } else {
-          resumed = { replayed: 0, gap: true };
-        }
-      }
-      if (at !== undefined) resumed = { ...resumed, at };
-
-      // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
-      // Eligibility is the publish decision now; revocation ends it.
-      let leader: WireLeader | null | undefined;
+      const resumeGiven = (typeof since === 'string' && since !== '') || (since !== null && typeof since === 'object');
       const leadership = getLeadership();
       const leadRule = leadership?.ruleFor(topic);
-      if (leadership && leadRule) {
-        const eligible = leadRule.eligible === 'all'
-          || (await decide(route, { ...topicAuthContext('subscribe', topic, entry, info, caller), action: 'publish' })).decision.allowed;
-        leader = await leadership.join(entry, topic, eligible);
-      }
-      getInstruments().subscriptionsActive.add(1);
-      debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
+      // Live messages wait while what goes before them is prepared (an exact
+      // topic's resume, or its state and the replay after it): queued from the
+      // moment of subscribing, sent after it, without what it already carries.
+      const held = !isTopicPattern(topic) && (resumeGiven || leadRule?.state !== undefined)
+        && holdLive(entry.connectionId, topic, replayMaxMessages(topic) ?? DEFAULT_HOLD_MAX);
+      let released = false;
+      try {
+        addSubscription(entry.connectionId, topic);
+        getInstruments().pubsubActions.add(1, { action: 'subscribe' });
 
-      // Notify server hook (fire-and-forget)
-      if (serverHooks.onClientSubscribe) {
-        Promise.resolve(serverHooks.onClientSubscribe(topic, info)).catch((err) => {
-          logError(`${logPrefix()}: onClientSubscribe error:`, err);
-        });
-      }
+        // Resuming: what was published since the client's last message, sent
+        // before the reply — or a gap (see replay.ts, docs/REPLAY.md).
+        let resumed: { replayed?: number; gap?: true; at?: number } | undefined;
+        let frames: string[] = [];
+        // What the joiner has, by replay id: what it resumes after, what the state covers, what is replayed.
+        const covered: string[] = typeof since === 'string' && since !== '' ? [since] : [];
+        if (resumeGiven) {
+          const pattern = isTopicPattern(topic) ? patternSince(since) : undefined;
+          const answer = !route.replay ? { gap: true as const }
+            : pattern ? await replayPatternSince(topic, pattern)
+            : typeof since === 'string' ? await replaySince(topic, since)
+            : { gap: true as const };
+          if ('frames' in answer) {
+            frames = answer.frames;
+            resumed = { replayed: answer.frames.length };
+          } else {
+            resumed = { replayed: 0, gap: true };
+          }
+        }
 
-      span.end();
-      const reply: PubSubResponse = resumed ? { topic, action: 'subscribed', _ref, data: resumed } : { topic, action: 'subscribed', _ref };
-      if (leader !== undefined) reply.leader = leader;
-      return reply;
+        // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
+        // Eligibility is the publish decision now; revocation ends it.
+        let leader: WireLeader | null | undefined;
+        if (leadership && leadRule) {
+          const eligible = leadRule.eligible === 'all'
+            || (await decide(route, { ...topicAuthContext('subscribe', topic, entry, info, caller), action: 'publish' })).decision.allowed;
+          leader = await leadership.join(entry, topic, eligible);
+          // The topic's state, for a joiner with no resume or one that was a
+          // gap: the state, then the replay after what it covers — or `null`,
+          // and the subscriber waits for the next state the leader sets.
+          if (leadRule.state && (!resumeGiven || resumed?.gap)) {
+            const state = await leadership.stateFor(topic);
+            const afterCovers: ReplayRead | undefined = !state ? undefined
+              : route.replay ? await replaySince(topic, state.covers) : { gap: true };
+            const joined = joinWithState(topic, state, resumeGiven, afterCovers);
+            frames = joined.frames;
+            resumed = joined.resumed;
+            if (state) covered.push(state.covers);
+            if (!state) leadership.awaitState(entry.connectionId, topic);
+          }
+        }
+        for (const frame of frames) entry.push(frame);
+        if (held) {
+          // Then the live messages that waited, without what was just sent; too
+          // many to keep, and the joiner is told of a gap.
+          released = true;
+          if (releaseLive(entry, topic, [...covered, ...frameIds(frames)]).overflowed) resumed = { replayed: resumed?.replayed ?? 0, gap: true };
+        }
+        if (at !== undefined) resumed = { ...resumed, at };
+        getInstruments().subscriptionsActive.add(1);
+        debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
+
+        // Notify server hook (fire-and-forget)
+        if (serverHooks.onClientSubscribe) {
+          Promise.resolve(serverHooks.onClientSubscribe(topic, info)).catch((err) => {
+            logError(`${logPrefix()}: onClientSubscribe error:`, err);
+          });
+        }
+
+        span.end();
+        const reply: PubSubResponse = resumed ? { topic, action: 'subscribed', _ref, data: resumed } : { topic, action: 'subscribed', _ref };
+        if (leader !== undefined) reply.leader = leader;
+        return reply;
+      } finally {
+        // Failed part-way: nothing is held back for good.
+        if (held && !released) releaseLive(entry, topic, []);
+      }
     } catch (err) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
       span.end();
@@ -356,6 +402,7 @@ async function handleUnsubscribe(
       }
 
       removeSubscription(entry.connectionId, topic);
+      dropHold(entry.connectionId, topic);
       // A member that stops reading a topic leaves its mesh, and its peers are told.
       pruneMeshes(entry, 'unsubscribed');
       // …and gives up its place in the topic's leadership.
@@ -468,7 +515,7 @@ async function handlePublish(
       const messageStr = JSON.stringify(message);
 
       for (const subscriber of subscribers) {
-        subscriber.push(messageStr);
+        pushLive(subscriber, topic, message.id, messageStr);
       }
 
       getInstruments().pubsubActions.add(1, { action: 'publish' });
@@ -498,13 +545,52 @@ async function handlePublish(
       });
 
       span.end();
-      return { topic, action: 'published', _ref, data: { recipients: subscribers.length } };
+      // The replay id, when replay recorded one: a leader can name its own
+      // last publish as its state's `covers` (docs/LEADERSHIP.md).
+      const recorded = typeof message.id === 'string' ? { id: message.id } : {};
+      return { topic, action: 'published', _ref, data: { recipients: subscribers.length, ...recorded } };
     } catch (err) {
       span.setStatus({ code: SpanStatusCode.ERROR, message: err instanceof Error ? err.message : 'Unknown error' });
       span.end();
       throw err;
     }
   });
+}
+
+// ── Topic state ──────────────────────────────────────────────────────
+
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * `{ action: 'state', topic, dataBase64, covers, term }` — the leader sets
+ * its topic's state (docs/LEADERSHIP.md). Only the current leader, naming its
+ * current term; no larger than the topic's `maxBytes`. Answers
+ * `{ topic, action: 'state', _ref, ok: true }` or `{ topic, action: 'error',
+ * _ref, error: 'not_leader' (with `leader`) | 'too_large' | 'invalid' }`.
+ * ⇄ Rust `ControlPlane::state_action`.
+ */
+async function handleSetState(id: string, parsed: Record<string, unknown>, topic: string, _ref: string | undefined): Promise<PubSubResponse> {
+  const entry = getConnection(id);
+  if (!entry) return { topic, action: 'error', _ref, data: 'Connection not found' };
+  const { dataBase64, covers, term } = parsed;
+  if (typeof dataBase64 !== 'string' || !BASE64.test(dataBase64) || typeof covers !== 'string'
+    || typeof term !== 'number' || !Number.isSafeInteger(term) || term < 0) {
+    return { topic, action: 'error', _ref, error: 'invalid' };
+  }
+  const bytes = (dataBase64.length / 4) * 3 - (dataBase64.endsWith('==') ? 2 : dataBase64.endsWith('=') ? 1 : 0);
+  return setStateReply(id, topic, _ref, term, covers, dataBase64, bytes);
+}
+
+/** Set the state and answer as the socket action does (the binary upload answers the same). */
+export async function setStateReply(
+  id: string, topic: string, _ref: string | undefined, term: number, covers: string, data: string, bytes: number,
+): Promise<PubSubResponse> {
+  const leadership = getLeadership();
+  if (!leadership) return { topic, action: 'error', _ref, error: 'invalid' };
+  const answer = await leadership.setState(id, topic, term, covers, data, bytes);
+  if (answer.ok) return { topic, action: 'state', _ref, ok: true };
+  if ('error' in answer) return { topic, action: 'error', _ref, error: answer.error };
+  return { topic, action: 'error', _ref, error: 'not_leader', leader: wireLeader(answer.leader, answer.term, id) };
 }
 
 // ── Peer-mesh signal ─────────────────────────────────────────────────

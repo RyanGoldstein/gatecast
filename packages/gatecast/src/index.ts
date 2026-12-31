@@ -171,14 +171,15 @@ export type { RoutedPath, RouteDecision, RouteInput, ClusterMessage, HelloMessag
 export { getCluster } from './cluster.js';
 export {
   leadershipRules, ruleFor as leadershipRuleFor, pickLeader, graceHold, compareMembers, boardJoin, boardLeave, boardReap, boardRead,
-  emptyBoard, leadershipKeys, wireLeader, DEFAULT_STATE_MAX_BYTES,
+  boardSetState, boardGetState, emptyBoard, leadershipKeys, wireLeader, wireState, stateFrame, stateWantedFrame, joinWithState, heldToRelease, frameIds, DEFAULT_HOLD_MAX,
+  membersMessages, mergeMemberParts, DEFAULT_STATE_MAX_BYTES, MEMBERS_MESSAGE_MAX_BYTES,
 } from './leadership-rules.js';
 export type {
   LeadershipOption, LeadershipTopicOption, LeadershipRule, Member as LeadershipMember, Board as LeadershipBoard,
-  Outcome as LeadershipOutcome, LeaderId, WireLeader,
+  Outcome as LeadershipOutcome, LeaderId, WireLeader, TopicState, StoredState, StateAnswer, StateJoin, WireMember,
 } from './leadership-rules.js';
 export { getLeadership, leadershipScript } from './leadership.js';
-export type { Leadership, LeaderChange, TopicLeader, LeadershipMode } from './leadership.js';
+export type { Leadership, LeaderChange, TopicLeader, LeadershipMode, TopicStateValue, SetStateResult } from './leadership.js';
 export type { Cluster } from './cluster.js';
 
 // Path filtering — allow/deny lists that take a path out of service by config

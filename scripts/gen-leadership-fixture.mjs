@@ -11,7 +11,8 @@
 // Only regenerate for an intended change, and read the diff.
 import { writeFileSync } from 'node:fs';
 import {
-  boardJoin, boardLeave, boardReap, boardRead, emptyBoard, graceHold, leadershipKeys, leadershipRules, pickLeader, ruleFor, wireLeader,
+  boardGetState, boardJoin, boardLeave, boardReap, boardRead, boardSetState, emptyBoard, graceHold, joinWithState, leadershipKeys,
+  leadershipRules, membersMessages, pickLeader, ruleFor, stateWantedFrame, heldToRelease, wireLeader,
 } from '../packages/gatecast/dist/leadership-rules.js';
 
 const OUT = new URL('../packages/gatecast/test/fixtures/leadership.json', import.meta.url);
@@ -35,6 +36,9 @@ const ruleCases = [
   { topics: { 'doc.*': { mode: 'x' } } },
   { topics: { 'doc.*': 3 } },
   { topics: { '': {} } },
+  { topics: { 'doc.*': { state: true } } },
+  { topics: { 'doc.*': { state: {} }, 'room.*': { state: null } } },
+  { topics: { 'doc.*': { state: 5 } } },
 ];
 const rules = ruleCases.map((option) => {
   try {
@@ -129,6 +133,86 @@ const boards = scenarios.map(({ name, redis, steps }) => {
   };
 });
 
+// ── the topic state, step by step (memory, and the Lua script) ──
+const S = (connectionId, term, covers, data, keepMs, now) => ({ op: 'setState', connectionId, term, covers, data, keepMs, now });
+const G = (now) => ({ op: 'getState', now });
+const stateScenarios = [
+  { name: 'only the current leader sets the state, naming its current term',
+    steps: [J('c1', 1), J('c2', 2), S('c2', 1, 'id-1', 'AAEC', 0, 3), S('c1', 0, 'id-1', 'AAEC', 0, 4), G(4), S('c1', 1, 'id-1', 'AAEC', 0, 5), G(6)] },
+  { name: 'fencing: a deposed leader cannot overwrite its successor\'s state',
+    steps: [J('c1', 1), J('c2', 2), S('c1', 1, 'id-1', 'AQ==', 0, 3), L('c1', 4), S('c1', 1, 'id-2', 'Ag==', 0, 5), G(6), S('c2', 2, 'id-3', 'Aw==', 0, 7), G(8)] },
+  { name: 'keepMs 0: the last member leaving drops the state',
+    steps: [J('c1', 1), S('c1', 1, 'id-1', 'AQ==', 0, 2), L('c1', 3), G(4), J('c2', 5), G(6)] },
+  { name: 'keepMs: the state is kept from the last leave until it runs out',
+    steps: [J('c1', 1), S('c1', 1, 'id-1', 'AQ==', 1000, 2), L('c1', 10), G(500), G(1009), G(1010), J('c2', 1011), G(1012)] },
+  { name: 'the first member to rejoin within keepMs gets the kept state and leads; the countdown stops, and starts again when it leaves',
+    steps: [J('c1', 1), S('c1', 1, 'id-1', 'AQ==', 1000, 2), L('c1', 10), J('c2', 500), G(2000), L('c2', 2100), G(3099), G(3100)] },
+  { name: 'a held leader is still a member: the state stays through its grace',
+    steps: [J('c1', 1, { principal: 'u1' }), S('c1', 1, 'id-1', 'AQ==', 0, 2), L('c1', 10, 1010), G(500), R([], 1010), G(1011)] },
+  { name: 'a gone instance\'s members are reaped; the state is kept for its keepMs',
+    steps: [J('a1', 1, { instance: 'a' }), S('a1', 1, 'id-1', 'AQ==', 50, 2), R(['a'], 3), G(52), G(53)] },
+  { name: 'a new state replaces the old one, with its own keepMs',
+    steps: [J('c1', 1), S('c1', 1, 'id-1', 'AQ==', 1000, 2), S('c1', 1, 'id-2', 'Ag==', 0, 3), L('c1', 4), G(5)] },
+];
+const stateBoards = stateScenarios.map(({ name, steps }) => {
+  const board = emptyBoard();
+  return {
+    name,
+    steps: steps.map((step) => {
+      if (step.op === 'join') return { ...step, outcome: boardJoin(board, step.member, step.now, step.join) };
+      if (step.op === 'leave') return { ...step, outcome: boardLeave(board, step.connectionId, step.holdUntil, step.now) };
+      if (step.op === 'reap') return { ...step, outcome: boardReap(board, step.dead, step.now) };
+      if (step.op === 'setState') return { ...step, answer: boardSetState(board, step.connectionId, step.term, step.covers, step.data, step.keepMs, step.now) };
+      return { ...step, state: boardGetState(board, step.now) };
+    }),
+  };
+});
+
+// ── what a joiner is sent ──
+const st = { data: 'AQID', covers: 'lfx2a-3-ab12', term: 2 };
+const joinCases = [
+  { topic: 'doc.1', state: st, resumeGiven: false, afterCovers: { frames: ['{"topic":"doc.1","n":1,"id":"lfx2a-4-ab12"}', '{"topic":"doc.1","n":2,"id":"lfx2a-5-ab12"}'] } },
+  { topic: 'doc.1', state: st, resumeGiven: false, afterCovers: { frames: [] } },
+  { topic: 'doc.1', state: st, resumeGiven: false, afterCovers: { gap: true } },
+  { topic: 'doc.1', state: st, resumeGiven: true, afterCovers: { frames: ['{"topic":"doc.1","n":1,"id":"lfx2a-4-ab12"}'] } },
+  { topic: 'doc.1', state: null, resumeGiven: false },
+  { topic: 'doc.1', state: null, resumeGiven: true },
+  { topic: 'doc."q"', state: { data: '', covers: '', term: 7 }, resumeGiven: false, afterCovers: { gap: true } },
+];
+const joins = joinCases.map((c) => ({ ...c, ...joinWithState(c.topic, c.state, c.resumeGiven, c.afterCovers) }));
+
+// ── transport-only member lists, in parts ──
+// In the wire's key order: c, p?, e, j, h?.
+const wm = (n, extra = {}) => {
+  const p = extra.p ?? (n % 3 === 0 ? `user-${n}@example.test` : undefined);
+  return { c: `c-${String(n).padStart(6, '0')}-9f2b7c1e`, ...(p !== undefined ? { p } : {}), e: n % 5 !== 0, j: 1796000000000 + n, ...(extra.h !== undefined ? { h: extra.h } : {}) };
+};
+const range = (from, count) => Array.from({ length: count }, (_, i) => from + i);
+const memberCases = [
+  { from: 'aaaa', full: false, topics: [['doc.1', { members: [wm(1), wm(2)], term: 3 }]], round: 1 },
+  { from: 'aaaa', full: true, topics: [], round: 2 },
+  { from: 'bbbb', full: false, topics: [['doc.1', { members: [], term: 4 }]], round: 3 },
+  { from: 'bbbb', full: true, topics: [['doc.big', { members: range(1, 200).map((n) => wm(n)), term: 9 }]], round: 4 },
+  { from: 'cccc', full: true, topics: range(1, 300).map((n) => [`room.${n}`, { members: [wm(n)], term: n }]), round: 5 },
+  { from: 'cccc', full: false, topics: [['a', { members: [], term: 1 }], ['b', { members: range(1, 12).map((n) => wm(n, { h: 1796000005000 })), term: 2 }], ['c', { members: [wm(99)], term: 3 }]], round: 6, maxBytes: 400 },
+  { from: 'dddd', full: true, topics: [['x', { members: [wm(1, { p: 'p'.repeat(700) })], term: 1 }], ['y', { members: [wm(2)], term: 1 }]], round: 7, maxBytes: 300 },
+];
+const members = memberCases.map((c) => ({ ...c, messages: membersMessages(c.from, c.full, c.topics, c.round, c.maxBytes).map((m) => JSON.stringify(m)) }));
+
+// ── live messages held for a joiner, released after its state and replay ──
+const heldCases = [
+  { queued: [], covered: ['a'] },
+  { queued: ['m1', 'm2'], covered: [] },
+  { queued: ['m1', 'm2', 'm3'], covered: ['c', 'm1', 'm2'] },
+  { queued: ['m0', 'm1', 'm2'], covered: ['m1'] },
+  { queued: ['m1', 'x', 'm2', 'm3'], covered: ['m2'] },
+  { queued: ['m1', null, 'm2'], covered: ['m1'] },
+  { queued: [null, null], covered: ['m1'] },
+  { queued: ['m1', 'm2', 'm3'], covered: ['m3', 'm9'] },
+  { queued: ['m4'], covered: ['c'] },
+];
+const held = heldCases.map((c) => ({ ...c, release: heldToRelease(c.queued, c.covered) }));
+
 // ── wire ──
 const wire = [
   { leader: { connectionId: 'c1', principal: 'u1' }, term: 3, recipient: 'c1' },
@@ -136,5 +220,8 @@ const wire = [
   { leader: null, term: 4, recipient: 'c1' },
 ].map((c) => ({ ...c, wire: wireLeader(c.leader ?? undefined, c.term, c.recipient) }));
 
-writeFileSync(OUT, JSON.stringify({ rules, ruleFor: { option: JSON.stringify(someOption), rules: someRules, cases: ruleForCases }, pick, grace, keys, boards, wire }, null, 2) + '\n');
+writeFileSync(OUT, JSON.stringify({
+  rules, ruleFor: { option: JSON.stringify(someOption), rules: someRules, cases: ruleForCases }, pick, grace, keys, boards, wire,
+  stateBoards, joins, wanted: { topic: 'doc.1', frame: stateWantedFrame('doc.1') }, members, held,
+}, null, 2) + '\n');
 console.log('wrote', OUT.pathname);

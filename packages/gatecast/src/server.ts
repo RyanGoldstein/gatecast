@@ -81,7 +81,8 @@ import {
 } from './origins.js';
 import { handleUpgrade, rejectUpgrade } from './ws.js';
 import { handleClientMessage } from './message-handler.js';
-import { tryHandlePubSub } from './pubsub-handler.js';
+import { setStateReply, tryHandlePubSub, type PubSubResponse } from './pubsub-handler.js';
+import { pushLive } from './join-hold.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import type { PubSubMessage } from './pubsub-message.js';
 import { buildBrowserBundles, BUNDLE_IMMUTABLE_CACHE, BUNDLE_REDIRECT_CACHE, BUNDLE_SHORT_CACHE, type BrowserBundles } from './browser-bundle.js';
@@ -97,7 +98,7 @@ import { configureReplay, recordForReplay, replayRules, setReplayDirected } from
 import { publishToSubscribers } from './publish.js';
 import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
-import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader } from './leadership.js';
+import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader, type TopicStateValue } from './leadership.js';
 import { leadershipRules, type LeadershipRule } from './leadership-rules.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
@@ -835,6 +836,12 @@ export interface StartServerResult {
   /** Who leads `topic` (docs/LEADERSHIP.md), or null: none, or no rule leads it. */
   leader(topic: string): Promise<TopicLeader | null>;
   /**
+   * The leader-held state of `topic` (docs/LEADERSHIP.md): its bytes, the
+   * replay id it covers and the term of the leader that set it; null when
+   * none is available here, or the topic has no state.
+   */
+  topicState(topic: string): Promise<TopicStateValue | null>;
+  /**
    * Remove live subscriptions NOW — a revocation event's hook. Matching
    * clients are told (`{ action: 'revoked', topic }`), and the principal's
    * cached authorization decisions are dropped so the next subscribe re-asks.
@@ -1017,6 +1024,7 @@ function deriveControlUrls(
   if (routedTag) callback.instanceTag = routedTag;
   const messageBase = baseFor(messageSurface);
   if (messageBase) message.baseUrl = messageBase;
+  if (routedTag) message.instanceTag = routedTag;
 
   return { callback, message };
 }
@@ -2433,6 +2441,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     },
     forgetTopicDecisions,
     leader: async (topic: string) => (leadership?.ruleFor(topic) ? leadership.leader(topic) : null),
+    topicState: async (topic: string) => (leadership ? leadership.topicState(topic) : null),
     off(event: 'topic', handler: TopicHandler): void {
       if (event !== 'topic') return;
       removeTopicHandler(handler);
@@ -2677,6 +2686,14 @@ async function handleMessage(
   authorize: RequestAuthorizer,
   surface: ResolvedSurface,
 ): Promise<void> {
+  // A leader's topic state as raw bytes (docs/LEADERSHIP.md): capped at the
+  // topic's `maxBytes`, not the control-body limit.
+  const upload = stateUpload(req);
+  if (upload) {
+    await handleStateUpload(req, res, id, upload, hooksInput, stripPrefix, authorize, surface);
+    return;
+  }
+
   // Collect body first
   const rawBody = await controlBody(req, res);
   if (rawBody === undefined) return;
@@ -2805,6 +2822,101 @@ async function handleMessage(
   }
 }
 
+/** The `Gatecast-*` headers of a state upload, as sent (checked after authorization). */
+interface StateUpload { topic: string; covers?: string; term?: string }
+
+/**
+ * A message POST that carries a topic state: `Content-Type:
+ * application/octet-stream` and a `Gatecast-Topic` header. ⇄ Rust `state_upload`.
+ */
+function stateUpload(req: IncomingMessage): StateUpload | undefined {
+  const type = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  const topic = req.headers['gatecast-topic'];
+  if (type !== 'application/octet-stream' || typeof topic !== 'string') return undefined;
+  const header = (name: string): string | undefined => {
+    const value = req.headers[name];
+    return typeof value === 'string' ? value : undefined;
+  };
+  return { topic, covers: header('gatecast-covers'), term: header('gatecast-term') };
+}
+
+/** A whole number, as a `Gatecast-Term` header writes it. */
+const TERM = /^(0|[1-9][0-9]{0,14})$/;
+
+/**
+ * The leader's state POSTed as raw bytes to its message URL. Authorized as
+ * every message POST is (the route's auth, `limits.rate` on messages, the
+ * route's `onRequest`; not `onMessage`, which is for messages), then set as
+ * `{ action: 'state' }` would be. Answers the socket action's reply as JSON:
+ * 200 `ok`; 409 `not_leader` (with `leader`); 413 `too_large` (past the
+ * topic's `maxBytes`, before authorization, as every oversized control body);
+ * 400 `invalid` (a missing or malformed header, or a topic without state).
+ * ⇄ Rust `serve_state_upload`.
+ */
+async function handleStateUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  id: string,
+  upload: StateUpload,
+  hooksInput: HooksInput,
+  stripPrefix: string,
+  authorize: RequestAuthorizer,
+  surface: ResolvedSurface,
+): Promise<void> {
+  const reply = (status: number, body: PubSubResponse | { error: string }): void => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  const { topic } = upload;
+  const rule = getLeadership()?.ruleFor(topic)?.state;
+  const body = await readBounded(req, rule?.maxBytes ?? MAX_CONTROL_BODY_BYTES);
+  if (body === 'too-large') {
+    recordRefusal('body_too_large');
+    reply(413, { topic, action: 'error', error: 'too_large' });
+    return;
+  }
+  const route = await resolveHooks(hooksInput, req);
+  if (!(await authorize(req, route, 'message', surface.name, surface.trusted))) {
+    getInstruments().httpUnauthorized.add(1);
+    recordRefusal(refusalOf(req));
+    logRejection(req, 403, rejectionOf(req), 'message');
+    reply(403, { error: 'Forbidden' });
+    return;
+  }
+  getInstruments().httpAuthorized.add(1);
+  const limited = await limitedAction(getConnection(id), 'messages', '', undefined);
+  if (limited) {
+    res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(limited.retryAfterMs / 1000) });
+    res.end(JSON.stringify(limited));
+    return;
+  }
+  let path = req.url ?? '/';
+  if (stripPrefix && path.startsWith(stripPrefix)) path = path.slice(stripPrefix.length) || '/';
+  const reqCtx: Context = { method: req.method ?? 'POST', path, headers: { ...req.headers }, backend: route.backend ?? 'default', ...lazyBody(async () => body) };
+  const flow = assertFlow(await route.onRequest(reqCtx), route.name ?? path);
+  if (flow.kind === 'respond') {
+    res.writeHead(flow.status, flow.headers);
+    res.end(flow.body);
+    return;
+  }
+  if (flow.kind === 'reject') {
+    logWarn(`${logPrefix()}: ${route.name ?? 'route'} rejected ${req.method} ${path}: ${flow.reason}`);
+    reply(flow.status, { error: 'Forbidden' });
+    return;
+  }
+  if (!getConnection(id)) {
+    reply(404, { error: 'Connection not found' });
+    return;
+  }
+  const { covers, term } = upload;
+  if (!rule || covers === undefined || term === undefined || !TERM.test(term)) {
+    reply(400, { topic, action: 'error', error: 'invalid' });
+    return;
+  }
+  const answer = await setStateReply(id, topic, undefined, Number(term), covers, body.toString('base64'), body.length);
+  reply(answer.ok ? 200 : answer.error === 'not_leader' ? 409 : answer.error === 'too_large' ? 413 : 400, answer);
+}
+
 /**
  * A decoder for inbound publish bodies.
  *
@@ -2922,7 +3034,8 @@ async function handlePublishMessage(
   }
 
   // Recorded for replay before it is sent (an id appended, or kept).
-  const messageBuffer = Buffer.from(JSON.stringify(recordForReplay(effectiveTopic, message)));
+  const recorded = recordForReplay(effectiveTopic, message);
+  const messageBuffer = Buffer.from(JSON.stringify(recorded));
 
   const subscribers = findSubscribers(effectiveTopic);
   debug('[server] publish fan-out topic=%s recipients=%d', effectiveTopic, subscribers.length);
@@ -2940,7 +3053,7 @@ async function handlePublishMessage(
     const resResult = await entry.route.onResponse(resCtx, entry.requestContext);
     const finalBody = resResult?.body ?? messageBuffer;
     const contentType = (resResult?.headers ?? resCtx.headers)['content-type'] as string | undefined;
-    entry.push(formatResponseForPush(contentType, finalBody));
+    pushLive(entry, effectiveTopic, recorded.id, formatResponseForPush(contentType, finalBody));
   }
 
   // Dispatch to server-side topic handlers (fire-and-forget)

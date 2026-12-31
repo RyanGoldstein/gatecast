@@ -24,7 +24,7 @@ export const LEASE_MS = 15_000;
 export const HOP_HEADER = 'gatecast-hop';
 
 /** The endpoints a routed URL may name. ⇄ Rust `ROUTABLE_ENDPOINTS`. */
-export const ROUTABLE_ENDPOINTS: readonly string[] = ['callback'];
+export const ROUTABLE_ENDPOINTS: readonly string[] = ['callback', 'message'];
 
 /**
  * The server's `cluster` option: `true` on, `false` off, `'auto'` (the

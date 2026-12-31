@@ -787,6 +787,12 @@ pub(crate) async fn try_pubsub(control: &Arc<ControlPlane>, id: &str, raw: &[u8]
         // ⚠ Before the publish fallback: a signal treated as a publish would
         // fan its SDP — IP addresses — out to every subscriber of the topic.
         Some("signal") => signal_reply(control, id, topic, reference, object.get("to"), object.get("data")).await,
+        // The leader-held topic state, only on a topic with one: elsewhere
+        // `action: "state"` stays an ordinary publish, as before.
+        Some("state") => match control.state_action(id, topic, reference, object).await {
+            Some(reply) => reply,
+            None => control.publish_action(id, topic, reference, object).await,
+        },
         // Anything else is a publish, matching `tryHandlePubSub`.
         _ => control.publish_action(id, topic, reference, object).await,
     })
