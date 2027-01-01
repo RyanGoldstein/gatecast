@@ -312,9 +312,9 @@ fn peer_mesh_config(
         return Ok(None);
     }
     let candidates = candidates.unwrap_or_else(|| "all".to_string());
-    if candidates != "all" && candidates != "lan" {
+    if gatecast_core::peer_mesh::CandidatePolicy::parse(&candidates).is_none() {
         return Err(format!(
-            "peerMesh.candidates must be \"all\" or \"lan\", not \"{candidates}\""
+            "peerMesh.candidates must be \"all\", \"lan\", \"private\" or \"none\", not \"{candidates}\""
         ));
     }
     let ice_json = serde_json::Value::Array(ice_servers).to_string();
@@ -774,6 +774,7 @@ async fn main() {
     // The deprecated environment has no setting: the cluster runs only when a route needs it.
     let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, None, cluster_redis.as_ref());
     let leadership = enable_leadership(&config, cluster.as_ref(), cluster_redis.as_ref());
+    let presence = enable_presence(&config, cluster.as_ref());
     log_policy_summary(&config, port, transport.is_some());
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
@@ -796,6 +797,9 @@ async fn main() {
     if let Some(leadership) = &leadership {
         leadership.start();
     }
+    if let Some(presence) = &presence {
+        presence.start();
+    }
 
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
@@ -809,6 +813,9 @@ async fn main() {
     }
     if let Some(leadership) = &leadership {
         leadership.stop().await;
+    }
+    if let Some(presence) = &presence {
+        presence.stop().await;
     }
     if let Some(cluster) = &cluster {
         cluster.stop().await;
@@ -1338,6 +1345,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
     let cluster = enable_cluster(&proxy, config.cluster, config.cluster_timing.as_ref(), Some(&pubsub.redis));
     let leadership = enable_leadership(&proxy, cluster.as_ref(), Some(&pubsub.redis));
+    let presence = enable_presence(&proxy, cluster.as_ref());
     log_policy_summary(&proxy, config.port, transport.is_some());
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
@@ -1361,6 +1369,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     if let Some(leadership) = &leadership {
         leadership.start();
+    }
+    if let Some(presence) = &presence {
+        presence.start();
     }
     gatecast_core::dp_info!(
         "gatecast-server: HTTP/1.1 + HTTP/2 listening on tcp/{} -> {}",
@@ -1398,6 +1409,9 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         .await;
     if let Some(leadership) = &leadership {
         leadership.stop().await;
+    }
+    if let Some(presence) = &presence {
+        presence.stop().await;
     }
     if let Some(cluster) = &cluster {
         cluster.stop().await;
@@ -1581,6 +1595,37 @@ fn enable_leadership(
     gatecast_core::dp_info!("gatecast-server:   leadership: {count} topic rule{}, kept {kept}", if count == 1 { "" } else { "s" });
     control.set_leadership(std::sync::Arc::clone(&leadership));
     Some(leadership)
+}
+
+/// Presence (docs/PRESENCE.md) from the routes' `presence`: shared by the
+/// transport when there is one, else in memory. It needs the cluster: a
+/// configuration that forces it off is refused.
+fn enable_presence(
+    config: &gatecast_proxy::ProxyConfig,
+    cluster: Option<&std::sync::Arc<gatecast_proxy::cluster::Cluster>>,
+) -> Option<std::sync::Arc<gatecast_proxy::presence::Presence>> {
+    let rules = match gatecast_core::presence::presence_rules_from_routes(policy_routes(config)) {
+        Ok(rules) if rules.is_empty() => return None,
+        Ok(rules) => rules,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    };
+    let control = config.control.as_ref()?;
+    let Some(cluster) = cluster else {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — presence needs the cluster (docs/PRESENCE.md): remove \"cluster\": false");
+        std::process::exit(2);
+    };
+    let count = rules.len();
+    let presence = gatecast_proxy::presence::Presence::new(control, rules, std::sync::Arc::clone(cluster));
+    let kept = match presence.mode() {
+        gatecast_proxy::presence::PresenceMode::Transport => "shared by the transport",
+        gatecast_proxy::presence::PresenceMode::Memory => "in memory (one instance)",
+    };
+    gatecast_core::dp_info!("gatecast-server:   presence: {count} topic rule{}, {kept}", if count == 1 { "" } else { "s" });
+    control.set_presence(std::sync::Arc::clone(&presence));
+    Some(presence)
 }
 
 /// The configured routes, in the router's precedence.

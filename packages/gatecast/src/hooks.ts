@@ -513,6 +513,14 @@ export interface RouteHandler {
   leadership?: import('./leadership-rules.js').LeadershipOption;
 
   /**
+   * Presence: per topic glob, every exact subscriber is a member, sent the
+   * members (cluster-wide) when it subscribes and the changes after; a member
+   * may set small JSON data — `true`, or `{ topics: { 'doc.*': { maxDataBytes?, data? } } }`.
+   * Turns the cluster on. See `docs/PRESENCE.md`.
+   */
+  presence?: import('./presence-rules.js').PresenceOption;
+
+  /**
    * Evaluation priority — lower numbers run first.
    * Handlers without a priority are evaluated after all prioritized handlers,
    * in alphabetical filename order.

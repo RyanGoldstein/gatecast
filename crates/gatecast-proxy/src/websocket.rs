@@ -234,18 +234,15 @@ pub(crate) fn accept(
         .expect("101 response builds")
 }
 
-/// `{connectionId, callbackUrl, messageUrl}` — the first message on every
+/// `{connectionId, callbackUrl, messageUrl, frames: 1}` — the first message on every
 /// connection, with ABSOLUTE URLs as TypeScript sends (`base_url` is the
 /// request's `scheme://host`). Built through the JSON writer. The message URL
 /// is kept too: frames kept by reference are fetched there.
 pub(crate) fn connection_details(control: &ControlPlane, id: &str, callback_base: &str, base_url: &str) -> String {
     let message_url = control.message_url(base_url, id);
     control.set_message_url(id, &message_url);
-    let mut fields = gatecast_core::json::Map::new();
-    fields.insert("connectionId".to_string(), Value::String(id.to_string()));
-    fields.insert("callbackUrl".to_string(), Value::String(control.callback_url(callback_base, id)));
-    fields.insert("messageUrl".to_string(), Value::String(message_url));
-    Value::Object(fields).to_string()
+    // `frames`: this gateway marks its own frames (docs/LEADERSHIP.md "Only the gateway's frames").
+    gatecast_core::frames::greeting_frame(id, &control.callback_url(callback_base, id), &message_url)
 }
 
 /// A query or mutation's answer arrives as an RPC frame under this ref.
@@ -413,7 +410,8 @@ async fn serve_graphql<S>(
                 let parsed = std::str::from_utf8(&frame).ok().and_then(gatecast_core::json::parse);
                 match parsed.as_ref().and_then(Value::as_object) {
                     Some(m) => match (m.get("topic"), m.get("action"), m.get("data")) {
-                        (Some(Value::String(topic)), Some(Value::String(a)), _) if a == "revoked" => session.revoked(topic),
+                        // Only gatecast's own revocation: a published message cannot carry the field.
+                        (Some(Value::String(topic)), Some(Value::String(a)), _) if a == "revoked" && m.get(gatecast_core::frames::GATECAST_FRAME) == Some(&Value::Bool(true)) => session.revoked(topic),
                         _ if matches!(m.get("_ref"), Some(Value::String(r)) if r.starts_with(GRAPHQL_OPERATION_REF)) => operation_answer(&mut session, m),
                         (Some(Value::String(topic)), None, Some(data)) => session.publish(topic, &data.to_string()),
                         _ => Vec::new(),
@@ -797,6 +795,12 @@ pub(crate) async fn try_pubsub(control: &Arc<ControlPlane>, id: &str, raw: &[u8]
         // The leader-held topic state, only on a topic with one: elsewhere
         // `action: "state"` stays an ordinary publish, as before.
         Some("state") => match control.state_action(id, topic, reference, object).await {
+            Some(reply) => reply,
+            None => control.publish_action(id, topic, reference, object).await,
+        },
+        // A member's presence data, only on a topic with presence: elsewhere
+        // `action: "presence"` stays an ordinary publish.
+        Some("presence") => match control.presence_action(id, topic, reference, object).await {
             Some(reply) => reply,
             None => control.publish_action(id, topic, reference, object).await,
         },

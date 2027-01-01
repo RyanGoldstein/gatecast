@@ -98,6 +98,30 @@ describe('joining a mesh', () => {
     expect(await r({ data: { type: 'relay', payload: 'x'.repeat(70_000) } })).toMatchObject({ data: 'Invalid signal' });
   });
 
+  it('⚠ the candidate policy is enforced here too: what it keeps back is refused, the rest is sent', async () => {
+    const a = member('alice');
+    addSubscription(a.connectionId, 'doc.1');
+    await signal(a, { data: { type: 'hello' } });
+    const cand = (address: string, typ = 'srflx') => ({ to: 'x', data: { type: 'candidate', candidate: { candidate: `candidate:1 1 udp 1 ${address} 9 typ ${typ}` } } });
+    // lan (this suite's policy): host only.
+    expect(await signal(a, cand('10.0.0.1', 'host'))).toMatchObject({ action: 'signaled' });
+    expect(await signal(a, cand('10.0.0.1'))).toMatchObject({ action: 'error', data: 'Forbidden' });
+    expect(await signal(a, { to: 'x', data: { type: 'offer', sdp: 'v=0\r\na=candidate:1 1 udp 1 203.0.113.1 9 typ srflx\r\n' } })).toMatchObject({ data: 'Forbidden' });
+    configurePeerMesh({ candidates: 'private' });
+    addSubscription(a.connectionId, 'doc.1');
+    await signal(a, { data: { type: 'hello' } });
+    expect(await signal(a, cand('10.0.0.1'))).toMatchObject({ action: 'signaled' });
+    expect(await signal(a, cand('203.0.113.1'))).toMatchObject({ action: 'error', data: 'Forbidden' });
+    configurePeerMesh({ candidates: 'none' });
+    await signal(a, { data: { type: 'hello' } });
+    expect(await signal(a, { to: 'x', data: { type: 'offer', sdp: 'v=0' } })).toMatchObject({ action: 'error', data: 'Forbidden' });
+    expect(await signal(a, { data: { type: 'relay', payload: 'x' } })).toMatchObject({ action: 'signaled' });
+  });
+
+  it('refuses a candidate policy it does not know', () => {
+    expect(() => configurePeerMesh({ candidates: 'LAN' as never })).toThrow(/"all", "lan", "private" or "none"/);
+  });
+
   it('only members may send anything but hello', async () => {
     const a = member('alice');
     addSubscription(a.connectionId, 'doc.1');
@@ -129,19 +153,26 @@ describe('who sees a signal', () => {
     await signal(a, { to: b.connectionId, from: 'forged', sender: 'mallory', writer: false, data: { type: 'offer', sdp: 'v=0' } });
     const offer = signalsTo(b).find((m) => (m.data as { type: string }).type === 'offer');
     expect(offer).toMatchObject({ topic: 'doc.1', from: a.connectionId, sender: 'alice', writer: true, to: b.connectionId });
+    // Pushed as gatecast's own frame (the client reads a signal only with the field).
+    expect(offer).toHaveProperty('$gatecast', true);
     expect(signalsTo(d).some((m) => (m.data as { type: string }).type === 'offer')).toBe(false);
     expect(signalsTo(c)).toHaveLength(0);
   });
 
   it('crosses pods through the transport, and arriving from it obeys the same filter', async () => {
     const { a, b, c } = await trio();
-    await signal(a, { to: b.connectionId, data: { type: 'candidate', candidate: 'x' } });
+    await signal(a, { to: b.connectionId, data: { type: 'candidate', candidate: 'candidate:1 1 udp 1 10.0.0.1 9 typ host' } });
     const sent = forwarded.at(-1)!;
     expect(sent.message).toMatchObject({ from: a.connectionId, to: b.connectionId });
+    // What crosses the transport is not marked; where it is pushed, it is.
+    expect(sent.message).not.toHaveProperty('$gatecast');
     // As the transport would deliver it on another pod (here: the same registry).
     const before = signalsTo(c).length;
+    const toB = signalsTo(b).length;
     expect(publishToSubscribers(sent.topic, { ...sent.message })).toBe(1);
     expect(signalsTo(c)).toHaveLength(before);
+    expect(signalsTo(b)).toHaveLength(toB + 1);
+    expect(signalsTo(b).at(-1)).toHaveProperty('$gatecast', true);
   });
 
   it('signalEligible: member, not the author, the addressee when addressed', () => {

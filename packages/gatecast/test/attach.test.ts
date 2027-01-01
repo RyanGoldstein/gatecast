@@ -114,6 +114,9 @@ describe('publishing from the server side', () => {
       await reader.subscribe('news');
       expect(await attached.publish('news', { headline: 'hi' })).toBe(1);
       await expect(received).resolves.toEqual({ headline: 'hi' });
+      const flagged = new Promise<unknown>((resolve) => reader.on('topic', 'news', (m: { ephemeral?: true }) => { if (m.ephemeral) resolve(m); }));
+      expect(await attached.publish('news', { headline: 'brief' }, { ephemeral: true })).toBe(1);
+      await expect(flagged).resolves.toMatchObject({ data: { headline: 'brief' }, ephemeral: true });
     } finally {
       reader.disconnect();
     }

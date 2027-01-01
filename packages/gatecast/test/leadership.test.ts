@@ -211,16 +211,16 @@ describe('leadership in memory (one instance)', () => {
     const a = conn(); const b = conn(); const reader = conn();
     expect(await subscribe(lead, reader, 'doc.1', false)).toBeNull();
     expect(await subscribe(lead, a, 'doc.1')).toEqual({ connectionId: a.entry.connectionId, term: 1, you: true });
-    expect(leaderFrames(reader)).toEqual([{ topic: 'doc.1', action: 'leader', leader: { connectionId: a.entry.connectionId, term: 1, you: false } }]);
+    expect(leaderFrames(reader)).toEqual([{ topic: 'doc.1', action: 'leader', leader: { connectionId: a.entry.connectionId, term: 1, you: false }, '$gatecast': true }]);
     expect(await subscribe(lead, b, 'doc.1')).toEqual({ connectionId: a.entry.connectionId, term: 1, you: false });
     await lead.leave(a.entry.connectionId, 'doc.1', false);
-    expect(leaderFrames(b).at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: { connectionId: b.entry.connectionId, term: 2, you: true } });
+    expect(leaderFrames(b).at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: { connectionId: b.entry.connectionId, term: 2, you: true }, '$gatecast': true });
     expect(await lead.leader('doc.1')).toEqual({ connectionId: b.entry.connectionId, term: 2 });
     expect(changes.map((c) => [c.leader?.connectionId ?? null, c.previous?.connectionId ?? null])).toEqual([
       [a.entry.connectionId, null], [b.entry.connectionId, a.entry.connectionId],
     ]);
     await lead.leave(b.entry.connectionId, 'doc.1', false);
-    expect(leaderFrames(reader).at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: null });
+    expect(leaderFrames(reader).at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: null, '$gatecast': true });
   });
 
   it('⚠ grace: a leader that disconnects keeps its place; its principal reclaims it on a new connection', async () => {
@@ -296,9 +296,9 @@ describe('the topic state in memory (one instance)', () => {
     lead.awaitState(b.entry.connectionId, 'doc.2');
     await subscribe(lead, c, 'doc.2');
     lead.awaitState(c.entry.connectionId, 'doc.2');
-    expect(stateFrames(a)).toEqual([{ topic: 'doc.2', action: 'stateWanted', stateWanted: true }]);
+    expect(stateFrames(a)).toEqual([{ topic: 'doc.2', action: 'stateWanted', stateWanted: true, '$gatecast': true }]);
     expect(await lead.setState(a.entry.connectionId, 'doc.2', 1, 'id-1', 'AQID', 3)).toMatchObject({ ok: true });
-    const state = { topic: 'doc.2', action: 'state', state: { dataBase64: 'AQID', covers: 'id-1', term: 1 } };
+    const state = { topic: 'doc.2', action: 'state', state: { dataBase64: 'AQID', covers: 'id-1', term: 1 }, '$gatecast': true };
     expect(stateFrames(b)).toEqual([state]);
     expect(stateFrames(c)).toEqual([state]);
     // Waiting no more: the next state reaches nobody but those who ask.
@@ -427,7 +427,7 @@ describe('leadership without Redis on several instances (transport only, eventua
     await subscribe(two, b, 'doc.5');
     expect(await two.stateFor('doc.5')).toBeNull();
     two.awaitState(b.entry.connectionId, 'doc.5');
-    expect(a.frames.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.5', action: 'stateWanted', stateWanted: true }]);
+    expect(a.frames.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.5', action: 'stateWanted', stateWanted: true, '$gatecast': true }]);
     // Asked once per term.
     const c = conn();
     await subscribe(two, c, 'doc.5');
@@ -553,7 +553,7 @@ describe('moving the state between instances (transport only)', () => {
     expect(two.acceptTransfer('w'.repeat(22), 'id-1', 1, Buffer.from([9]))).toBe(false);
     fleet.resume();
     await until(() => b.frames.some((f) => f.action === 'state'), 'the waiting subscriber is sent the state');
-    expect(b.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.3', action: 'state', state: { dataBase64: 'AQ==', covers: 'id-1', term: 1 } }]);
+    expect(b.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.3', action: 'state', state: { dataBase64: 'AQ==', covers: 'id-1', term: 1 }, '$gatecast': true }]);
     expect(two.acceptTransfer(second, 'id-1', 1, Buffer.from([1])), 'used').toBe(false);
   }, 10_000);
 
@@ -638,7 +638,7 @@ describe('a server with leadership (memory, the raw protocol)', () => {
     const a = await socket(`ws://127.0.0.1:${port}/`);
     expect(await a.reply({ topic: 'doc.9', action: 'subscribe', _ref: 'a' })).toMatchObject({ action: 'subscribed', leader: { connectionId: a.id, term: 1, you: true } });
     await until(() => reader.frames.some((f) => f.action === 'leader'), 'leader push');
-    expect(reader.frames.find((f) => f.action === 'leader')).toEqual({ topic: 'doc.9', action: 'leader', leader: { connectionId: a.id, term: 1, you: false } });
+    expect(reader.frames.find((f) => f.action === 'leader')).toEqual({ topic: 'doc.9', action: 'leader', leader: { connectionId: a.id, term: 1, you: false }, '$gatecast': true });
     // A topic no rule leads: no `leader` at all.
     expect('leader' in (await a.reply({ topic: 'chat.1', action: 'subscribe', _ref: 'c' }))).toBe(false);
     expect(await server.leader('doc.9')).toEqual({ connectionId: a.id, term: 1 });
@@ -649,10 +649,10 @@ describe('a server with leadership (memory, the raw protocol)', () => {
     await b.reply({ topic: 'doc.9', action: 'subscribe', _ref: 'b' });
     a.close();
     await until(() => b.frames.some((f) => f.action === 'leader'), 'handover');
-    expect(b.frames.find((f) => f.action === 'leader')).toEqual({ topic: 'doc.9', action: 'leader', leader: { connectionId: b.id, term: 2, you: true } });
+    expect(b.frames.find((f) => f.action === 'leader')).toEqual({ topic: 'doc.9', action: 'leader', leader: { connectionId: b.id, term: 2, you: true }, '$gatecast': true });
     await b.reply({ topic: 'doc.9', action: 'unsubscribe', _ref: 'u' });
     await until(() => reader.frames.filter((f) => f.action === 'leader').length >= 3, 'no leader');
-    expect(reader.frames.filter((f) => f.action === 'leader').at(-1)).toEqual({ topic: 'doc.9', action: 'leader', leader: null });
+    expect(reader.frames.filter((f) => f.action === 'leader').at(-1)).toEqual({ topic: 'doc.9', action: 'leader', leader: null, '$gatecast': true });
     expect(changes.map((c) => c.leader?.term ?? null)).toEqual([1, 2, null]);
     reader.close(); b.close();
   });
@@ -715,7 +715,7 @@ describe('a server with topic state (memory, the raw protocol)', () => {
   it('⚠ the publish ack carries the replay id; a joiner gets the state, the replay after it, then live messages', async () => {
     const a = await socket(`ws://127.0.0.1:${port}/`);
     expect(await a.reply({ topic: 'doc.1', action: 'subscribe', _ref: 's' })).toMatchObject({ leader: { connectionId: a.id, term: 1, you: true } });
-    expect(a.frames.find((f) => f.action === 'state')).toEqual({ topic: 'doc.1', action: 'state', state: null });
+    expect(a.frames.find((f) => f.action === 'state')).toEqual({ topic: 'doc.1', action: 'state', state: null, '$gatecast': true });
     const p1 = await a.reply({ topic: 'doc.1', n: 1, _ref: 'p1' });
     expect(p1).toMatchObject({ action: 'published', data: { recipients: 0, id: expect.any(String) } });
     const id1 = (p1.data as { id: string }).id;
@@ -729,7 +729,7 @@ describe('a server with topic state (memory, the raw protocol)', () => {
     await until(() => b.frames.some((f) => f.n === 3), 'live');
     const order = b.frames.map((f) => (f.action === 'state' ? 'state' : f.action === 'subscribed' ? 'reply' : `n${String(f.n)}`));
     expect(order).toEqual(['state', 'n2', 'reply', 'n3']);
-    expect(b.frames[0]).toEqual({ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: id1, term: 1 } });
+    expect(b.frames[0]).toEqual({ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: id1, term: 1 }, '$gatecast': true });
     expect(await server.topicState('doc.1')).toEqual({ bytes: Buffer.from([1, 2, 3]), covers: id1, term: 1 });
 
     // Only the leader; too large; malformed.
@@ -746,7 +746,7 @@ describe('a server with topic state (memory, the raw protocol)', () => {
     for (const n of [4, 5, 6]) await a.reply({ topic: 'doc.1', n, _ref: `p${n}` });
     const c = await socket(`ws://127.0.0.1:${port}/`);
     expect((await c.reply({ topic: 'doc.1', action: 'subscribe', _ref: 's' })).data).toEqual({ replayed: 0, gap: true });
-    expect(c.frames[0]).toMatchObject({ action: 'state', state: { covers: id1 } });
+    expect(c.frames[0]).toMatchObject({ action: 'state', state: { covers: id1 }, '$gatecast': true });
     // A resume that is exact gets no state.
     const d = await socket(`ws://127.0.0.1:${port}/`);
     const last = [...a.frames].reverse().find((f) => f._ref === 'p6')!.data as { id: string };
@@ -824,8 +824,8 @@ describe('a server with topic state (memory, the raw protocol)', () => {
     expect([ok.status, await ok.json()]).toEqual([200, { topic: 'doc.2', action: 'state', ok: true }]);
     await until(() => b.frames.some((f) => f.action === 'state' && f.state !== null), 'the waiting subscriber gets it');
     expect(b.frames.filter((f) => f.action === 'state')).toEqual([
-      { topic: 'doc.2', action: 'state', state: null },
-      { topic: 'doc.2', action: 'state', state: { dataBase64: Buffer.from([0, 255, 7]).toString('base64'), covers: 'id-x', term: 1 } },
+      { topic: 'doc.2', action: 'state', state: null, '$gatecast': true },
+      { topic: 'doc.2', action: 'state', state: { dataBase64: Buffer.from([0, 255, 7]).toString('base64'), covers: 'id-x', term: 1 }, '$gatecast': true },
     ]);
     // Not a connection of the route's: refused like every message POST.
     const unknown = await fetch(String(a.hello.messageUrl).replace(a.id, 'nobody'), {

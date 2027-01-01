@@ -160,7 +160,7 @@ describe('server-side revocation', () => {
     expect(getSubscriptions(b.connectionId)).toHaveLength(1);
     const pushed = (a.push as ReturnType<typeof vi.fn>).mock.calls.map((c) => JSON.parse(c[0] as string));
     expect(pushed).toEqual(expect.arrayContaining([
-      { topic: 'doc.1', action: 'revoked' }, { topic: 'doc.1.notes', action: 'revoked' },
+      { topic: 'doc.1', action: 'revoked', $gatecast: true }, { topic: 'doc.1.notes', action: 'revoked', $gatecast: true },
     ]));
   });
 });
@@ -177,6 +177,8 @@ describe('credential expiry on a live connection', () => {
     expect(getSubscriptions(c.connectionId)).toHaveLength(1);
     const pushed = JSON.parse((c.push as ReturnType<typeof vi.fn>).mock.calls[0][0] as string);
     expect(pushed.action).toBe('expired');
+    // gatecast's own frame: the browser client reads `expired` only with the field.
+    expect(pushed.$gatecast).toBe(true);
   });
 
   it('a token without exp is trusted for the connection lifetime (nothing to enforce)', () => {

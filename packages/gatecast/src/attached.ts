@@ -20,9 +20,10 @@ export interface AttachedGatewayHandle {
   /**
    * Publish from the server side: to this process's subscribers, and through
    * the active pub-sub transport to other instances'. Resolves with the local
-   * recipient count.
+   * recipient count. `ephemeral`: delivered but never recorded for replay
+   * (docs/REPLAY.md).
    */
-  publish(topic: string, data: unknown): Promise<number>;
+  publish(topic: string, data: unknown, options?: { ephemeral?: boolean }): Promise<number>;
 }
 
 /** The global the attaching code sets (`Symbol.for`, so any copy of the library finds it). */

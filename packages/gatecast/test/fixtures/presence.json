@@ -1,0 +1,684 @@
+{
+  "about": "Presence rules (docs/PRESENCE.md). Read by test/presence-rules.test.ts (src/presence-rules.ts) and crates/gatecast-core/tests/presence.rs (gatecast_core::presence).",
+  "options": [
+    {
+      "presence": null,
+      "rules": []
+    },
+    {
+      "presence": false,
+      "rules": []
+    },
+    {
+      "presence": true,
+      "rules": [
+        {
+          "pattern": "**",
+          "maxDataBytes": 1024,
+          "data": "writers"
+        }
+      ]
+    },
+    {
+      "presence": {},
+      "error": "presence.topics must be an object of topic globs"
+    },
+    {
+      "presence": {
+        "topics": {}
+      },
+      "rules": []
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": true
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.*",
+          "maxDataBytes": 1024,
+          "data": "writers"
+        }
+      ]
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": 256,
+            "data": "all"
+          },
+          "**": {}
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.*",
+          "maxDataBytes": 256,
+          "data": "all"
+        },
+        {
+          "pattern": "**",
+          "maxDataBytes": 1024,
+          "data": "writers"
+        }
+      ]
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": 0
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"].maxDataBytes must be a whole number of bytes, 1 to 4096"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": 4097
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"].maxDataBytes must be a whole number of bytes, 1 to 4096"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": 4096
+          }
+        }
+      },
+      "rules": [
+        {
+          "pattern": "doc.*",
+          "maxDataBytes": 4096,
+          "data": "writers"
+        }
+      ]
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": 1.5
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"].maxDataBytes must be a whole number of bytes, 1 to 4096"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "maxDataBytes": "1"
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"].maxDataBytes must be a whole number of bytes, 1 to 4096"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "data": "readers"
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"].data must be \"writers\" or \"all\""
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": {
+            "other": 1
+          }
+        }
+      },
+      "error": "presence.topics[\"doc.*\"]: unknown field \"other\""
+    },
+    {
+      "presence": {
+        "topics": {
+          "": true
+        }
+      },
+      "error": "presence.topics[\"\"]: a topic glob cannot be empty"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": 1
+        }
+      },
+      "error": "presence.topics[\"doc.*\"] must be an object or true"
+    },
+    {
+      "presence": {
+        "topics": {
+          "doc.*": false
+        }
+      },
+      "error": "presence.topics[\"doc.*\"] must be an object or true"
+    },
+    {
+      "presence": {
+        "topics": []
+      },
+      "error": "presence.topics must be an object of topic globs"
+    },
+    {
+      "presence": {
+        "other": 1
+      },
+      "error": "presence: unknown field \"other\""
+    },
+    {
+      "presence": "yes",
+      "error": "presence must be true or an object: { topics: { \"<glob>\": { … } } }"
+    },
+    {
+      "presence": 1,
+      "error": "presence must be true or an object: { topics: { \"<glob>\": { … } } }"
+    },
+    {
+      "presence": [],
+      "error": "presence must be true or an object: { topics: { \"<glob>\": { … } } }"
+    }
+  ],
+  "ruleFor": [
+    {
+      "topic": "doc.1",
+      "pattern": "doc.*"
+    },
+    {
+      "topic": "doc.1.x",
+      "pattern": null
+    },
+    {
+      "topic": "doc.*",
+      "pattern": null
+    },
+    {
+      "topic": "chat.a.b",
+      "pattern": "chat.**"
+    },
+    {
+      "topic": "chat.*",
+      "pattern": null
+    },
+    {
+      "topic": "other",
+      "pattern": null
+    }
+  ],
+  "dataErrors": [
+    {
+      "data": null,
+      "maxBytes": 16,
+      "error": null
+    },
+    {
+      "data": {
+        "a": 1
+      },
+      "maxBytes": 16,
+      "error": null
+    },
+    {
+      "data": "xxxxxxxxxxxxxx",
+      "maxBytes": 16,
+      "error": null
+    },
+    {
+      "data": "xxxxxxxxxxxxxxx",
+      "maxBytes": 16,
+      "error": "too_large"
+    },
+    {
+      "data": "ééééééé",
+      "maxBytes": 16,
+      "error": null
+    },
+    {
+      "data": "éééééééé",
+      "maxBytes": 16,
+      "error": "too_large"
+    },
+    {
+      "data": [
+        1,
+        2,
+        3
+      ],
+      "maxBytes": 7,
+      "error": null
+    },
+    {
+      "data": [
+        1,
+        2,
+        3
+      ],
+      "maxBytes": 6,
+      "error": "too_large"
+    },
+    {
+      "data": true,
+      "maxBytes": 4,
+      "error": null
+    },
+    {
+      "data": 1.5,
+      "maxBytes": 3,
+      "error": null
+    },
+    {
+      "data": {
+        "cursor": {
+          "x": 1,
+          "y": 2
+        },
+        "name": "Ann"
+      },
+      "maxBytes": 1024,
+      "error": null
+    }
+  ],
+  "changes": [
+    {
+      "before": [],
+      "after": [],
+      "changes": {
+        "join": [],
+        "update": [],
+        "leave": []
+      },
+      "frame": null
+    },
+    {
+      "before": [],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1
+        }
+      ],
+      "changes": {
+        "join": [
+          {
+            "connectionId": "a",
+            "since": 1
+          }
+        ],
+        "update": [],
+        "leave": []
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"join\":[{\"connectionId\":\"a\",\"since\":1}],\"$gatecast\":true}"
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1
+        }
+      ],
+      "after": [],
+      "changes": {
+        "join": [],
+        "update": [],
+        "leave": [
+          "a"
+        ]
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"leave\":[\"a\"],\"$gatecast\":true}"
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1
+        },
+        {
+          "connectionId": "b",
+          "since": 2
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1
+        },
+        {
+          "connectionId": "b",
+          "since": 2
+        }
+      ],
+      "changes": {
+        "join": [],
+        "update": [],
+        "leave": []
+      },
+      "frame": null
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "data": {
+            "x": 1,
+            "y": 2
+          }
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "data": {
+            "y": 2,
+            "x": 1
+          }
+        }
+      ],
+      "changes": {
+        "join": [],
+        "update": [],
+        "leave": []
+      },
+      "frame": null
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "data": {
+            "x": 1
+          }
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "data": {
+            "x": 2
+          }
+        }
+      ],
+      "changes": {
+        "join": [],
+        "update": [
+          {
+            "connectionId": "a",
+            "since": 1,
+            "data": {
+              "x": 2
+            }
+          }
+        ],
+        "leave": []
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"update\":[{\"connectionId\":\"a\",\"since\":1,\"data\":{\"x\":2}}],\"$gatecast\":true}"
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "data": {
+            "x": 1
+          }
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1
+        }
+      ],
+      "changes": {
+        "join": [],
+        "update": [
+          {
+            "connectionId": "a",
+            "since": 1
+          }
+        ],
+        "leave": []
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"update\":[{\"connectionId\":\"a\",\"since\":1}],\"$gatecast\":true}"
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "principal": "p"
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "principal": "q"
+        }
+      ],
+      "changes": {
+        "join": [],
+        "update": [
+          {
+            "connectionId": "a",
+            "since": 1,
+            "principal": "q"
+          }
+        ],
+        "leave": []
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"update\":[{\"connectionId\":\"a\",\"principal\":\"q\",\"since\":1}],\"$gatecast\":true}"
+    },
+    {
+      "before": [
+        {
+          "connectionId": "a",
+          "since": 1
+        },
+        {
+          "connectionId": "b",
+          "since": 2
+        },
+        {
+          "connectionId": "c",
+          "since": 3
+        }
+      ],
+      "after": [
+        {
+          "connectionId": "b",
+          "since": 2,
+          "data": [
+            1
+          ]
+        },
+        {
+          "connectionId": "d",
+          "since": 4
+        },
+        {
+          "connectionId": "e",
+          "since": 5,
+          "principal": "pe"
+        }
+      ],
+      "changes": {
+        "join": [
+          {
+            "connectionId": "d",
+            "since": 4
+          },
+          {
+            "connectionId": "e",
+            "since": 5,
+            "principal": "pe"
+          }
+        ],
+        "update": [
+          {
+            "connectionId": "b",
+            "since": 2,
+            "data": [
+              1
+            ]
+          }
+        ],
+        "leave": [
+          "a",
+          "c"
+        ]
+      },
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"join\":[{\"connectionId\":\"d\",\"since\":4},{\"connectionId\":\"e\",\"principal\":\"pe\",\"since\":5}],\"update\":[{\"connectionId\":\"b\",\"since\":2,\"data\":[1]}],\"leave\":[\"a\",\"c\"],\"$gatecast\":true}"
+    }
+  ],
+  "lists": [
+    {
+      "topic": "doc.1",
+      "members": [],
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"members\":[],\"$gatecast\":true}"
+    },
+    {
+      "topic": "doc.1",
+      "members": [
+        {
+          "connectionId": "a",
+          "since": 1,
+          "principal": "pa",
+          "data": {
+            "n": 1
+          }
+        },
+        {
+          "connectionId": "b",
+          "since": 2,
+          "data": null
+        }
+      ],
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"presence\",\"members\":[{\"connectionId\":\"a\",\"principal\":\"pa\",\"since\":1,\"data\":{\"n\":1}},{\"connectionId\":\"b\",\"since\":2}],\"$gatecast\":true}"
+    }
+  ],
+  "sorted": {
+    "members": [
+      {
+        "connectionId": "c",
+        "since": 2
+      },
+      {
+        "connectionId": "b",
+        "since": 1
+      },
+      {
+        "connectionId": "a",
+        "since": 2
+      },
+      {
+        "connectionId": "d",
+        "since": 1
+      }
+    ],
+    "sorted": [
+      "b",
+      "d",
+      "a",
+      "c"
+    ]
+  },
+  "fromWire": [
+    {
+      "value": {
+        "connectionId": "a",
+        "since": 1
+      },
+      "member": {
+        "connectionId": "a",
+        "since": 1
+      }
+    },
+    {
+      "value": {
+        "connectionId": "a",
+        "since": 1,
+        "principal": "p",
+        "data": {
+          "k": 1
+        }
+      },
+      "member": {
+        "connectionId": "a",
+        "principal": "p",
+        "since": 1,
+        "data": {
+          "k": 1
+        }
+      }
+    },
+    {
+      "value": {
+        "connectionId": "a",
+        "since": 1,
+        "data": null
+      },
+      "member": {
+        "connectionId": "a",
+        "since": 1
+      }
+    },
+    {
+      "value": {
+        "connectionId": "",
+        "since": 1
+      },
+      "member": null
+    },
+    {
+      "value": {
+        "connectionId": "a"
+      },
+      "member": null
+    },
+    {
+      "value": {
+        "connectionId": "a",
+        "since": "1"
+      },
+      "member": null
+    },
+    {
+      "value": {
+        "connectionId": "a",
+        "since": 1,
+        "principal": 7
+      },
+      "member": null
+    },
+    {
+      "value": "a",
+      "member": null
+    },
+    {
+      "value": null,
+      "member": null
+    },
+    {
+      "value": [
+        1
+      ],
+      "member": null
+    }
+  ]
+}

@@ -9,6 +9,7 @@
  * (`gatecast_core::leadership`) and the Lua script's live tests read too.
  */
 import { topicMatch } from './topics.js';
+import { gatecastFrame } from './frames.js';
 
 // ── The route option ─────────────────────────────────────────────────────
 
@@ -367,14 +368,19 @@ export function wireState(state: TopicState | null): { dataBase64: string; cover
   return state ? { dataBase64: state.data, covers: state.covers, term: state.term } : null;
 }
 
+/** The frame telling a subscriber its topic's leader (`leader` from `wireLeader`). ⇄ Rust `leader_frame`. */
+export function leaderFrame(topic: string, leader: WireLeader | null): string {
+  return gatecastFrame({ topic, action: 'leader', leader });
+}
+
 /** The frame carrying a topic's state (or `null`: none available). ⇄ Rust `state_frame`. */
 export function stateFrame(topic: string, state: TopicState | null): string {
-  return JSON.stringify({ topic, action: 'state', state: wireState(state) });
+  return gatecastFrame({ topic, action: 'state', state: wireState(state) });
 }
 
 /** The frame asking a leader to set its topic's state now. ⇄ Rust `state_wanted_frame`. */
 export function stateWantedFrame(topic: string): string {
-  return JSON.stringify({ topic, action: 'stateWanted', stateWanted: true });
+  return gatecastFrame({ topic, action: 'stateWanted', stateWanted: true });
 }
 
 /** A replay read: the frames after an id, or a gap. */

@@ -69,6 +69,7 @@ import type {
 } from './pipeline-plan.js';
 import { parseProxyPath, parsePublishPath, getConnection, verifySignature, formatResponseForPush, onConnectionClosed } from './connections.js';
 import type { ControlUrlOptions } from './connections.js';
+import { signalFrame } from './frames.js';
 import { findSubscribers } from './topics.js';
 import type { TopicMessage } from './topics.js';
 import { addTopicHandler, removeTopicHandler, dispatchToTopicHandlers } from './topic-handlers.js';
@@ -101,6 +102,8 @@ import { publishToSubscribers } from './publish.js';
 import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
 import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader, type TopicStateValue } from './leadership.js';
+import { Presence, setPresence, getPresence } from './presence.js';
+import { presenceRules, type PresenceMember, type PresenceRule } from './presence-rules.js';
 import { leadershipRules, TRANSFER_REQUEST_HEADER, type LeadershipRule } from './leadership-rules.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
@@ -701,7 +704,9 @@ export interface ServerOptions {
    * the browser client's `mesh(topic)`. Off unless given.
    *
    * ⚠ With `candidates: 'all'` members learn each other's public IP address
-   * (that is what STUN discovers). `'lan'` keeps connections inside a network.
+   * (that is what STUN discovers). `'lan'` keeps connections inside a network,
+   * `'private'` inside private address space, `'none'` makes every member go
+   * through the relay (docs/PEER-MESH.md).
    */
   peerMesh?: PeerMeshOptions;
 
@@ -844,6 +849,12 @@ export interface StartServerResult {
    * none is available here, or the topic has no state.
    */
   topicState(topic: string): Promise<TopicStateValue | null>;
+  /**
+   * Who is present on `topic` (docs/PRESENCE.md), cluster-wide as this
+   * instance knows it, in order of joining; empty when no rule gives the
+   * topic presence.
+   */
+  presence(topic: string): Promise<PresenceMember[]>;
   /**
    * Remove live subscriptions NOW — a revocation event's hook. Matching
    * clients are told (`{ action: 'revoked', topic }`), and the principal's
@@ -1508,11 +1519,24 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       throw new Error(`route "${options.hooks.name ?? 'hooks'}": ${(err as Error).message}`);
     }
   }
+  // Presence (docs/PRESENCE.md): the same, checked now.
+  const presenceRuleList: PresenceRule[] = [];
+  for (const handler of [...routeEntries.map((entry) => ({ handler: entry.handler, name: entry.handler.name ?? entry.file })),
+    ...(options.hooks && typeof options.hooks === 'object' ? [{ handler: options.hooks, name: options.hooks.name ?? 'hooks' }] : [])]) {
+    try {
+      presenceRuleList.push(...presenceRules((handler.handler as { presence?: unknown }).presence));
+    } catch (err) {
+      throw new Error(`route "${handler.name}": ${(err as Error).message}`);
+    }
+  }
   const clusterRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
   const sharedRedis = clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined;
   const clusterOn = clusterEnabled(options.cluster, clusterRoutes);
   if (leadRules.length > 0 && !clusterOn) {
     throw new Error('leadership needs the cluster (docs/LEADERSHIP.md): remove `cluster: false`');
+  }
+  if (presenceRuleList.length > 0 && !clusterOn) {
+    throw new Error('presence needs the cluster (docs/PRESENCE.md): remove `cluster: false`');
   }
   const cluster = clusterOn
     ? new Cluster({
@@ -1536,6 +1560,13 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     ? new Leadership({ rules: leadRules, tag: cluster.tag, cluster, redis: sharedRedis, intervalMs: cluster.intervalMs, leaseMs: cluster.leaseMs })
     : undefined;
   setLeadership(leadership);
+  const presence = cluster && presenceRuleList.length > 0
+    ? new Presence({ rules: presenceRuleList, tag: cluster.tag, cluster, intervalMs: cluster.intervalMs, leaseMs: cluster.leaseMs })
+    : undefined;
+  setPresence(presence);
+  if (presence) {
+    logInfo(`${logPrefix()}: presence: ${presenceRuleList.length} topic rule${presenceRuleList.length === 1 ? '' : 's'}, ${presence.mode === 'transport' ? 'shared by the transport' : 'in memory (one instance)'}`);
+  }
   if (leadership) {
     logInfo(`${logPrefix()}: leadership: ${leadRules.length} topic rule${leadRules.length === 1 ? '' : 's'}, kept ${leadership.mode === 'redis' ? 'in Redis' : leadership.mode === 'transport' ? 'by the transport (eventually agreed: docs/LEADERSHIP.md)' : 'in memory (one instance)'}`);
   }
@@ -1636,6 +1667,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // revocation would hold on this pod only.
   const stopWatchingRevocations = onSubscriptionsRevoked((entry, patterns) => {
     leadership?.revoked(entry, patterns);
+    presence?.revoked(entry, patterns);
     for (const pattern of patterns) {
       void pubsub.unsubscribed(pattern, {
         connectionId: entry.connectionId,
@@ -1650,6 +1682,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // delivering to a dead pod address.
   const stopWatchingConnections = onConnectionClosed((entry) => {
     leadership?.disconnected(entry);
+    presence?.disconnected(entry);
     void pubsub.connectionClosed({
       connectionId: entry.connectionId,
       callbackUrl: entry.callbackUrl,
@@ -2279,7 +2312,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       });
     }
 
-    pubsub.start().then(() => cluster?.start()).then(() => leadership?.start()).catch((err) => {
+    pubsub.start().then(() => cluster?.start()).then(() => { leadership?.start(); presence?.start(); }).catch((err) => {
       logError(`${logPrefix()}: pub-sub start error:`, err);
     });
   };
@@ -2410,6 +2443,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     });
     if (cluster && getCluster() === cluster) setCluster(undefined);
     if (leadership && getLeadership() === leadership) setLeadership(undefined);
+    presence?.stop();
+    if (presence && getPresence() === presence) setPresence(undefined);
     auth.stop().catch((err) => {
       logError(`${logPrefix()}: auth stop error:`, err);
     });
@@ -2448,6 +2483,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     forgetTopicDecisions,
     leader: async (topic: string) => (leadership?.ruleFor(topic) ? leadership.leader(topic) : null),
     topicState: async (topic: string) => (leadership ? leadership.topicState(topic) : null),
+    presence: async (topic: string) => (presence?.ruleFor(topic) ? presence.members(topic) : []),
     off(event: 'topic', handler: TopicHandler): void {
       if (event !== 'topic') return;
       removeTopicHandler(handler);
@@ -2652,6 +2688,15 @@ async function handleCallback(
   if (undeliverableSignal(entry, messageBody)) {
     res.writeHead(202, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, delivered: false }));
+    return;
+  }
+  // …and one it may receive is gatecast's own frame, pushed as the transport's
+  // other paths push a signal: marked, and not content for `onResponse`.
+  const signal = messageBody.includes('"signal"') ? signalFrame(messageBody.toString()) : undefined;
+  if (signal !== undefined) {
+    entry.push(signal);
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
     return;
   }
 

@@ -20,7 +20,7 @@ use std::time::Duration;
 use gatecast_core::cluster::ClusterMessage;
 use gatecast_core::json::{Map, Value};
 use gatecast_core::leadership::{
-    grace_hold, member_live, members_messages, merge_member_parts, pick_leader, redis_keys, reply_url_allowed, state_frame, state_wanted_frame,
+    grace_hold, leader_frame, member_live, members_messages, merge_member_parts, pick_leader, redis_keys, reply_url_allowed, state_frame, state_wanted_frame,
     transfer_wanted, wire_leader, Board, Eligible, Joiner, LeaderId, LeadershipRule, LeadershipRules, Member, Outcome, StateAnswer, TopicMembers,
     TopicState, TransferBook, LEADERSHIP_KEY_TTL_MS, LEADERSHIP_LUA, MEMBERS_MESSAGE_MAX_BYTES, TRANSFER_REQUEST_HEADER, TRANSFER_WAIT_MS,
 };
@@ -541,13 +541,7 @@ impl Leadership {
             self.ask_leader(topic);
         }
         let Some(plane) = self.plane.upgrade() else { return };
-        plane.push_to_exact_subscribers(topic, exclude, |recipient| {
-            let mut frame = Map::new();
-            frame.insert("topic".into(), Value::String(topic.to_string()));
-            frame.insert("action".into(), Value::String("leader".into()));
-            frame.insert("leader".into(), wire_leader(leader.as_ref(), term, recipient));
-            Value::Object(frame).to_string()
-        });
+        plane.push_to_exact_subscribers(topic, exclude, |recipient| leader_frame(topic, wire_leader(leader.as_ref(), term, recipient)));
         let as_topic_leader = |l: &LeaderId, term: u64| TopicLeader { connection_id: l.connection_id.clone(), principal: l.principal.clone(), term };
         plane.leader_changed(LeaderChange {
             topic: topic.to_string(),

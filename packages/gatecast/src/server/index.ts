@@ -59,14 +59,25 @@ export const messaging = {
 
   /**
    * Publish a message to all subscribers of a topic.
-   * POSTs to `{baseUrl}/{controlPath}/publish/{topic}`.
+   * POSTs to `{baseUrl}/{controlPath}/publish/{topic}`: the body is the
+   * message itself. `ephemeral`: delivered but never recorded for replay
+   * (docs/REPLAY.md) — `ephemeral: true` added to the message, which must
+   * then be a JSON object.
    */
-  async publish(topic: string, data: unknown): Promise<Response> {
+  async publish(topic: string, data: unknown, options?: { ephemeral?: boolean }): Promise<Response> {
     const url = `${this._baseUrl}/${this._controlPath}/publish/${encodeURIComponent(topic)}`;
+    let body = typeof data === 'string' ? data : JSON.stringify(data);
+    if (options?.ephemeral === true) {
+      const message: unknown = typeof data === 'string' ? JSON.parse(data) : data;
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+        throw new TypeError('An ephemeral publish takes a JSON object: the endpoint\'s body is the message itself');
+      }
+      body = JSON.stringify({ ...message, ephemeral: true });
+    }
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this._headers },
-      body: typeof data === 'string' ? data : JSON.stringify(data),
+      body,
     });
   },
 

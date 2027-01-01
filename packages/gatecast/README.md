@@ -818,6 +818,7 @@ to do**. The capability fields are new in 3.0 and all default to off:
 | `backend` | `"default"` | Where matched requests are forwarded |
 | `replay` | off | Records topic messages so a client can resume with `since` |
 | `leadership` | off | One subscriber per topic leads, optionally holding the topic's state (below) |
+| `presence` | off | Subscribers see who else is on a topic, with a little data each sets (below) |
 
 ```ts
 export default {
@@ -829,6 +830,8 @@ export default {
 ```
 
 `leadership: { topics: { '<glob>': { eligible?, graceMs?, state? } } }` leads every exact topic a glob matches (first match wins). `eligible` is `'writers'` (default: members allowed to publish to the topic) or `'all'`; `graceMs` (default 0) keeps a disconnected leader's place for its principal. `state: true` or `{ maxBytes?, keepMs? }` gives the topic a state only the leader sets (`{ action: 'state', dataBase64, covers, term }`, or a binary POST to its message URL) and that every newcomer receives before the messages after it; `maxBytes` defaults to 1 MiB, `keepMs` (how long the state outlives the topic's last member) to 0. `gateway.leader(topic)` and `gateway.topicState(topic)` read them on the server. See `docs/LEADERSHIP.md`.
+
+`presence: true` or `{ topics: { '<glob>': { maxDataBytes?, data? } } }` tells every exact subscriber of a matching topic who else is subscribed: the list when it subscribes, then each `join`, `update` and `leave`. A member sets a little data with `{ action: 'presence', data }` (at most `maxDataBytes` of JSON, default 1024, up to 4096; `data: 'writers'`, the default, lets only members allowed to publish set it, `'all'` any member). Kept per instance and shared over the cluster; it turns the cluster on. `gateway.presence(topic)` reads it on the server. See `docs/PRESENCE.md`.
 
 `messaging: { byReference: { minBytes, ttlMs?, maxHeldBytes? } }` turns messaging on and sends frames larger than `minBytes` by reference: the server keeps the frame and sends `{ byRef: { url, bytes, contentType } }` in its place, and the client GETs `url` (the connection's message URL with `?ref=`) once, within `ttlMs` (default 30 s), through any pod. `maxHeldBytes` (default 16 MiB) bounds what one connection's kept frames hold; past it the oldest are dropped. Off by default; it turns the cluster on (`cluster: 'auto'`). See `docs/BY-REFERENCE.md`.
 
@@ -1327,6 +1330,8 @@ Any JSON message with a string `topic` property is treated as a pub-sub message.
 { "topic": "user.42", "data": { "text": "hello" }, "sender": "conn-xyz" }
 ```
 
+⚠ A topic message never carries its publisher's `_ref` (the publisher's ack does); only an `echo: true` publisher's own copy does, last. The first message on a connection, `{ connectionId, callbackUrl, messageUrl, frames: 1 }`, says the gateway marks its own frames (`"$gatecast": true`; docs/LEADERSHIP.md, "Only the gateway's frames").
+
 ### Topic Authorization
 
 Authentication established *who* is asking. Whether they may subscribe to a given
@@ -1439,7 +1444,7 @@ mesh lets peers stop needing it when they can reach each other.
 await startServer({
   peerMesh: {
     iceServers: [{ urls: 'stun:stun.example.com:3478' }], // handed to every member on join
-    candidates: 'all',                                    // or 'lan' — see below
+    candidates: 'all',                                    // or 'private', 'lan', 'none' — see below
   },
   stun: { port: 3478 },                                   // optional: be your own STUN server
 });
@@ -1482,9 +1487,16 @@ re-subscribing to the topic rejoins its mesh.
 
 **⚠ Privacy: `candidates`.** With `all` (the default), members learn each
 other's public IP address — that is what STUN discovers and what direct
-connections across the internet need. `lan` uses no ICE servers and exchanges
-only host candidates: direct connections inside a network, the relay for
-everyone else, and no public address leaves a browser. Enforced on both ends.
+connections across the internet need. `private` allows host candidates and
+server-reflexive ones with a private address (a STUN server inside a corporate
+network): direct connections across its routed segments, no public address.
+`lan` uses no ICE servers and exchanges only host candidates: direct
+connections within one network segment, the relay for everyone else. `none`
+exchanges no candidates at all: every message goes through the relay. Enforced
+by the gateway (a signal with a candidate the policy does not allow is
+refused) and by both clients. A member can opt out on its own with
+`client.mesh(topic, { direct: false })`. Who meets whom is decided by the
+topic, not the network: see docs/PEER-MESH.md, "Corporate networks".
 
 **Not the topic.** Mesh messages bypass server-side topic handlers, backends and
 subscribers that never joined, carry no history and no cross-member ordering.
@@ -2306,6 +2318,12 @@ client.publish('user.42', { text: 'hello' }).then(function (ack) {
   console.log('Delivered to', ack.data.recipients, 'recipients');
 });
 
+// Ephemeral: delivered live, never recorded for replay (cursors, typing)
+client.publish('doc.42', { cursor: 120 }, { ephemeral: true });
+
+// Wait for the connection (at once if it is up; rejects after the timeout)
+await client.whenConnected(10000);
+
 // Unsubscribe: the client forgets the topic (its resume position and the
 // state it kept), so subscribing again is a fresh join
 client.unsubscribe('user.42');
@@ -2329,7 +2347,14 @@ Pub-sub calls (`subscribe`, `unsubscribe`, `publish`) reject with an `Error` who
 | `disconnected` | the connection closed while it waited |
 | `not_connected` | there was no connection to send it on |
 
-`setState` rejects with `not_leader`, `too_large` or `invalid` (below). A failed `byRef` GET is an `on('error')` with `byRef`, `topic` and `status`.
+`setState` rejects with `not_leader`, `too_large` or `invalid` (below); a presence `set` with `not_member`, `too_large`, `invalid` or `forbidden`. A failed `byRef` GET is an `on('error')` with `byRef`, `topic` and `status`.
+
+`isPubSubError(err, code?)` (`gatecast/client`, `gatecast.isPubSubError` on the served script) tells them apart:
+
+```javascript
+try { await client.publish('doc.42', change); }
+catch (err) { if (isPubSubError(err, 'forbidden')) showReadOnly(); else throw err; }
+```
 
 ### Topic Leadership
 
@@ -2353,6 +2378,16 @@ lead.close();
 - `setState` uses the term of the latest leader frame. A state whose frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB) goes over the connection; a larger one is POSTed as bytes to the connection's message URL, with the same credentials as a message POST.
 - A `state` handler added after a state arrived is given the last one at once; `unsubscribe(topic)` and `subscribe(topic, { fresh: true })` forget it.
 - On the shared connection the leadership is the connection's, so the browser's: every tab that opened it sees the same leader (`you` in each) and the same states, `stateWanted` fires in each of them, and any of them may `setState` through the shared socket (setting the same state twice in a term is harmless).
+- `lead.whileLeader(start)` runs `start` while this connection leads (at once if it does, again each time it leads after losing it) and calls the stop function `start` returns when the leadership ends, the connection drops or the handle closes; on the shared connection it runs in one tab only. `await lead.whenLeader()` resolves when this connection leads.
+
+```javascript
+lead.whileLeader(function () {
+  var timer = setInterval(saveToBackend, 10000);
+  return function () { clearInterval(timer); };
+});
+```
+
+- A state must never name a `covers` newer than what it holds (docs/LEADERSHIP.md, "`covers`: never too new"). `coversTracker()` is that rule on its own, the one `collab()` uses: `seen(id)` every replay id received (and each publish ack's `data.id`), `applied(covers)` every state applied, then `covers()` when encoding and `waitMs()` when none has settled yet.
 
 ### Large Messages by Reference
 
@@ -2390,13 +2425,49 @@ hooks: {
 ```
 
 - **API:** `synced`, `isLeader`, `leader` (`{ connectionId, term, you } | null`), `pending` (unacknowledged changes), `online`; `on('synced' | 'leader' | 'error' | 'pending' | 'status', fn)` returning an unsubscribe; `flush()` (resolves once every change so far is acknowledged, rejects if a publish fails); `close()` (resolves after the last state, bounded by `closeTimeoutMs`; never touches the document) and `destroy()` (the same, not awaited).
-- **Options:** `readOnly` (false), `batchMs` (50), `stateIntervalMs` (30 000: how often the leader sets the state while the document changed), `coversLagMs` (1000), `stateWaitMs` (5000), `closeTimeoutMs` (2000), `leadership` (`{ socketMaxBytes }`).
+- **Options:** `readOnly` (false), `batchMs` (50), `stateIntervalMs` (30 000: how often the leader sets the state while the document changed), `coversLagMs` (1000), `stateWaitMs` (5000), `closeTimeoutMs` (2000), `leadership` (`{ socketMaxBytes }`), `compress` (false), `encode` and `decode` (below).
+- **`await collab.whenSynced()`** resolves with the `synced` event's `{ state, isLeader }` (at once if it fired).
+- **Payloads:** `compress: true` gzips updates and states when it makes them smaller; it is self-describing, so every client reads them whether or not it compresses. On a measured Yjs text document the state shrank to 0.40 of its size, while small updates barely change (0.97): it pays for large documents. `encode(bytes, kind)` and `decode(bytes, kind)` (`kind`: `'update'` or `'state'`; may be async) are the app's own transform, end-to-end encryption for example, after compression; every client of a topic uses the same pair. See docs/LEADERSHIP.md, "Payloads".
 - **Seeding:** changes made before `synced` wait, and `synced` fires before they go, so a handler can seed an empty document. Two writers seeding at the same moment both publish, and the content appears twice: seed only when `isLeader`, or seed deterministically (Yjs: a fixed `clientID` for the seeding transaction).
 - **Origins:** collab applies others' changes with the origin `COLLAB_ORIGIN` (or `yjsAdapter(Y, doc, { remoteOrigin })`) and publishes every other change to the document, whatever its origin.
 - **Wire:** each update is a publish on the topic with `contentType: 'application/vnd.gatecast.collab'` (`COLLAB_CONTENT_TYPE`), as bytes. Other messages on the topic pass through to `on('topic')` as before; the app's listeners also see collab updates, and can skip them by content type.
 - **One per topic per client:** a second `collab()` on an open topic throws. On the shared connection each tab has its own document and its own `collab()`; one tab answers for the browser's leadership, and a tab opened later gets a sibling's document.
 
 How it works (the `covers` rule, waiting, the pushed-state catch-up): docs/LEADERSHIP.md, "Collaborative editing".
+
+### Presence
+
+On a topic a route gives presence (`presence`, docs/PRESENCE.md), `client.presence(topic)` says who else is subscribed, each with a little data it set. Each call returns a handle of its own; subscribe to the topic to be a member and be told:
+
+```javascript
+var room = client.presence('doc.42');
+room.on('join', function (m) { console.log(m.connectionId, 'joined'); });
+room.on('leave', function (m) { console.log(m.connectionId, 'left'); });
+room.on('update', function (m, previous) { moveCursor(m.connectionId, m.data); });
+room.on('change', function (members) { render(members); });   // the whole list, on any change
+await client.subscribe('doc.42');
+var members = await room.whenReady();   // [{ connectionId, principal?, since, data?, you }]
+await room.set({ name: 'Ann', color: '#c33' });  // null clears; rejects 'not_member' | 'too_large' | 'invalid' | 'forbidden'
+room.close();
+```
+
+- The first list fires `change` only; `join`, `leave` and `update` are changes to it. `unsubscribe`, a revocation and a dropped connection clear it (`change` with `[]`).
+- Presence frames never reach `on('topic')`.
+- On the shared connection the browser is one member: every tab sees the same list (`you` on the browser's member), and `set` from any tab sets the browser's data, the last one winning.
+
+### Helpers
+
+The functions are exported by `gatecast/client` and are on `window.gatecast` from the served script; the rest are methods of the client and its handles:
+
+| Helper | What it does |
+|---|---|
+| `isPubSubError(err, code?)` | Whether `err` is a pub-sub error (it has a string `code`), and, given a code or a list of them, one of those |
+| `toBase64(bytes)`, `fromBase64(text)` | Bytes (any typed array or `ArrayBuffer`) as standard base64 and back, as the wire's `dataBase64` carries them |
+| `coversTracker({ lagMs? })` | The `covers` rule for an app's own `setState` loop (above) |
+| `client.whenConnected(timeoutMs?)` | Resolves when the connection is up |
+| `lead.whileLeader(start)`, `lead.whenLeader()` | Work only the leader runs; wait to lead |
+| `collab.whenSynced()` | Wait for the document's first fill |
+| `COLLAB_CONTENT_TYPE`, `COLLAB_GZIP_CONTENT_TYPE` | The content types of collab updates, for an app's own `on('topic')` listeners to skip them |
 
 ### Message Class
 

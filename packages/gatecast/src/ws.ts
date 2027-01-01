@@ -24,6 +24,7 @@ import { ProxyConfig } from './config.js';
 import type { BackendEntry } from './config.js';
 import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
+import { GATECAST_FRAME, greetingFrame } from './frames.js';
 import { connectionLimits, limitedAction } from './limits.js';
 import { getInstruments, getTracer, extractTraceContext, recordBytes } from './telemetry.js';
 import { context as otelContext } from '@opentelemetry/api';
@@ -175,7 +176,7 @@ export function handleUpgrade(
     debug('[ws] established connectionId=%s', entry.connectionId);
 
     // Send the connectionId, callbackUrl, and messageUrl as the first message
-    push(JSON.stringify({ connectionId: entry.connectionId, callbackUrl, messageUrl }));
+    push(greetingFrame(entry.connectionId, callbackUrl, messageUrl));
 
     // Fire-and-forget onConnected
     const info: ConnectionInfo = {
@@ -540,7 +541,8 @@ function serveGraphqlWs(
     const m = message as { topic?: unknown; action?: unknown; data?: unknown };
     if (typeof m.topic !== 'string') return;
     const topic = m.topic;
-    if (m.action === 'revoked') enqueue(() => run(session.revoked(topic)));
+    // Only gatecast's own revocation: a published message cannot carry the field.
+    if (m.action === 'revoked' && (m as Record<string, unknown>)[GATECAST_FRAME] === true) enqueue(() => run(session.revoked(topic)));
     else if ('data' in m && m.action === undefined) enqueue(() => run(session.publish(topic, JSON.stringify(m.data ?? null))));
   };
   const entry = createConnection(route, reqCtx, deliver, 'ws');

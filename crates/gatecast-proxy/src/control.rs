@@ -107,6 +107,8 @@ pub struct ControlPlane {
     leadership: std::sync::OnceLock<Arc<crate::leadership::Leadership>>,
     /// Leader changes, for `leader_changes()`.
     leader_tx: tokio::sync::broadcast::Sender<crate::leadership::LeaderChange>,
+    /// Presence (docs/PRESENCE.md), when a route asks for it.
+    presence: std::sync::OnceLock<Arc<crate::presence::Presence>>,
 }
 
 /// A server-side topic handler: called with the topic and the message as
@@ -127,9 +129,17 @@ pub struct Authenticator {
 pub struct PeerMeshConfig {
     /// ICE servers as the browser takes them (`[{ "urls": "stun:…" }]`).
     pub ice_servers: Value,
-    /// `all` or `lan` — see gatecast's `PeerMeshOptions.candidates`.
+    /// `all`, `lan`, `private` or `none` — see gatecast's `PeerMeshOptions.candidates`.
     pub candidates: String,
     pub max_signal_bytes: usize,
+}
+
+impl PeerMeshConfig {
+    /// The candidate policy; a name it does not know is `none` (relay only),
+    /// never `all`. `gatecast-server` refuses one at start-up.
+    pub fn policy(&self) -> gatecast_core::peer_mesh::CandidatePolicy {
+        gatecast_core::peer_mesh::CandidatePolicy::parse(&self.candidates).unwrap_or(gatecast_core::peer_mesh::CandidatePolicy::None)
+    }
 }
 
 /// What admission established about a connection.
@@ -378,7 +388,88 @@ impl ControlPlane {
             cluster: std::sync::OnceLock::new(),
             leadership: std::sync::OnceLock::new(),
             leader_tx: tokio::sync::broadcast::channel(256).0,
+            presence: std::sync::OnceLock::new(),
         }
+    }
+
+    // ── Presence (docs/PRESENCE.md) ──────────────────────────────────────
+
+    /// Install presence. The first one wins.
+    pub fn set_presence(&self, presence: Arc<crate::presence::Presence>) {
+        let _ = self.presence.set(presence);
+    }
+
+    /// Presence, when installed.
+    pub fn presence_runtime(&self) -> Option<&Arc<crate::presence::Presence>> {
+        self.presence.get()
+    }
+
+    /// Who is present on `topic`, cluster-wide as this instance knows it, in
+    /// order of joining; empty when no rule gives the topic presence.
+    /// ⇄ TypeScript `gateway.presence(topic)`.
+    pub fn presence(&self, topic: &str) -> Vec<gatecast_core::presence::PresenceMember> {
+        match self.presence.get() {
+            Some(presence) if presence.rule_for(topic).is_some() => presence.members(topic),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Push one frame to these connections (those still open).
+    pub(crate) fn push_to_connections(&self, ids: &[String], frame: &str) {
+        let inner = self.inner.lock().expect("control plane lock");
+        let bytes = Bytes::from(frame.to_string());
+        for id in ids {
+            if let Some(tx) = inner.senders.get(id) {
+                let _ = tx.send(bytes.clone());
+            }
+        }
+    }
+
+    /// `{ action: "presence", topic, data }` — a member sets its data (`null`
+    /// clears it; docs/PRESENCE.md). `None` when the topic has no presence:
+    /// then it is an ordinary publish, as before. Answers `{ topic, action:
+    /// "presence", _ref, ok: true }` or an error: `not_member`, `too_large`,
+    /// `invalid`, or the publish refusal. ⇄ TypeScript `handlePresenceSet`.
+    pub async fn presence_action(&self, id: &str, topic: &str, reference: Option<&str>, message: &gatecast_core::json::Map) -> Option<String> {
+        let presence = self.presence.get().cloned()?;
+        let rule = presence.rule_for(topic)?.clone();
+        if !self.exists(id) {
+            return Some(not_found(topic, reference));
+        }
+        let error = |code: &str| {
+            let mut fields = gatecast_core::json::Map::new();
+            fields.insert("topic".into(), Value::String(topic.to_string()));
+            fields.insert("action".into(), Value::String("error".into()));
+            if let Some(r) = reference {
+                fields.insert("_ref".into(), Value::String(r.to_string()));
+            }
+            fields.insert("error".into(), Value::String(code.to_string()));
+            Value::Object(fields).to_string()
+        };
+        let member = self.inner.lock().expect("control plane lock").registry.subscriptions_of(id).iter().any(|p| p == topic);
+        if !member {
+            return Some(error("not_member"));
+        }
+        if rule.data == gatecast_core::presence::PresenceData::Writers {
+            let raw = Value::Object(message.clone()).to_string();
+            let decision = self.decide(id, "publish", topic, Some(&raw)).await;
+            if !decision.allowed() {
+                return Some(refusal_reply(topic, reference, &decision));
+            }
+        }
+        Some(match presence.set(id, topic, message.get("data")) {
+            Ok(()) => {
+                let mut fields = gatecast_core::json::Map::new();
+                fields.insert("topic".into(), Value::String(topic.to_string()));
+                fields.insert("action".into(), Value::String("presence".into()));
+                if let Some(r) = reference {
+                    fields.insert("_ref".into(), Value::String(r.to_string()));
+                }
+                fields.insert("ok".into(), Value::Bool(true));
+                Value::Object(fields).to_string()
+            }
+            Err(code) => error(code),
+        })
     }
 
     // ── Topic leadership (docs/LEADERSHIP.md) ───────────────────────────
@@ -857,6 +948,9 @@ impl ControlPlane {
         if let Some(leadership) = self.leadership.get() {
             leadership.disconnected(id);
         }
+        if let Some(presence) = self.presence.get() {
+            presence.disconnected(id);
+        }
         let hook = self.hook_info(id);
         let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
         let (byes, subscriber) = {
@@ -1086,6 +1180,8 @@ impl ControlPlane {
 
     /// Record `message` (with its topic) for replay when the policy says so.
     fn record(&self, topic: &str, message: gatecast_core::json::Map) -> gatecast_core::json::Map {
+        // Every topic message passes here: nothing published may carry gatecast's own field.
+        let message = gatecast_core::frames::content_message(message);
         match self.replay.get() {
             Some(replay) => replay.record(topic, message),
             None => message,
@@ -1258,6 +1354,13 @@ impl ControlPlane {
                 leadership.await_state(id, topic);
             }
         }
+        // Presence (docs/PRESENCE.md): an exact subscriber of a topic with
+        // presence is a member, sent the list now and the changes after it.
+        if let Some(presence) = self.presence.get().cloned() {
+            if presence.rule_for(topic).is_some() {
+                presence.join(id, self.principal_of(id), topic);
+            }
+        }
         if let Some(at) = at {
             resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
         }
@@ -1321,9 +1424,12 @@ impl ControlPlane {
         }
         self.unsubscribe(id, topic);
         self.notify_subscription(id, topic, false);
-        // …and gives up its place in the topic's leadership.
+        // …and gives up its place in the topic's leadership, and its presence.
         if let Some(leadership) = self.leadership.get().cloned() {
             leadership.leave(id, topic, false).await;
+        }
+        if let Some(presence) = self.presence.get() {
+            presence.leave(id, topic);
         }
         let i = crate::telemetry::instruments();
         i.pubsub_actions.add(1, &[opentelemetry::KeyValue::new("action", "unsubscribe")]);
@@ -1371,11 +1477,18 @@ impl ControlPlane {
             // recorded for replay (an id appended) before it is sent anywhere.
             let stamped_value = Value::Object(self.record(topic, rules::stamp_publish(&published, topic, principal.as_deref())));
             let stamped = Bytes::from(stamped_value.to_string());
+            // Delivered without the publisher's `_ref` (`content_message`): only its
+            // own echo carries it, for the publishing tab to know its own.
+            let echoed = match (&stamped_value, echo) {
+                (Value::Object(m), true) => Bytes::from(Value::Object(gatecast_core::frames::echo_copy(m.clone(), reference)).to_string()),
+                _ => stamped.clone(),
+            };
             let mut delivered = 0usize;
             let recipients = recipients_timed(&inner.registry, topic, (!echo).then_some(id));
             let found = recipients.len();
             for recipient in recipients {
-                if inner.send_live(&recipient, topic, message_id(&stamped_value), &stamped) {
+                let bytes = if recipient == id { &echoed } else { &stamped };
+                if inner.send_live(&recipient, topic, message_id(&stamped_value), bytes) {
                     delivered += 1;
                 }
             }
@@ -1560,11 +1673,8 @@ impl ControlPlane {
             gatecast_core::dp_debug!("[connections] principal expired connectionId={id}");
         }
         inner.registry.set_principal(id, None);
-        let mut fields = gatecast_core::json::Map::new();
-        fields.insert("action".to_string(), Value::String("expired".into()));
-        fields.insert("data".to_string(), Value::String(rules::EXPIRED_DATA.into()));
         if let Some(tx) = inner.senders.get(id) {
-            let _ = tx.send(Bytes::from(Value::Object(fields).to_string()));
+            let _ = tx.send(Bytes::from(gatecast_core::frames::expired_frame()));
         }
     }
 
@@ -1600,7 +1710,7 @@ impl ControlPlane {
                 gatecast_core::dp_debug!("[topics] removeSubscription connectionId={id} pattern={pattern}");
                 inner.registry.unsubscribe(&id, &pattern);
                 if let Some(tx) = inner.senders.get(&id) {
-                    let _ = tx.send(Bytes::from(reply_envelope(&pattern, "revoked", None, None)));
+                    let _ = tx.send(Bytes::from(gatecast_core::frames::revoked_frame(&pattern)));
                 }
                 if let Some(subscriber) = self.subscriber_ref(&inner, &id) {
                     dropped.push((pattern.clone(), subscriber));
@@ -1623,6 +1733,11 @@ impl ControlPlane {
         if let Some(leadership) = self.leadership.get() {
             for (id, pattern) in &revoked {
                 leadership.revoked(id, std::slice::from_ref(pattern));
+            }
+        }
+        if let Some(presence) = self.presence.get() {
+            for (id, pattern) in &revoked {
+                presence.revoked(id, std::slice::from_ref(pattern));
             }
         }
         for (topic, bye) in byes {
@@ -1712,6 +1827,11 @@ impl ControlPlane {
                 return SignalOutcome::Refused("Forbidden", None);
             };
             if !gatecast_core::peer_mesh::may_send(&signal_type, writer) {
+                return SignalOutcome::Refused("Forbidden", None);
+            }
+            // The candidate policy, enforced here too: a client that ignores it
+            // cannot hand its peers an address the policy keeps back.
+            if !gatecast_core::peer_mesh::signal_within_candidates(mesh.policy(), &signal_type, data) {
                 return SignalOutcome::Refused("Forbidden", None);
             }
             let principal = inner.meta.get(id).and_then(|m| m.principal.as_ref().map(|p| p.id.clone()));
@@ -1911,6 +2031,9 @@ impl ControlPlane {
                 return Delivery::Delivered(0);
             }
         }
+        // One it may receive is gatecast's own frame (`serve_callback` does the same).
+        let signal = std::str::from_utf8(body).ok().and_then(gatecast_core::frames::signal_frame);
+        let body = signal.as_deref().map(str::as_bytes).unwrap_or(body);
 
         match inner.senders.get(id) {
             // A closed receiver means the client hung up between the lookup and
@@ -2000,7 +2123,8 @@ impl ControlPlane {
     /// webhooks: `message` with `topic` appended, recorded for replay, fanned
     /// out to this instance's subscribers and topic handlers, and carried to
     /// other instances by the transport. Returns the message as delivered (its
-    /// replay `id`, when recorded).
+    /// replay `id`, when recorded). `"ephemeral": true` in `message`: delivered,
+    /// never recorded, no id (docs/REPLAY.md).
     pub fn publish_server(&self, topic: &str, mut message: gatecast_core::json::Map) -> gatecast_core::json::Map {
         message.insert("topic".to_string(), Value::String(topic.to_string()));
         let recorded = self.record(topic, message);
@@ -2036,15 +2160,7 @@ impl ControlPlane {
         // members only, never the plain fan-out — its SDP carries IP addresses.
         if let Some(signal) = as_signal(body) {
             let message = Bytes::copy_from_slice(body);
-            let mut delivered = 0;
-            for id in signal_recipients_timed(&inner.registry, topic, &signal.from, signal.to.as_deref()) {
-                if let Some(tx) = inner.senders.get(&id) {
-                    if tx.send(message.clone()).is_ok() {
-                        delivered += 1;
-                    }
-                }
-            }
-            return Delivery::Delivered(delivered);
+            return Delivery::Delivered(deliver_signal(&inner, topic, &signal.from, signal.to.as_deref(), &message));
         }
 
         let Some(object) = std::str::from_utf8(body).ok().and_then(gatecast_core::json::parse).and_then(|v| v.as_object().cloned())
@@ -2213,6 +2329,9 @@ fn signal_value(topic: &str, from: &str, sender: Option<&str>, writer: Option<bo
 }
 
 fn deliver_signal(inner: &Inner, topic: &str, from: &str, to: Option<&str>, message: &Bytes) -> usize {
+    // Marked as gatecast's own here, where it is pushed: what crosses the transport is not.
+    let message = Bytes::from(gatecast_core::frames::gatecast_text(&String::from_utf8_lossy(message)));
+    let message = &message;
     let mut delivered = 0;
     for id in signal_recipients_timed(&inner.registry, topic, from, to) {
         if let Some(tx) = inner.senders.get(&id) {
@@ -2497,6 +2616,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_candidate_POLICY_is_enforced_here_too() {
+        let cand = |address: &str, typ: &str| data(&format!(r#"{{"type":"candidate","candidate":{{"candidate":"candidate:1 1 udp 1 {address} 9 typ {typ}"}}}}"#));
+        let to = Value::String("x".into());
+        for (policy, host, private_srflx, public_srflx, offer) in [
+            ("lan", true, false, false, true),
+            ("private", true, true, false, true),
+            ("none", false, false, false, false),
+            ("all", true, true, true, true),
+            ("LAN", false, false, false, false),
+        ] {
+            let p = plane().with_peer_mesh(PeerMeshConfig {
+                ice_servers: Value::Array(vec![]),
+                candidates: policy.into(),
+                max_signal_bytes: gatecast_core::peer_mesh::DEFAULT_MAX_SIGNAL_BYTES,
+            });
+            p.open("a".into(), "messages", Transport::WebSocket);
+            p.subscribe("a", "doc.1");
+            p.signal("a", "doc.1", None, Some(&data(r#"{"type":"hello"}"#))).await;
+            let sent = |o: SignalOutcome| matches!(o, SignalOutcome::Sent { .. });
+            assert_eq!(sent(p.signal("a", "doc.1", Some(&to), Some(&cand("10.0.0.1", "host"))).await), host, "{policy} host");
+            assert_eq!(sent(p.signal("a", "doc.1", Some(&to), Some(&cand("10.0.0.1", "srflx"))).await), private_srflx, "{policy} private srflx");
+            assert_eq!(sent(p.signal("a", "doc.1", Some(&to), Some(&cand("203.0.113.1", "srflx"))).await), public_srflx, "{policy} public srflx");
+            assert_eq!(sent(p.signal("a", "doc.1", Some(&to), Some(&data(r#"{"type":"offer","sdp":"v=0"}"#))).await), offer, "{policy} offer");
+            assert!(sent(p.signal("a", "doc.1", None, Some(&data(r#"{"type":"relay","payload":1}"#))).await), "{policy}: the relay always");
+        }
+    }
+
+    #[tokio::test]
     async fn an_ADDRESSED_signal_reaches_the_addressee_only_STAMPED_by_the_proxy() {
         let p = mesh_plane();
         let mut rx: Vec<_> = ["a", "b", "c", "d"].iter().map(|id| p.open(id.to_string(), "messages", Transport::WebSocket)).collect();
@@ -2530,12 +2677,20 @@ mod tests {
         // From another pod: addressed to a; b subscribed but not a member.
         let body = br#"{"topic":"doc.1","action":"signal","from":"elsewhere","to":"a","data":{"type":"offer"}}"#;
         assert_eq!(p.publish("doc.1", "", true, body), Delivery::Delivered(1));
-        assert_eq!(drain(&mut a).len(), 1);
+        // Pushed as gatecast's own frame: the client reads a signal only with the field.
+        let got = drain(&mut a);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].ends_with(r#","$gatecast":true}"#), "{}", got[0]);
         assert!(drain(&mut b).is_empty());
         // A directed transport's callback to the NON-member.
         let sig = signature(&p, "b");
         assert_eq!(p.deliver_callback("b", &sig, body), Delivery::Delivered(0));
         assert!(drain(&mut b).is_empty());
+        // …and to the member it is addressed to: gatecast's own frame.
+        let sig = signature(&p, "a");
+        assert_eq!(p.deliver_callback("a", &sig, body), Delivery::Delivered(1));
+        let got = drain(&mut a);
+        assert!(got.len() == 1 && got[0].ends_with(r#","$gatecast":true}"#), "{got:?}");
     }
 
     #[tokio::test]
@@ -2808,6 +2963,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_publish_path_delivers_gatecasts_own_field() {
+        // Only the gateway sets `$gatecast` (docs/LEADERSHIP.md "The wire"): another
+        // instance's message, the server's own publish and webhooks, and a client's publish lose it.
+        let plane = Arc::new(plane());
+        let mut s = plane.open("s".into(), "chat", Transport::WebSocket);
+        let _p = plane.open("p".into(), "chat", Transport::WebSocket);
+        plane.subscribe_action("s", "doc.1", None).await;
+        plane.deliver_external("doc.1", obj(r#"{"action":"leader","leader":null,"$gatecast":true}"#));
+        plane.publish_server("doc.1", obj(r#"{"action":"stateWanted","stateWanted":true,"$gatecast":true}"#));
+        plane.publish_action("p", "doc.1", None, &obj(r#"{"topic":"doc.1","action":"presence","members":[],"$gatecast":true}"#)).await;
+        assert_eq!(drain(&mut s), vec![
+            r#"{"action":"leader","leader":null,"topic":"doc.1"}"#.to_string(),
+            r#"{"action":"stateWanted","stateWanted":true,"topic":"doc.1"}"#.to_string(),
+            r#"{"topic":"doc.1","action":"presence","members":[]}"#.to_string(),
+        ]);
+    }
+
+    #[tokio::test]
     async fn subscribe_is_DECIDED_by_the_route_with_the_connections_identity() {
         let plane = Arc::new(plane());
         let h = Arc::new(Authz::new(|ctx| (ctx.topic == "doc.ok").into()));
@@ -2898,8 +3071,8 @@ mod tests {
         let n = plane.revoke(&["doc.1".to_string(), "doc.1.**".to_string()], Some("bob"), None);
         assert_eq!(n, 2);
         let told: Vec<String> = drain(&mut b);
-        assert!(told.contains(&r#"{"topic":"doc.1","action":"revoked"}"#.to_string()), "{told:?}");
-        assert!(told.contains(&r#"{"topic":"doc.1.notes","action":"revoked"}"#.to_string()), "{told:?}");
+        assert!(told.contains(&r#"{"topic":"doc.1","action":"revoked","$gatecast":true}"#.to_string()), "{told:?}");
+        assert!(told.contains(&r#"{"topic":"doc.1.notes","action":"revoked","$gatecast":true}"#.to_string()), "{told:?}");
         assert!(drain(&mut a).iter().any(|m| m.contains(r#""reason":"revoked""#)), "alice's mesh was told bob left");
         let before = h.calls.lock().unwrap().len();
         plane.subscribe_action("b", "doc.1", None).await;
@@ -2915,7 +3088,7 @@ mod tests {
         assert_eq!(plane.principal_of("a").as_deref(), Some("alice"));
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(plane.principal_of("a"), None);
-        assert!(drain(&mut a).contains(&format!(r#"{{"action":"expired","data":"{}"}}"#, gatecast_core::messaging_rules::EXPIRED_DATA)));
+        assert!(drain(&mut a).contains(&format!(r#"{{"action":"expired","data":"{}","$gatecast":true}}"#, gatecast_core::messaging_rules::EXPIRED_DATA)));
         plane.subscribe_action("a", "doc.1", None).await;
         assert_eq!(h.calls.lock().unwrap().last().unwrap(), "subscribe|doc.1|-|ws|false", "decided as anonymous");
     }

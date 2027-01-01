@@ -102,7 +102,7 @@ Gatecast-Term: 3
 
 A subscriber that subscribes to a topic with state **with no `since`, or whose resume is a gap**, is sent, before the subscribe reply:
 
-1. `{ "topic": "doc.1", "action": "state", "state": { "dataBase64": "AQID", "covers": "lz3k…", "term": 3 } }`;
+1. `{ "topic": "doc.1", "action": "state", "state": { "dataBase64": "AQID", "covers": "lz3k…", "term": 3 }, "$gatecast": true }`;
 2. the recorded messages after `covers`, as a resume sends them;
 3. live messages: those published while 1 and 2 were prepared first (below), then the reply, `{ "action": "subscribed", "data": { "replayed": 2 }, "leader": … }`, and the rest as they come.
 
@@ -110,7 +110,7 @@ A subscriber that subscribes to a topic with state **with no `since`, or whose r
 - **The queue is bounded** by replay's `maxMessages` for the topic (1000 when replay does not record it). Past that, what it held is dropped, holding goes on from the next message, and the reply says `"gap": true`: the joiner has the state, possibly some replay, then live messages from where the queue was cut. So many messages within one join also outrun replay's own window, which is a gap anyway.
 
 - **`covers` trimmed from replay** (or a route without replay): the state is followed by no messages and the reply says `{ "replayed": 0, "gap": true }`. The joiner **waits** for the next state (below). Set the state more often than replay's retention.
-- **No state yet:** the joiner is sent `{ "topic": "doc.1", "action": "state", "state": null }`, then whatever its resume gives. It **waits** for the next state.
+- **No state yet:** the joiner is sent `{ "topic": "doc.1", "action": "state", "state": null, "$gatecast": true }`, then whatever its resume gives. It **waits** for the next state.
 - **Waiting.** On a topic with state, a subscriber waits when it was sent `state: null`, or when its subscribe reply says `"gap": true`, whether or not it was sent a state: `covers` trimmed from replay, more live messages held than the queue keeps (above), or an exact resume whose held queue overflowed. What it has is incomplete. The next state the leader sets is pushed to it once, `{ "topic": "doc.1", "action": "state", "state": { … } }`, and the leader is asked for one (`stateWanted`, below). Until then it reconciles from live messages. Subscribers that are not waiting are not sent later states; they follow live messages.
   - Transport-only, the subscriber's instance gets the next state as it gets any (`state.changed`, then a `state.request` to the instance holding it, below).
 - **An exact resume** (`since` replay knows) is sent no state: the messages after `since` are all it needs. It waits only if its reply says `"gap": true` (its held queue overflowed).
@@ -122,7 +122,7 @@ A subscriber that subscribes to a topic with state **with no `since`, or whose r
 When a subscriber is waiting (`state: null`, or a state followed by a gap) and someone else leads, the leader's connection is sent:
 
 ```json
-{ "topic": "doc.1", "action": "stateWanted", "stateWanted": true }
+{ "topic": "doc.1", "action": "stateWanted", "stateWanted": true, "$gatecast": true }
 ```
 
 It should set the state now, as it does on its timer. It is sent at most **once per topic per term** until a state is set: more waiting subscribers do not send it again, and a new leader is asked when subscribers are still waiting. A joiner that is itself the leader is not asked. An instance keeping a copy of the state still asks: a joiner after a gap needs a newer one. When the leader is on another instance, the waiting instance publishes `{ op: 'state.wanted', from, subject, leader }` (`subject`: the topic) on `$gatecast.cluster` and the leader's instance sends the frame.
@@ -241,11 +241,31 @@ The subscribe reply for a topic a rule leads carries `leader`, top level, `null`
 A change is pushed to the topic's exact subscribers on every instance:
 
 ```json
-{ "topic": "doc.1", "action": "leader", "leader": { "connectionId": "c-…", "term": 4, "you": true } }
-{ "topic": "doc.1", "action": "leader", "leader": null }
+{ "topic": "doc.1", "action": "leader", "leader": { "connectionId": "c-…", "term": 4, "you": true }, "$gatecast": true }
+{ "topic": "doc.1", "action": "leader", "leader": null, "$gatecast": true }
 ```
 
-`action: "leader"` marks it as gatecast's own frame, as `revoked` does: a frame with a topic and no action would read as a message on the topic. The connection whose subscribe caused the change learns of it from its reply, not from a push.
+`action: "leader"` marks it as a leadership frame, as `revoked` marks its own: a frame with a topic and no action would read as a message on the topic. The connection whose subscribe caused the change learns of it from its reply, not from a push.
+
+### Only the gateway's frames: `$gatecast`
+
+⚠ Every frame the gateway itself makes for a client, `leader`, `state`, `stateWanted`, `presence` (docs/PRESENCE.md), `byRef` (docs/BY-REFERENCE.md), `revoked`, `expired` and a peer-mesh `signal` (docs/PEER-MESH.md), ends with `"$gatecast": true`, and **only the gateway sets that field**. The greeting, the first message on every connection, says so: `{ connectionId, callbackUrl, messageUrl, frames: 1 }`.
+
+- **Every topic message loses it**, at its top level, whoever published it and however: a client's socket publish or message POST, the publish endpoint (and `gatecast/server`'s `messaging.publish`), `gateway.publish` and `createServer`'s `publish`, webhooks, and messages from other instances over the transport. So does what replay records and what a `byRef` GET returns. **It loses the publisher's `_ref` too**: that is the publisher's own reference (the answer to its own publish carries it), never another subscriber's, which would read it as the answer to a call of its own. Subscribers, replay, `onPublish`, topic handlers and the transport never see it; an `echo: true` publisher's own copy carries it, last, so the tab that published knows its own.
+- **Every body a backend pushes to a connection loses it**: a callback, a backend's reply to a client message, the publish endpoint's per-subscriber `onResponse` output, and a function backend's `caller().push`. A body that could spell the field (it contains `gatecast` or a `\u` escape) is parsed and written again without it; one the gateway cannot parse is sent as a non-JSON body is, `{ "contentType": "application/json", "data": "<base64>" }`. Any other body goes as it is, byte for byte.
+- **The browser client reads a `leader`, `state`, `stateWanted`, `presence` or `byRef` frame only with the field**, and gives anything else to `on('topic')` as a message. Those frames are new in this release, so no gateway sends them unmarked.
+- **It reads a `revoked`, `expired` or `signal` frame only with the field when the greeting said `frames: 1`.** An older gateway sends those unmarked (and does not remove the field from what others publish), so a client told nothing reads them as before: a new client on an older gateway still honours a real revocation or expiry.
+- **The graphql-transport-ws bridge** ends a subscription on a `revoked` frame only with the field.
+
+So a publisher cannot move a client's leader, hand it a state, ask it for its state, change its presence list, make it fetch a URL, drop its subscription, tell it its credential expired, or feed its peer mesh a signal, on any topic: one with leadership or presence, one without, one with replay or without. Before this, every one of those frames could be forged by publishing its shape, on topics where the gateway did not intercept that action (TypeScript `contentMessage`, `contentPush`, `gatecastFrame`, `GATECAST_FRAME`; Rust `gatecast_core::frames`; held to `test/fixtures/frames.json`, and `test/cross-runtime/frame-forgery.parity.test.ts` tries each forgery by each path against both runtimes).
+
+The field is removed at the top level only: `{ "data": { "$gatecast": true } }` is delivered as it is. A client of your own that reads these frames should check the field as the browser client does (`isGatecastFrame`, `framesMarked`, `ownFrame`, `GATECAST_FRAME` in `gatecast/client`).
+
+**Trusted paths.** A few paths hand the gateway what it then sends as its own frame, or write what it later sends. Each is controlled by the deployment, not by a client, and is trusted as the gateway is:
+
+- **A peer-mesh signal arriving from another instance**: over the pub-sub transport, at the publish endpoint (`{ topic, action: 'signal', … }`), or at a member's callback URL (a directed transport delivers signals there). The gateway marks it where it pushes it, to members it may reach only (a member, not its author, the addressee when addressed); what crosses the transport is not marked. Whoever can publish to the publish endpoint or hold a member's callback URL can therefore signal that member: keep the publish endpoint on an internal or authenticated surface (the startup summary warns when it is not) and callback URLs with the transports and backends they are given to.
+- **The route's `onResponse`, and every body a backend pushes to a connection** (a callback, a reply, `caller().push`): the field is removed after them, so what they send is content, but they keep `_ref`, because a backend's reply answers a client's call by it. A backend that copies one client's text into a push to another connection can answer that connection's pending call: your code decides what it pushes. (The browser client's refs are 128 random bits, so nobody can guess one.)
+- **Whatever writes the replay store** (the app's Redis, when replay uses it): messages are recorded without the field and without `_ref`, and replayed as recorded. A writer of its own to those keys is trusted as the gateway is.
 
 ## In the browser
 
@@ -269,9 +289,32 @@ lead.close();                                     // this handle's handlers go; 
 - **`change` fires when the leader changed**: its connection, its term or `you` (`null` to a leader and back counts). A subscribe reply or a `leader` frame naming the leader already known fires nothing.
 - **A connection never receives its own publishes** (the gateway does not echo them), so two parts of one client publishing on a topic do not hear each other: only other connections do. On the shared connection that is the browser's connection; the hub hands a tab's publish to the other tabs subscribed, as it would have arrived.
 - **`setState(data, covers)`** sends under the term of the latest leader frame. It is refused at once (`not_leader`, with `leader`) when the connection was told it does not lead, and `invalid` when `data` is not bytes. When the frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB: under the 1 MiB message-body cap an SSE client's JSON POST meets, and the WebSocket's 8 MiB) it is the socket's `action: 'state'`; a binary socket carries the bytes as the frame's payload, and an empty state goes by POST there. Otherwise it is the upload POST above, with the credentials of a message POST. The refusals reject with an `Error` whose message and `code` are `not_leader` (with `leader`), `too_large` or `invalid`; 409, 413 and 400 map to the same.
+- **Work while leading: `whileLeader(start)`.** Runs `start` when this connection leads (at once if it does) and again each time it leads after losing it; `start` may return a stop function (or a promise of one), called when the leadership is lost, the connection drops, the handle closes or the returned unsubscribe is called. It is the loop an app keeps only on the leader — saving to a backend, a periodic `setState`, a timer:
+
+  ```ts
+  lead.whileLeader(() => {
+    const timer = setInterval(() => saveToBackend(), 10_000);
+    return () => clearInterval(timer);
+  });
+  await lead.whenLeader();   // resolves when this connection leads (at once if it does); rejects if the handle closes first
+  ```
+
+  On the shared connection the leadership is the browser's, but the work runs in **one tab**: the first that asked, then the next when that one stops asking or its tab goes (the hub's `answer` and `answerClose` calls, as `collab()`'s state work).
+- **`coversTracker()`: the `covers` rule on its own.** An app keeping its own state with `setState` must name a `covers` that is never too new (below, "`covers`: never too new"). `coversTracker({ lagMs? })` is the rule `collab()` uses: feed it every replay id (`seen(id)`: messages received, and the `data.id` of its own publishes' acks) and every applied state's `covers` (`applied(covers)`); `covers()` is the id a state encoded now may name, and `waitMs()` how long to wait when none has settled yet.
+
+  ```ts
+  const covers = coversTracker();
+  client.on('topic', 'counter.1', (m) => { if (m.id) covers.seen(m.id); apply(m.data); });
+  lead.on('state', (s) => { if (s) { load(s.data); covers.applied(s.covers); } });
+  lead.on('stateWanted', async () => {
+    const wait = covers.waitMs();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    await lead.setState(encode(), covers.covers());
+  });
+  ```
 - **A disconnect ends it:** leadership is per connection, so on a close every topic's leader becomes `null` (`change`), and the reconnected connection is told afresh when it subscribes again.
 - **The shared connection** (docs/SHARED-CONNECTION.md) holds one socket per browser, so the leadership is the browser's: every tab that opened `leadership(topic)` sees the same leader (`you` in each tab), the same states and every `stateWanted`. `stateWanted` therefore may fire in several tabs; any of them may answer, and setting the same state twice in a term is harmless. `setState` from any tab goes through the shared socket (or its POST is made where the socket is), under the term the connection was last told, with the `socketMaxBytes` of the tab that opened the topic's leadership first.
-- **In code:** `TopicLeadership` (`packages/gatecast/src/browser/leadership.ts`), opened by `MessageClient.leadership` (`client.ts`) or, on the shared connection, by `SharedClient.leadership` through the hub's `leadership`, `leadershipClose` and `setState` calls and its `leadership` event (`shared/hub.ts`; a tab gives the hub's leadership back when its last handle closes). The types are `ITopicLeadership`, `TopicLeader` and `TopicState` in `gatecast/react` and the served `client.d.ts`.
+- **In code:** `TopicLeadership` (`packages/gatecast/src/browser/leadership.ts`), `CoversTracker` (`covers.ts`), opened by `MessageClient.leadership` (`client.ts`) or, on the shared connection, by `SharedClient.leadership` through the hub's `leadership`, `leadershipClose` and `setState` calls and its `leadership` event (`shared/hub.ts`; a tab gives the hub's leadership back when its last handle closes). The types are `ITopicLeadership`, `TopicLeader` and `TopicState` in `gatecast/react` and the served `client.d.ts`.
 
 ## Collaborative editing
 
@@ -298,6 +341,8 @@ Local changes made before `synced` are queued, not published. `on('synced', { st
 - `state: 'applied'`: a state (the leader's, or on the shared connection a sibling tab's document) or others' changes filled the document.
 - `state: 'none'`: no state exists anywhere and nothing arrived. The app may seed the document now (in the handler); the seed goes out with the queue.
 
+`await collab.whenSynced()` resolves with the same `{ state, isLeader }` once `synced` has fired (at once if it has), and rejects if the collab closes first.
+
 A joiner sent `state: null`, or whose reply says `gap: true`, waits (above, "Waiting"): the gateway asks the leader, and the next state is pushed to it. When another connection leads, collab waits for that state up to `stateWaitMs` (5000) before firing `synced` anyway; when nobody else leads (it leads itself, or nobody does), there is no one to wait for and it fires at once (`'none'` unless something arrived).
 
 ⚠ **Seeding.** Two writers that both see `'none'` and seed at the same moment both publish their seed, and the CRDT merges both: the content appears twice. Seed only from the leader (`isLeader` in the event), or seed deterministically, so the two seeds are the same operations (Yjs: the same fixed `clientID` for the seeding transaction, the same content).
@@ -311,6 +356,15 @@ A state must cover only messages it contains. If `covers` named an id whose mess
 It names the last replay id, in arrival order, that arrived at least `coversLagMs` (1000) before the state is encoded. The candidates are the ids of messages received on the topic, the ids in its own publishes' acks (`data.id`), and, on the shared connection, the ids of sibling tabs' publishes the hub hands over. A state that was applied counts as covering its own `covers` at once.
 
 Why that is never too new: a replay id is given when the message is recorded, and it reaches every subscriber in recording order on one instance. Across instances, a message recorded before another can arrive after it, but only by the time the transport takes between instances (δ). So when id *X* arrived more than `coversLagMs` ≥ δ ago, every message recorded before *X* has arrived too and is in the document. If no id has settled yet but some have arrived, the set waits until the first one settles (at most `coversLagMs`); with no ids at all, `covers` is `''`, which replay does not know: a joiner is sent the state and a gap, and waits for the next one (above). Raise `coversLagMs` if the transport between your instances can take longer than a second.
+
+### Payloads: compression and your own codec
+
+Between the adapter and the wire, every update and state passes through two optional steps:
+
+- **`compress: true`** gzips an update or a state (`CompressionStream`; ignored where the browser has none) when it is at least 64 bytes and the result is smaller. It is self-describing, so every client reads compressed payloads whether or not it compresses: a compressed update is published with `contentType: 'application/vnd.gatecast.collab+gzip'` (`COLLAB_GZIP_CONTENT_TYPE`), and a compressed state starts with the four bytes `00 47 43 5A` (`\0GCZ`), which no Yjs update starts with. Measured on a synthetic Yjs text document (three writers, 6,000 edits of words inserted, deleted and formatted): the state went from 119,391 to 47,362 bytes (0.40 of its size), while updates averaged 27.5 bytes and batches of five averaged 113 bytes, which gzip brought to 110 (0.97), smaller for only 699 of 1,198 batches. So compression pays for states (joiners, `stateWanted`, uploads) and barely for updates; the 64-byte floor and the smaller-only rule keep it from costing anything there.
+- **`encode(bytes, kind)` / `decode(bytes, kind)`**, the app's own transform (end-to-end encryption, a custom codec), `kind` being `'update'` or `'state'`. `encode` runs after compression on the way out, `decode` before decompression on the way in; either may be async (incoming payloads are applied in arrival order all the same). Every client of a topic must use the same pair. A payload `decode` throws on is reported on `on('error')` and skipped.
+
+Ephemeral messages on the topic (docs/REPLAY.md, "Ephemeral messages") are never collab updates: collab ignores them.
 
 ### Errors, status and closing
 

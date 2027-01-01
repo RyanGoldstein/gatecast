@@ -24,6 +24,7 @@ import { duplexPair, type Duplex } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logError, logPrefix } from './log.js';
 import { getConnection } from './connections.js';
+import { contentPush } from './frames.js';
 import { compileOpenApi } from './schema/openapi.js';
 import { frameGrpcMessage, GrpcStatus, grpcToHttpStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import type { HttpRule } from './schema/types.js';
@@ -164,7 +165,8 @@ function contextOf(req: FunctionRequest): GatecastRequestContext {
     push: (message) => {
       const entry = getConnection(connectionId);
       if (!entry) return false;
-      entry.push(typeof message === 'string' ? message : JSON.stringify(message));
+      // As a backend's pushed body: nothing the app sends may carry gatecast's own field.
+      entry.push(contentPush(typeof message === 'string' ? message : JSON.stringify(message)));
       return true;
     },
   };

@@ -35,6 +35,7 @@ import type { TopicHandler } from './topic-handlers.js';
 import type { DrainOptions } from './drain.js';
 import type { Webhook } from './webhooks.js';
 import type { LeaderChange, TopicLeader, TopicStateValue } from './leadership.js';
+import type { PresenceMember } from './presence-rules.js';
 import { resolvePorts, servePorts, type ListenerAddress, type PortsOption } from './server-ports.js';
 
 export interface CreateServerOptions extends AttachOptions {
@@ -78,14 +79,20 @@ export interface Gatecast {
   /** Every message on a topic — published by clients, by this server, or by other instances. */
   on(event: 'topic', handler: TopicHandler): () => void;
   on(event: 'topic', pattern: string | RegExp, handler: TopicHandler): () => void;
-  /** Publish to a topic's subscribers here and, through the pub-sub transport, on every instance. Resolves to the local recipient count. */
-  publish(topic: string, data: unknown): Promise<number>;
+  /**
+   * Publish to a topic's subscribers here and, through the pub-sub transport,
+   * on every instance. Resolves to the local recipient count. `ephemeral`:
+   * delivered but never recorded for replay, so without an id (docs/REPLAY.md).
+   */
+  publish(topic: string, data: unknown, options?: { ephemeral?: boolean }): Promise<number>;
   /** Remove subscriptions from matching connections, and tell them (`revoked`). Returns how many were removed. */
   revoke(options: RevokeOptions): number;
   /** Who leads `topic` (docs/LEADERSHIP.md), or null. */
   leader(topic: string): Promise<TopicLeader | null>;
   /** The leader-held state of `topic` (docs/LEADERSHIP.md), or null. */
   topicState(topic: string): Promise<TopicStateValue | null>;
+  /** Who is present on `topic` (docs/PRESENCE.md), in order of joining; empty when the topic has no presence. */
+  presence(topic: string): Promise<PresenceMember[]>;
   /** The gateway itself: surfaces, auth, pub-sub, telemetry, as `startServer` returns them. */
   readonly gateway: StartServerResult;
   /** Stop the gateway (drains its connections) and give its paths back to the app. The server keeps running. */
@@ -175,7 +182,8 @@ export async function createServer(options: CreateServerOptions = {}, requestLis
     },
     leader: (topic) => attached.gateway.leader(topic),
     topicState: (topic) => attached.gateway.topicState(topic),
-    publish: (topic, data) => attached.publish(topic, data),
+    presence: (topic) => attached.gateway.presence(topic),
+    publish: (topic, data, options) => attached.publish(topic, data, options),
     revoke: (revokeOptions) => attached.gateway.revoke(revokeOptions),
     gateway: attached.gateway,
     stop: (stopOptions) => attached.stop(stopOptions),

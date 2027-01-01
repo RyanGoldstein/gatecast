@@ -102,6 +102,13 @@ pub fn limits_for(rules: &[ReplayRule], topic: &str) -> Option<ReplayLimits> {
     rules.iter().find(|rule| crate::glob::topic_match(&rule.pattern, topic)).and_then(|rule| rule.limits)
 }
 
+/// Whether `message` is ephemeral (`"ephemeral": true`, exactly): delivered to
+/// subscribers but never recorded, and so never given an id (docs/REPLAY.md).
+/// TypeScript's `isEphemeral`; held to `packages/gatecast/test/fixtures/ephemeral.json`.
+pub fn is_ephemeral(message: &crate::json::Map) -> bool {
+    matches!(message.get("ephemeral"), Some(Value::Bool(true)))
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {

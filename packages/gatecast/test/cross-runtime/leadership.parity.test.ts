@@ -297,7 +297,7 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
   it('⚠ a joiner on Rust receives the state a TypeScript leader set, then the replay after it; both acks carry the replay id', async () => {
     const a = await socket(`ws://127.0.0.1:${tsPort}/`);
     expect((await subscribe(a, 'doc.1')).leader).toEqual({ connectionId: a.id, term: 1, you: true });
-    expect(a.frames.find((f) => f.action === 'state')).toEqual({ topic: 'doc.1', action: 'state', state: null });
+    expect(a.frames.find((f) => f.action === 'state')).toEqual({ topic: 'doc.1', action: 'state', state: null, '$gatecast': true });
     const p1 = await reply(a, { topic: 'doc.1', n: 1, _ref: 'p1' });
     expect(p1).toMatchObject({ action: 'published', data: { recipients: 0, id: expect.any(String) } });
     const id1 = (p1.data as { id: string }).id;
@@ -312,7 +312,7 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
     expect(subscribed).toMatchObject({ data: { replayed: 1 }, leader: { connectionId: a.id, term: 1, you: false } });
     const order = b.frames.map((f) => (f.action === 'state' ? 'state' : f.action === 'subscribed' ? 'reply' : `n${String(f.n)}`));
     expect(order).toEqual(['state', 'n2', 'reply']);
-    expect(b.frames[0]).toEqual({ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: id1, term: 1 } });
+    expect(b.frames[0]).toEqual({ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: id1, term: 1 }, '$gatecast': true });
     // Rust's publish ack carries its replay id too.
     expect(await reply(b, { topic: 'doc.1', n: 3, _ref: 'p3' })).toMatchObject({ action: 'published', data: { id: expect.any(String) } });
     expect(await ts.topicState('doc.1')).toEqual({ bytes: Buffer.from([1, 2, 3]), covers: id1, term: 1 });
@@ -324,9 +324,9 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
     expect((await subscribe(leader, 'doc.2')).leader).toEqual({ connectionId: leader.id, term: 1, you: true });
     const waiting = await socket(`ws://127.0.0.1:${tsPort}/`);
     await subscribe(waiting, 'doc.2');
-    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null }]);
+    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null, '$gatecast': true }]);
     await until(() => leader.frames.some((f) => f.action === 'stateWanted'), 'the Rust leader is asked');
-    expect(leader.frames.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.2', action: 'stateWanted', stateWanted: true }]);
+    expect(leader.frames.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.2', action: 'stateWanted', stateWanted: true, '$gatecast': true }]);
 
     const post = (who: Client, bytes: Buffer, headers: Record<string, string>) => fetch(String(who.hello.messageUrl), {
       method: 'POST', body: bytes, headers: { 'content-type': 'application/octet-stream', 'gatecast-topic': 'doc.2', ...headers },
@@ -344,9 +344,9 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
       headers: { 'content-type': 'application/octet-stream', 'gatecast-topic': 'doc.2', 'gatecast-covers': 'id-x', 'gatecast-term': '1' },
     });
     expect([ok.status, await ok.json()]).toEqual([200, { topic: 'doc.2', action: 'state', ok: true }]);
-    const sent = { topic: 'doc.2', action: 'state', state: { dataBase64: 'AP8H', covers: 'id-x', term: 1 } };
+    const sent = { topic: 'doc.2', action: 'state', state: { dataBase64: 'AP8H', covers: 'id-x', term: 1 }, '$gatecast': true };
     await until(() => waiting.frames.filter((f) => f.action === 'state').length === 2, 'the waiting subscriber is sent it');
-    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null }, sent]);
+    expect(waiting.frames.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.2', action: 'state', state: null, '$gatecast': true }, sent]);
     // A joiner on TypeScript reads it from Redis.
     const joiner = await socket(`ws://127.0.0.1:${tsPort}/`);
     await subscribe(joiner, 'doc.2');
@@ -455,7 +455,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
   it('⚠ a joiner on one runtime gets the state a leader on the other set, moved by transfer; later joiners are served from the copy', async () => {
     const a = await socket(`ws://127.0.0.1:${tsPort}/`);
     expect((await subscribe(a, 'doc.1')).leader).toEqual({ connectionId: a.id, term: 1, you: true });
-    expect(states(a)).toEqual([{ topic: 'doc.1', action: 'state', state: null }]);
+    expect(states(a)).toEqual([{ topic: 'doc.1', action: 'state', state: null, '$gatecast': true }]);
     expect(await reply(a, { topic: 'doc.1', action: 'state', dataBase64: 'AQID', covers: 'c-1', term: 1, _ref: 'st' })).toMatchObject({ ok: true });
     await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
 
@@ -463,7 +463,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     const started = Date.now();
     await subscribe(b, 'doc.1');
     expect(Date.now() - started, 'answered, not timed out').toBeLessThan(1500);
-    const moved = { topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: 'c-1', term: 1 } };
+    const moved = { topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: 'c-1', term: 1 }, '$gatecast': true };
     expect(states(b)).toEqual([moved]);
     expect(b.frames.findIndex((f) => f.action === 'state')).toBeLessThan(b.frames.findIndex((f) => f.action === 'subscribed'));
     const c = await socket(`ws://127.0.0.1:${rustPort}/`);
@@ -477,7 +477,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     await new Promise((res) => setTimeout(res, 3 * TIMING.intervalMs));
     const t = await socket(`ws://127.0.0.1:${tsPort}/`);
     await subscribe(t, 'doc.2');
-    expect(states(t)).toEqual([{ topic: 'doc.2', action: 'state', state: { dataBase64: 'BAUG', covers: 'c-2', term: 1 } }]);
+    expect(states(t)).toEqual([{ topic: 'doc.2', action: 'state', state: { dataBase64: 'BAUG', covers: 'c-2', term: 1 }, '$gatecast': true }]);
     expect(await ts.topicState('doc.2')).toEqual({ bytes: Buffer.from([4, 5, 6]), covers: 'c-2', term: 1 });
     for (const client of [a, b, c, r, t]) client.close();
   }, 20_000);
@@ -490,11 +490,11 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     const started = Date.now();
     await subscribe(b, 'doc.3');
     expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
-    expect(states(b)).toEqual([{ topic: 'doc.3', action: 'state', state: null }]);
+    expect(states(b)).toEqual([{ topic: 'doc.3', action: 'state', state: null, '$gatecast': true }]);
     await until(() => a.frames.some((f) => f.action === 'stateWanted'), 'the TypeScript leader is asked');
     await reply(a, { topic: 'doc.3', action: 'state', dataBase64: 'Bw==', covers: 'c-3', term: 1, _ref: 'st' });
     await until(() => states(b).length === 2, 'the Rust subscriber is sent the next state');
-    expect(states(b)[1]).toEqual({ topic: 'doc.3', action: 'state', state: { dataBase64: 'Bw==', covers: 'c-3', term: 1 } });
+    expect(states(b)[1]).toEqual({ topic: 'doc.3', action: 'state', state: { dataBase64: 'Bw==', covers: 'c-3', term: 1 }, '$gatecast': true });
 
     const r = await socket(`ws://127.0.0.1:${rustPort}/`);
     await subscribe(r, 'doc.4');
@@ -503,11 +503,11 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     const from = Date.now();
     await subscribe(t, 'doc.4');
     expect(Date.now() - from).toBeGreaterThanOrEqual(1900);
-    expect(states(t)).toEqual([{ topic: 'doc.4', action: 'state', state: null }]);
+    expect(states(t)).toEqual([{ topic: 'doc.4', action: 'state', state: null, '$gatecast': true }]);
     await until(() => r.frames.some((f) => f.action === 'stateWanted'), 'the Rust leader is asked');
     await reply(r, { topic: 'doc.4', action: 'state', dataBase64: 'CA==', covers: 'c-4', term: 1, _ref: 'st' });
     await until(() => states(t).length === 2, 'the TypeScript subscriber is sent the next state');
-    expect(states(t)[1]).toEqual({ topic: 'doc.4', action: 'state', state: { dataBase64: 'CA==', covers: 'c-4', term: 1 } });
+    expect(states(t)[1]).toEqual({ topic: 'doc.4', action: 'state', state: { dataBase64: 'CA==', covers: 'c-4', term: 1 }, '$gatecast': true });
     for (const client of [a, b, r, t]) client.close();
   }, 20_000);
 
@@ -564,7 +564,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
     expect(order).toEqual(['byRef', 'subscribed']);
     const got = await fetch(via(byRefs(b)[0].url, tsPort));
     expect(got.status).toBe(200);
-    expect(JSON.parse(await got.text())).toEqual({ topic: 'doc.9', action: 'state', state: { dataBase64, covers: 'c-9', term: 1 } });
+    expect(JSON.parse(await got.text())).toEqual({ topic: 'doc.9', action: 'state', state: { dataBase64, covers: 'c-9', term: 1 }, '$gatecast': true });
     a.close(); b.close();
   }, 20_000);
 
@@ -702,7 +702,7 @@ describe.runIf(rustBuilt)('a joiner whose state is followed by a gap waits for t
       await until(() => a.frames.some((f) => f.action === 'stateWanted' && f.topic === topic), `${way}: the leader asked`);
       expect(await reply(a, { topic, action: 'state', dataBase64: 'Ag==', covers: last, term, _ref: `${topic}-st1` }), way).toMatchObject({ ok: true });
       await until(() => states().length === 2, `${way}: the next state reaches the gap joiner`);
-      expect(states()[1], way).toEqual({ topic, action: 'state', state: { dataBase64: 'Ag==', covers: last, term } });
+      expect(states()[1], way).toEqual({ topic, action: 'state', state: { dataBase64: 'Ag==', covers: last, term }, '$gatecast': true });
       a.close(); b.close();
     }
   }, 20_000);

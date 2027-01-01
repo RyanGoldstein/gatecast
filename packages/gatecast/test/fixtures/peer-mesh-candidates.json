@@ -1,0 +1,703 @@
+{
+  "about": "Peer-mesh candidate policies (docs/PEER-MESH.md, Choosing candidates): which addresses are private, which candidates each policy lets members exchange, and which signals the gateway accepts under each. Read by test/peer-mesh-candidates.test.ts (src/browser/ice-candidates.ts) and crates/gatecast-core/tests/peer_mesh_candidates.rs (gatecast_core::peer_mesh).",
+  "addresses": [
+    {
+      "address": "10.0.0.1",
+      "private": true
+    },
+    {
+      "address": "172.16.0.1",
+      "private": true
+    },
+    {
+      "address": "172.32.0.1",
+      "private": false
+    },
+    {
+      "address": "192.168.0.1",
+      "private": true
+    },
+    {
+      "address": "100.64.0.1",
+      "private": true
+    },
+    {
+      "address": "100.128.0.1",
+      "private": false
+    },
+    {
+      "address": "8.8.8.8",
+      "private": false
+    },
+    {
+      "address": "999.1.1.1",
+      "private": false
+    },
+    {
+      "address": "fd00::1",
+      "private": true
+    },
+    {
+      "address": "fc00::",
+      "private": true
+    },
+    {
+      "address": "fe80::1",
+      "private": false
+    },
+    {
+      "address": "::1",
+      "private": false
+    },
+    {
+      "address": "2001:db8::1",
+      "private": false
+    },
+    {
+      "address": "[fd00::1]",
+      "private": true
+    },
+    {
+      "address": "x.local",
+      "private": false
+    },
+    {
+      "address": "",
+      "private": false
+    }
+  ],
+  "candidates": [
+    {
+      "candidate": "",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": true
+      }
+    },
+    {
+      "candidate": "   ",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": true
+      }
+    },
+    {
+      "candidate": "a=candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host generation 0 ufrag abcd network-cost 999",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 2f1c3a4e-6b7d-4c1a-9d2e-0f1a2b3c4d5e.local 50000 typ host",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 203.0.113.7 50000 typ host",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 203.0.113.7 50000 typ srflx raddr 0.0.0.0 rport 0",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 10.20.30.40 50000 typ srflx raddr 0.0.0.0 rport 0",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 172.16.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 172.31.255.255 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 172.32.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 172.15.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 192.168.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 192.169.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 100.64.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 100.127.255.254 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 100.128.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 100.63.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 10.0.0.256 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 11.0.0.1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 fd12:3456:789a::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 fc00::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 fe80::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 2001:db8::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 ::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 [fd00::1] 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 FD00::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 fd000::1 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 example.com 50000 typ srflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 10.0.0.1 50000 typ relay raddr 1.2.3.4 rport 3478",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:842163049 1 udp 1677729535 10.0.0.1 50000 typ prflx",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:1 1 udp 1 10.0.0.1 5000 typ",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:1 1 udp 1 10.0.0.1 typ host",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "not a candidate",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:1 1 udp 1 10.0.0.1 5000 host typ",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:1 1 tcp 1 10.0.0.1 9 typ host tcptype active",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "candidate": "a= candidate:1 1 udp 1 10.0.0.1 5000 typ host",
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "candidate": "candidate:1  1 udp 1 10.0.0.1 5000 typ host",
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    }
+  ],
+  "signals": [
+    {
+      "type": "hello",
+      "data": {
+        "type": "hello",
+        "peer": "p"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": true
+      }
+    },
+    {
+      "type": "relay",
+      "data": {
+        "type": "relay",
+        "payload": 1
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": true
+      }
+    },
+    {
+      "type": "bye",
+      "data": {
+        "type": "bye"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": true
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "candidate": "candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host",
+          "sdpMid": "0"
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "candidate": "candidate:842163049 1 udp 1677729535 203.0.113.7 50000 typ srflx",
+          "sdpMid": "0"
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "candidate": "candidate:842163049 1 udp 1677729535 10.1.2.3 50000 typ srflx",
+          "sdpMid": "0"
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": "candidate:842163049 1 udp 1677729535 10.1.2.3 50000 typ srflx"
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "candidate": "",
+          "sdpMid": "0"
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "sdpMid": "0"
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": null
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": 7
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": [
+          "candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host"
+        ]
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "candidate",
+      "data": {
+        "type": "candidate",
+        "candidate": {
+          "candidate": 7
+        }
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "offer",
+      "data": {
+        "type": "offer",
+        "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "offer",
+      "data": {
+        "type": "offer",
+        "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host\r\n"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "answer",
+      "data": {
+        "type": "answer",
+        "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:842163049 1 udp 1677729535 192.168.1.5 50000 typ host\r\na=candidate:842163049 1 udp 1677729535 203.0.113.7 50000 typ srflx\r\n"
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "answer",
+      "data": {
+        "type": "answer",
+        "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:842163049 1 udp 1677729535 10.9.8.7 50000 typ srflx\r\n"
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "answer",
+      "data": {
+        "type": "answer",
+        "sdp": "a=candidate:842163049 1 udp 1677729535 203.0.113.7 50000 typ srflx\n"
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    },
+    {
+      "type": "offer",
+      "data": {
+        "type": "offer"
+      },
+      "allowed": {
+        "all": true,
+        "lan": true,
+        "private": true,
+        "none": false
+      }
+    },
+    {
+      "type": "offer",
+      "data": {
+        "type": "offer",
+        "sdp": 5
+      },
+      "allowed": {
+        "all": true,
+        "lan": false,
+        "private": false,
+        "none": false
+      }
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import {
   joinOutcome,
   leaveMesh,
   maySend,
+  signalWithinCandidates,
   meshWriter,
   validateSignal,
   peerMeshConfig,
@@ -29,6 +30,8 @@ import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './tele
 import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
 import { getLeadership } from './leadership.js';
+import { getPresence } from './presence.js';
+import { echoCopy } from './frames.js';
 import { DEFAULT_HOLD_MAX, frameIds, joinWaits, joinWithState, wireLeader, type ReplayRead, type TopicState, type WireLeader } from './leadership-rules.js';
 import { dropHold, holdLive, pushLive, releaseLive } from './join-hold.js';
 
@@ -82,10 +85,10 @@ export interface PubSubResponse {
   retryAfterMs?: number;
   /** A subscribe to a led topic (docs/LEADERSHIP.md): who leads it, or null. */
   leader?: WireLeader | null;
-  /** A topic state set (`action: 'state'`). */
+  /** A topic state set (`action: 'state'`), or presence data (`action: 'presence'`). */
   ok?: true;
-  /** Why a topic state was refused: `not_leader` (with `leader`), `too_large`, `invalid`. */
-  error?: 'not_leader' | 'too_large' | 'invalid';
+  /** Why a topic state was refused: `not_leader` (with `leader`), `too_large`, `invalid`; presence data, also `not_member`. */
+  error?: 'not_leader' | 'too_large' | 'invalid' | 'not_member';
 }
 
 // ── Decision cache ─────────────────────────────────────────────────────
@@ -229,6 +232,12 @@ export async function tryHandlePubSub(
     return handleSetState(id, parsed, topic, _ref);
   }
 
+  // A member's presence data (docs/PRESENCE.md), only on a topic with
+  // presence: elsewhere `action: 'presence'` stays an ordinary publish.
+  if (action === 'presence' && getPresence()?.ruleFor(topic)) {
+    return handlePresenceSet(route, id, parsed, topic, _ref, caller);
+  }
+
   // Any other action or no action → publish
   return handlePublish(route, id, parsed, topic, _ref, serverHooks, caller);
 }
@@ -349,6 +358,10 @@ async function handleSubscribe(
         // exact resume's hold among them): what it has is incomplete, so it
         // waits for the next state the leader sets, and the leader is asked.
         if (leadership && joinWaits(leadRule?.state !== undefined, stateSent, resumed?.gap === true)) leadership.awaitState(entry.connectionId, topic);
+        // Presence (docs/PRESENCE.md): an exact subscriber of a topic with
+        // presence is a member, sent the list now and the changes after it.
+        const presence = getPresence();
+        if (presence?.ruleFor(topic)) presence.join(entry, topic);
         if (at !== undefined) resumed = { ...resumed, at };
         getInstruments().subscriptionsActive.add(1);
         debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
@@ -412,8 +425,9 @@ async function handleUnsubscribe(
       dropHold(entry.connectionId, topic);
       // A member that stops reading a topic leaves its mesh, and its peers are told.
       pruneMeshes(entry, 'unsubscribed');
-      // …and gives up its place in the topic's leadership.
+      // …and gives up its place in the topic's leadership, and its presence.
       await getLeadership()?.leave(entry.connectionId, topic, false);
+      getPresence()?.leave(entry.connectionId, topic);
       getInstruments().pubsubActions.add(1, { action: 'unsubscribe' });
       getInstruments().subscriptionsActive.add(-1);
       debug('[pubsub] unsubscribe connectionId=%s topic=%s', entry.connectionId, topic);
@@ -518,11 +532,14 @@ async function handlePublish(
       // claim. Without a principal the field is left as sent — an unauthenticated
       // route has nobody to vouch — and a backend's own publishes name
       // themselves.
+      // Recorded and delivered without the publisher's `_ref` (`contentMessage`):
+      // only its own echo carries it, for the publishing tab to know its own.
       const message = recordForReplay(topic, stampPublish(published, topic, principal?.id));
       const messageStr = JSON.stringify(message);
+      const echoStr = echo ? JSON.stringify(echoCopy(message, _ref)) : messageStr;
 
       for (const subscriber of subscribers) {
-        pushLive(subscriber, topic, message.id, messageStr);
+        pushLive(subscriber, topic, message.id, subscriber.connectionId === id ? echoStr : messageStr);
       }
 
       getInstruments().pubsubActions.add(1, { action: 'publish' });
@@ -600,6 +617,45 @@ export async function setStateReply(
   return { topic, action: 'error', _ref, error: 'not_leader', leader: wireLeader(answer.leader, answer.term, id) };
 }
 
+// ── Presence ─────────────────────────────────────────────────────────
+
+/**
+ * `{ action: 'presence', topic, data }` — a member sets its data (`null`
+ * clears it; docs/PRESENCE.md). Members of the topic only; under the rule's
+ * `data: 'writers'` (the default), only those whose publish is allowed now.
+ * Answers `{ topic, action: 'presence', _ref, ok: true }`, or an error:
+ * `not_member`, `too_large`, `invalid`, or the publish refusal. ⇄ Rust
+ * `ControlPlane::presence_action`.
+ */
+async function handlePresenceSet(
+  route: ResolvedRoute,
+  id: string,
+  parsed: Record<string, unknown>,
+  topic: string,
+  _ref: string | undefined,
+  caller: PubSubCaller,
+): Promise<PubSubResponse> {
+  const presence = getPresence()!;
+  const rule = presence.ruleFor(topic)!;
+  const entry = getConnection(id);
+  if (!entry) return { topic, action: 'error', _ref, data: 'Connection not found' };
+  if (!entry.subscriptions.some((s) => s.pattern === topic)) return { topic, action: 'error', _ref, error: 'not_member' };
+  if (rule.data === 'writers') {
+    const { decision } = await decide(route, {
+      action: 'publish',
+      topic,
+      connection: buildConnectionInfo(entry),
+      principal: entry.principal,
+      transport: entry.type,
+      origin: caller.origin,
+      message: parsed,
+    });
+    if (!decision.allowed) return refusal(topic, _ref, decision);
+  }
+  const result = presence.set(id, topic, parsed.data);
+  return 'ok' in result ? { topic, action: 'presence', _ref, ok: true } : { topic, action: 'error', _ref, error: result.error };
+}
+
 // ── Peer-mesh signal ─────────────────────────────────────────────────
 
 /**
@@ -661,6 +717,9 @@ async function handleSignal(
     if (writer === undefined) return { topic, action: 'error', _ref, data: 'Forbidden' };
     // A reader may set up channels (to receive) but not send through the proxy.
     if (!maySend(type as string, writer)) return { topic, action: 'error', _ref, data: 'Forbidden' };
+    // The candidate policy, enforced here too: a client that ignores it
+    // cannot hand its peers an address the policy keeps back.
+    if (!signalWithinCandidates(config.candidates, type, data)) return { topic, action: 'error', _ref, data: 'Forbidden' };
   }
   const writer = meshWriter(entry, topic) === true;
 

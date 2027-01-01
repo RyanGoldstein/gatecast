@@ -8,13 +8,15 @@
  *   gatecast.diagnose()      what works between this page and its gateways
  *   gatecast.interceptFetch() matching fetch calls over the socket (createFetch)
  *   gatecast.yjsAdapter()    a Yjs document for `client.collab(topic, adapter)`
+ *   gatecast.coversTracker() the `covers` rule, for an app's own state loop
+ *   gatecast.isPubSubError(), toBase64(), fromBase64()   small helpers
  *   gatecast.served          the gateway that served this script
  *
  * Bundled as an IIFE by `browser-bundle.ts`. `window.MessageClient` stays as
  * an alias of `gatecast.MessageClient`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
-import { MessageClient, Message, Channel, yjsAdapter, COLLAB_ORIGIN, type MessageClientOptions } from './client';
+import { MessageClient, Message, Channel, yjsAdapter, COLLAB_ORIGIN, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, coversTracker, isPubSubError, toBase64, fromBase64, type MessageClientOptions } from './client';
 import * as shared from './shared';
 const { SharedConnection } = shared;
 import { servedBase } from './served';
@@ -96,6 +98,16 @@ const gatecast = {
   /** Collaborative editing (docs/LEADERSHIP.md): a Yjs document as `client.collab()`'s adapter, given the page's own Yjs. */
   yjsAdapter,
   COLLAB_ORIGIN,
+  /** The content types of collab updates (plain and gzipped), for an app's own topic listeners to skip them. */
+  COLLAB_CONTENT_TYPE,
+  COLLAB_GZIP_CONTENT_TYPE,
+  /** The `covers` rule for an app's own state loop on `client.leadership()` (docs/LEADERSHIP.md). */
+  coversTracker,
+  /** Whether an error is a pub-sub error, of a given code (README, "Errors"). */
+  isPubSubError,
+  /** Bytes as base64 and back, as the wire's `dataBase64`. */
+  toBase64,
+  fromBase64,
   served,
 };
 

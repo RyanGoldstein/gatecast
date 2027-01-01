@@ -10,7 +10,7 @@ export type { Webhook, WebhookOptions } from './webhooks.js';
 export type { CreateServerOptions, Gatecast, GatecastEvents, GatecastListener, GatecastServer } from './create-server.js';
 export type { HttpVersion, ListenerAddress, PortSpec, PortsOption } from './server-ports.js';
 export type { AttachOptions, AttachedGateway } from './attach.js';
-export type { PeerMeshOptions, IceServer, SignalMessage, SignalType } from './peer-mesh.js';
+export type { PeerMeshOptions, IceServer, SignalMessage, SignalType, CandidatePolicy } from './peer-mesh.js';
 export { stunBindingResponse, startStunServer } from './stun.js';
 export type { StunOptions, StunServer } from './stun.js';
 
@@ -171,7 +171,7 @@ export type { RoutedPath, RouteDecision, RouteInput, ClusterMessage, HelloMessag
 export { getCluster } from './cluster.js';
 export {
   leadershipRules, ruleFor as leadershipRuleFor, pickLeader, graceHold, compareMembers, boardJoin, boardLeave, boardReap, boardRead,
-  boardSetState, boardGetState, emptyBoard, leadershipKeys, wireLeader, wireState, stateFrame, stateWantedFrame, joinWithState, joinWaits, heldToRelease, frameIds, DEFAULT_HOLD_MAX,
+  boardSetState, boardGetState, emptyBoard, leadershipKeys, wireLeader, wireState, leaderFrame, stateFrame, stateWantedFrame, joinWithState, joinWaits, heldToRelease, frameIds, DEFAULT_HOLD_MAX,
   membersMessages, mergeMemberParts, DEFAULT_STATE_MAX_BYTES, MEMBERS_MESSAGE_MAX_BYTES,
   TransferBook, transferWanted, replyUrlAllowed, TRANSFER_WAIT_MS, TRANSFER_REQUEST_HEADER,
 } from './leadership-rules.js';
@@ -187,6 +187,14 @@ export type {
 export { getLeadership, leadershipScript } from './leadership.js';
 export type { Leadership, LeaderChange, TopicLeader, LeadershipMode, TopicStateValue, SetStateResult } from './leadership.js';
 export type { Cluster } from './cluster.js';
+export {
+  presenceRules, presenceRuleFor, presenceDataError, presenceChanges, presenceListFrame, presenceChangeFrame,
+  DEFAULT_PRESENCE_MAX_DATA_BYTES, MAX_PRESENCE_DATA_BYTES,
+  type PresenceOption, type PresenceTopicOption, type PresenceRule, type PresenceMember, type PresenceChanges,
+} from './presence-rules.js';
+export { getPresence } from './presence.js';
+export { GATECAST_FRAME, FRAMES_MARKED, gatecastFrame, greetingFrame, revokedFrame, expiredFrame, signalFrame, contentMessage, echoCopy, contentPush } from './frames.js';
+export type { Presence, PresenceMode, PresenceSetResult } from './presence.js';
 
 // Path filtering — allow/deny lists that take a path out of service by config
 export {

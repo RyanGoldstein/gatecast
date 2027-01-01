@@ -82,6 +82,134 @@ pub fn may_send(signal_type: &str, writer: bool) -> bool {
     writer || signal_type != "relay"
 }
 
+/// Which ICE candidates members may exchange — `peerMesh.candidates`.
+/// TypeScript's `CandidatePolicy` (src/browser/ice-candidates.ts); both held to
+/// `packages/gatecast/test/fixtures/peer-mesh-candidates.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidatePolicy {
+    /// Every candidate — STUN's server-reflexive ones disclose public addresses.
+    All,
+    /// Host candidates only.
+    Lan,
+    /// Host candidates, and server-reflexive ones whose address is private.
+    Private,
+    /// No direct connections: everything through the gateway.
+    None,
+}
+
+impl CandidatePolicy {
+    pub fn parse(value: &str) -> Option<CandidatePolicy> {
+        match value {
+            "all" => Some(CandidatePolicy::All),
+            "lan" => Some(CandidatePolicy::Lan),
+            "private" => Some(CandidatePolicy::Private),
+            "none" => Some(CandidatePolicy::None),
+            _ => Option::None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CandidatePolicy::All => "all",
+            CandidatePolicy::Lan => "lan",
+            CandidatePolicy::Private => "private",
+            CandidatePolicy::None => "none",
+        }
+    }
+}
+
+fn ipv4_private(address: &str) -> Option<bool> {
+    let parts: Vec<&str> = address.split('.').collect();
+    if parts.len() != 4 || parts.iter().any(|p| p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return Option::None;
+    }
+    let n: Vec<u32> = parts.iter().map(|p| p.parse().unwrap_or(0)).collect();
+    if n.iter().any(|&v| v > 255) {
+        return Some(false);
+    }
+    let (a, b) = (n[0], n[1]);
+    Some(a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168) || (a == 100 && (64..=127).contains(&b)))
+}
+
+/// Whether `address` (an IP literal) is private: RFC 1918, RFC 6598 shared
+/// space, or IPv6 unique-local (fc00::/7). TypeScript's `isPrivateAddress`.
+pub fn is_private_address(address: &str) -> bool {
+    if let Some(v4) = ipv4_private(address) {
+        return v4;
+    }
+    let v6 = address.strip_prefix('[').unwrap_or(address);
+    let v6 = v6.strip_suffix(']').unwrap_or(v6).to_ascii_lowercase();
+    if v6.is_empty() || !v6.contains(':') || !v6.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+        return false;
+    }
+    let group = v6.split(':').next().unwrap_or("");
+    if group.len() > 4 {
+        return false;
+    }
+    let first = if group.is_empty() { 0 } else { u32::from_str_radix(group, 16).unwrap_or(0) };
+    first & 0xfe00 == 0xfc00
+}
+
+/// May a candidate (`candidate:…`, with or without `a=`) be exchanged under
+/// `policy`? The empty candidate (end of candidates) always may; one that does
+/// not parse never may, except under `All`. TypeScript's `candidateAllowed`.
+pub fn candidate_allowed(policy: CandidatePolicy, candidate: &str) -> bool {
+    if policy == CandidatePolicy::All {
+        return true;
+    }
+    let trimmed = candidate.trim();
+    let line = trimmed.strip_prefix("a=").unwrap_or(trimmed);
+    if line.is_empty() {
+        return true;
+    }
+    // As TypeScript's split on whitespace: a leading space makes an empty first field.
+    if policy == CandidatePolicy::None || line.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if !fields[0].starts_with("candidate:") || fields.len() < 8 || fields.iter().position(|f| *f == "typ") != Some(6) {
+        return false;
+    }
+    match fields[7] {
+        "host" => true,
+        "srflx" => policy == CandidatePolicy::Private && is_private_address(fields[4]),
+        _ => false,
+    }
+}
+
+/// Does a signal keep to `policy`? Under `None` no offer, answer or candidate
+/// is sent at all; otherwise a `candidate` signal's candidate, and every
+/// candidate line in an offer's or answer's SDP, must be allowed. Other
+/// signals always may. TypeScript's `signalWithinCandidates`.
+pub fn signal_within_candidates(policy: CandidatePolicy, signal_type: &str, data: Option<&crate::json::Value>) -> bool {
+    use crate::json::Value;
+    if policy == CandidatePolicy::All || !matches!(signal_type, "offer" | "answer" | "candidate") {
+        return true;
+    }
+    if policy == CandidatePolicy::None {
+        return false;
+    }
+    let body = data.and_then(Value::as_object);
+    let field = |name: &str| body.and_then(|b| b.get(name));
+    if signal_type == "candidate" {
+        // A candidate as `RTCIceCandidateInit` (`{ candidate }`) or as its string.
+        let text = match field("candidate") {
+            Some(Value::Object(init)) => init.get("candidate"),
+            other => other,
+        };
+        return match text {
+            Option::None | Some(Value::Null) => true,
+            Some(Value::String(c)) => candidate_allowed(policy, c),
+            Some(_) => false,
+        };
+    }
+    match field("sdp") {
+        Option::None | Some(Value::Null) => true,
+        Some(Value::String(sdp)) => sdp.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).all(|l| !l.starts_with("a=candidate:") || candidate_allowed(policy, l)),
+        Some(_) => false,
+    }
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {

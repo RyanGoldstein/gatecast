@@ -272,9 +272,9 @@ describe.runIf(rustBuilt)('a mixed TypeScript + Rust fleet on one transport', ()
       const channels = new Set(redis.published.map(([c]) => c));
       expect([...channels]).toEqual(['proxy:connections:pubsub:room']);
       const envelopes = redis.published.map(([, m]) => JSON.parse(m) as Frame);
-      // The same envelope from both runtimes (the publisher's `_ref` travels
-      // too — TypeScript's stamping keeps the whole frame).
-      for (const e of envelopes) expect(Object.keys(e).sort()).toEqual(['_ref', '_source', 'data', 'topic']);
+      // The same envelope from both runtimes. The publisher's `_ref` does not
+      // travel: only the publisher's own echo carries it (docs/LEADERSHIP.md "The wire").
+      for (const e of envelopes) expect(Object.keys(e).sort()).toEqual(['_source', 'data', 'topic']);
       expect(new Set(envelopes.map((e) => e._source)).size).toBe(2);
     }, 20_000);
   });

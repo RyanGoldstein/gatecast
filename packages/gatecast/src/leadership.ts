@@ -24,7 +24,7 @@ import type { Cluster } from './cluster.js';
 import type { ClusterMessage } from './cluster-route.js';
 import {
   boardGetState, boardJoin, boardLeave, boardReap, boardRead, boardSetState, compareMembers, emptyBoard, graceHold, leadershipKeys,
-  LEADERSHIP_KEY_TTL_MS, memberLive, membersMessages, mergeMemberParts, pickLeader, replyUrlAllowed, ruleFor, stateFrame, stateWantedFrame,
+  leaderFrame, LEADERSHIP_KEY_TTL_MS, memberLive, membersMessages, mergeMemberParts, pickLeader, replyUrlAllowed, ruleFor, stateFrame, stateWantedFrame,
   TRANSFER_REQUEST_HEADER, TRANSFER_WAIT_MS, TransferBook, transferWanted, wireLeader,
   type Board, type LeaderId, type LeadershipRule, type Member, type Outcome, type StateAnswer, type TopicState, type WireLeader,
   type WireMember,
@@ -439,7 +439,7 @@ export class Leadership {
     for (const subscriber of findSubscribers(topic)) {
       if (subscriber.connectionId === exclude) continue;
       if (!subscriber.subscriptions.some((s) => s.pattern === topic)) continue;
-      subscriber.push(JSON.stringify({ topic, action: 'leader', leader: wireLeader(leader, term, subscriber.connectionId) }));
+      subscriber.push(leaderFrame(topic, wireLeader(leader, term, subscriber.connectionId)));
     }
     // A new leader is asked for the state subscribers here still wait for.
     if (leader && this.waiting.has(topic)) this.askLeader(topic);

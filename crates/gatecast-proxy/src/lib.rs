@@ -31,6 +31,7 @@ pub mod chunks;
 pub mod client_message;
 pub mod cluster;
 pub mod leadership;
+pub mod presence;
 pub mod control;
 #[cfg(feature = "http3")]
 pub mod h3_bridge;
@@ -2958,6 +2959,13 @@ async fn serve_callback(
     gatecast_core::dp_debug!("[server] callback received connectionId={signed_for} resolvedId={id}");
     if !control.callback_deliverable(&id, &outbound.body) {
         return json(StatusCode::ACCEPTED, r#"{"ok":true,"delivered":false}"#);
+    }
+    // …and one it may receive is gatecast's own frame, pushed as the
+    // transport's other paths push a signal: marked, and not content for
+    // `on_response` (TypeScript's `handleCallback`).
+    if let Some(signal) = std::str::from_utf8(&outbound.body).ok().and_then(gatecast_core::frames::signal_frame) {
+        control.push(&id, signal.as_bytes());
+        return json(StatusCode::ACCEPTED, r#"{"ok":true}"#);
     }
 
     // `on_response` over the message as if it were the reply, as TypeScript does.

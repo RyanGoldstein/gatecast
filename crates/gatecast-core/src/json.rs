@@ -151,10 +151,17 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// How deeply arrays and objects may nest: deeper is refused as not JSON.
+/// The reader recurses once per level, and a client's frame 2,000 levels deep
+/// (4 KB) overflowed a worker thread's stack and aborted the server. ⚠
+/// `JSON.parse` has no such limit; a document deeper than this is the one
+/// thing the two disagree on (PARITY.md).
+pub const MAX_DEPTH: usize = 256;
+
 pub fn parse(text: &str) -> Option<Value> {
     let bytes: Vec<char> = text.chars().collect();
     let mut i = 0;
-    let value = parse_value(&bytes, &mut i)?;
+    let value = parse_value(&bytes, &mut i, 0)?;
     skip_ws(&bytes, &mut i);
     // Trailing content means this was not a single JSON document.
     if i != bytes.len() {
@@ -169,11 +176,12 @@ fn skip_ws(b: &[char], i: &mut usize) {
     }
 }
 
-fn parse_value(b: &[char], i: &mut usize) -> Option<Value> {
+fn parse_value(b: &[char], i: &mut usize, depth: usize) -> Option<Value> {
     skip_ws(b, i);
     match b.get(*i)? {
-        '{' => parse_object(b, i),
-        '[' => parse_array(b, i),
+        '{' | '[' if depth >= MAX_DEPTH => None,
+        '{' => parse_object(b, i, depth + 1),
+        '[' => parse_array(b, i, depth + 1),
         '"' => parse_string(b, i).map(Value::String),
         't' => literal(b, i, "true").then_some(Value::Bool(true)),
         'f' => literal(b, i, "false").then_some(Value::Bool(false)),
@@ -191,7 +199,7 @@ fn literal(b: &[char], i: &mut usize, word: &str) -> bool {
     true
 }
 
-fn parse_object(b: &[char], i: &mut usize) -> Option<Value> {
+fn parse_object(b: &[char], i: &mut usize, depth: usize) -> Option<Value> {
     *i += 1; // `{`
     let mut map = Map::new();
     skip_ws(b, i);
@@ -207,7 +215,7 @@ fn parse_object(b: &[char], i: &mut usize) -> Option<Value> {
             return None;
         }
         *i += 1;
-        let value = parse_value(b, i)?;
+        let value = parse_value(b, i, depth)?;
         map.insert(key, value);
         skip_ws(b, i);
         match b.get(*i) {
@@ -221,7 +229,7 @@ fn parse_object(b: &[char], i: &mut usize) -> Option<Value> {
     }
 }
 
-fn parse_array(b: &[char], i: &mut usize) -> Option<Value> {
+fn parse_array(b: &[char], i: &mut usize, depth: usize) -> Option<Value> {
     *i += 1; // `[`
     let mut items = Vec::new();
     skip_ws(b, i);
@@ -230,7 +238,7 @@ fn parse_array(b: &[char], i: &mut usize) -> Option<Value> {
         return Some(Value::Array(items));
     }
     loop {
-        items.push(parse_value(b, i)?);
+        items.push(parse_value(b, i, depth)?);
         skip_ws(b, i);
         match b.get(*i) {
             Some(',') => *i += 1,
@@ -345,3 +353,30 @@ mod key_order {
     }
 }
 
+
+#[cfg(test)]
+mod depth {
+    use super::{parse, MAX_DEPTH};
+
+    fn nested(depth: usize) -> String {
+        format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    #[test]
+    fn nesting_up_to_the_limit_is_read_and_deeper_is_refused() {
+        assert!(parse(&nested(MAX_DEPTH)).is_some());
+        assert!(parse(&nested(MAX_DEPTH + 1)).is_none());
+        let objects = format!("{}1{}", r#"{"a":"#.repeat(MAX_DEPTH + 1), "}".repeat(MAX_DEPTH + 1));
+        assert!(parse(&objects).is_none());
+        assert!(parse(&format!(r#"{{"data":{}}}"#, nested(MAX_DEPTH - 1))).is_some());
+    }
+
+    #[test]
+    fn a_very_deep_document_is_refused_without_overflowing_a_small_stack() {
+        // A client's 4 KB frame 2,000 levels deep aborted the server before the limit (half a
+        // worker thread's 2 MB stack here, unoptimized).
+        let text = nested(200_000);
+        let refused = std::thread::Builder::new().stack_size(1024 * 1024).spawn(move || parse(&text).is_none()).unwrap().join().unwrap();
+        assert!(refused);
+    }
+}

@@ -14,6 +14,7 @@
  *   resume memory cannot answer exactly is a GAP, never an incomplete replay.
  */
 import { topicMatch } from './topics.js';
+import { contentMessage } from './frames.js';
 
 export interface ReplayLimits {
   /** Messages kept per topic. Default 1000. */
@@ -302,11 +303,28 @@ export function configureReplay(settings: {
 }
 
 /**
+ * Whether `message` is ephemeral (`ephemeral: true`, exactly): delivered to
+ * subscribers but never recorded, and so never given an id. ⇄ Rust
+ * `gatecast_core::replay::is_ephemeral`; held to `fixtures/ephemeral.json`.
+ */
+export function isEphemeral(message: Record<string, unknown>): boolean {
+  return message.ephemeral === true;
+}
+
+/**
  * Record `message` (already carrying its `topic`) when the policy says so:
  * returns it with an `id` appended — or as it was. A message that already has
- * a string id keeps it (it came from another instance).
+ * a string id keeps it (it came from another instance). An ephemeral message
+ * is never recorded and is returned without an id.
  */
-export function recordForReplay(topic: string, message: Record<string, unknown>): Record<string, unknown> {
+export function recordForReplay(topic: string, published: Record<string, unknown>): Record<string, unknown> {
+  // Every topic message passes here: nothing published may carry gatecast's own field.
+  const message = contentMessage(published);
+  if (isEphemeral(message)) {
+    if (!('id' in message)) return message;
+    const { id: _id, ...rest } = message;
+    return rest;
+  }
   const limits = store?.limitsFor(topic);
   if (!store || !limits) return message;
   // An id means another instance recorded it, and wrote it to the shared store.

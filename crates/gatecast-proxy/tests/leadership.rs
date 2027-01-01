@@ -161,7 +161,7 @@ fn pushed(rx: &mut mpsc::UnboundedReceiver<Bytes>) -> Vec<String> {
 }
 
 fn frame(topic: &str, leader: &str) -> String {
-    format!(r#"{{"topic":"{topic}","action":"leader","leader":{leader}}}"#)
+    format!(r#"{{"topic":"{topic}","action":"leader","leader":{leader},"$gatecast":true}}"#)
 }
 
 fn leads(id: &str, term: u64) -> Option<TopicLeader> {
@@ -399,7 +399,7 @@ async fn STATE_the_publish_ack_carries_the_replay_id_a_joiner_gets_the_state_the
     let mut a = connect(&plane, "a", Some("w1"));
     assert!(reply_leader(&plane.subscribe_action("a", "doc.1", Some("s")).await).contains(r#""connectionId":"a""#));
     let pushed_a = frames(&mut a);
-    assert_eq!(of_action(&pushed_a, "state"), [r#"{"topic":"doc.1","action":"state","state":null}"#]);
+    assert_eq!(of_action(&pushed_a, "state"), [r#"{"topic":"doc.1","action":"state","state":null,"$gatecast":true}"#]);
     let p1 = plane.publish_action("a", "doc.1", Some("p1"), &map(r#"{"topic":"doc.1","n":1}"#)).await;
     assert!(data(&p1).starts_with(r#"{"recipients":0,"id":""#), "{p1}");
     let id1 = published_id(&p1);
@@ -414,7 +414,7 @@ async fn STATE_the_publish_ack_carries_the_replay_id_a_joiner_gets_the_state_the
     plane.publish_action("a", "doc.1", Some("p3"), &map(r#"{"topic":"doc.1","n":3}"#)).await;
     let got = frames(&mut b);
     assert_eq!(got.len(), 3, "{got:?}");
-    assert_eq!(got[0], format!(r#"{{"topic":"doc.1","action":"state","state":{{"dataBase64":"AQID","covers":"{id1}","term":1}}}}"#));
+    assert_eq!(got[0], format!(r#"{{"topic":"doc.1","action":"state","state":{{"dataBase64":"AQID","covers":"{id1}","term":1}},"$gatecast":true}}"#));
     assert!(got[1].contains(r#""n":2"#) && got[2].contains(r#""n":3"#), "{got:?}");
     let state = plane.topic_state("doc.1").await.unwrap();
     assert_eq!((state.bytes, state.covers.as_str(), state.term), (vec![1, 2, 3], id1.as_str(), 1));
@@ -467,7 +467,7 @@ async fn STATE_the_binary_upload_is_capped_fenced_and_sent_to_the_waiting_and_th
     plane.subscribe_action("c", "doc.2", None).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     wanted.extend(of_action(&frames(&mut a), "stateWanted").into_iter().cloned());
-    assert_eq!(wanted, [r#"{"topic":"doc.2","action":"stateWanted","stateWanted":true}"#]);
+    assert_eq!(wanted, [r#"{"topic":"doc.2","action":"stateWanted","stateWanted":true,"$gatecast":true}"#]);
 
     assert_eq!(plane.state_upload("a", "doc.2", 1, "x", &[0u8; 17]).await, (413, r#"{"topic":"doc.2","action":"error","error":"too_large"}"#.to_string()));
     assert_eq!(
@@ -475,10 +475,10 @@ async fn STATE_the_binary_upload_is_capped_fenced_and_sent_to_the_waiting_and_th
         (409, r#"{"topic":"doc.2","action":"error","error":"not_leader","leader":{"connectionId":"a","principal":"w1","term":1,"you":false}}"#.to_string())
     );
     assert_eq!(plane.state_upload("a", "doc.2", 1, "id-x", &[0, 255, 7]).await, (200, r#"{"topic":"doc.2","action":"state","ok":true}"#.to_string()));
-    let sent = r#"{"topic":"doc.2","action":"state","state":{"dataBase64":"AP8H","covers":"id-x","term":1}}"#;
+    let sent = r#"{"topic":"doc.2","action":"state","state":{"dataBase64":"AP8H","covers":"id-x","term":1},"$gatecast":true}"#;
     for (who, rx) in [("b", &mut b), ("c", &mut c)] {
         let got = frames(rx);
-        assert_eq!(of_action(&got, "state"), [r#"{"topic":"doc.2","action":"state","state":null}"#, sent], "{who}");
+        assert_eq!(of_action(&got, "state"), [r#"{"topic":"doc.2","action":"state","state":null,"$gatecast":true}"#, sent], "{who}");
     }
 }
 
@@ -567,7 +567,7 @@ async fn TRANSPORT_ONLY_a_joiner_on_an_instance_without_a_copy_gets_state_null_a
     tokio::time::sleep(Duration::from_millis(5)).await;
     until("two knows a leads", || async { two.leader("doc.5").await.is_some_and(|l| l.connection_id == "a") }).await;
     two.subscribe_action("b", "doc.5", None).await;
-    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.5","action":"state","state":null}"#]);
+    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.5","action":"state","state":null,"$gatecast":true}"#]);
     let mut wanted = Vec::new();
     until("stateWanted", || {
         wanted.extend(of_action(&frames(&mut a), "stateWanted").into_iter().cloned());
@@ -579,7 +579,7 @@ async fn TRANSPORT_ONLY_a_joiner_on_an_instance_without_a_copy_gets_state_null_a
     two.subscribe_action("c", "doc.5", None).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     wanted.extend(of_action(&frames(&mut a), "stateWanted").into_iter().cloned());
-    assert_eq!(wanted, [r#"{"topic":"doc.5","action":"stateWanted","stateWanted":true}"#]);
+    assert_eq!(wanted, [r#"{"topic":"doc.5","action":"stateWanted","stateWanted":true,"$gatecast":true}"#]);
     let set = map(r#"{"dataBase64":"AQ==","covers":"id-1","term":1}"#);
     assert_eq!(one.state_action("a", "doc.5", None, &set).await.as_deref(), Some(r#"{"topic":"doc.5","action":"state","ok":true}"#));
     assert_eq!(one.topic_state("doc.5").await.map(|s| (s.bytes, s.covers, s.term)), Some((vec![1], "id-1".to_string(), 1)));
@@ -662,7 +662,7 @@ async fn REDIS_the_leader_on_one_instance_sets_the_state_a_joiner_on_the_other_r
         async move { done }
     })
     .await;
-    assert_eq!(wanted, [r#"{"topic":"doc.7","action":"stateWanted","stateWanted":true}"#]);
+    assert_eq!(wanted, [r#"{"topic":"doc.7","action":"stateWanted","stateWanted":true,"$gatecast":true}"#]);
     let fenced = two.state_action("b", "doc.7", None, &map(r#"{"dataBase64":"AQ==","covers":"id-0","term":1}"#)).await.unwrap();
     assert!(fenced.contains(r#""error":"not_leader","leader":{"connectionId":"a","principal":"w1","term":1"#), "fenced in Redis: {fenced}");
     let set = map(r#"{"dataBase64":"AQID","covers":"id-1","term":1}"#);
@@ -671,7 +671,7 @@ async fn REDIS_the_leader_on_one_instance_sets_the_state_a_joiner_on_the_other_r
     let mut fields: Vec<String> = redis_command(&url, &["HGETALL", &state_key]).await.split('\n').map(str::to_string).collect::<Vec<_>>().chunks(2).map(|p| p.join("=")).collect();
     fields.sort();
     assert_eq!(fields, ["covers=id-1", "data=AQID", "keep=60000", "term=1"]);
-    let sent = r#"{"topic":"doc.7","action":"state","state":{"dataBase64":"AQID","covers":"id-1","term":1}}"#;
+    let sent = r#"{"topic":"doc.7","action":"state","state":{"dataBase64":"AQID","covers":"id-1","term":1},"$gatecast":true}"#;
     let mut got = Vec::new();
     until("the waiting subscriber on two is sent it", || {
         got.extend(of_action(&frames(&mut b), "state").into_iter().cloned());
@@ -679,7 +679,7 @@ async fn REDIS_the_leader_on_one_instance_sets_the_state_a_joiner_on_the_other_r
         async move { done }
     })
     .await;
-    assert_eq!(got, [r#"{"topic":"doc.7","action":"state","state":null}"#, sent]);
+    assert_eq!(got, [r#"{"topic":"doc.7","action":"state","state":null,"$gatecast":true}"#, sent]);
     // A joiner on two reads it from Redis; so does the server API.
     two.subscribe_action("c", "doc.7", None).await;
     assert_eq!(of_action(&frames(&mut c), "state"), [sent]);
@@ -923,7 +923,7 @@ async fn TRANSPORT_ONLY_a_joiner_without_a_copy_gets_the_holders_state_moved_onc
     let (rb, rc) = tokio::join!(two_b.subscribe_action("b", "doc.1", None), two_c.subscribe_action("c", "doc.1", None));
     assert!(rb.contains(r#""leader":{"connectionId":"a""#), "{rb}");
     assert!(rc.contains(r#""leader":{"connectionId":"a""#), "{rc}");
-    let state = r#"{"topic":"doc.1","action":"state","state":{"dataBase64":"AQID","covers":"id-1","term":1}}"#;
+    let state = r#"{"topic":"doc.1","action":"state","state":{"dataBase64":"AQID","covers":"id-1","term":1},"$gatecast":true}"#;
     assert_eq!(of_action(&frames(&mut b), "state"), [state]);
     assert_eq!(of_action(&frames(&mut c), "state"), [state]);
     assert_eq!(requests(&fleet, "doc.1").len(), 1);
@@ -975,7 +975,7 @@ async fn TRANSPORT_ONLY_no_answer_within_the_wait_is_state_null_a_late_or_wrong_
     let started = std::time::Instant::now();
     two.subscribe_action("b", "doc.2", None).await;
     assert!(started.elapsed() >= Duration::from_millis(1900), "{:?}", started.elapsed());
-    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.2","action":"state","state":null}"#]);
+    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.2","action":"state","state":null,"$gatecast":true}"#]);
     let Some(Value::String(late)) = requests(&fleet, "doc.2")[0].get("requestId").cloned() else { panic!("no requestId") };
     assert!(!lead_two.accept_transfer(&late, "id-0", 1, &[0]), "late");
     until("the leader is asked", || {
@@ -995,7 +995,7 @@ async fn TRANSPORT_ONLY_no_answer_within_the_wait_is_state_null_a_late_or_wrong_
         async move { done }
     })
     .await;
-    assert_eq!(got, [r#"{"topic":"doc.2","action":"state","state":{"dataBase64":"AQ==","covers":"id-1","term":1}}"#]);
+    assert_eq!(got, [r#"{"topic":"doc.2","action":"state","state":{"dataBase64":"AQ==","covers":"id-1","term":1},"$gatecast":true}"#]);
     assert_eq!(requests(&fleet, "doc.2").len(), 2);
     lead_one.stop().await;
     lead_two.stop().await;
@@ -1014,7 +1014,7 @@ async fn TRANSPORT_ONLY_a_topic_nobody_else_is_a_member_of_and_no_keepMs_is_not_
     let started = std::time::Instant::now();
     two.subscribe_action("b", "doc.3", None).await;
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.3","action":"state","state":null}"#]);
+    assert_eq!(of_action(&frames(&mut b), "state"), [r#"{"topic":"doc.3","action":"state","state":null,"$gatecast":true}"#]);
     assert!(requests(&fleet, "doc.3").is_empty());
     lead_one.stop().await;
     lead_two.stop().await;

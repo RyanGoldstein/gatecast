@@ -9,6 +9,7 @@
  * consumed here and never reach the app's topic listeners as messages.
  */
 import { base64ToBytes } from './protocols';
+import { isGatecastFrame } from './frames';
 
 /** Who leads a topic, as this connection is told. */
 export interface TopicLeader {
@@ -48,15 +49,26 @@ export interface LeadershipPort {
   setState(topic: string, data: Uint8Array, covers: string, term: number, socketMaxBytes: number): Promise<void>;
   /** The leadership was closed: the client forgets it. */
   release(topic: string, lead: TopicLeadership): void;
+  /**
+   * On a shared connection: take part in choosing the one tab that runs
+   * `whileLeader` work for `topic`; `onAnswering` is told whether this tab is
+   * it, now and on every change. Returns the release. Absent: this client
+   * always answers (a connection of its own).
+   */
+  answer?(topic: string, onAnswering: (answering: boolean) => void): () => void;
 }
+
+/** What `whileLeader`'s `start` may return: a stop function, or a promise of one (or nothing). */
+export type LeaderStop = void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
 
 type Handler = (...args: any[]) => void; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 /** A leadership frame from the gateway, by kind; undefined for anything else (an ordinary message). */
 export function leadershipFrame(data: Record<string, unknown>): { topic: string; kind: 'leader' | 'state' | 'stateWanted'; value: unknown } | undefined {
   const { topic, action } = data;
-  // Gatecast's own frames carry no replay id and no `_ref` (a reply is the caller's).
-  if (typeof topic !== 'string' || data._ref !== undefined || data.id !== undefined) return undefined;
+  // Only the gateway sets `$gatecast` (it removes it from everything published); its own frames carry
+  // no replay id and no `_ref` (a reply is the caller's).
+  if (!isGatecastFrame(data) || typeof topic !== 'string' || data._ref !== undefined || data.id !== undefined) return undefined;
   if (action === 'leader' && 'leader' in data) return { topic, kind: 'leader', value: data.leader };
   // A published `action: 'state'` (a topic without state) carries `dataBase64`, never `state`.
   if (action === 'state' && 'state' in data && !('dataBase64' in data)) return { topic, kind: 'state', value: data.state };
@@ -116,6 +128,12 @@ export class TopicLeadership {
   private readonly _port: LeadershipPort;
   private readonly _socketMaxBytes: number;
   private readonly _handlers = { change: [] as Handler[], state: [] as Handler[], stateWanted: [] as Handler[] };
+  /** `whileLeader` work: each start, and its stop while running. */
+  private readonly _work: { start: () => LeaderStop; running: boolean; stop?: LeaderStop }[] = [];
+  /** This tab runs `whileLeader` work (always, on a connection of its own). */
+  private _answering: boolean;
+  private _offAnswer: (() => void) | undefined;
+  private _waiters: { resolve: () => void; reject: (err: Error) => void }[] = [];
 
   constructor(topic: string, port: LeadershipPort, initial: { leader?: TopicLeader | null; state?: TopicState | null } = {}, options: LeadershipOptions = {}) {
     this.topic = topic;
@@ -123,6 +141,7 @@ export class TopicLeadership {
     this._leader = initial.leader ?? null;
     this._state = initial.state;
     this._socketMaxBytes = options.socketMaxBytes ?? DEFAULT_SOCKET_STATE_BYTES;
+    this._answering = !port.answer;
   }
 
   /** Who leads, as this connection was last told; null when nobody does (or it has not been told yet). */
@@ -169,12 +188,77 @@ export class TopicLeadership {
     return this._port.setState(this.topic, bytes, covers, this._leader.term, this._socketMaxBytes);
   }
 
+  /**
+   * Run `start` while this connection leads the topic: when it becomes the
+   * leader (at once if it is), and again each time it becomes the leader
+   * after losing it. `start` may return a stop function (or a promise of
+   * one), called when the leadership is lost, the connection drops, this
+   * handle closes, or the returned unsubscribe is called. On a shared
+   * connection the leadership is the browser's, and the work runs in one tab
+   * only (the first that asked; the next when it closes), as `collab()`'s
+   * state work does. Returns the unsubscribe.
+   *
+   * @example
+   *   lead.whileLeader(() => {
+   *     const timer = setInterval(() => syncToServer(), 10_000);
+   *     return () => clearInterval(timer);
+   *   });
+   */
+  whileLeader(start: () => LeaderStop): () => void {
+    if (this._closed) return () => {};
+    const work: (typeof this._work)[number] = { start, running: false };
+    this._work.push(work);
+    if (this._port.answer && !this._offAnswer) {
+      this._offAnswer = this._port.answer(this.topic, (answering) => { this._answering = answering; this._runWork(); });
+    }
+    this._runWork();
+    return () => {
+      const i = this._work.indexOf(work);
+      if (i < 0) return;
+      this._work.splice(i, 1);
+      this._stopWork(work);
+      if (this._work.length === 0 && this._offAnswer) { this._offAnswer(); this._offAnswer = undefined; this._answering = false; }
+    };
+  }
+
+  /** Resolves when this connection leads the topic (at once if it does); rejects when the handle closes first. */
+  whenLeader(): Promise<void> {
+    if (this._closed) return Promise.reject(new Error('closed'));
+    if (this.isLeader) return Promise.resolve();
+    return new Promise((resolve, reject) => this._waiters.push({ resolve, reject }));
+  }
+
   /** Stop listening. The topic's subscription is the app's: unsubscribe separately. */
   close(): void {
     if (this._closed) return;
     this._closed = true;
     for (const list of Object.values(this._handlers)) list.length = 0;
+    for (const work of this._work.splice(0)) this._stopWork(work);
+    this._offAnswer?.();
+    this._offAnswer = undefined;
+    for (const w of this._waiters.splice(0)) w.reject(new Error('closed'));
     this._port.release(this.topic, this);
+  }
+
+  /** Start or stop the `whileLeader` work as the leadership (and, shared, the answering tab) now says. */
+  private _runWork(): void {
+    const active = !this._closed && this._answering && this.isLeader;
+    for (const work of [...this._work]) {
+      if (active && !work.running) {
+        work.running = true;
+        try { work.stop = work.start(); } catch (err) { work.stop = undefined; console.error('[MessageClient] whileLeader start error:', err); }
+      } else if (!active && work.running) {
+        this._stopWork(work);
+      }
+    }
+  }
+
+  private _stopWork(work: (typeof this._work)[number]): void {
+    if (!work.running) return;
+    work.running = false;
+    const stop = work.stop;
+    work.stop = undefined;
+    void Promise.resolve(stop).then((fn) => { if (typeof fn === 'function') return fn(); }).catch((err) => console.error('[MessageClient] whileLeader stop error:', err));
   }
 
   // ── From the connection ───────────────────────────────────────────────
@@ -184,6 +268,8 @@ export class TopicLeadership {
     if (this._closed || sameLeader(leader, this._leader)) return;
     this._leader = leader;
     for (const h of [...this._handlers.change]) call(h, leader);
+    if (leader?.you) for (const w of this._waiters.splice(0)) w.resolve();
+    this._runWork();
   }
 
   /** A state frame. */

@@ -73,9 +73,21 @@ export interface IMessage {
   sender?: string;
   data?: unknown;
   _ref?: string;
+  /** Published as ephemeral: delivered live, never recorded for replay (docs/REPLAY.md). */
+  ephemeral?: true;
   isSubscribe(): boolean;
   isUnsubscribe(): boolean;
   toJSON(): Record<string, unknown>;
+}
+
+/** `publish`'s options. */
+export interface PublishOptions {
+  contentType?: string;
+  filename?: string;
+  correlationId?: string;
+  meta?: Record<string, unknown>;
+  /** Delivered live, never recorded for replay (docs/REPLAY.md, "Ephemeral messages"). */
+  ephemeral?: boolean;
 }
 
 /** A request sent over the connection, answered by a backend (RPC over WebSocket). */
@@ -139,6 +151,51 @@ export interface ITopicLeadership {
    * message) is `'not_leader'` (with `leader`), `'too_large'` or `'invalid'`.
    */
   setState(data: Uint8Array, covers: string): Promise<void>;
+  /**
+   * Run `start` while this connection leads (at once if it does, again each
+   * time it leads after losing it); its returned stop runs when the
+   * leadership is lost, the connection drops, the handle closes or the
+   * returned unsubscribe is called. On a shared connection, in one tab only.
+   */
+  whileLeader(start: () => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>): () => void;
+  /** Resolves when this connection leads (at once if it does); rejects when the handle closes first. */
+  whenLeader(): Promise<void>;
+  /** Stop listening; the subscription is the app's. */
+  close(): void;
+}
+
+// ── Presence (docs/PRESENCE.md) ─────────────────────────────────────────
+
+/** A member of a topic, as this connection is told. */
+export interface PresenceMember<D = unknown> {
+  connectionId: string;
+  principal?: string;
+  /** When it joined (the serving instance's clock, ms); members are in this order. */
+  since: number;
+  /** What it set; absent until it sets any. */
+  data?: D;
+  /** This connection (on a shared connection: this browser). */
+  you: boolean;
+}
+
+/** A topic's presence: `client.presence(topic)`. */
+export interface ITopicPresence<D = unknown> {
+  readonly topic: string;
+  /** The members, in join order; empty until the list arrives. */
+  readonly members: PresenceMember<D>[];
+  /** The list has arrived (the topic is subscribed). */
+  readonly ready: boolean;
+  readonly closed: boolean;
+  /** A member came or went (changes to a known list; the first list fires `change` only). */
+  on(event: 'join' | 'leave', handler: (member: PresenceMember<D>) => void): () => void;
+  /** A member set its data. */
+  on(event: 'update', handler: (member: PresenceMember<D>, previous: PresenceMember<D>) => void): () => void;
+  /** The list changed, any way (cleared to `[]` on unsubscribe or a dropped connection). */
+  on(event: 'change', handler: (members: PresenceMember<D>[]) => void): () => void;
+  /** Set this connection's data (`null` clears it). Rejects `not_member`, `too_large`, `invalid` or `forbidden`. */
+  set(data: D | null): Promise<void>;
+  /** Resolves with the members once the list has arrived. */
+  whenReady(): Promise<PresenceMember<D>[]>;
   /** Stop listening; the subscription is the app's. */
   close(): void;
 }
@@ -173,6 +230,12 @@ export interface CollabOptions {
   /** How long `close()` waits for unsent changes and the leader's last state. Default 2000. */
   closeTimeoutMs?: number;
   leadership?: LeadershipOptions;
+  /** gzip updates and states when smaller (self-describing: every client reads them). Default false. */
+  compress?: boolean;
+  /** The app's transform of every outgoing update and state (after compression); every client of a topic uses the same. */
+  encode?(bytes: Uint8Array, kind: 'update' | 'state'): Uint8Array | Promise<Uint8Array>;
+  /** The reverse of `encode` (before decompression). */
+  decode?(bytes: Uint8Array, kind: 'update' | 'state'): Uint8Array | Promise<Uint8Array>;
 }
 
 /** How the document was first filled: `'none'` — no state anywhere, the app may seed (deterministically). */
@@ -202,6 +265,8 @@ export interface ICollab {
   on(event: 'error', handler: (err: Error) => void): () => void;
   on(event: 'pending', handler: (pending: number) => void): () => void;
   on(event: 'status', handler: (online: boolean) => void): () => void;
+  /** Resolves when `synced` fires (at once if it has); rejects when closed first. */
+  whenSynced(): Promise<CollabSynced>;
   /** Resolves once every change so far is acknowledged; rejects on failure, or at once offline (`'offline'`) or before `synced` (`'not_synced'`). */
   flush(): Promise<void>;
   /** Unsent changes go, the leader sets a last state (bounded), then everything is detached and the topic unsubscribed. Never touches the document. */
@@ -238,8 +303,11 @@ export interface IMessageClient {
   onError(cb: (err: unknown) => void): void;
   subscribe(topic: string, options?: { since?: string; fresh?: boolean }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
-  publish(topic: string, data: unknown): Promise<unknown>;
+  /** `ephemeral`: delivered live, never recorded for replay. Binary metadata: `contentType`, `filename`, `correlationId`, `meta`. */
+  publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown>;
   request(init?: RpcRequestInit): Promise<RpcResult>;
+  /** Resolves when connected (at once if it is); rejects after `timeoutMs` when given. */
+  whenConnected(timeoutMs?: number): Promise<void>;
   onTopicMessage(cb: (msg: IMessage) => void): void;
   onTopicMessage(pattern: string | RegExp, cb: (msg: IMessage) => void): void;
   on(event: 'connect', handler: (info: ConnectInfo) => void): () => void;
@@ -256,6 +324,8 @@ export interface IMessageClient {
   leadership(topic: string, options?: LeadershipOptions): ITopicLeadership;
   /** Collaborative editing on `topic` (docs/LEADERSHIP.md): subscribes itself; one per topic per client (a connection never hears its own publishes). */
   collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): ICollab;
+  /** A topic's presence (docs/PRESENCE.md): a handle of its own per call; subscribe to the topic to be a member and be told. */
+  presence<D = unknown>(topic: string): ITopicPresence<D>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void;
   readonly isConnected: boolean;
@@ -465,6 +535,27 @@ export interface GatecastFetchOptions {
 
 // ── The served script's global (`window.gatecast`) ──────────────────────
 
+export interface CoversTrackerOptions {
+  /** How old an id must be before a state may name it. Default 1000. */
+  lagMs?: number;
+  /** The clock (ms). Default `Date.now`. */
+  now?: () => number;
+}
+
+/** `coversTracker()`: which replay id a leader's state may name as `covers`. */
+export interface ICoversTracker {
+  /** A replay id received (a message on the topic, or an own publish's ack). */
+  seen(id: string, at?: number): void;
+  /** A state applied: its `covers` is settled. */
+  applied(covers: string): void;
+  /** The id a state encoded now may name ('' while none has settled). */
+  covers(at?: number): string;
+  /** How long until the first id settles, when none has (0 otherwise). */
+  waitMs(at?: number): number;
+  /** Forget everything (the topic was left). */
+  reset(): void;
+}
+
 export interface IGatecast {
   MessageClient: IMessageClientConstructor;
   Message: IMessageConstructor;
@@ -487,6 +578,18 @@ export interface IGatecast {
   yjsAdapter(Y: YjsModule, doc: YDocLike, options?: YjsAdapterOptions): CollabAdapter;
   /** The origin `yjsAdapter` applies others' changes with, by default. */
   readonly COLLAB_ORIGIN: symbol;
+  /** Collab updates' content type: `'application/vnd.gatecast.collab'`. */
+  readonly COLLAB_CONTENT_TYPE: string;
+  /** Gzipped collab updates' content type: `'application/vnd.gatecast.collab+gzip'`. */
+  readonly COLLAB_GZIP_CONTENT_TYPE: string;
+  /** The `covers` rule for an app's own state loop on `client.leadership()` (docs/LEADERSHIP.md). */
+  coversTracker(options?: CoversTrackerOptions): ICoversTracker;
+  /** Whether `err` is a pub-sub error (it has a string `code`), and, given `code`, one with that code (or one of those). */
+  isPubSubError(err: unknown, code?: string | readonly string[]): err is Error & { code: string; status?: number; retryAfterMs?: number };
+  /** Bytes as standard base64, as the wire's `dataBase64` carries them. */
+  toBase64(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): string;
+  /** Standard base64 as bytes; throws on anything else. */
+  fromBase64(base64: string): Uint8Array;
   /** The gateway that served this script. */
   readonly served?: ServedInfo;
 }

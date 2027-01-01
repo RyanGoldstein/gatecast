@@ -1,10 +1,11 @@
 import { randomUUID, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { EXPIRED_MESSAGE, expiresAtMs } from './messaging-rules.js';
+import { expiresAtMs } from './messaging-rules.js';
 import { HttpHeaders } from './http.js';
 import { ConnectionInfo, Context } from './hooks.js';
 import { ResolvedRoute } from './proxy.js';
 import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
+import { contentPush, expiredFrame } from './frames.js';
 import { getInstruments } from './telemetry.js';
 import type { TopicSubscription } from './topics.js';
 import type { Principal } from './auth/types.js';
@@ -71,7 +72,7 @@ export function armPrincipalExpiry(entry: ConnectionEntry, now = Date.now()): vo
     entry.principalExpiresAt = undefined;
     getInstruments().principalExpirations.add(1, { transport: entry.type });
     debug('[connections] principal expired connectionId=%s', entry.connectionId);
-    entry.push(JSON.stringify(EXPIRED_MESSAGE));
+    entry.push(expiredFrame());
   }, delay);
   timer.unref?.();
   expiryTimers.set(entry.connectionId, timer);
@@ -221,7 +222,8 @@ export function buildMessageUrl(headers: HttpHeaders, connectionId: string, opti
  */
 export function formatResponseForPush(contentType: string | undefined, body: Buffer): string {
   if (contentType && contentType.includes('application/json')) {
-    return body.toString('utf-8');
+    // Nothing a backend sends may carry gatecast's own field.
+    return contentPush(body.toString('utf-8'));
   }
   return JSON.stringify({
     contentType: contentType ?? 'application/octet-stream',

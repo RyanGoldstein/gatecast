@@ -35,7 +35,7 @@ The example is three files:
 2. **The mesh option** on the server (see [Choosing candidates](#choosing-candidates)):
 
    ```js
-   startServer({ peerMesh: { candidates: 'lan' } });
+   startServer({ peerMesh: { candidates: 'lan' } });   // 'none' | 'lan' | 'private' | 'all'
    ```
 
 3. **In the browser**, after subscribing:
@@ -65,14 +65,33 @@ A member whose publish `onTopicAuth` denies joins **read-only**: it receives eve
 
 | `candidates` | Direct connections | What peers learn |
 |---|---|---|
-| `lan` | members on the same network (host candidates); everyone else goes through the relay | nothing beyond the local network |
+| `none` | none: every message goes through the gateway, as it does for a member that cannot connect directly | nothing (no candidate, offer or answer is exchanged) |
+| `lan` | members on the same network segment (host candidates); everyone else goes through the relay | nothing beyond the local network |
+| `private` | members within one private network, routed segments included (host candidates, and server-reflexive ones whose address is private: `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `fc00::/7`) | addresses inside the private network |
 | `all` (library default) | most pairs across the internet, using STUN | **each other's public IP address** |
 
-This is a privacy decision about your users, not a performance setting. With `all`, every member of a topic — every collaborator on a document — can see every other member's public address. Choose `lan` unless direct connections across the internet are worth that, and if you choose `all`, say so in your privacy notice. The setting is enforced on both ends: in `lan` mode the gateway hands out no ICE servers and clients filter candidates themselves.
+This is a privacy decision about your users, not a performance setting. With `all`, every member of a topic — every collaborator on a document — can see every other member's public address. Choose `lan` (or `private` inside a corporate network, below) unless direct connections across the internet are worth that, and if you choose `all`, say so in your privacy notice.
+
+The setting is enforced in three places: the gateway hands out no ICE servers for `lan` and `none`; it refuses (`Forbidden`) a signal carrying a candidate, or SDP with a candidate line, that the policy does not allow, and under `none` any offer, answer or candidate; and each client drops such candidates itself, sending and receiving, and removes them from SDP. An unknown value refuses to start (`gatecast-server`: the same check on its config).
+
+**One member, relay only.** `client.mesh(topic, { direct: false })` never opens a data channel, whatever the server allows: every message from and to this member goes through the gateway, and no address leaves this browser. Use it for a user who opts out, or a page that must not use WebRTC. The member still sees every message, once, and the others reach it through the relay.
+
+**The mesh is the topic's.** Joining needs a live subscription to the topic (the gateway authorized the read there, through `onTopicAuth`), and every signal is decided as a publish to the topic: a writer may relay and send, a reader only receives. The signals cross pods on the same transport as the topic's messages (a directed transport delivers them to each member's callback URL). ⚠ Each signal a member receives is gatecast's own frame, ending with `"$gatecast": true`, and the browser client reads a signal only with it when the greeting says `frames: 1`, so nobody can feed a mesh a signal by publishing one to the topic; a signal at the publish endpoint or a member's callback URL is another instance's, trusted as the deployment is (docs/LEADERSHIP.md, "Only the gateway's frames"). Turning the mesh off for a deployment is `candidates: 'none'` (the relay stays) or no `peerMesh` at all.
+
+## Corporate networks
+
+Who meets whom in a mesh is decided by the **topic**, not by the network: every member subscribed to the topic (and allowed by `onTopicAuth`) is introduced to every other, wherever it connects from. Addresses only decide whether a pair can talk directly or goes through the relay. So to have the people of one organization meet, put them on a topic of their own — `onTopicAuth` scoping a topic to a tenant, for example (`ctx.topic.startsWith('tenant.' + tenantOf(ctx.principal) + '.')`) — and they find each other on every segment, every site, and from home; nobody from another tenant ever joins.
+
+Whether they then connect **directly** depends on what their browsers offer:
+
+- **`lan` works within one network segment only.** Chrome, Edge and Safari hide a page's local address behind an mDNS name (`<uuid>.local`) unless the page has camera or microphone permission. mDNS resolves by multicast, which routers do not forward, so two members on different subnets (two floors, two VLANs, a VPN pool) cannot resolve each other's host candidates and fall back to the relay. Within one segment they connect.
+- **Across routed segments: `private`, with STUN inside the network.** A STUN server on the internal network (the gateway's own `stun`, reachable on a private address) gives each browser a server-reflexive candidate with its real private address, which routes between segments. `candidates: 'private'` allows exactly those (and host candidates), so members on different subnets connect directly while no public address is exchanged. Point members at it with `peerMesh.iceServers: [{ urls: 'stun:stun.internal.example.com:3478' }]`. A public STUN server sees the NAT's public address instead, and `private` drops that.
+- **Managed browsers can show the real local address.** The Chrome and Edge policy `WebRtcLocalIpsAllowedUrls` (a list of origins) makes the browser offer its real local addresses, instead of mDNS names, to those origins. With it, host candidates route across segments with no STUN, under `lan` or `private`.
+- **Members outside the network** (at home, on a guest network) reach the others through the relay under `lan` and `private`; nothing about the internal network leaves it.
 
 ## Deploying STUN
 
-`all` needs a STUN server. The gateway can be its own: `stun: { port: 3478 }` answers RFC 5389 Binding requests on UDP (no TURN, no authentication — a Binding response only tells callers their own address). Point members at it with `peerMesh.iceServers: [{ urls: 'stun:stun.example.com:3478' }]`. Any public STUN server works too.
+`all` needs a STUN server, and `private` across routed segments needs one inside the network. The gateway can be its own: `stun: { port: 3478 }` answers RFC 5389 Binding requests on UDP (no TURN, no authentication — a Binding response only tells callers their own address). Point members at it with `peerMesh.iceServers: [{ urls: 'stun:stun.example.com:3478' }]`. Any public STUN server works too.
 
 What the deployment has to get right:
 
@@ -82,7 +101,7 @@ What the deployment has to get right:
 
 ## Troubleshooting
 
-- **Peers show `relayed`, never `direct`.** Expected across NATs with `lan`. With `all`: check that STUN is reachable over UDP and that the source address is preserved (above). Symmetric NATs and strict firewalls always fall back to the relay.
+- **Peers show `relayed`, never `direct`.** Expected with `none` or `direct: false`, and across NATs or routed segments with `lan` (see *Corporate networks*). With `all`: check that STUN is reachable over UDP and that the source address is preserved (above). Symmetric NATs and strict firewalls always fall back to the relay.
 - **No `peer` events at all.** Both members must subscribe to the topic before `mesh.join()`, and both must be separate connections (see *One browser, one member*).
 - **`mesh.send` throws.** The member is read-only — `onTopicAuth` denied its publish.
 - **A revoked user still receives.** It should not: revocation sends `bye` and members close their channels. If it does, the revocation did not reach the gateway that holds the connection — check the pub-sub transport between instances.

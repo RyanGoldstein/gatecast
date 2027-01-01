@@ -6,7 +6,8 @@
  * `client-leadership-live.test.ts` runs the same against a real gateway.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MessageClient } from '../src/browser/client';
+import { MessageClient, coversTracker, isPubSubError, toBase64, fromBase64 } from '../src/browser/client';
+import { TopicLeadership } from '../src/browser/leadership';
 import type { TopicLeader, TopicState } from '../src/browser/leadership';
 
 type Frame = Record<string, unknown>;
@@ -99,14 +100,14 @@ describe('client.leadership(topic)', () => {
     lead.on('state', (s) => states.push(s));
     lead.on('stateWanted', () => { wanted++; });
 
-    await subscribed(client, ws, 'doc.1', me(1), [{ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: 'r-1', term: 1 } }]);
+    await subscribed(client, ws, 'doc.1', me(1), [{ topic: 'doc.1', action: 'state', state: { dataBase64: 'AQID', covers: 'r-1', term: 1 }, '$gatecast': true }]);
     expect(lead.leader).toEqual(me(1));
     expect(lead.isLeader).toBe(true);
     expect(states).toEqual([{ data: new Uint8Array([1, 2, 3]), covers: 'r-1', term: 1 }]);
 
-    ws.deliver({ topic: 'doc.1', action: 'leader', leader: other(2) });
-    ws.deliver({ topic: 'doc.1', action: 'state', state: null });
-    ws.deliver({ topic: 'doc.1', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.1', action: 'leader', leader: other(2), '$gatecast': true });
+    ws.deliver({ topic: 'doc.1', action: 'state', state: null, '$gatecast': true });
+    ws.deliver({ topic: 'doc.1', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     expect(changes).toEqual([me(1), other(2)]);
     expect(lead.isLeader).toBe(false);
     expect(states.at(-1)).toBeNull();
@@ -126,14 +127,14 @@ describe('client.leadership(topic)', () => {
     await subscribed(client, ws, 'room.1', null);
     ws.deliver({ topic: 'room.1', data: { n: 1 } });
     // A reader is told the leader all the same; it is not a message.
-    ws.deliver({ topic: 'room.1', action: 'leader', leader: other(1) });
+    ws.deliver({ topic: 'room.1', action: 'leader', leader: other(1), '$gatecast': true });
     ws.deliver({ topic: 'room.1', data: { n: 2 } });
     expect(got).toEqual([{ n: 1 }, { n: 2 }]);
   });
 
   it('a leadership opened later starts from what the connection was told; the last state is given to a late handler', async () => {
     const { client, ws } = await connected();
-    await subscribed(client, ws, 'doc.2', other(4), [{ topic: 'doc.2', action: 'state', state: { dataBase64: 'BAU=', covers: 'r-9', term: 4 } }]);
+    await subscribed(client, ws, 'doc.2', other(4), [{ topic: 'doc.2', action: 'state', state: { dataBase64: 'BAU=', covers: 'r-9', term: 4 }, '$gatecast': true }]);
     const lead = client.leadership('doc.2');
     expect(lead.leader).toEqual(other(4));
     const states: (TopicState | null)[] = [];
@@ -166,7 +167,7 @@ describe('client.leadership(topic)', () => {
 
     // Refused without asking: not bytes, or this connection was told it does not lead.
     await expect(lead.setState('text' as never, 'r')).rejects.toMatchObject({ code: 'invalid' });
-    ws.deliver({ topic: 'doc.3', action: 'leader', leader: other(8) });
+    ws.deliver({ topic: 'doc.3', action: 'leader', leader: other(8), '$gatecast': true });
     const sent = ws.sent.length;
     await expect(lead.setState(new Uint8Array(1), 'r-8')).rejects.toMatchObject({ code: 'not_leader', leader: other(8) });
     expect(ws.sent.length).toBe(sent);
@@ -220,7 +221,7 @@ describe('client.leadership(topic)', () => {
 });
 
 describe('byRef frames, resolved in order', () => {
-  const byRef = (n: number, bytes = 1000) => ({ byRef: { url: `http://proxy.test/_/message/me?ref=ref${n}`, bytes, contentType: 'application/json' } });
+  const byRef = (n: number, bytes = 1000) => ({ byRef: { url: `http://proxy.test/_/message/me?ref=ref${n}`, bytes, contentType: 'application/json' }, '$gatecast': true });
 
   it('⚠ over WebSocket: each is fetched and handled in its place; the frames behind it wait', async () => {
     const { client, ws } = await connected({ token: 'tok', withCredentials: true, headers: { 'Content-Type': 'text/plain', 'x-app': 'a' } });
@@ -273,7 +274,7 @@ describe('byRef frames, resolved in order', () => {
     ws.deliver(byRef(4));
     ws.deliver(byRef(5));
     await flush();
-    fetches[0].answer(200, JSON.stringify({ topic: 'doc.6', action: 'state', state: { dataBase64: 'AQ==', covers: 'r', term: 1 } }));
+    fetches[0].answer(200, JSON.stringify({ topic: 'doc.6', action: 'state', state: { dataBase64: 'AQ==', covers: 'r', term: 1 }, '$gatecast': true }));
     fetches[1].answer(200, JSON.stringify({ topic: 'doc.6', action: 'subscribed', _ref: frame._ref, leader: me(1) }));
     await sub;
     expect(lead.isLeader).toBe(true);
@@ -319,7 +320,7 @@ describe('byRef frames, resolved in order', () => {
 });
 
 describe('a dropped byRef frame names its topic, and the client joins that topic again', () => {
-  const byRefOn = (topic: string, n: number) => ({ byRef: { url: `http://proxy.test/_/message/me?ref=t${n}`, bytes: 5000, contentType: 'application/json', topic } });
+  const byRefOn = (topic: string, n: number) => ({ byRef: { url: `http://proxy.test/_/message/me?ref=t${n}`, bytes: 5000, contentType: 'application/json', topic }, '$gatecast': true });
 
   it('⚠ a topic without state resumes from before the hole: the error names the topic, and the subscribe asks from the last id before it', async () => {
     const { client, ws } = await connected();
@@ -356,7 +357,7 @@ describe('a dropped byRef frame names its topic, and the client joins that topic
   it('⚠ a topic with state joins afresh: no since, the state and the replay after it', async () => {
     const { client, ws } = await connected();
     const lead = client.leadership('doc.9');
-    await subscribed(client, ws, 'doc.9', other(1), [{ topic: 'doc.9', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-1', term: 1 } }]);
+    await subscribed(client, ws, 'doc.9', other(1), [{ topic: 'doc.9', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-1', term: 1 }, '$gatecast': true }]);
     ws.deliver({ topic: 'doc.9', id: 'r-2', data: { n: 'x' } });
     ws.deliver(byRefOn('doc.9', 2));
     await flush();
@@ -379,7 +380,7 @@ describe('a dropped byRef frame names its topic, and the client joins that topic
     await subscribed(client, ws, 'room.10', null);
     const before = ws.sent.length;
     ws.deliver(byRefOn('room.other', 3));
-    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=x', bytes: 5000, contentType: 'application/json' } });
+    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=x', bytes: 5000, contentType: 'application/json' }, '$gatecast': true });
     await flush();
     fetches[0].answer(404);
     fetches[1].answer(404);
@@ -438,7 +439,7 @@ describe('unsubscribe forgets the topic; subscribe({ fresh }) too', () => {
     const { client, ws } = await connected();
     const got: string[] = [];
     client.on('topic', (m) => got.push(String(m.id)));
-    await subscribed(client, ws, 'doc.10', other(1), [{ topic: 'doc.10', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-0', term: 1 } }]);
+    await subscribed(client, ws, 'doc.10', other(1), [{ topic: 'doc.10', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-0', term: 1 }, '$gatecast': true }]);
     ws.deliver({ topic: 'doc.10', id: 'r-1', data: {} });
     const unsub = client.unsubscribe('doc.10');
     await tick();
@@ -455,7 +456,7 @@ describe('unsubscribe forgets the topic; subscribe({ fresh }) too', () => {
     const sub = client.subscribe('doc.10');
     await tick();
     expect(ws.lastSent('subscribe').since).toBeUndefined();
-    ws.deliver({ topic: 'doc.10', action: 'state', state: { dataBase64: 'Ag==', covers: 'r-0', term: 1 } });
+    ws.deliver({ topic: 'doc.10', action: 'state', state: { dataBase64: 'Ag==', covers: 'r-0', term: 1 }, '$gatecast': true });
     ws.deliver({ topic: 'doc.10', id: 'r-1', data: {} });
     ws.reply(ws.lastSent('subscribe'), { action: 'subscribed', leader: other(1) });
     await sub;
@@ -510,8 +511,8 @@ describe('leadership(): a handle per call', () => {
     await subscribed(client, ws, 'doc.11', me(1));
     expect(seen).toEqual(['a', 'b']);
     a.close();
-    ws.deliver({ topic: 'doc.11', action: 'stateWanted', stateWanted: true });
-    ws.deliver({ topic: 'doc.11', action: 'leader', leader: other(2) });
+    ws.deliver({ topic: 'doc.11', action: 'stateWanted', stateWanted: true, '$gatecast': true });
+    ws.deliver({ topic: 'doc.11', action: 'leader', leader: other(2), '$gatecast': true });
     expect(seen).toEqual(['a', 'b', 'b-wanted', 'b']);
     expect(b.leader).toEqual(other(2));
     // A handle opened after starts from what the connection was told.
@@ -528,12 +529,12 @@ describe('leadership(): a handle per call', () => {
     lead.on('change', (l) => changes.push(l));
     await subscribed(client, ws, 'doc.12', other(1));
     await subscribed(client, ws, 'doc.12', other(1));
-    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1) });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1), '$gatecast': true });
     expect(changes).toEqual([other(1)]);
-    ws.deliver({ topic: 'doc.12', action: 'leader', leader: null });
-    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1) });
-    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(2) });
-    ws.deliver({ topic: 'doc.12', action: 'leader', leader: { ...other(2), you: true } });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: null, '$gatecast': true });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1), '$gatecast': true });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(2), '$gatecast': true });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: { ...other(2), you: true }, '$gatecast': true });
     expect(changes).toEqual([other(1), null, other(1), other(2), { ...other(2), you: true }]);
   });
 });
@@ -585,5 +586,132 @@ describe('pub-sub errors carry a stable code', () => {
     await expect(pub).rejects.toMatchObject({ code: 'disconnected' });
     const client2 = new MessageClient({ baseUrl: 'http://proxy.test', transport: 'sse', reconnect: false });
     await expect(client2.publish('room.17', {})).rejects.toMatchObject({ code: 'not_connected' });
+  });
+});
+
+describe('whileLeader and whenLeader', () => {
+  it('⚠ start runs while this connection leads: stopped when it loses, started again when it leads again, stopped on close; the unsubscribe stops it', async () => {
+    const { client, ws } = await connected();
+    const lead = client.leadership('doc.20');
+    const log: string[] = [];
+    let n = 0;
+    const off = lead.whileLeader(() => { const k = ++n; log.push(`start ${k}`); return () => { log.push(`stop ${k}`); }; });
+    const whenLeader = lead.whenLeader();
+    await subscribed(client, ws, 'doc.20', other(1));
+    expect(log).toEqual([]);
+    ws.deliver({ topic: 'doc.20', action: 'leader', leader: me(2), '$gatecast': true });
+    await whenLeader;
+    await flush();
+    expect(log).toEqual(['start 1']);
+    // A new term, still this connection: it keeps running.
+    ws.deliver({ topic: 'doc.20', action: 'leader', leader: me(3), '$gatecast': true });
+    ws.deliver({ topic: 'doc.20', action: 'leader', leader: other(4), '$gatecast': true });
+    await flush();
+    expect(log).toEqual(['start 1', 'stop 1']);
+    ws.deliver({ topic: 'doc.20', action: 'leader', leader: me(5), '$gatecast': true });
+    await flush();
+    expect(log).toEqual(['start 1', 'stop 1', 'start 2']);
+    off();
+    await flush();
+    expect(log).toEqual(['start 1', 'stop 1', 'start 2', 'stop 2']);
+    // Another, added while leading: at once; close stops it.
+    lead.whileLeader(async () => { log.push('start 3'); return async () => { log.push('stop 3'); }; });
+    await flush();
+    lead.close();
+    await flush();
+    expect(log.slice(4)).toEqual(['start 3', 'stop 3']);
+    await expect(lead.whenLeader()).rejects.toThrow('closed');
+  });
+
+  it('a disconnect stops it; whenLeader rejects when the handle closes first', async () => {
+    const { client, ws } = await connected();
+    const lead = client.leadership('doc.21');
+    const log: string[] = [];
+    lead.whileLeader(() => { log.push('start'); return () => { log.push('stop'); }; });
+    await subscribed(client, ws, 'doc.21', me(1));
+    expect(log).toEqual(['start']);
+    ws.close();
+    await flush();
+    expect(log).toEqual(['start', 'stop']);
+    const lead2 = client.leadership('doc.21');
+    const waiting = lead2.whenLeader();
+    lead2.close();
+    await expect(waiting).rejects.toThrow('closed');
+  });
+
+  it('on a shared connection the work runs in one tab: the one the hub names, the next when it stops asking', async () => {
+    let answer: ((a: boolean) => void) | undefined;
+    let released = 0;
+    const port = {
+      setState: () => Promise.resolve(),
+      release: () => {},
+      answer: (_t: string, on: (a: boolean) => void) => { answer = on; return () => { released++; }; },
+    };
+    const lead = new TopicLeadership('doc.22', port, { leader: me(1) });
+    const log: string[] = [];
+    const off = lead.whileLeader(() => { log.push('start'); return () => { log.push('stop'); }; });
+    // Leading (the browser's connection), but the hub has not named this tab.
+    expect(log).toEqual([]);
+    answer!(true);
+    expect(log).toEqual(['start']);
+    answer!(false);
+    await flush();
+    expect(log).toEqual(['start', 'stop']);
+    off();
+    expect(released).toBe(1);
+  });
+});
+
+describe('small helpers', () => {
+  it('isPubSubError, toBase64 and fromBase64', () => {
+    const err = Object.assign(new Error('Forbidden'), { code: 'forbidden' });
+    expect(isPubSubError(err)).toBe(true);
+    expect(isPubSubError(err, 'forbidden')).toBe(true);
+    expect(isPubSubError(err, ['timeout', 'forbidden'])).toBe(true);
+    expect(isPubSubError(err, 'timeout')).toBe(false);
+    expect(isPubSubError(new Error('x'))).toBe(false);
+    expect(isPubSubError({ code: 'forbidden' })).toBe(false);
+    expect(toBase64(new Uint8Array([1, 2, 3]))).toBe('AQID');
+    expect(toBase64(new Uint16Array([0x0201]))).toBe('AQI=');
+    expect(toBase64(new Uint8Array([255]).buffer)).toBe('/w==');
+    expect(fromBase64('AQID')).toEqual(new Uint8Array([1, 2, 3]));
+    expect(() => fromBase64('not base64!')).toThrow('not base64');
+  });
+
+  it('whenConnected resolves once connected (at once when it is); with a timeout, rejects with code timeout', async () => {
+    const client = new MessageClient({ baseUrl: 'http://proxy.test', reconnect: false });
+    await expect(client.whenConnected(10)).rejects.toMatchObject({ code: 'timeout' });
+    const waiting = client.whenConnected();
+    client.connect();
+    await flush();
+    FakeWebSocket.last!.deliver({ connectionId: 'me', messageUrl: 'http://proxy.test/_/message/me' });
+    await waiting;
+    await client.whenConnected();
+    client.disconnect();
+  });
+
+  it('⚠ coversTracker: the last id at least lagMs old; an applied covers at once; waitMs until the first settles', () => {
+    let now = 1000;
+    const covers = coversTracker({ lagMs: 100, now: () => now });
+    expect(covers.covers()).toBe('');
+    expect(covers.waitMs()).toBe(0);
+    covers.seen('a');
+    now = 1050;
+    covers.seen('b');
+    expect(covers.covers()).toBe('');
+    expect(covers.waitMs()).toBe(50);
+    now = 1100;
+    expect(covers.covers()).toBe('a');
+    expect(covers.waitMs()).toBe(0);
+    now = 1149;
+    expect(covers.covers()).toBe('a');
+    now = 1150;
+    expect(covers.covers()).toBe('b');
+    covers.seen('c');
+    covers.applied('s');
+    // The applied state's covers counts at once (it arrived after `c`).
+    expect(covers.covers()).toBe('s');
+    covers.reset();
+    expect(covers.covers()).toBe('');
   });
 });

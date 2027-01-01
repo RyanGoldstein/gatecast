@@ -9,6 +9,7 @@
  * `test/fixtures/by-reference.json`, which the Rust twin
  * (`gatecast_core::by_reference`) reads too.
  */
+import { gatecastFrame } from './frames.js';
 
 /** How long a kept frame waits for its GET when not given: 30 s. ⇄ Rust `DEFAULT_TTL_MS`. */
 export const BY_REFERENCE_DEFAULT_TTL_MS = 30_000;
@@ -94,7 +95,7 @@ export function byRefUrl(messageUrl: string, refId: string): string {
 
 /** The frame sent in a kept frame's place, naming the kept frame's topic when it has one. ⇄ Rust `by_ref_frame`. */
 export function byRefFrame(url: string, bytes: number, topic?: string): string {
-  return JSON.stringify({ byRef: { url, bytes, contentType: BY_REFERENCE_CONTENT_TYPE, ...(topic === undefined ? {} : { topic }) } });
+  return gatecastFrame({ byRef: { url, bytes, contentType: BY_REFERENCE_CONTENT_TYPE, ...(topic === undefined ? {} : { topic }) } });
 }
 
 /**

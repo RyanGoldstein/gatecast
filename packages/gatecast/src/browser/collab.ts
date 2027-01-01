@@ -19,9 +19,12 @@
  *   next state, which the gateway asks the leader for.
  */
 import type { LeadershipOptions, TopicLeader, TopicLeadership, TopicState } from './leadership';
+import { CoversTracker } from './covers';
 
-/** The content type of a collab update on the topic. */
-export const COLLAB_CONTENT_TYPE = 'application/vnd.gatecast.collab';
+import { CollabPayloads, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, canCompress, type CollabCodec, type CollabPayloadKind } from './collab-codec';
+
+export { COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE };
+export type { CollabCodec, CollabPayloadKind };
 
 /** A CRDT document, as `collab()` needs it. Every method is synchronous. */
 export interface CollabAdapter {
@@ -63,6 +66,20 @@ export interface CollabOptions {
   closeTimeoutMs?: number;
   /** The leadership's options (`socketMaxBytes`). */
   leadership?: LeadershipOptions;
+  /**
+   * gzip updates and states when it makes them smaller (`CompressionStream`;
+   * ignored where there is none). Self-describing: every client reads
+   * compressed payloads, whether or not it compresses. Default false.
+   */
+  compress?: boolean;
+  /**
+   * The app's transform of every outgoing update and state (end-to-end
+   * encryption, a custom codec): after compression. May be async. Every
+   * client of a topic must use the same `encode`/`decode`.
+   */
+  encode?(bytes: Uint8Array, kind: CollabPayloadKind): Uint8Array | Promise<Uint8Array>;
+  /** The reverse of `encode`, on every incoming update and state: before decompression. */
+  decode?(bytes: Uint8Array, kind: CollabPayloadKind): Uint8Array | Promise<Uint8Array>;
 }
 
 /** `on('synced')`: how the document was first filled. */
@@ -133,6 +150,7 @@ export class Collab {
   /** On a shared connection, until the hub says otherwise, another tab answers. */
   private _answering: boolean;
   private _synced: CollabSynced | null = null;
+  private _syncWaiters: { resolve: (synced: CollabSynced) => void; reject: (err: Error) => void }[] = [];
   /** The first subscribe is in flight: the state frames that arrive meanwhile are the join's. */
   private _joining = false;
   private _joined = false;
@@ -157,12 +175,13 @@ export class Collab {
   private _flushes: { upTo: number; resolve: () => void; reject: (err: Error) => void }[] = [];
   private _batchTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /**
-   * Replay ids this client has, in arrival order, with when they arrived
-   * (`-Infinity`: settled at once). See `_covers`.
-   */
-  private _marks: { id: string; at: number }[] = [];
-  private _settled = '';
+  /** The replay ids this client has, for the state's `covers` (`covers.ts`). */
+  private readonly _coversOf: CoversTracker;
+  /** Compression and the app's codec (`collab-codec.ts`). */
+  private readonly _payloads: CollabPayloads;
+  /** Incoming steps (updates, states, sibling documents, join judgements), run in order: a decode may be async. */
+  private readonly _inbox: (() => void | Promise<void>)[] = [];
+  private _pumping = false;
   /** The document changed since the leader last set the state. */
   private _changed = false;
   private _stateBusy = false;
@@ -184,6 +203,11 @@ export class Collab {
     this._batchMs = options.batchMs ?? 50;
     this._stateIntervalMs = options.stateIntervalMs ?? 30_000;
     this._coversLagMs = options.coversLagMs ?? 1000;
+    this._coversOf = new CoversTracker({ lagMs: this._coversLagMs });
+    const codec: CollabCodec = {};
+    if (typeof options.encode === 'function') codec.encode = options.encode;
+    if (typeof options.decode === 'function') codec.decode = options.decode;
+    this._payloads = new CollabPayloads(codec, options.compress === true && canCompress());
     this._stateWaitMs = options.stateWaitMs ?? 5000;
     this._closeTimeoutMs = options.closeTimeoutMs ?? 2000;
     this._online = host.isConnected;
@@ -195,7 +219,7 @@ export class Collab {
     this._lead = lead;
     this._offs.push(
       lead.on('change', () => this._leaderChanged()),
-      lead.on('state', (state) => this._state(state)),
+      lead.on('state', (state) => this._onState(state)),
       lead.on('stateWanted', () => { if (this._answering) this._setState(); }),
       host.onConnect(() => this._connected()),
       host.onDisconnect(() => this._disconnected()),
@@ -280,6 +304,18 @@ export class Collab {
   /** `close()`, not waited for. */
   destroy(): void { void this.close(); }
 
+  /**
+   * Resolves with `synced`'s value once the document is first filled (at once
+   * if it is); rejects when the collab closes first. It resolves after the
+   * `synced` handlers ran and the changes made meanwhile started to go: to
+   * seed before them, use `on('synced')`.
+   */
+  whenSynced(): Promise<CollabSynced> {
+    if (this._synced) return Promise.resolve(this._synced);
+    if (this._closed || this._closing) return Promise.reject(new Error('closed'));
+    return new Promise((resolve, reject) => this._syncWaiters.push({ resolve, reject }));
+  }
+
   // ── Joining ───────────────────────────────────────────────────────────
 
   private _subscribe(options?: { fresh?: boolean; since?: string }): Promise<unknown> {
@@ -289,7 +325,7 @@ export class Collab {
     this._subscribing++;
     return this._host.subscribe(this.topic, options).then((ack) => {
       this._subscribing--;
-      if (first) this._afterJoin(ack);
+      if (first) this._in(() => this._afterJoin(ack));
       if (this._synced) this._send();
       return ack;
     }, (err) => {
@@ -357,6 +393,7 @@ export class Collab {
     this._synced = synced;
     // Before the queue goes: a handler may seed an empty document.
     this._emit('synced', synced);
+    for (const w of this._syncWaiters.splice(0)) w.resolve(synced);
     this._send();
     for (const tab of this._snapshotsWanted) this._answerSibling(tab);
     this._snapshotsWanted.clear();
@@ -365,23 +402,69 @@ export class Collab {
 
   // ── From the connection ───────────────────────────────────────────────
 
-  private _message(msg: { id?: string; contentType?: string; bytes?: Uint8Array }): void {
-    if (this._closed) return;
-    if (typeof msg.id === 'string') this._mark(msg.id, Date.now());
-    if (msg.contentType !== COLLAB_CONTENT_TYPE || !msg.bytes) return;
-    try {
-      this._adapter.applyUpdate(msg.bytes);
-    } catch (err) {
-      this._error(err);
-      return;
-    }
-    this._hasRemote = true;
-    this._changed = true;
+  /** Run `step` after the incoming steps before it (at once when none waits and nothing is async). */
+  private _in(step: () => void | Promise<void>): void {
+    this._inbox.push(step);
+    this._pump();
   }
 
-  private _state(state: TopicState | null): void {
+  private _pump(): void {
+    if (this._pumping) return;
+    this._pumping = true;
+    while (this._inbox.length > 0) {
+      const next = this._inbox.shift()!;
+      let result: void | Promise<void>;
+      try { result = next(); } catch (err) { this._error(err); continue; }
+      if (result instanceof Promise) {
+        result.catch((err) => this._error(err)).finally(() => { this._pumping = false; this._pump(); });
+        return;
+      }
+    }
+    this._pumping = false;
+  }
+
+  private _message(msg: { id?: string; contentType?: string; bytes?: Uint8Array; ephemeral?: boolean }): void {
+    if (this._closed || msg.ephemeral === true) return;
+    // Counted for `covers` once applied, as of when it arrived.
+    const at = Date.now();
+    const id = typeof msg.id === 'string' ? msg.id : undefined;
+    const isUpdate = (msg.contentType === COLLAB_CONTENT_TYPE || msg.contentType === COLLAB_GZIP_CONTENT_TYPE) && msg.bytes;
+    this._in(() => {
+      if (!isUpdate) { if (id) this._coversOf.seen(id, at); return; }
+      const apply = (update: Uint8Array) => {
+        if (this._closed) return;
+        try {
+          this._adapter.applyUpdate(update);
+        } catch (err) {
+          this._error(err);
+          return;
+        }
+        if (id) this._coversOf.seen(id, at);
+        this._hasRemote = true;
+        this._changed = true;
+      };
+      const update = this._payloads.inUpdate(msg.bytes!, msg.contentType!);
+      if (update instanceof Promise) return update.then(apply);
+      apply(update);
+    });
+  }
+
+  /** A state from the leadership: judged as of when it arrived (a join's, or one pushed while waiting). */
+  private _onState(state: TopicState | null): void {
     if (this._closed) return;
-    if (this._joining) this._joinState = state;
+    const joining = this._joining;
+    const pushed = this._subscribing === 0 && this._joined;
+    this._in(() => {
+      if (!state) { this._state(null, joining, pushed); return; }
+      const data = this._payloads.inState(state.data);
+      if (data instanceof Promise) return data.then((d) => this._state({ ...state, data: d }, joining, pushed));
+      this._state({ ...state, data }, joining, pushed);
+    });
+  }
+
+  private _state(state: TopicState | null, joining: boolean, pushed: boolean): void {
+    if (this._closed) return;
+    if (joining) this._joinState = state;
     if (!state) {
       // Nobody else has it: a joiner that was waiting is done.
       return;
@@ -395,9 +478,9 @@ export class Collab {
     this._hasRemote = true;
     this._changed = true;
     // Everything up to `covers` is in the document now: it may be named at once.
-    this._mark(state.covers, -Infinity);
+    this._coversOf.applied(state.covers);
     // A join's state is judged by its reply (`_afterJoin`, a catch-up's own); one pushed while waiting, here.
-    if (this._subscribing === 0 && this._joined) this._pushed(state);
+    if (pushed) this._pushed(state);
   }
 
   /**
@@ -418,8 +501,11 @@ export class Collab {
     }
     void this._subscribe(state.covers === '' ? { fresh: true } : { since: state.covers }).then((ack) => {
       if (!ack) return;
-      if ((ack as { data?: { gap?: unknown } }).data?.gap === true) { this._catchUpGap = true; return; }
-      if (!this._synced) this._sync('applied');
+      // After the replay it brought is applied.
+      this._in(() => {
+        if ((ack as { data?: { gap?: unknown } }).data?.gap === true) { this._catchUpGap = true; return; }
+        if (!this._synced) this._sync('applied');
+      });
     });
   }
 
@@ -451,6 +537,11 @@ export class Collab {
 
   /** On a shared connection: a sibling's document. */
   handleSnapshot(data: Uint8Array, state: CollabSynced['state']): void {
+    if (this._closed) return;
+    this._in(() => this._snapshot(data, state));
+  }
+
+  private _snapshot(data: Uint8Array, state: CollabSynced['state']): void {
     if (this._closed) return;
     try {
       this._adapter.applyState(data);
@@ -532,10 +623,14 @@ export class Collab {
       unit = this._queue.shift()!;
     }
     this._sending = true;
-    this._host.publish(this.topic, unit.bytes, { contentType: COLLAB_CONTENT_TYPE }).then((ack) => {
+    const out = this._payloads.outUpdate(unit.bytes);
+    const published = out instanceof Promise
+      ? out.then((o) => this._host.publish(this.topic, o.bytes, { contentType: o.contentType }))
+      : this._host.publish(this.topic, out.bytes, { contentType: out.contentType });
+    published.then((ack) => {
       this._sending = false;
       const id = (ack as { data?: { id?: unknown } } | undefined)?.data?.id;
-      if (typeof id === 'string') this._mark(id, Date.now());
+      if (typeof id === 'string') this._coversOf.seen(id, Date.now());
       this._acked += unit.count;
       this._emit('pending', this.pending);
       this._flushes = this._flushes.filter((f) => { if (f.upTo <= this._acked) { f.resolve(); return false; } return true; });
@@ -561,21 +656,7 @@ export class Collab {
    * sends the joiner updates it already has.
    */
   private _covers(now: number): string {
-    const cutoff = now - this._coversLagMs;
-    for (let i = this._marks.length - 1; i >= 0; i--) {
-      if (this._marks[i].at <= cutoff) {
-        this._settled = this._marks[i].id;
-        this._marks.splice(0, i + 1);
-        break;
-      }
-    }
-    return this._settled;
-  }
-
-  private _mark(id: string, at: number): void {
-    this._marks.push({ id, at });
-    // Bounded: a settled id makes everything before it moot.
-    if (this._marks.length > 4096) this._covers(Date.now());
+    return this._coversOf.covers(now);
   }
 
   /** Set the topic's state, if this client answers for it. */
@@ -585,10 +666,9 @@ export class Collab {
     const now = Date.now();
     const covers = this._covers(now);
     // Nothing settled yet, but ids arrived: wait (at most `coversLagMs`) for the first to settle, else joiners wait for the next state.
-    if (covers === '' && this._marks.length > 0) {
-      if (!this._stateTimer) {
-        this._stateTimer = setTimeout(() => { this._stateTimer = null; this._setState(); }, Math.max(0, this._marks[0].at + this._coversLagMs - now));
-      }
+    const wait = covers === '' ? this._coversOf.waitMs(now) : 0;
+    if (wait > 0) {
+      if (!this._stateTimer) this._stateTimer = setTimeout(() => { this._stateTimer = null; this._setState(); }, wait);
       return;
     }
     void this._putState(covers);
@@ -604,7 +684,9 @@ export class Collab {
     }
     this._stateBusy = true;
     this._changed = false;
-    const put = this._lead.setState(data, covers).then(() => undefined, (err: Error & { code?: string }) => {
+    const out = this._payloads.outState(data);
+    const sent = out instanceof Promise ? out.then((bytes) => this._lead.setState(bytes, covers)) : this._lead.setState(out, covers);
+    const put = sent.then(() => undefined, (err: Error & { code?: string }) => {
       this._changed = true;
       // Lost the leadership meanwhile (the change event says so), or the connection (it says so too).
       if (err?.code !== 'not_leader' && !gone(err)) this._error(err);
@@ -633,6 +715,7 @@ export class Collab {
       }
     }
     this._closed = true;
+    for (const w of this._syncWaiters.splice(0)) w.reject(new Error('closed'));
     for (const timer of [this._batchTimer, this._stateTimer, this._waitTimer]) if (timer) clearTimeout(timer);
     if (this._interval) clearInterval(this._interval);
     for (const off of this._offs.splice(0)) { try { off(); } catch { /* detaching */ } }

@@ -28,4 +28,5 @@ export { createFetch, interceptFetch } from './fetch';
 export type { GatecastFetchOptions, FetchMatch, RequestCarrier } from './fetch';
 // WebSocket protocols and the binary frame codec (docs/TYPED-STREAMS.md).
 export { GATECAST_JSON, GATECAST_BINARY, encodeBinaryFrame, decodeBinaryFrame } from './protocols';
+export { GATECAST_FRAME, isGatecastFrame, framesMarked, ownFrame } from './frames';
 export type { BinaryMetadata } from './protocols';

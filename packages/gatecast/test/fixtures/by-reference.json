@@ -198,14 +198,14 @@
       "refId": "AAAAAAAAAAAAAAAAAAAAAA",
       "bytes": 70000,
       "url": "https://app.example.com/_/i/ab12cd/message/c-1?ref=AAAAAAAAAAAAAAAAAAAAAA",
-      "frame": "{\"byRef\":{\"url\":\"https://app.example.com/_/i/ab12cd/message/c-1?ref=AAAAAAAAAAAAAAAAAAAAAA\",\"bytes\":70000,\"contentType\":\"application/json\"}}"
+      "frame": "{\"byRef\":{\"url\":\"https://app.example.com/_/i/ab12cd/message/c-1?ref=AAAAAAAAAAAAAAAAAAAAAA\",\"bytes\":70000,\"contentType\":\"application/json\"},\"$gatecast\":true}"
     },
     {
       "messageUrl": "http://localhost:8080/_/message/c-2",
       "refId": "abcdefghij_-KLMNOPQRST",
       "bytes": 101,
       "url": "http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST",
-      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST\",\"bytes\":101,\"contentType\":\"application/json\"}}"
+      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST\",\"bytes\":101,\"contentType\":\"application/json\"},\"$gatecast\":true}"
     },
     {
       "messageUrl": "http://localhost:8080/_/message/c-3",
@@ -213,7 +213,7 @@
       "bytes": 90000,
       "topic": "doc.\"1\"",
       "url": "http://localhost:8080/_/message/c-3?ref=BBBBBBBBBBBBBBBBBBBBBB",
-      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-3?ref=BBBBBBBBBBBBBBBBBBBBBB\",\"bytes\":90000,\"contentType\":\"application/json\",\"topic\":\"doc.\\\"1\\\"\"}}"
+      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-3?ref=BBBBBBBBBBBBBBBBBBBBBB\",\"bytes\":90000,\"contentType\":\"application/json\",\"topic\":\"doc.\\\"1\\\"\"},\"$gatecast\":true}"
     }
   ],
   "topics": [

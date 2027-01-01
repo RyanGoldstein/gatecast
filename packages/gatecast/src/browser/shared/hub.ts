@@ -25,11 +25,12 @@ import { MessageClient, createTopicMatcher, publishMessage, type MessageClientOp
 import type { LeadershipOptions, TopicLeadership, TopicState } from '../leadership';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
-import { toWireError, type CollabEvent, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type TabToHub } from './protocol';
+import { toWireError, type CollabEvent, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type PresenceEvent, type TabToHub } from './protocol';
+import type { PresenceMember, PresenceWireMember, TopicPresence } from '../presence';
 
 /** What the hub needs of a client: `MessageClient`'s API, or a test double. */
 export type HubClient = Pick<MessageClient,
-  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership'> & { logLevel: string };
+  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership' | 'presence'> & { logLevel: string };
 
 export interface HubOptions {
   /** Reported to tabs (`client.sharedMode`): `'worker'`, `'frame'`, `'leader'`, or an app's own name. */
@@ -71,6 +72,18 @@ interface LeadRecord {
   state?: TopicState | null;
 }
 
+/** A topic's presence, opened by one or more tabs. */
+interface PresenceRecord {
+  handle: TopicPresence;
+  tabs: Set<string>;
+}
+
+/** Members as they cross to a tab: without `you` (each tab works it out). */
+function wireMembers(handle: TopicPresence): PresenceWireMember[] | null {
+  if (!handle.ready) return null;
+  return handle.members.map(({ you: _you, ...m }: PresenceMember) => m);
+}
+
 interface TopicRecord {
   tabs: Set<string>;
   match: (topic: string) => boolean;
@@ -85,8 +98,14 @@ export function createHub(hubOptions: HubOptions): Hub {
   const tabs = new Map<string, TabRecord>();
   const topics = new Map<string, TopicRecord>();
   const leads = new Map<string, LeadRecord>();
+  const presences = new Map<string, PresenceRecord>();
   /** The tabs that opened collab on each topic, in order: the first answers for it. */
   const collabs = new Map<string, string[]>();
+  /**
+   * The tabs that asked to run `whileLeader` work on each topic, in order
+   * (once per handle asking): the first runs it.
+   */
+  const answers = new Map<string, string[]>();
   const links = new Map<HubLink, () => void>();
   const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let authSeq = 0;
@@ -262,6 +281,34 @@ export function createHub(hubOptions: HubOptions): Hub {
     record.lead.close();
   }
 
+  /**
+   * `tab` opens `topic`'s presence: the hub's own, made with the first. Every
+   * change goes to each tab that opened it as the whole list (each tab works
+   * out its own events from it).
+   */
+  function openPresence(tab: string, topic: string): PresenceRecord {
+    let record = presences.get(topic);
+    if (!record) {
+      const handle = client!.presence(topic);
+      const fresh: PresenceRecord = { handle, tabs: new Set() };
+      handle.on('change', () => {
+        const payload: PresenceEvent = { topic, members: wireMembers(handle) };
+        for (const t of fresh.tabs) event(t, 'presence', payload);
+      });
+      presences.set(topic, fresh);
+      record = fresh;
+    }
+    record.tabs.add(tab);
+    return record;
+  }
+
+  function closePresence(tab: string, topic: string): void {
+    const record = presences.get(topic);
+    if (!record || !record.tabs.delete(tab) || record.tabs.size > 0) return;
+    presences.delete(topic);
+    record.handle.close();
+  }
+
   /** Tell a topic's collab tabs (or one of them) a `CollabEvent`. */
   const collabEvent = (tab: string, payload: CollabEvent) => event(tab, 'collab', payload);
 
@@ -282,12 +329,32 @@ export function createHub(hubOptions: HubOptions): Hub {
     if (at === 0) for (const t of list) collabEvent(t, { topic, kind: 'answerer', answerer: list[0] });
   }
 
+  /** `tab` asks to run `whileLeader` work on `topic`: whether it is the tab that runs it. */
+  function openAnswer(tab: string, topic: string): boolean {
+    const list = answers.get(topic) ?? [];
+    list.push(tab);
+    answers.set(topic, list);
+    return list[0] === tab;
+  }
+
+  /** One of `tab`'s asks on `topic` (all of them with `all`) ends: when the tab that runs it changes, the tabs are told. */
+  function closeAnswer(tab: string, topic: string, all = false): void {
+    const list = answers.get(topic);
+    if (!list) return;
+    const before = list[0];
+    for (let at = list.indexOf(tab); at >= 0; at = all ? list.indexOf(tab) : -1) list.splice(at, 1);
+    if (list.length === 0) { answers.delete(topic); return; }
+    if (list[0] !== before) for (const t of new Set(list)) collabEvent(t, { topic, kind: 'answerer', answerer: list[0], work: 'lead' });
+  }
+
   async function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
     if (!client) throw new Error('Not connected');
     // Collab's coordination needs no socket.
     switch (method) {
       case 'collab': return openCollab(tab, args[0] as string);
       case 'collabClose': closeCollab(tab, args[0] as string); return undefined;
+      case 'answer': return openAnswer(tab, args[0] as string);
+      case 'answerClose': closeAnswer(tab, args[0] as string); return undefined;
       case 'collabSync': {
         const topic = args[0] as string;
         const others = (collabs.get(topic) ?? []).filter((t) => t !== tab);
@@ -306,6 +373,9 @@ export function createHub(hubOptions: HubOptions): Hub {
       return { leader: record.lead.leader, state: record.state };
     }
     if (method === 'leadershipClose') { closeLeadership(tab, args[0] as string); return undefined; }
+    // Presence: the members the connection knows, at once.
+    if (method === 'presence') return wireMembers(openPresence(tab, args[0] as string).handle);
+    if (method === 'presenceClose') { closePresence(tab, args[0] as string); return undefined; }
     if (method !== 'logLevel') await whenConnected();
     if (!client) throw new Error('Not connected');
     switch (method) {
@@ -332,6 +402,8 @@ export function createHub(hubOptions: HubOptions): Hub {
         const [topic, data, covers] = args as [string, Uint8Array, string];
         return openLeadership(tab, topic).lead.setState(data, covers);
       }
+      // The connection's data: one member for the browser, so the last tab to set it wins.
+      case 'presenceSet': return openPresence(tab, args[0] as string).handle.set(args[1]);
     }
   }
 
@@ -350,7 +422,9 @@ export function createHub(hubOptions: HubOptions): Hub {
     if (!record) return;
     for (const topic of [...record.topics]) void unsubscribe(tab, topic).catch(() => { /* the connection may be closing */ });
     for (const [topic, lead] of [...leads]) if (lead.tabs.has(tab)) closeLeadership(tab, topic);
+    for (const [topic, open] of [...presences]) if (open.tabs.has(tab)) closePresence(tab, topic);
     for (const topic of [...collabs.keys()]) closeCollab(tab, topic);
+    for (const topic of [...answers.keys()]) closeAnswer(tab, topic, true);
     tabs.delete(tab);
     if (![...tabs.values()].some((r) => r.connected) && client && started) {
       started = false;
@@ -433,7 +507,10 @@ export function createHub(hubOptions: HubOptions): Hub {
       topics.clear();
       for (const record of leads.values()) record.lead.close();
       leads.clear();
+      for (const record of presences.values()) record.handle.close();
+      presences.clear();
       collabs.clear();
+      answers.clear();
       if (client && started) client.disconnect();
       started = false;
     },

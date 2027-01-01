@@ -276,4 +276,37 @@ describe('client.collab() against a gateway', () => {
     expect(errors).toHaveLength(1);
     expect((errors[0] as { topic?: string }).topic).toBe('co.6');
   }, 30_000);
+  it('⚠ payloads: one writer compresses, every client shares an async codec (a stand-in for encryption); they converge, the gateway sees only encoded bytes, and a late joiner that does not compress reads the compressed state', async () => {
+    const key = 0x5a;
+    const xor = (bytes: Uint8Array) => bytes.map((b) => b ^ key);
+    const codec = { encode: async (b: Uint8Array) => xor(b), decode: (b: Uint8Array) => xor(b) };
+    const seen: { contentType?: string; bytes?: Uint8Array }[] = [];
+    const a = edit(await client(), 'co.7', { ...codec, compress: true, stateIntervalMs: 300 });
+    const synA = await a.collab.whenSynced();
+    expect(synA).toEqual({ state: 'none', isLeader: true });
+    // A plain subscriber (after A, so A leads): what the gateway carries.
+    const spy = await client();
+    spy.on('topic', 'co.7', (m) => seen.push({ contentType: m.contentType, bytes: m.bytes }));
+    await spy.subscribe('co.7');
+    const b = edit(await client({ protocol: 'binary' }), 'co.7', { ...codec });
+    await b.collab.whenSynced();
+    const text = 'All work and no play makes Jack a dull boy. '.repeat(60);
+    a.doc.getText('t').insert(0, text);
+    await a.collab.flush();
+    b.doc.getText('t').insert(0, 'B');
+    await b.collab.flush();
+    await converged([a, b], text.length + 1);
+    // The big change went compressed, the one-letter one not (it would grow); both encoded.
+    const big = seen.find((m) => m.contentType === 'application/vnd.gatecast.collab+gzip');
+    expect(big?.bytes?.length).toBeLessThan(text.length / 4);
+    expect(seen.some((m) => m.contentType === 'application/vnd.gatecast.collab')).toBe(true);
+    expect(new TextDecoder().decode(big!.bytes!)).not.toContain('dull boy');
+    // The leader's (A's) state: compressed, then encoded.
+    await sleep(800);
+    const state = await server.topicState('co.7');
+    expect(state && state.bytes.length).toBeLessThan(text.length / 4);
+    const c = edit(await client(), 'co.7', { ...codec });
+    expect((await c.collab.whenSynced()).state).toBe('applied');
+    await converged([a, b, c], text.length + 1);
+  }, 20_000);
 });

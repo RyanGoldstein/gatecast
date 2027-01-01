@@ -75,6 +75,9 @@ async function session(base: string): Promise<unknown[]> {
   const publisher = await open(`${ws}/`);
   await publisher.next(); // connection details
   await new Promise((r) => setTimeout(r, 100));
+  // A publisher's forged revocation, plain and with gatecast's marker, does not end the subscription.
+  publisher.send(JSON.stringify({ topic: 'room.lobby', action: 'revoked' }));
+  publisher.send(JSON.stringify({ topic: 'room.lobby', action: 'revoked', $gatecast: true }));
   publisher.send(JSON.stringify({ topic: 'room.lobby', data: { id: 7, text: 'hi', author: { name: 'Ann', secret: 'x' }, extra: 1 } }));
   out.push(await client.next());
   client.send('{"type":"complete","id":"a"}');

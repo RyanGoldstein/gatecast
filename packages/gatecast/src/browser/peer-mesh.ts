@@ -17,12 +17,20 @@
  * with no ICE servers at all. Across NATs, the server-reflexive candidates the
  * proxy's STUN listener discovers let most pairs connect; the rest relay.
  *
+ * Which candidates members exchange is the gateway's `peerMesh.candidates`
+ * (`all`, `lan`, `private`, `none` — docs/PEER-MESH.md), enforced here on both
+ * ends and by the gateway. `direct: false` makes this member relay-only.
+ *
  * ⚠ For EPHEMERAL, latency-sensitive traffic — cursors, selections, presence.
  * The mesh is not the topic: server-side topic handlers, backends and members
  * that never joined do not see mesh messages, a member who joins late misses
  * what came before, and there is no ordering across members. Durable changes
  * still go through `publish`.
  */
+
+import { CANDIDATE_POLICIES, candidateAllowed, filterSdp, type CandidatePolicy } from './ice-candidates';
+
+export type { CandidatePolicy } from './ice-candidates';
 
 export type MeshVia = 'direct' | 'relay';
 
@@ -48,6 +56,12 @@ export interface MeshPeer {
 export interface MeshOptions {
   /** Override the ICE servers the proxy hands out on join. */
   iceServers?: RTCIceServer[];
+  /**
+   * `false`: never open a data channel — every message goes through the
+   * gateway (as `peerMesh.candidates: 'none'` makes it for everyone). No
+   * candidates, so no address, leave this browser. Default `true`.
+   */
+  direct?: boolean;
   /** For tests, or environments with a polyfill. Default: the global `RTCPeerConnection`. */
   RTCPeerConnection?: typeof RTCPeerConnection;
 }
@@ -84,8 +98,6 @@ type Listener<T> = (value: T) => void;
 const randomId = (): string =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
 
-/** A host candidate is a local interface address — the only kind `lan` mode lets out. */
-const isHostCandidate = (candidate: string | undefined): boolean => !candidate || / typ host(?: |$)/.test(candidate);
 
 export class PeerMesh {
   readonly topic: string;
@@ -97,7 +109,7 @@ export class PeerMesh {
   /** Whether THIS member may send — the proxy's publish decision at join. */
   writer = false;
   private iceServers: RTCIceServer[] = [];
-  private candidates: 'all' | 'lan' = 'all';
+  private candidates: CandidatePolicy = 'all';
   private readonly peers = new Map<string, PeerState>();
   private readonly listeners = { message: [] as Listener<MeshMessage>[], peer: [] as Listener<MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' }>[] };
 
@@ -123,14 +135,17 @@ export class PeerMesh {
     if (this.state === 'closed') throw new Error('mesh is closed');
     this.state = 'joining';
     const res = (await this.transport.signal(this.topic, { data: { type: 'hello', peer: this.peerId } })) as {
-      data?: { connectionId?: string; writer?: boolean; iceServers?: RTCIceServer[]; candidates?: 'all' | 'lan' };
+      data?: { connectionId?: string; writer?: boolean; iceServers?: RTCIceServer[]; candidates?: CandidatePolicy };
     };
     this.connectionId = res.data?.connectionId ?? null;
     this.writer = res.data?.writer === true;
-    this.candidates = res.data?.candidates ?? 'all';
+    // A policy this client does not know is taken as `none`: relay only.
+    const policy = res.data?.candidates ?? 'all';
+    this.candidates = this.options.direct === false || !CANDIDATE_POLICIES.includes(policy) ? 'none' : policy;
     // `lan`: no ICE servers at all, so no public address is even DISCOVERED,
-    // let alone sent.
-    this.iceServers = this.candidates === 'lan' ? [] : (this.options.iceServers ?? res.data?.iceServers ?? []);
+    // let alone sent. `private` uses them (an internal STUN server) and
+    // filters what they find.
+    this.iceServers = this.candidates === 'lan' || this.candidates === 'none' ? [] : (this.options.iceServers ?? res.data?.iceServers ?? []);
     this.state = 'joined';
   }
 
@@ -242,12 +257,13 @@ export class PeerMesh {
   /**
    * Glare-free: of any two members, the one with the smaller key offers. A
    * broadcast hello is answered with a directed one, so the newcomer learns
-   * about existing members too.
+   * about existing members too — by a member that will not offer (relay-only)
+   * as well, or the newcomer would never know to relay to it.
    */
   private onHello(msg: SignalIn): void {
     const peer = this.remember(msg);
     if (!peer) return;
-    if (this.self < peer.key) {
+    if (this.self < peer.key && this.rtc) {
       if (!peer.pc) void this.offer(peer);
     } else if (msg.data.toPeer === undefined) {
       void this.transport.signal(this.topic, {
@@ -263,6 +279,7 @@ export class PeerMesh {
    * works — every peer is reached through the relay — rather than failing.
    */
   private get rtc(): typeof RTCPeerConnection | undefined {
+    if (this.candidates === 'none') return undefined; // relay only, by policy or by choice
     return this.options.RTCPeerConnection ?? (typeof RTCPeerConnection !== 'undefined' ? RTCPeerConnection : undefined);
   }
 
@@ -282,7 +299,7 @@ export class PeerMesh {
     await pc.setLocalDescription(await pc.createOffer());
     await this.transport.signal(this.topic, {
       to: peer.connectionId,
-      data: { type: 'offer', peer: this.peerId, toPeer: peer.peerId, sdp: pc.localDescription?.sdp },
+      data: { type: 'offer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc) },
     });
   }
 
@@ -298,19 +315,19 @@ export class PeerMesh {
 
   private async answer(peer: PeerState, msg: SignalIn): Promise<void> {
     const pc = peer.pc ?? this.connect(peer);
-    await pc.setRemoteDescription({ type: 'offer', sdp: String(msg.data.sdp) });
+    await pc.setRemoteDescription({ type: 'offer', sdp: filterSdp(this.candidates, String(msg.data.sdp)) });
     this.flushCandidates(peer);
     await pc.setLocalDescription(await pc.createAnswer());
     await this.transport.signal(this.topic, {
       to: peer.connectionId,
-      data: { type: 'answer', peer: this.peerId, toPeer: peer.peerId, sdp: pc.localDescription?.sdp },
+      data: { type: 'answer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc) },
     });
   }
 
   private async onAnswer(msg: SignalIn): Promise<void> {
     const peer = this.peerFor(msg);
     if (!peer?.pc) return;
-    await peer.pc.setRemoteDescription({ type: 'answer', sdp: String(msg.data.sdp) });
+    await peer.pc.setRemoteDescription({ type: 'answer', sdp: filterSdp(this.candidates, String(msg.data.sdp)) });
     this.flushCandidates(peer);
   }
 
@@ -318,9 +335,9 @@ export class PeerMesh {
     const peer = this.remember(msg);
     const candidate = msg.data.candidate as RTCIceCandidateInit | undefined;
     if (!peer || !candidate) return;
-    // Enforced on BOTH ends: a member that ignores `lan` still cannot make this
-    // browser dial its public address.
-    if (this.candidates === 'lan' && !isHostCandidate(candidate.candidate)) return;
+    // Enforced on BOTH ends: a member that ignores the policy still cannot make
+    // this browser dial an address the policy keeps back.
+    if (!candidateAllowed(this.candidates, candidate.candidate ?? '')) return;
     if (!peer.pc?.remoteDescription) {
       (peer.pending ??= []).push(candidate);
       return;
@@ -360,7 +377,7 @@ export class PeerMesh {
     pc.onicecandidate = (event) => {
       const c = event.candidate;
       if (!c) return;
-      if (this.candidates === 'lan' && !isHostCandidate(c.candidate)) return;
+      if (!candidateAllowed(this.candidates, c.candidate)) return;
       void this.transport.signal(this.topic, {
         to: peer.connectionId,
         data: { type: 'candidate', peer: this.peerId, toPeer: peer.peerId, candidate: c.toJSON ? c.toJSON() : c },
@@ -371,6 +388,12 @@ export class PeerMesh {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.setDirect(peer, false);
     };
     return pc;
+  }
+
+  /** This side's SDP, without a candidate line the policy keeps back. */
+  private outgoingSdp(pc: RTCPeerConnection): string | undefined {
+    const sdp = pc.localDescription?.sdp;
+    return sdp === undefined ? undefined : filterSdp(this.candidates, sdp);
   }
 
   private attach(peer: PeerState, channel: RTCDataChannel): void {

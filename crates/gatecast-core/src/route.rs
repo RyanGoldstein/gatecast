@@ -281,6 +281,9 @@ pub struct Route {
     /// The route's `leadership` setting as written (JSON) — see [`crate::leadership`];
     /// checked when the routes are parsed.
     pub leadership: Option<crate::json::Value>,
+    /// The route's `presence` setting as written (JSON) — see [`crate::presence`];
+    /// checked when the routes are parsed.
+    pub presence: Option<crate::json::Value>,
     /// The WebSocket protocols a messaging route serves (`"json"`,
     /// `"binary"`; docs/TYPED-STREAMS.md). `None`: `["json"]`.
     pub protocols: Option<Vec<String>>,
@@ -310,6 +313,7 @@ impl Route {
             js_only: false,
             replay: None,
             leadership: None,
+            presence: None,
             protocols: None,
             ip: None,
             limits: None,

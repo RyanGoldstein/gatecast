@@ -840,6 +840,34 @@ pub fn peer_may_send(signal_type: String, writer: bool) -> bool {
     gatecast_core::peer_mesh::may_send(&signal_type, writer)
 }
 
+/// The candidate policy's name as parsed: `"all" | "lan" | "private" | "none"`, or null for an unknown one.
+#[napi]
+pub fn peer_candidate_policy(policy: String) -> Option<String> {
+    gatecast_core::peer_mesh::CandidatePolicy::parse(&policy).map(|p| p.as_str().to_string())
+}
+
+#[napi]
+pub fn peer_is_private_address(address: String) -> bool {
+    gatecast_core::peer_mesh::is_private_address(&address)
+}
+
+/// Whether `policy` (a known name) allows the ICE `candidate` line.
+#[napi]
+pub fn peer_candidate_allowed(policy: String, candidate: String) -> napi::Result<bool> {
+    let policy = gatecast_core::peer_mesh::CandidatePolicy::parse(&policy)
+        .ok_or_else(|| napi::Error::from_reason(format!("unknown candidate policy {policy:?}")))?;
+    Ok(gatecast_core::peer_mesh::candidate_allowed(policy, &candidate))
+}
+
+/// Whether a signal of `signal_type` with `data_json` (JSON; absent: no data) stays within `policy`.
+#[napi]
+pub fn peer_signal_within_candidates(policy: String, signal_type: String, data_json: Option<String>) -> napi::Result<bool> {
+    let policy = gatecast_core::peer_mesh::CandidatePolicy::parse(&policy)
+        .ok_or_else(|| napi::Error::from_reason(format!("unknown candidate policy {policy:?}")))?;
+    let data = data_json.as_deref().and_then(gatecast_core::json::parse);
+    Ok(gatecast_core::peer_mesh::signal_within_candidates(policy, &signal_type, data.as_ref()))
+}
+
 // ── Messaging rules — conformance surface (gatecast_core::messaging_rules) ─────
 
 /// Replay a script of cache operations; one JSON result per op.

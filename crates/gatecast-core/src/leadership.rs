@@ -468,13 +468,23 @@ pub fn wire_state(state: Option<&TopicState>) -> Value {
     Value::Object(object)
 }
 
+/// The frame telling a subscriber its topic's leader (`leader` from
+/// [`wire_leader`]). ⇄ TypeScript `leaderFrame`.
+pub fn leader_frame(topic: &str, leader: Value) -> String {
+    let mut object = Map::new();
+    object.insert("topic".into(), Value::String(topic.to_string()));
+    object.insert("action".into(), Value::String("leader".into()));
+    object.insert("leader".into(), leader);
+    crate::frames::gatecast_frame(object)
+}
+
 /// The frame carrying a topic's state (or `null`). ⇄ TypeScript `stateFrame`.
 pub fn state_frame(topic: &str, state: Option<&TopicState>) -> String {
     let mut object = Map::new();
     object.insert("topic".into(), Value::String(topic.to_string()));
     object.insert("action".into(), Value::String("state".into()));
     object.insert("state".into(), wire_state(state));
-    Value::Object(object).to_string()
+    crate::frames::gatecast_frame(object)
 }
 
 /// The frame asking a leader to set its state now. ⇄ TypeScript `stateWantedFrame`.
@@ -483,7 +493,7 @@ pub fn state_wanted_frame(topic: &str) -> String {
     object.insert("topic".into(), Value::String(topic.to_string()));
     object.insert("action".into(), Value::String("stateWanted".into()));
     object.insert("stateWanted".into(), Value::Bool(true));
-    Value::Object(object).to_string()
+    crate::frames::gatecast_frame(object)
 }
 
 /// What a joiner of a topic with state is sent before its reply, and the

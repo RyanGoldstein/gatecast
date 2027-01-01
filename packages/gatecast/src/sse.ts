@@ -7,6 +7,7 @@ import type { ControlUrlOptions } from './connections.js';
 import { addSubscription, removeSubscription } from './topics.js';
 import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
+import { greetingFrame } from './frames.js';
 import { getTracer } from './telemetry.js';
 
 /**
@@ -59,7 +60,7 @@ export function establishSSE(
   debug('[sse] established connectionId=%s', entry.connectionId);
 
   // Send the connectionId, callbackUrl, and messageUrl as the first SSE event
-  push(JSON.stringify({ connectionId: entry.connectionId, callbackUrl, messageUrl }));
+  push(greetingFrame(entry.connectionId, callbackUrl, messageUrl));
 
   // Fire-and-forget onConnected
   const info: ConnectionInfo = {

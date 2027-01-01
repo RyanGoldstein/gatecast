@@ -101,9 +101,10 @@ export async function attachGateway(target: Server, options: AttachOptions = {})
   const attached: AttachedGateway = {
     gateway,
     owns,
-    async publish(topic, data) {
-      // Recorded first, so the transport carries the same replay id.
-      const message = recordForReplay(topic, { data, topic });
+    async publish(topic, data, options) {
+      // Recorded first, so the transport carries the same replay id (an
+      // ephemeral message is never recorded, and has none).
+      const message = recordForReplay(topic, options?.ephemeral === true ? { data, topic, ephemeral: true } : { data, topic });
       const recipients = publishToSubscribers(topic, message);
       if (gateway.pubsub.active.length > 0) await gateway.pubsub.publish(topic, message);
       return recipients;

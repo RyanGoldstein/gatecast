@@ -178,7 +178,27 @@ async function session(base: string): Promise<unknown[]> {
   fresh.send({ topic: 'chat.9', action: 'subscribe', since: fromEndpoint.id, _ref: 's9' });
   out.push(['endpoint-replayed', norm(await fresh.next())], ['endpoint-resumed', norm(await fresh.next())]);
 
-  for (const c of [writer, reader, late, plain, fresh]) c.close();
+  // Ephemeral (a frame's or the endpoint's `ephemeral: true`): delivered and
+  // acknowledged without an id, and never replayed.
+  const eph = await open('/chat');
+  eph.send({ topic: 'chat.e', action: 'subscribe', _ref: 'se1' });
+  await eph.next();
+  writer.send({ topic: 'chat.e', data: { n: 1 }, _ref: 'pe1' });
+  await writer.next();
+  const kept = await eph.next();
+  writer.send({ topic: 'chat.e', data: { n: 2 }, ephemeral: true, id: 'forged', _ref: 'pe2' });
+  out.push(['ephemeral-ack', norm(await writer.next())], ['ephemeral-received', norm(await eph.next())]);
+  out.push(['ephemeral-endpoint', await fetch(`${base}/_/publish/chat.e`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ k: 3, ephemeral: true }),
+  }).then((r) => r.status)]);
+  out.push(['ephemeral-endpoint-received', norm(await eph.next())]);
+  writer.send({ topic: 'chat.e', data: { n: 4 }, _ref: 'pe4' });
+  await writer.next();
+  await eph.next();
+  eph.send({ topic: 'chat.e', action: 'subscribe', since: kept.id, _ref: 'se2' });
+  out.push(['ephemeral-not-replayed', norm(await eph.next())], ['ephemeral-resumed', norm(await eph.next())]);
+
+  for (const c of [writer, reader, late, plain, fresh, eph]) c.close();
   return out;
 }
 

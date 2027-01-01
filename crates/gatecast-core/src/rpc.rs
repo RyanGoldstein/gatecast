@@ -147,7 +147,8 @@ pub fn response_frame(reference: &str, status: u16, headers: &crate::json::Value
 pub fn format_for_push(content_type: Option<&str>, body: &[u8]) -> String {
     use crate::json::Value;
     match content_type {
-        Some(ct) if ct.contains("application/json") => String::from_utf8_lossy(body).into_owned(),
+        // Nothing a backend sends may carry gatecast's own field.
+        Some(ct) if ct.contains("application/json") => crate::frames::content_push(&String::from_utf8_lossy(body)),
         _ => {
             let mut wrapped = crate::json::Map::new();
             wrapped.insert("contentType".to_string(), Value::String(content_type.unwrap_or("application/octet-stream").to_string()));

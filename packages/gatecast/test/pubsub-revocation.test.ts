@@ -60,6 +60,10 @@ describe('revocation and the transport', () => {
     expect(topic).toBe('doc.1');
     expect(subscriber.connectionId).toBe(connectionId);
     expect(subscriber.callbackUrl).toContain(`/callback/${connectionId}/`);
+    // The connection is told, in gatecast's own frame, and the greeting said the gateway marks its frames.
+    expect(frames[0].frames).toBe(1);
+    await until(() => frames.some((f) => f.action === 'revoked'));
+    expect(frames.find((f) => f.action === 'revoked')).toEqual({ topic: 'doc.1', action: 'revoked', $gatecast: true });
     ws.close();
   });
 });

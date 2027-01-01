@@ -11,7 +11,7 @@
 // Only regenerate for an intended change, and read the diff.
 import { writeFileSync } from 'node:fs';
 import {
-  messagingEnabled, byReferenceRule, byRefWanted, byRefUrl, byRefFrame, refQuery, RefStore,
+  messagingEnabled, byReferenceRule, byRefWanted, byRefUrl, byRefFrame, frameTopic, refQuery, RefStore,
   BY_REFERENCE_DEFAULT_TTL_MS, BY_REFERENCE_DEFAULT_MAX_HELD_BYTES,
 } from '../packages/gatecast/dist/by-reference-rules.js';
 
@@ -50,10 +50,21 @@ const wanted = [[0, rule], [100, rule], [101, rule], [1_000_000, null]].map(([by
 const frames = [
   ['https://app.example.com/_/i/ab12cd/message/c-1', 'AAAAAAAAAAAAAAAAAAAAAA', 70000],
   ['http://localhost:8080/_/message/c-2', 'abcdefghij_-KLMNOPQRST', 101],
-].map(([messageUrl, refId, bytes]) => {
+  ['http://localhost:8080/_/message/c-3', 'BBBBBBBBBBBBBBBBBBBBBB', 90000, 'doc."1"'],
+].map(([messageUrl, refId, bytes, topic]) => {
   const url = byRefUrl(messageUrl, refId);
-  return { messageUrl, refId, bytes, url, frame: byRefFrame(url, bytes) };
+  return { messageUrl, refId, bytes, ...(topic === undefined ? {} : { topic }), url, frame: byRefFrame(url, bytes, topic) };
 });
+
+// ── the topic a byRef frame names ──
+const topics = [
+  '{"topic":"doc.1","action":"state","state":null}',
+  '{"data":{"topic":"inner"},"topic":"room.7","id":"x"}',
+  '{"action":"published","data":{"topic":"inner"}}',
+  '{"topic":5}',
+  '[{"topic":"a"}]',
+  'not json',
+].map((frame) => ({ frame, topic: frameTopic(frame) ?? null }));
 
 // ── the query ──
 const queries = [
@@ -90,6 +101,6 @@ const stores = storeScenarios.map(({ name, maxHeldBytes, ttlMs, steps }) => {
 
 writeFileSync(OUT, JSON.stringify({
   defaults: { ttlMs: BY_REFERENCE_DEFAULT_TTL_MS, maxHeldBytes: BY_REFERENCE_DEFAULT_MAX_HELD_BYTES },
-  options, wanted, frames, queries, stores,
+  options, wanted, frames, topics, queries, stores,
 }, null, 2) + '\n');
 console.log(`wrote ${OUT.pathname}`);

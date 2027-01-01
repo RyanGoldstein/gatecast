@@ -1,0 +1,13 @@
+{
+  "about": "Ephemeral messages (docs/REPLAY.md): only `ephemeral: true` exactly is ephemeral. An ephemeral message is delivered but never recorded, and leaves the record step without an id. Read by test/replay.test.ts and crates/gatecast-core/tests/ephemeral.rs and crates/gatecast-proxy/tests/ephemeral.rs.",
+  "cases": [
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": true }, "ephemeral": true },
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": true, "id": "forged-1-x" }, "ephemeral": true },
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": false }, "ephemeral": false },
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": "true" }, "ephemeral": false },
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": 1 }, "ephemeral": false },
+    { "message": { "topic": "chat.1", "data": 1, "ephemeral": null }, "ephemeral": false },
+    { "message": { "topic": "chat.1", "data": 1 }, "ephemeral": false },
+    { "message": { "topic": "chat.1", "data": { "ephemeral": true } }, "ephemeral": false }
+  ]
+}

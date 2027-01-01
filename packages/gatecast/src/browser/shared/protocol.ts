@@ -6,6 +6,7 @@
  * structured-clonable values travel: plain objects, strings, numbers,
  * `Uint8Array`.
  */
+import type { PresenceWireMember } from '../presence';
 
 /** The connection options a tab hands the hub: the serializable part of `MessageClientOptions`. */
 export interface HubClientOptions {
@@ -35,7 +36,11 @@ export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 's
   /** A tab opens a topic's leadership (answers what the connection knows), closes it, sets the state. */
   | 'leadership' | 'leadershipClose' | 'setState'
   /** A tab opens collab on a topic (answers whether it answers for it), closes it, asks its siblings for their document, sends its own. */
-  | 'collab' | 'collabClose' | 'collabSync' | 'collabSnapshot';
+  | 'collab' | 'collabClose' | 'collabSync' | 'collabSnapshot'
+  /** A tab asks to run a topic's `whileLeader` work (answers whether it is the tab that runs it), and stops asking. */
+  | 'answer' | 'answerClose'
+  /** A tab opens a topic's presence (answers the members the connection knows, or null), closes it, sets the connection's data. */
+  | 'presence' | 'presenceClose' | 'presenceSet';
 
 /**
  * An error as it crosses: its message, `retryAfterMs` for `Unavailable`,
@@ -43,6 +48,9 @@ export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 's
  * message whose GET failed.
  */
 export interface WireError { message: string; retryAfterMs?: number; code?: string; leader?: unknown; byRef?: unknown; status?: number; topic?: string }
+
+/** A topic's members, for the tabs that opened its presence: null when cleared (unsubscribed, disconnected). */
+export interface PresenceEvent { topic: string; members: PresenceWireMember[] | null }
 
 /** A leadership event for the tabs that opened the topic's leadership. */
 export interface LeadershipEvent { topic: string; kind: 'change' | 'state' | 'stateWanted'; value?: unknown }
@@ -53,7 +61,8 @@ export interface LeadershipEvent { topic: string; kind: 'change' | 'state' | 'st
  * document; a sibling's document.
  */
 export type CollabEvent =
-  | { topic: string; kind: 'answerer'; answerer: string }
+  /** `work: 'lead'`: the tab that runs `whileLeader` work (`answer` calls); else collab's. */
+  | { topic: string; kind: 'answerer'; answerer: string; work?: 'lead' }
   | { topic: string; kind: 'snapshotWanted'; for: string }
   | { topic: string; kind: 'snapshot'; data: Uint8Array; state: 'applied' | 'none' };
 
@@ -70,6 +79,8 @@ export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direc
   | 'leadership'
   /** A `CollabEvent`: only to the tabs that opened collab on that topic. */
   | 'collab'
+  /** A `PresenceEvent`: only to the tabs that opened that topic's presence. */
+  | 'presence'
   /** A new hub is up (a leader was elected): every tab announces itself to it again. */
   | 'hub';
 

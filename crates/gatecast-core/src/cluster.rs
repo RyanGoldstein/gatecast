@@ -43,10 +43,11 @@ pub enum ClusterSetting {
 }
 
 /// Whether any route uses a feature that needs the cluster: topic leadership
-/// (`leadership`, docs/LEADERSHIP.md) or messages fetched by reference
-/// (`messaging.byReference`, docs/BY-REFERENCE.md). ⇄ TypeScript `clusterNeeded`.
+/// (`leadership`, docs/LEADERSHIP.md), presence (`presence`, docs/PRESENCE.md)
+/// or messages fetched by reference (`messaging.byReference`,
+/// docs/BY-REFERENCE.md). ⇄ TypeScript `clusterNeeded`.
 pub fn cluster_needed(routes: &[crate::route::Route]) -> bool {
-    crate::leadership::routes_use_leadership(routes) || routes.iter().any(|route| route.by_reference.is_some())
+    crate::leadership::routes_use_leadership(routes) || crate::presence::routes_use_presence(routes) || routes.iter().any(|route| route.by_reference.is_some())
 }
 
 /// Whether the cluster runs, given the setting and the routes. ⇄ TypeScript `clusterEnabled`.

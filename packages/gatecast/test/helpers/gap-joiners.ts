@@ -77,7 +77,7 @@ export async function gapJoinersWait(
   await set('doc.trim', last, term);
   for (const who of [b, c]) {
     await until(() => states(who, 'doc.trim').length === 2, `${mode}: the waiting gap joiner is sent the next state`);
-    expect(states(who, 'doc.trim')[1], mode).toEqual({ topic: 'doc.trim', action: 'state', state: { dataBase64: 'AQ==', covers: last, term } });
+    expect(states(who, 'doc.trim')[1], mode).toEqual({ topic: 'doc.trim', action: 'state', state: { dataBase64: 'AQ==', covers: last, term }, '$gatecast': true });
   }
   if (!directed) {
     // An exact resume is sent no state and does not wait: the leader is not asked.
@@ -131,7 +131,7 @@ export async function gapJoinersWait(
     await until(() => wanted('doc.exact') > 0, `${mode}: the leader is asked after the exact resume's overflow`);
     await set('doc.exact', held, exactTerm);
     await until(() => states(d, 'doc.exact').length === 1, `${mode}: the exact resume is sent the next state`);
-    expect(states(d, 'doc.exact')[0], mode).toEqual({ topic: 'doc.exact', action: 'state', state: { dataBase64: 'AQ==', covers: held, term: exactTerm } });
+    expect(states(d, 'doc.exact')[0], mode).toEqual({ topic: 'doc.exact', action: 'state', state: { dataBase64: 'AQ==', covers: held, term: exactTerm }, '$gatecast': true });
   }
   for (const x of [a, b, c, d]) x.close();
 }

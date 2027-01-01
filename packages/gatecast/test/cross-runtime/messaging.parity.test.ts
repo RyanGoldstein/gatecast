@@ -116,9 +116,21 @@ async function session(base: string): Promise<unknown[]> {
   out.push(['hello-b', norm(await b.next())], ['a-sees-b-hello', norm(await a.next())]);
   a.send({ topic: 'doc.1', action: 'signal', to: bId, data: { type: 'offer', sdp: 'v=0', peer: 'pa', toPeer: 'pb' }, _ref: 'o1' });
   out.push(['offer-ack', norm(await a.next())], ['b-gets-offer', norm(await b.next())]);
+  // The candidate policy (lan): a host candidate goes; a reflexive one, or an SDP carrying one, is refused.
+  a.send({ topic: 'doc.1', action: 'signal', to: bId, data: { type: 'candidate', candidate: { candidate: 'candidate:1 1 udp 1 10.0.0.1 9 typ host' }, peer: 'pa', toPeer: 'pb' }, _ref: 'c1' });
+  out.push(['host-candidate-ack', norm(await a.next())], ['b-gets-candidate', norm(await b.next())]);
+  a.send({ topic: 'doc.1', action: 'signal', to: bId, data: { type: 'candidate', candidate: { candidate: 'candidate:1 1 udp 1 203.0.113.1 9 typ srflx' }, peer: 'pa', toPeer: 'pb' }, _ref: 'c2' });
+  out.push(['srflx-candidate-refused', norm(await a.next())]);
+  a.send({ topic: 'doc.1', action: 'signal', to: bId, data: { type: 'answer', sdp: 'v=0\r\na=candidate:1 1 udp 1 10.0.0.1 9 typ srflx\r\n', peer: 'pa', toPeer: 'pb' }, _ref: 'c3' });
+  out.push(['srflx-sdp-refused', norm(await a.next())]);
   b.send({ topic: 'doc.1', action: 'signal', data: { type: 'bye', peer: 'pb' }, _ref: 'bye' });
   out.push(['bye-ack', norm(await b.next())], ['a-sees-bye', norm(await a.next())]);
-  void aId;
+  // A directed transport delivers another instance's signal to a member's callback.
+  await fetch(helloA.callbackUrl as string, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ topic: 'doc.1', action: 'signal', from: 'elsewhere', to: aId, data: { type: 'offer', sdp: 'v=0' } }),
+  }).then((r) => r.text());
+  out.push(['a-gets-callback-signal', norm(await a.next())]);
 
   // SSE: connect on the route, act through the message endpoint.
   const sse = await fetch(`${base}/`, { headers: { accept: 'text/event-stream' } });
@@ -251,6 +263,10 @@ describe.skipIf(!rustBuilt)('realtime messaging — the same session against Typ
     const fromTs = await session(tsBase);
     const fromRust = await session(rustBase);
     if (process.env.PARITY_DUMP) console.log(JSON.stringify(fromTs, null, 0));
+    // A signal is pushed as gatecast's own frame; the greeting says the gateway marks its frames.
+    const step = (name: string) => (fromTs.find((e) => Array.isArray(e) && e[0] === name) as unknown[])[1] as Frame;
+    for (const name of ['a-sees-b-hello', 'b-gets-offer', 'b-gets-candidate', 'a-sees-bye', 'a-gets-callback-signal']) expect(step(name)).toHaveProperty('$gatecast', true);
+    expect(step('sse-hello')).toHaveProperty('frames', 1);
     expect(fromRust).toEqual(fromTs);
     // …and in the same KEY ORDER, byte for byte once ids are normalized:
     // `toEqual` ignores order, `JSON.parse` keeps the order frames arrived in.

@@ -121,6 +121,45 @@ describe('resuming after a reconnect', () => {
   });
 });
 
+describe('ephemeral publishes', () => {
+  it('⚠ delivered without an id, acknowledged without one, never replayed — binary too', async () => {
+    const reader = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+    const writer = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+    const got: { id?: string; ephemeral?: true; data: unknown; bytes?: Uint8Array }[] = [];
+    reader.on('topic', 'chat.e', (m: { id?: string; ephemeral?: true; data: unknown; bytes?: Uint8Array }) => got.push(m));
+    try {
+      await Promise.all([connected(reader), connected(writer)]);
+      await reader.subscribe('chat.e');
+      const kept = await writer.publish('chat.e', { n: 1 }) as { data: { id?: string } };
+      const ack = await writer.publish('chat.e', { n: 2 }, { ephemeral: true }) as { data: Record<string, unknown> };
+      await writer.publish('chat.e', new Uint8Array([1, 2, 3]), { ephemeral: true });
+      await writer.publish('chat.e', { n: 4 }, { ephemeral: false });
+      await until(() => got.length === 4);
+      expect(typeof kept.data.id).toBe('string');
+      expect(ack.data).toEqual({ recipients: 1 });
+      expect(got.map((m) => [m.ephemeral ?? false, typeof m.id])).toEqual([[false, 'string'], [true, 'undefined'], [true, 'undefined'], [false, 'string']]);
+      expect([...got[2].bytes!]).toEqual([1, 2, 3]);
+
+      // A late reader resuming from the first sees only the recorded one.
+      const late = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });
+      const replayed: unknown[] = [];
+      late.on('topic', 'chat.e', (m: { data: unknown }) => replayed.push(m.data));
+      try {
+        await connected(late);
+        const resumed = await late.subscribe('chat.e', { since: kept.data.id }) as { data?: unknown };
+        await until(() => replayed.length === 1);
+        expect(resumed.data).toEqual({ replayed: 1 });
+        expect(replayed).toEqual([{ n: 4 }]);
+      } finally {
+        late.disconnect();
+      }
+    } finally {
+      reader.disconnect();
+      writer.disconnect();
+    }
+  });
+});
+
 describe('resuming a pattern subscription', () => {
   it('⚠ the topics it saw from their ids, and a topic that began while away from at', async () => {
     const reader = new MessageClient({ baseUrl: base, path: '/chat', reconnect: false });

@@ -33,3 +33,19 @@ export const adapter: CollabAdapter = yjsAdapter(Y, doc);
 export const yjsAs: IGatecast['yjsAdapter'] = yjsAdapter;
 export const collab = (c: MessageClient): ICollab => c.collab('doc.1', adapter);
 export const sharedCollab = (c: SharedConnection): ICollab => c.collab('doc.1', adapter, { readOnly: true });
+
+// The helpers: whileLeader/whenLeader, whenSynced, whenConnected, presence,
+// ephemeral publishes, and the served namespace's coversTracker, isPubSubError
+// and base64 are what the React types declare.
+import { coversTracker, isPubSubError, toBase64, fromBase64 } from '../../src/browser/index';
+import type { ITopicPresence } from '../../src/react/types';
+export const presence = (c: MessageClient): ITopicPresence<{ name: string }> => c.presence<{ name: string }>('doc.1');
+export const sharedPresence = (c: SharedConnection): ITopicPresence => c.presence('doc.1');
+export const whileLed = (c: MessageClient): (() => void) => c.leadership('doc.1').whileLeader(() => () => {});
+export const synced = (c: MessageClient) => c.collab('doc.1', adapter, { compress: true }).whenSynced();
+export const connected = (c: IMessageClient): Promise<void> => c.whenConnected(1000);
+export const ephemeral = (c: IMessageClient) => c.publish('cursor.1', { x: 1 }, { ephemeral: true });
+export const coversAs: IGatecast['coversTracker'] = coversTracker;
+export const isErrorAs: IGatecast['isPubSubError'] = isPubSubError;
+export const toBase64As: IGatecast['toBase64'] = toBase64;
+export const fromBase64As: IGatecast['fromBase64'] = fromBase64;

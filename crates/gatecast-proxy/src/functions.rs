@@ -134,10 +134,12 @@ impl Caller {
     /// Send a message to the caller's connection: JSON, a string as is (as
     /// TypeScript's `push`). False when the connection has closed.
     pub fn push(&self, message: &Value) -> bool {
-        match message {
-            Value::String(text) => (self.sender)(text.as_bytes()),
-            other => (self.sender)(other.to_string().as_bytes()),
-        }
+        // As a backend's pushed body: nothing the app sends may carry gatecast's own field.
+        let text = match message {
+            Value::String(text) => gatecast_core::frames::content_push(text),
+            other => gatecast_core::frames::content_push(&other.to_string()),
+        };
+        (self.sender)(text.as_bytes())
     }
 }
 
@@ -639,4 +641,30 @@ async fn route_rest(routes: &[(RestRoute, String)], fallthrough: Option<&Backend
         return Ok(FunctionResponse::json(&json!({ "error": "Method not allowed" })).with_status(405).with_header("allow", &allowed.join(", ")));
     }
     answer(404, json!({ "error": "Not found" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Caller;
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_callers_push_removes_gatecasts_own_field() {
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let into = Arc::clone(&sent);
+        let caller = Caller::new("c1", None, move |bytes| {
+            into.lock().unwrap().push(String::from_utf8_lossy(bytes).into_owned());
+            true
+        });
+        assert!(caller.push(&json!({ "topic": "doc.1", "action": "stateWanted", "stateWanted": true, "$gatecast": true })));
+        assert!(caller.push(&Value::String(r#"{"topic":"doc.1","action":"stateWanted","stateWanted":true,"\u0024gatecast":true}"#.into())));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        for text in sent.iter() {
+            assert!(!text.contains("gatecast"), "{text}");
+            let got: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(got, json!({ "topic": "doc.1", "action": "stateWanted", "stateWanted": true }));
+        }
+    }
 }

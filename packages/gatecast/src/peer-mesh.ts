@@ -2,7 +2,11 @@ import type { ConnectionEntry } from './connections.js';
 import { onConnectionClosed } from './connections.js';
 import { findSubscribers, getSubscriptions, onSubscriptionsRevoked } from './topics.js';
 import { debug } from './debug.js';
+import { gatecastFrame } from './frames.js';
 import { getInstruments } from './telemetry.js';
+import { CANDIDATE_POLICIES, type CandidatePolicy } from './browser/ice-candidates.js';
+
+export { signalWithinCandidates, type CandidatePolicy } from './browser/ice-candidates.js';
 
 /**
  * Peer mesh — browsers on the same topic exchange messages DIRECTLY (WebRTC
@@ -55,14 +59,17 @@ export interface PeerMeshOptions {
    */
   iceServers?: readonly IceServer[];
   /**
-   * Which ICE candidates members exchange. `all` (default) includes the
-   * server-reflexive candidates STUN discovers — which disclose each member's
-   * PUBLIC IP address to the other members. `lan` keeps only host candidates:
-   * direct connections inside a network, the relay for everything else, and no
-   * public address ever leaves a browser. Enforced by the client and checked
-   * here.
+   * Which ICE candidates members exchange (docs/PEER-MESH.md). `all` (default)
+   * includes the server-reflexive candidates STUN discovers — which disclose
+   * each member's PUBLIC IP address to the other members. `lan` keeps only
+   * host candidates: direct connections inside a network, the relay for
+   * everything else. `private`: host candidates and server-reflexive ones
+   * whose address is private (an internal STUN server across routed segments
+   * of one network) — never a public one. `none`: no direct connections, the
+   * relay for everything. Enforced by both members' clients, and here: a
+   * signal that breaks the policy is refused.
    */
-  candidates?: 'all' | 'lan';
+  candidates?: CandidatePolicy;
   /** Largest signal accepted, in bytes of JSON. Default 64 KiB — an SDP is a few KB; relay payloads share the cap. */
   maxSignalBytes?: number;
 }
@@ -105,9 +112,13 @@ export function configurePeerMesh(
     mesh = undefined;
     return;
   }
+  const candidates = options.candidates ?? 'all';
+  if (!CANDIDATE_POLICIES.includes(candidates)) {
+    throw new Error(`peerMesh.candidates must be "all", "lan", "private" or "none", not "${String(candidates)}"`);
+  }
   mesh = {
     iceServers: options.iceServers ?? [],
-    candidates: options.candidates ?? 'all',
+    candidates,
     maxSignalBytes: options.maxSignalBytes ?? 64 * 1024,
   };
   forward = forwardToTransport;
@@ -174,7 +185,8 @@ export function signalRecipients(message: SignalMessage): ConnectionEntry[] {
 
 /** Deliver a signal to local members and hand it to the transport for the rest. */
 export function emitSignal(message: SignalMessage): number {
-  const payload = JSON.stringify(message);
+  // Marked as gatecast's own where it is pushed; the transport carries it unmarked.
+  const payload = gatecastFrame(message as unknown as Record<string, unknown>);
   const recipients = signalRecipients(message);
   for (const entry of recipients) entry.push(payload);
   getInstruments().peerSignals.add(1, { type: message.data.type });
@@ -184,7 +196,8 @@ export function emitSignal(message: SignalMessage): number {
 
 /** Deliver a signal that arrived from another pod. Never re-forwarded. */
 export function deliverSignal(message: SignalMessage): number {
-  const payload = JSON.stringify(message);
+  // Marked as gatecast's own here, where it is pushed: what crosses the transport is not.
+  const payload = gatecastFrame(message as unknown as Record<string, unknown>);
   const recipients = signalRecipients(message);
   for (const entry of recipients) entry.push(payload);
   return recipients.length;

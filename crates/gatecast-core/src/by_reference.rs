@@ -93,7 +93,7 @@ pub fn by_ref_frame(url: &str, bytes: u64, topic: Option<&str>) -> String {
     }
     let mut outer = Map::new();
     outer.insert("byRef".into(), Value::Object(inner));
-    Value::Object(outer).to_string()
+    crate::frames::gatecast_frame(outer)
 }
 
 /// The topic a kept frame is about — its top-level string `topic` — for the

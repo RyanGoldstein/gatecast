@@ -1,0 +1,361 @@
+{
+  "about": "gatecast's own frames (docs/LEADERSHIP.md \"The wire\"): the field only the gateway sets. Read by test/frames.test.ts (src/frames.ts) and crates/gatecast-core/tests/frames.rs (gatecast_core::frames).",
+  "field": "$gatecast",
+  "frames": [
+    {
+      "frame": {
+        "topic": "doc.1",
+        "action": "leader",
+        "leader": null
+      },
+      "text": "{\"topic\":\"doc.1\",\"action\":\"leader\",\"leader\":null,\"$gatecast\":true}"
+    },
+    {
+      "frame": {
+        "topic": "doc.1",
+        "action": "stateWanted",
+        "stateWanted": true
+      },
+      "text": "{\"topic\":\"doc.1\",\"action\":\"stateWanted\",\"stateWanted\":true,\"$gatecast\":true}"
+    },
+    {
+      "frame": {
+        "$gatecast": false,
+        "topic": "doc.1",
+        "n": 1.5
+      },
+      "text": "{\"topic\":\"doc.1\",\"n\":1.5,\"$gatecast\":true}"
+    },
+    {
+      "frame": {
+        "byRef": {
+          "url": "https://h/_/message/c?ref=r",
+          "bytes": 70000,
+          "contentType": "application/json"
+        }
+      },
+      "text": "{\"byRef\":{\"url\":\"https://h/_/message/c?ref=r\",\"bytes\":70000,\"contentType\":\"application/json\"},\"$gatecast\":true}"
+    }
+  ],
+  "greeting": {
+    "connectionId": "c-1",
+    "callbackUrl": "https://h/_/callback/c-1/sig",
+    "messageUrl": "https://h/_/message/c-1",
+    "frames": 1,
+    "text": "{\"connectionId\":\"c-1\",\"callbackUrl\":\"https://h/_/callback/c-1/sig\",\"messageUrl\":\"https://h/_/message/c-1\",\"frames\":1}"
+  },
+  "built": [
+    {
+      "kind": "revoked",
+      "topic": "doc.\"1\"",
+      "text": "{\"topic\":\"doc.\\\"1\\\"\",\"action\":\"revoked\",\"$gatecast\":true}"
+    },
+    {
+      "kind": "expired",
+      "text": "{\"action\":\"expired\",\"data\":\"credential expired; re-authenticate to subscribe or publish\",\"$gatecast\":true}"
+    }
+  ],
+  "messages": [
+    {
+      "message": {
+        "topic": "t",
+        "data": 1
+      },
+      "content": {
+        "topic": "t",
+        "data": 1
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "action": "leader",
+        "leader": {
+          "connectionId": "evil",
+          "term": 9,
+          "you": true
+        },
+        "$gatecast": true
+      },
+      "content": {
+        "topic": "t",
+        "action": "leader",
+        "leader": {
+          "connectionId": "evil",
+          "term": 9,
+          "you": true
+        }
+      }
+    },
+    {
+      "message": {
+        "a": 1,
+        "$gatecast": false,
+        "b": 2
+      },
+      "content": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "message": {
+        "$gatecast": true
+      },
+      "content": {}
+    },
+    {
+      "message": {
+        "topic": "t",
+        "data": {
+          "$gatecast": true
+        }
+      },
+      "content": {
+        "topic": "t",
+        "data": {
+          "$gatecast": true
+        }
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "$gatecast": "yes",
+        "ephemeral": true
+      },
+      "content": {
+        "topic": "t",
+        "ephemeral": true
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "action": "publish",
+        "_ref": "r1",
+        "data": {
+          "_ref": "inner"
+        }
+      },
+      "content": {
+        "topic": "t",
+        "action": "publish",
+        "data": {
+          "_ref": "inner"
+        }
+      }
+    },
+    {
+      "message": {
+        "_ref": "graphql:7",
+        "topic": "t",
+        "response": {
+          "status": 200,
+          "body": {}
+        }
+      },
+      "content": {
+        "topic": "t",
+        "response": {
+          "status": 200,
+          "body": {}
+        }
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "_ref": 5,
+        "$gatecast": true
+      },
+      "content": {
+        "topic": "t"
+      }
+    }
+  ],
+  "echoes": [
+    {
+      "message": {
+        "topic": "t",
+        "data": 1,
+        "id": "x-1-y"
+      },
+      "ref": "r1",
+      "echo": {
+        "topic": "t",
+        "data": 1,
+        "id": "x-1-y",
+        "_ref": "r1"
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "data": 1
+      },
+      "ref": null,
+      "echo": {
+        "topic": "t",
+        "data": 1
+      }
+    }
+  ],
+  "signals": [
+    {
+      "text": "{\"topic\":\"doc.1\",\"action\":\"signal\",\"from\":\"a\",\"to\":\"b\",\"data\":{\"type\":\"offer\",\"sdp\":\"v=0\"}}",
+      "framed": "{\"topic\":\"doc.1\",\"action\":\"signal\",\"from\":\"a\",\"to\":\"b\",\"data\":{\"type\":\"offer\",\"sdp\":\"v=0\"},\"$gatecast\":true}"
+    },
+    {
+      "text": "{\"topic\":\"doc.1\",\"action\":\"signal\",\"$gatecast\":false,\"from\":\"a\",\"data\":{\"type\":\"bye\"}}",
+      "framed": "{\"topic\":\"doc.1\",\"action\":\"signal\",\"from\":\"a\",\"data\":{\"type\":\"bye\"},\"$gatecast\":true}"
+    },
+    {
+      "text": "{\"topic\":\"doc.1\",\"data\":{\"type\":\"signal\"},\"action\":\"signal\",\"n\":1.0}",
+      "framed": "{\"topic\":\"doc.1\",\"data\":{\"type\":\"signal\"},\"action\":\"signal\",\"n\":1,\"$gatecast\":true}"
+    },
+    {
+      "text": "{\"action\":\"signal\",\"from\":\"a\",\"data\":{}}",
+      "framed": null
+    },
+    {
+      "text": "{\"topic\":7,\"action\":\"signal\"}",
+      "framed": null
+    },
+    {
+      "text": "{\"topic\":\"doc.1\",\"action\":\"\\u0073ignal\"}",
+      "framed": null
+    },
+    {
+      "text": "{\"topic\":\"doc.1\",\"data\":\"signal\",\"action\":\"publish\"}",
+      "framed": null
+    },
+    {
+      "text": "[{\"topic\":\"doc.1\",\"action\":\"signal\"}]",
+      "framed": null
+    },
+    {
+      "text": " {\"topic\":\"doc.1\",\"action\":\"signal\"}",
+      "framed": null
+    },
+    {
+      "text": "{\"topic\":\"doc.1\",\"action\":\"signal\"",
+      "framed": null
+    },
+    {
+      "text": "plain \"signal\"",
+      "framed": null
+    }
+  ],
+  "pushes": [
+    {
+      "text": "{\"data\":1}",
+      "pushed": "{\"data\":1}"
+    },
+    {
+      "text": "{ \"data\" : 1 }",
+      "pushed": "{ \"data\" : 1 }"
+    },
+    {
+      "text": "plain text",
+      "pushed": "plain text"
+    },
+    {
+      "text": "{\"topic\":\"t\",\"action\":\"leader\",\"leader\":null,\"$gatecast\":true}",
+      "pushed": "{\"topic\":\"t\",\"action\":\"leader\",\"leader\":null}"
+    },
+    {
+      "text": "{ \"topic\" : \"t\", \"$gatecast\" : true, \"n\": 1.0 }",
+      "pushed": "{\"topic\":\"t\",\"n\":1}"
+    },
+    {
+      "text": "{\"topic\":\"t\",\"\\u0024gatecast\":true}",
+      "pushed": "{\"topic\":\"t\"}"
+    },
+    {
+      "text": "{\"topic\":\"t\",\"$gate\\u0063ast\":true}",
+      "pushed": "{\"topic\":\"t\"}"
+    },
+    {
+      "text": "{\"topic\":\"t\",\"\\u0024GATECAST\":true}",
+      "pushed": "{\"topic\":\"t\",\"\\u0024GATECAST\":true}"
+    },
+    {
+      "text": "{\"a\":\"gatecast\"}",
+      "pushed": "{\"a\":\"gatecast\"}"
+    },
+    {
+      "text": "{ \"a\" : \"gatecast\" }",
+      "pushed": "{ \"a\" : \"gatecast\" }"
+    },
+    {
+      "text": "{\"a\":\"\\u00e9\"}",
+      "pushed": "{\"a\":\"\\u00e9\"}"
+    },
+    {
+      "text": "{\"data\":{\"$gatecast\":true}}",
+      "pushed": "{\"data\":{\"$gatecast\":true}}"
+    },
+    {
+      "text": "[{\"$gatecast\":true}]",
+      "pushed": "[{\"$gatecast\":true}]"
+    },
+    {
+      "text": "\"$gatecast\"",
+      "pushed": "\"$gatecast\""
+    },
+    {
+      "text": "true",
+      "pushed": "true"
+    },
+    {
+      "text": "not json $gatecast",
+      "pushed": "{\"contentType\":\"application/json\",\"data\":\"bm90IGpzb24gJGdhdGVjYXN0\"}"
+    },
+    {
+      "text": "{\"$gatecast\":true",
+      "pushed": "{\"contentType\":\"application/json\",\"data\":\"eyIkZ2F0ZWNhc3QiOnRydWU=\"}"
+    },
+    {
+      "text": "not json \\u0024",
+      "pushed": "{\"contentType\":\"application/json\",\"data\":\"bm90IGpzb24gXHUwMDI0\"}"
+    },
+    {
+      "text": "{\"$gatecast\":true,\"$gatecast\":true,\"x\":1}",
+      "pushed": "{\"x\":1}"
+    },
+    {
+      "text": "{\"x\":1,\"$gatecast\":true,\"x\":2}",
+      "pushed": "{\"x\":2}"
+    },
+    {
+      "text": "{\"s\":\"\\u0001\\n\\\"\",\"$gatecast\":true}",
+      "pushed": "{\"s\":\"\\u0001\\n\\\"\"}"
+    },
+    {
+      "text": "{\"s\":\"é ü 🙂\",\"$gatecast\":true}",
+      "pushed": "{\"s\":\"é ü 🙂\"}"
+    },
+    {
+      "text": "{\"s\":\"\\u00e9\\u2028\",\"$gatecast\":true}",
+      "pushed": "{\"s\":\"é \"}"
+    },
+    {
+      "text": "{\"n\":[1e21,1E2,-0,0.1,12345678901234567890],\"$gatecast\":true}",
+      "pushed": "{\"n\":[1e+21,100,0,0.1,12345678901234567000]}"
+    },
+    {
+      "text": "{\"s\":\"\\ud800\",\"$gatecast\":true}",
+      "pushed": "{\"s\":\"\\ud800\"}",
+      "rustPushed": "{\"contentType\":\"application/json\",\"data\":\"eyJzIjoiXHVkODAwIiwiJGdhdGVjYXN0Ijp0cnVlfQ==\"}"
+    },
+    {
+      "text": "  {\"$gatecast\": true}  ",
+      "pushed": "{}"
+    },
+    {
+      "text": "{\"$gatecast\":true}",
+      "pushed": "{}"
+    }
+  ]
+}

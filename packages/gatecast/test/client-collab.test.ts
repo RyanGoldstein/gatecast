@@ -67,7 +67,7 @@ const bytesOf = (f: Frame) => new Uint8Array(Buffer.from(f.dataBase64 as string,
 const me = (term: number): TopicLeader => ({ connectionId: 'me', term, you: true });
 const other = (term: number): TopicLeader => ({ connectionId: 'c-other', term, you: false });
 const stateFrame = (topic: string, doc: Y.Doc | null, covers = '', term = 1): Frame =>
-  ({ topic, action: 'state', state: doc ? { dataBase64: b64(Y.encodeStateAsUpdate(doc)), covers, term } : null });
+  ({ topic, action: 'state', state: doc ? { dataBase64: b64(Y.encodeStateAsUpdate(doc)), covers, term } : null, '$gatecast': true });
 const text = (doc: Y.Doc) => doc.getText('t').toString();
 
 async function connected(): Promise<{ client: MessageClient; ws: FakeWebSocket }> {
@@ -161,6 +161,12 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     ws.deliver({ topic: 'doc.2', data: { cursor: 4 }, id: 'r-1' });
     expect(got).toEqual([{ cursor: 4 }]);
     expect(text(doc)).toBe('');
+    // An ephemeral message is never part of the document, even in collab's own type.
+    const other = new Y.Doc();
+    other.getText('t').insert(0, 'x');
+    ws.deliver({ topic: 'doc.2', contentType: COLLAB_CONTENT_TYPE, dataBase64: b64(Y.encodeStateAsUpdate(other)), ephemeral: true });
+    expect(text(doc)).toBe('');
+    expect(got).toHaveLength(2);
   });
 
   it('⚠ seeding: with no state anywhere, `synced` says none BEFORE the queue goes, so a handler\'s seed is published; changes made before synced wait', async () => {
@@ -226,7 +232,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     const doc3 = new Y.Doc();
     const third = await joined(client, ws, 'doc.6', doc3, other(1), [stateFrame('doc.6', theirs, 'r-old')], { stateWaitMs: 5000 }, { data: { replayed: 0, gap: true } });
     expect(third.synced).toEqual([]);
-    ws.deliver({ topic: 'doc.6', action: 'leader', leader: me(2) });
+    ws.deliver({ topic: 'doc.6', action: 'leader', leader: me(2), '$gatecast': true });
     expect(third.synced).toEqual([{ state: 'applied', isLeader: true }]);
   });
 
@@ -244,7 +250,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     await until(() => collab.synced, 'synced');
     expect(states()).toHaveLength(0);
     // Not leading: stateWanted is not for it.
-    ws.deliver({ topic: 'doc.7', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.7', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     await flush();
     expect(states()).toHaveLength(0);
 
@@ -253,7 +259,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     await until(() => collab.pending === 0, 'sent');
     const leaders: (TopicLeader | null)[] = [];
     collab.on('leader', (l) => leaders.push(l));
-    ws.deliver({ topic: 'doc.7', action: 'leader', leader: me(2) });
+    ws.deliver({ topic: 'doc.7', action: 'leader', leader: me(2), '$gatecast': true });
     await until(() => states().length === 1, 'takeover state');
     expect(leaders).toEqual([me(2)]);
     expect(collab.isLeader).toBe(true);
@@ -263,7 +269,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     expect(text(s0)).toBe('abc');
 
     // stateWanted: at once.
-    ws.deliver({ topic: 'doc.7', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.7', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     await until(() => states().length === 2, 'wanted state');
 
     // The interval: nothing changed, nothing set; a change, then one set.
@@ -298,7 +304,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     const { collab } = await joined(client, ws, 'doc.8', doc, me(1), [stateFrame('doc.8', theirs, 'r-1')], { readOnly: true, batchMs: 5 });
     expect(text(doc)).toBe('x');
     doc.getText('t').insert(0, 'local');
-    ws.deliver({ topic: 'doc.8', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.8', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     await sleep(40);
     expect(ws.publishes).toHaveLength(0);
     expect(ws.all('state')).toHaveLength(0);
@@ -334,7 +340,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     expect(text(check)).toBe('qr');
 
     // not_leader: no error (the leader frame says who leads).
-    ws.deliver({ topic: 'doc.9', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.9', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     await until(() => ws.all('state').length === 2, 'state');
     ws.reply(ws.lastSent('state'), { action: 'error', error: 'not_leader', leader: other(2) });
     await flush();
@@ -343,7 +349,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     // A byRef frame from a gateway that does not name its topic, whose GET fails: an error, and a fresh subscribe (no `since`).
     ws.deliver({ topic: 'doc.9', data: 'x', id: 'r-5' });
     let subscribes = ws.all('subscribe').length;
-    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=a', bytes: 9000, contentType: 'application/json' } });
+    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=a', bytes: 9000, contentType: 'application/json' }, '$gatecast': true });
     await until(() => fetches.length === 1, 'fetch');
     fetches[0].answer(410);
     await until(() => ws.all('subscribe').length === subscribes + 1, 'joined again');
@@ -355,7 +361,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
     // One that names another topic: nothing here.
     const before = errors.length;
     subscribes = ws.all('subscribe').length;
-    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=b', bytes: 9000, contentType: 'application/json', topic: 'doc.other' } });
+    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=b', bytes: 9000, contentType: 'application/json', topic: 'doc.other' }, '$gatecast': true });
     await until(() => fetches.length === 2, 'fetch b');
     fetches[1].answer(410);
     await flush();
@@ -364,7 +370,7 @@ describe('client.collab(topic, yjsAdapter(Y, doc))', () => {
 
     // One that names this topic: the error, and the client's own fresh join (once: collab adds none).
     await new Promise((r) => setTimeout(r, 0));
-    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=c', bytes: 9000, contentType: 'application/json', topic: 'doc.9' } });
+    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=c', bytes: 9000, contentType: 'application/json', topic: 'doc.9' }, '$gatecast': true });
     await until(() => fetches.length === 3, 'fetch c');
     fetches[2].answer(410);
     await until(() => errors.length === before + 1, 'error');
@@ -449,7 +455,7 @@ describe('the state\'s covers', () => {
     await until(() => collab.pending === 0, 'X acknowledged');
 
     // A joiner waits; the leader is asked before R arrives.
-    ws.deliver({ topic: 'doc.c', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.c', action: 'stateWanted', stateWanted: true, '$gatecast': true });
     await sleep(20);
     // R arrives late (it was recorded first).
     ws.deliver({ topic: 'doc.c', contentType: COLLAB_CONTENT_TYPE, dataBase64: b64(replay[0].update), id: 'r-1' });
@@ -477,7 +483,7 @@ describe('the state\'s covers', () => {
     const wanted = async (at: number): Promise<unknown> => {
       vi.setSystemTime(t0 + at);
       const n = ws.all('state').length;
-      ws.deliver({ topic: 'doc.d', action: 'stateWanted', stateWanted: true });
+      ws.deliver({ topic: 'doc.d', action: 'stateWanted', stateWanted: true, '$gatecast': true });
       await until(() => ws.all('state').length === n + 1, 'a state');
       ws.reply(ws.lastSent('state'), { action: 'state', ok: true });
       await flush();
@@ -503,7 +509,7 @@ describe('the state\'s covers', () => {
     ws.deliver({ topic: 'doc.e', data: 'a', id: 'm-1' });
     const arrived = Date.now();
     await sleep(100);
-    ws.deliver({ topic: 'doc.e', action: 'leader', leader: me(2) });
+    ws.deliver({ topic: 'doc.e', action: 'leader', leader: me(2), '$gatecast': true });
     await sleep(50);
     expect(ws.all('state')).toHaveLength(0);
     await until(() => ws.all('state').length === 1, 'the state once m-1 settled', 2 * lag);

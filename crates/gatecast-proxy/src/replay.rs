@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gatecast_core::json::{Map, Value};
-use gatecast_core::replay::{limits_for, replay_rules, ReplayLimits, ReplayRule, MAX_PATTERN_TOPICS, PATTERN_CLOCK_MARGIN_MS};
+use gatecast_core::replay::{is_ephemeral, limits_for, replay_rules, ReplayLimits, ReplayRule, MAX_PATTERN_TOPICS, PATTERN_CLOCK_MARGIN_MS};
 use gatecast_core::route::Route;
 
 use crate::pubsub::redis::RedisLists;
@@ -188,6 +188,11 @@ impl Replay {
     /// has a string id keeps it (it came from another instance) and goes to
     /// memory only: the instance that gave the id wrote it to Redis.
     pub fn record(&self, topic: &str, mut message: Map) -> Map {
+        // Ephemeral: delivered, never recorded — and so without an id (⇄ TypeScript `recordForReplay`).
+        if is_ephemeral(&message) {
+            message.shift_remove("id");
+            return message;
+        }
         let Some(limits) = limits_for(&self.rules, topic) else { return message };
         let fresh = !matches!(message.get("id"), Some(Value::String(_)));
         if fresh {

@@ -161,6 +161,8 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         route.replay = object.get("replay").cloned();
         route.leadership = object.get("leadership").cloned();
         crate::leadership::leadership_rules(route.leadership.as_ref()).map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
+        route.presence = object.get("presence").cloned();
+        crate::presence::presence_rules(route.presence.as_ref()).map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         route.protocols = match object.get("protocols") {
             None => None,
             Some(Value::Array(list)) => Some(

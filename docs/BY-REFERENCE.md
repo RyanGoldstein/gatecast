@@ -26,8 +26,10 @@ export default {
 ## The frame
 
 ```json
-{ "byRef": { "url": "https://gw.example.com/_/i/3f9c…/message/c-…?ref=IQeECFkWFhXEq8cjTyl52A", "bytes": 1039, "contentType": "application/json", "topic": "doc.1" } }
+{ "byRef": { "url": "https://gw.example.com/_/i/3f9c…/message/c-…?ref=IQeECFkWFhXEq8cjTyl52A", "bytes": 1039, "contentType": "application/json", "topic": "doc.1" }, "$gatecast": true }
 ```
+
+- ⚠ `"$gatecast": true`, last, marks it as the gateway's own: only the gateway sets that field (docs/LEADERSHIP.md, "Only the gateway's frames"), so a publisher or a backend cannot send a `byRef` frame that a client would fetch.
 
 - It goes **where the frame would have gone**, in the same position in the stream: the frames before it and after it are sent as they are.
 - `bytes` is the kept frame's size. `contentType` is always `application/json`: what is kept is the text frame, exactly as it would have been sent.
@@ -72,6 +74,7 @@ The browser client (`gatecast/client`, the served `client.js`) does this for eve
 
 - **In order.** A `byRef` frame is fetched at once; every frame after it is held until it has been handled, so the app sees the frames in the order they were sent. Several `byRef` frames in a row are fetched together and handled in order. With nothing held, a frame is handled as it arrives.
 - **As if it had arrived on the socket.** The body is handled as the frame it replaces: a topic message reaches `on('topic')`, a reply settles its call (a subscribe, a publish, a `request()`), a leadership frame reaches `leadership()` (docs/LEADERSHIP.md).
+- ⚠ **Only the gateway's, only for this connection.** A `byRef` frame is read only with `"$gatecast": true` and only when `url` starts with the greeting's `messageUrl` followed by `?ref=`; anything else is an ordinary frame. The GET carries the connection's credentials, so it is never sent anywhere else.
 - **The GET** carries the credentials of a message POST: the `Authorization` header when the client has a token, the client's `headers` (without `Content-Type`), and `credentials: 'include'` with `withCredentials` (else `same-origin`). `cache: 'no-store'`.
 - **A failed GET** (any status but 200, or a network error) drops that message and fires `on('error')` with an `Error` naming it: its `byRef` (`url`, `bytes`, `contentType`, `topic`), its `topic`, and the HTTP `status` when there was one. The frames behind it are then released.
 - **The topic is joined again**, so nothing is resumed past the hole, when the frame names a topic the client subscribes to (an exact topic). The subscribe is sent before the frames that waited behind the dropped one are handled, so its `since` is still the last id before the hole:

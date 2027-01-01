@@ -4,6 +4,7 @@ import type { ConnectionEntry } from './connections.js';
 import { activeEngine } from './engine.js';
 import { nativeBindings } from './native.js';
 import { debug } from './debug.js';
+import { revokedFrame } from './frames.js';
 import { getInstruments } from './telemetry.js';
 
 export interface TopicSubscription {
@@ -349,7 +350,7 @@ export function revokeSubscriptions(options: RevokeOptions): number {
       if (!revokesSubscription(patterns, sub.pattern, topicMatch)) continue;
       removeSubscription(entry.connectionId, sub.pattern);
       getInstruments().subscriptionsActive.add(-1);
-      entry.push(JSON.stringify({ topic: sub.pattern, action: 'revoked' }));
+      entry.push(revokedFrame(sub.pattern));
       removed += 1;
       revokedHere.push(sub.pattern);
     }

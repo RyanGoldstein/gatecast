@@ -26,6 +26,14 @@ The routes' settings, in the router's precedence, form one gateway-wide policy: 
 
 A recorded message carries `id` — an opaque string, appended last — before it is delivered or sent to the pub-sub transport, so every instance delivers the same id. A client cannot choose it: an `id` in a client's publish is replaced. A message arriving from another instance keeps the id it was given there.
 
+## Ephemeral messages
+
+A publish marked `ephemeral: true` is delivered live, as any other, and never recorded: it gets no `id`, a resume never replays it, and a joiner's state never `covers` it. Use it for traffic that is stale a moment later — cursors, selections, typing indicators — on a topic whose other messages are recorded. Only the boolean `true` marks it; the flag travels in the message, so an instance receiving it through the transport skips it too.
+
+- **Browser:** `client.publish(topic, data, { ephemeral: true })`; the message arrives with `ephemeral: true` (`msg.ephemeral`). `collab()` ignores ephemeral messages on its topic.
+- **Wire:** `{ topic, data, ephemeral: true }` over the socket or the message POST; a body field on the HTTP publish endpoint (the body is the message).
+- **Server:** TypeScript `publish(topic, data, { ephemeral: true })` on `createServer`'s gateway and on `attach`'s; `gatecast/server`'s `messaging.publish(topic, data, { ephemeral: true })`, which posts to the publish endpoint, so `data` must be an object (the flag is merged into it); Rust `ControlPlane::publish_server` with `"ephemeral": true` in the message.
+
 ## Storage, and the fallback
 
 - **Memory, always:** each instance keeps the recorded messages per topic, trimmed by count and age. With a broadcast transport (Redis, NATS, Kafka, …) instances receive each other's messages, so a client reconnecting to another instance can resume too — from what that instance has seen. ⚠ A **directed** transport (elasticsearch) delivers to an instance only while one of its own clients is subscribed, so its memory can hold the client's last id and still have missed what followed: there, memory never answers a resume — Redis does, or it is a gap.

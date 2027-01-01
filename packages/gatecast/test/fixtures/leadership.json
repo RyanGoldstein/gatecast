@@ -2140,7 +2140,7 @@
         ]
       },
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2}}",
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2},\"$gatecast\":true}",
         "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-4-ab12\"}",
         "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-5-ab12\"}"
       ],
@@ -2160,7 +2160,7 @@
         "frames": []
       },
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2}}"
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2},\"$gatecast\":true}"
       ],
       "resumed": {
         "replayed": 0
@@ -2178,7 +2178,7 @@
         "gap": true
       },
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2}}"
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2},\"$gatecast\":true}"
       ],
       "resumed": {
         "replayed": 0,
@@ -2199,7 +2199,7 @@
         ]
       },
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2}}",
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"lfx2a-3-ab12\",\"term\":2},\"$gatecast\":true}",
         "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-4-ab12\"}"
       ],
       "resumed": {
@@ -2211,7 +2211,7 @@
       "state": null,
       "resumeGiven": false,
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":null}"
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":null,\"$gatecast\":true}"
       ]
     },
     {
@@ -2219,7 +2219,7 @@
       "state": null,
       "resumeGiven": true,
       "frames": [
-        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":null}"
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":null,\"$gatecast\":true}"
       ],
       "resumed": {
         "replayed": 0,
@@ -2238,7 +2238,7 @@
         "gap": true
       },
       "frames": [
-        "{\"topic\":\"doc.\\\"q\\\"\",\"action\":\"state\",\"state\":{\"dataBase64\":\"\",\"covers\":\"\",\"term\":7}}"
+        "{\"topic\":\"doc.\\\"q\\\"\",\"action\":\"state\",\"state\":{\"dataBase64\":\"\",\"covers\":\"\",\"term\":7},\"$gatecast\":true}"
       ],
       "resumed": {
         "replayed": 0,
@@ -2315,7 +2315,7 @@
   ],
   "wanted": {
     "topic": "doc.1",
-    "frame": "{\"topic\":\"doc.1\",\"action\":\"stateWanted\",\"stateWanted\":true}"
+    "frame": "{\"topic\":\"doc.1\",\"action\":\"stateWanted\",\"stateWanted\":true,\"$gatecast\":true}"
   },
   "members": [
     {

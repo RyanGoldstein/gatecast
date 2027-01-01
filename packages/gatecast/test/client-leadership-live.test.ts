@@ -190,6 +190,29 @@ describe('client.leadership() against a gateway', () => {
   });
 });
 
+describe('whileLeader on the shared connection', () => {
+  it('⚠ the work runs in one tab of the browser: the first that asked, then the next when it stops asking or its tab goes', async () => {
+    const h = createHub({ mode: 'test' });
+    hubs.push(h);
+    const ta = await tab(h);
+    const tb = await tab(h);
+    const log: string[] = [];
+    const leadA = ta.leadership('doc.wl');
+    const offA = leadA.whileLeader(() => { log.push('a start'); return () => { log.push('a stop'); }; });
+    const leadB = tb.leadership('doc.wl');
+    await until(() => true, 'asked');
+    leadB.whileLeader(() => { log.push('b start'); return () => { log.push('b stop'); }; });
+    await ta.subscribe('doc.wl');
+    await leadA.whenLeader();
+    await leadB.whenLeader();
+    await until(() => log.length === 1, 'one tab started');
+    expect(log).toEqual(['a start']);
+    offA();
+    await until(() => log.length === 3, 'handed over');
+    expect(log).toEqual(['a start', 'a stop', 'b start']);
+  });
+});
+
 describe('byRef frames from a gateway', () => {
   it('⚠ a large message is fetched and handed over in its place; a refused GET fires error and releases the frames behind it', async () => {
     const reader = await client();

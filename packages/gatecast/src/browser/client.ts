@@ -17,11 +17,14 @@ const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : u
 
 import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
 import { PeerMesh, type MeshOptions } from './peer-mesh';
+import { framesMarked, isGatecastFrame, ownFrame } from './frames';
 import {
   TopicLeadership, leadershipFrame, setStateError, stateMessageBytes, toLeader, toState, uploadError,
   type LeadershipOptions, type SetStateError, type TopicLeader, type TopicState,
 } from './leadership';
-import { Collab, COLLAB_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, type CollabAdapter, type CollabHost, type CollabOptions, type CollabSynced, type YjsModule, type YDocLike, type YjsAdapterOptions } from './collab';
+import { Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, type CollabAdapter, type CollabHost, type CollabOptions, type CollabSynced, type CollabPayloadKind, type YjsModule, type YDocLike, type YjsAdapterOptions } from './collab';
+import { CoversTracker, coversTracker, type CoversTrackerOptions } from './covers';
+import { TopicPresence, applyPresenceFrame, presenceFrame, type PresenceFrame, type PresenceMember, type PresenceWireMember } from './presence';
 // Types only: the shared connection builds on this module and registers itself.
 import type { SharedConnection as SharedConnectionClass } from './shared/strategies';
 
@@ -144,7 +147,7 @@ interface SharedStrategy {
 /** What a page's client is, however it is shared: `MessageClient`'s API. */
 type ConnectionLike = Pick<MessageClient,
   'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken'
-  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel' | 'leadership' | 'collab'
+  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel' | 'leadership' | 'presence' | 'collab' | 'whenConnected'
   | 'on' | 'off' | 'addEventListener' | 'onConnect' | 'onMessage' | 'onDisconnect' | 'onError' | 'onTopicMessage' | 'sharedMode'>;
 
 /** What a client needs of a session (`Session` from `./session`). */
@@ -185,13 +188,17 @@ interface Inbound {
   done: boolean;
 }
 
-/** A `byRef` frame's reference, or undefined for any other frame. */
-function byRefOf(data: unknown): ByRef | undefined {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+/**
+ * A `byRef` frame's reference, or undefined for any other frame. Only the
+ * gateway's own (`$gatecast`, docs/BY-REFERENCE.md), and only for this
+ * connection's message URL: the GET carries the connection's credentials.
+ */
+export function byRefOf(data: unknown, messageUrl: string | null): ByRef | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !isGatecastFrame(data as Record<string, unknown>)) return undefined;
   const ref = (data as Record<string, unknown>).byRef;
   if (!ref || typeof ref !== 'object') return undefined;
   const { url, bytes, contentType, topic } = ref as Record<string, unknown>;
-  if (typeof url !== 'string') return undefined;
+  if (typeof url !== 'string' || !messageUrl || !url.startsWith(messageUrl + '?ref=')) return undefined;
   const out: ByRef = { url, bytes: typeof bytes === 'number' ? bytes : 0, contentType: typeof contentType === 'string' ? contentType : 'application/json' };
   if (typeof topic === 'string') out.topic = topic;
   return out;
@@ -244,7 +251,7 @@ function _makeRequest(
   },
   init: RpcRequestInit,
 ): Promise<RpcResult> {
-  const ref = 'r' + ++self._rpcSeq + '-' + Date.now().toString(36);
+  const ref = 'r' + ++self._rpcSeq + '-' + _generateRef();
   const timeoutMs = init.timeoutMs === undefined ? 30000 : init.timeoutMs;
   const request: Record<string, unknown> = {};
   for (const key of ['method', 'path', 'headers', 'body', 'backend'] as const) {
@@ -318,15 +325,22 @@ function toBytes(data: unknown): Uint8Array | undefined {
   return undefined;
 }
 
-/** What `publish` takes beside the data: the payload's metadata (docs/TYPED-STREAMS.md). */
-export type PublishOptions = BinaryMetadata;
+/**
+ * What `publish` takes beside the data: the payload's metadata
+ * (docs/TYPED-STREAMS.md), and `ephemeral` — delivered to the topic's
+ * subscribers but never recorded for replay, so it carries no id and its
+ * acknowledgement names none (docs/REPLAY.md). Authorized exactly as any publish.
+ */
+export type PublishOptions = BinaryMetadata & { ephemeral?: boolean };
 
 /** A publish: bytes ride as `bytes` (with a content type), anything else as `data`. */
 export function publishMessage(topic: string, data: unknown, options: PublishOptions | undefined): Record<string, unknown> {
   const bytes = toBytes(data);
+  const { ephemeral, ...metadata } = options ?? {};
+  const head = ephemeral === true ? { topic, ...metadata, ephemeral: true } : { topic, ...metadata };
   return bytes
-    ? { topic, ...options, contentType: options?.contentType ?? 'application/octet-stream', bytes }
-    : { topic, ...options, data };
+    ? { ...head, contentType: metadata.contentType ?? 'application/octet-stream', bytes }
+    : { ...head, data };
 }
 
 /**
@@ -398,6 +412,48 @@ export function codedError(message: string, code: string, status?: number): PubS
   return error;
 }
 
+/**
+ * Whether `err` is a pub-sub error (it has a string `code`; README, "Errors"),
+ * and, given `code`, one with that code (or one of those codes).
+ *
+ * @example
+ *   try { await client.publish(t, data); }
+ *   catch (err) { if (isPubSubError(err, 'forbidden')) showReadOnly(); else throw err; }
+ */
+export function isPubSubError(err: unknown, code?: string | readonly string[]): err is PubSubError {
+  if (!(err instanceof Error) || typeof (err as { code?: unknown }).code !== 'string') return false;
+  if (code === undefined) return true;
+  const actual = (err as PubSubError).code;
+  return typeof code === 'string' ? actual === code : code.includes(actual);
+}
+
+/** Bytes (any typed array or `ArrayBuffer`) as standard base64, as the wire's `dataBase64` carries them. */
+export function toBase64(bytes: Uint8Array | ArrayBuffer | ArrayBufferView): string {
+  const view = bytes instanceof Uint8Array ? bytes
+    : ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new Uint8Array(bytes);
+  return bytesToBase64(view);
+}
+
+/** Standard base64 (padded) as bytes; throws on text that is not base64. */
+export function fromBase64(text: string): Uint8Array {
+  const bytes = typeof text === 'string' ? base64ToBytes(text) : undefined;
+  if (!bytes) throw new Error('fromBase64: not base64');
+  return bytes;
+}
+
+/** `whenConnected()` for any client with `isConnected` and `on('connect')`. */
+export function whenConnectedOf(client: { readonly isConnected: boolean; on(event: 'connect', handler: () => void): () => void }, timeoutMs?: number): Promise<void> {
+  if (client.isConnected) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = client.on('connect', () => { if (timer) clearTimeout(timer); off(); resolve(); });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => { off(); reject(codedError('Not connected within ' + timeoutMs + ' ms', 'timeout')); }, timeoutMs);
+    }
+  });
+}
+
 /** A failed HTTP call (a message POST): `<what> failed: <status>`, coded by its status. */
 function httpError(what: string, status: number): PubSubError {
   return codedError(`${what} failed: ${status}`, STATUS_CODES[status] ?? 'http_error', status);
@@ -431,7 +487,30 @@ export function retryUnavailable<T>(operation: () => Promise<T>, retries: number
   });
 }
 
-function _generateRef(): string {
+const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/**
+ * A fresh `_ref`: 128 random bits (22 base64url characters) from the platform's
+ * CSPRNG, so no one can guess another connection's pending call. Only the
+ * connection itself sees its refs (the gateway drops a publish's `_ref` from
+ * what subscribers get); this keeps that true if one ever leaks.
+ */
+export function _generateRef(): string {
+  const c = typeof crypto !== 'undefined' ? crypto : undefined;
+  if (c?.getRandomValues) {
+    // 128 random bits as 22 base64url characters (no `btoa`: not every worker or sandbox has it).
+    const bytes = c.getRandomValues(new Uint8Array(16));
+    let out = '';
+    let bits = 0;
+    let value = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      value = (value << 8) | bytes[i];
+      bits += 8;
+      while (bits >= 6) { bits -= 6; out += BASE64URL[(value >> bits) & 63]; }
+    }
+    if (bits > 0) out += BASE64URL[(value << (6 - bits)) & 63];
+    return out;
+  }
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
@@ -649,6 +728,8 @@ class Message {
   _ref?: string;
   /** The gateway's replay id, on a message from a topic it records (docs/REPLAY.md). */
   id?: string;
+  /** Published with `{ ephemeral: true }`: delivered live, never recorded, so without an id (docs/REPLAY.md). */
+  ephemeral?: true;
 
   constructor(topic: string, action?: string, options?: { sender?: string; data?: unknown; _ref?: string });
   constructor(topic: string, options?: { action?: string; sender?: string; data?: unknown; _ref?: string });
@@ -684,6 +765,7 @@ class Message {
   static from(obj: { topic: string; action?: string; sender?: string; data?: unknown; _ref?: string; id?: unknown } & Record<string, unknown>): Message {
     const message = new Message(obj.topic, obj);
     if (typeof obj.id === 'string') message.id = obj.id;
+    if (obj.ephemeral === true) message.ephemeral = true;
     if (obj.bytes instanceof Uint8Array) message.bytes = obj.bytes;
     for (const field of ['contentType', 'filename', 'correlationId'] as const) {
       if (typeof obj[field] === 'string') message[field] = obj[field] as string;
@@ -784,6 +866,8 @@ class MessageClient {
   private _meshes = new Map<string, PeerMesh>();
   private _callbackUrl: string | null = null;
   private _messageUrl: string | null = null;
+  /** The greeting said the gateway marks its own frames (`frames: 1`): `revoked`, `expired` and `signal` then need `$gatecast`. */
+  private _framesMarked = false;
   private _connected = false;
   private _intentionalClose = false;
   private _currentDelay: number;
@@ -809,6 +893,10 @@ class MessageClient {
   private _collabs = new Map<string, Collab>();
   /** What this connection was last told of each topic's leadership, for a `leadership()` opened later. */
   private _leads = new Map<string, { leader: TopicLeader | null; state?: TopicState | null }>();
+  /** Open presence handles by topic — see `presence()`: each call has its own. */
+  private _presences = new Map<string, Set<TopicPresence<any>>>(); // eslint-disable-line @typescript-eslint/no-explicit-any
+  /** Each topic's members, as this connection was last told (absent: not told, or cleared). */
+  private _present = new Map<string, PresenceWireMember[]>();
   /** Frames held behind a `byRef` GET, in arrival order. */
   private _inbox: Inbound[] = [];
   /** Bumped on every close: a GET answering after it belongs to a connection that is gone. */
@@ -1050,6 +1138,7 @@ class MessageClient {
     this._meshes.get(topic)?.handleDisconnect();
     // Unsubscribed, the connection leads nothing there and is told nothing more.
     if (this._leads.get(topic)?.leader) this._leaderSeen(topic, null);
+    this._presenceSeen(topic, undefined);
     // And it starts over when it subscribes again: no resume position, no
     // repeat window, no kept state (a transport reconnect still resumes).
     this._subscribed.delete(topic);
@@ -1090,7 +1179,7 @@ class MessageClient {
 
   /** Route a peer-mesh signal to its mesh. True when `data` was one. */
   private _routeSignal(data: Record<string, unknown>): boolean {
-    if (data.action !== 'signal' || typeof data.topic !== 'string') return false;
+    if (data.action !== 'signal' || typeof data.topic !== 'string' || !ownFrame(data, this._framesMarked)) return false;
     this._meshes.get(data.topic)?.handleSignal(data as Parameters<PeerMesh['handleSignal']>[0]);
     return true;
   }
@@ -1127,6 +1216,50 @@ class MessageClient {
     handles.add(lead);
     this._leaderships.set(topic, handles);
     return lead;
+  }
+
+  /**
+   * The presence of `topic` (docs/PRESENCE.md): who is subscribed to it, each
+   * with the small data it set (`set(data)`), and `join` / `leave` / `update`
+   * / `change` events. The topic needs a presence rule on the gateway.
+   * Each call returns a handle of its own over what the connection was told:
+   * its handlers are its own, and its `close()` removes only them. Subscribe
+   * to the topic for the connection to be a member and to be told anything
+   * (`whenReady()` resolves with the list then); the presence frames come
+   * here, never to the topic's message listeners.
+   */
+  presence<D = unknown>(topic: string): TopicPresence<D> {
+    const handle = new TopicPresence<D>(topic, {
+      set: (t, data) => this._sendPubSub({ topic: t, action: 'presence', data }).then(() => undefined),
+      release: (t, closed) => {
+        const handles = this._presences.get(t);
+        if (handles?.delete(closed) && handles.size === 0) this._presences.delete(t);
+      },
+      connectionId: () => this._connectionId,
+    }, this._present.get(topic));
+    const handles = this._presences.get(topic) ?? new Set();
+    handles.add(handle);
+    this._presences.set(topic, handles);
+    return handle;
+  }
+
+  /** A topic's members, as told (undefined: cleared): kept for later, and passed to its open presence handles. */
+  private _presenceSeen(topic: string, list: PresenceWireMember[] | undefined): void {
+    if (list) this._present.set(topic, list);
+    else if (!this._present.delete(topic)) return;
+    for (const handle of [...(this._presences.get(topic) ?? [])]) handle.handleList(list);
+  }
+
+  /** A presence frame from the gateway. A change before the topic's list (one in flight past an unsubscribe) is dropped. */
+  private _presenceFrame(frame: PresenceFrame): void {
+    const known = this._present.get(frame.topic);
+    if (!frame.members && !known) return;
+    this._presenceSeen(frame.topic, applyPresenceFrame(known, frame));
+  }
+
+  /** The connection is gone: every topic's members are unknown until it subscribes again. */
+  private _presenceGone(): void {
+    for (const topic of [...this._present.keys()]) this._presenceSeen(topic, undefined);
   }
 
   /** Each open leadership handle of `topic`, in the order opened. */
@@ -1351,6 +1484,15 @@ class MessageClient {
   }
 
   /**
+   * Resolves once the connection is established (at once when it is). With
+   * `timeoutMs`, rejects with code `timeout` if it is not by then. It does not
+   * connect: call `connect()` too.
+   */
+  whenConnected(timeoutMs?: number): Promise<void> {
+    return whenConnectedOf(this, timeoutMs);
+  }
+
+  /**
    * Whether a `request()` can be carried now: an open WebSocket. The gateway
    * answers RPCs on a WebSocket only (an SSE client's message is forwarded as
    * a bare message), so `createFetch` sends anything else over the network.
@@ -1507,7 +1649,7 @@ class MessageClient {
     if (typeof raw === 'string') {
       try { const parsed = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) frame = parsed; } catch { /* not JSON: as it is */ }
     }
-    const byRef = byRefOf(frame);
+    const byRef = byRefOf(frame, this._messageUrl);
     if (!byRef && this._inbox.length === 0) { this._handleMessage(frame); return; }
     const slot: Inbound = byRef ? { byRef, done: false } : { frame, done: true };
     this._inbox.push(slot);
@@ -1595,6 +1737,7 @@ class MessageClient {
     // First message is the init message
     if (!this._connected && data && typeof data === 'object' && 'connectionId' in data) {
       this._connectionId = data.connectionId as string;
+      this._framesMarked = framesMarked(data as Record<string, unknown>);
       this._callbackUrl = (data.callbackUrl as string) || null;
       this._messageUrl = (data.messageUrl as string) || (this._baseUrl || location.origin) + this._prefix + '/message/' + data.connectionId;
       this._connected = true;
@@ -1636,17 +1779,21 @@ class MessageClient {
     if (data && typeof data === 'object') {
       const lead = leadershipFrame(data as Record<string, unknown>);
       if (lead) { this._leadershipFrame(lead.topic, lead.kind, lead.value); return; }
+      // Presence (docs/PRESENCE.md) is for `presence()`, never for topic listeners.
+      const present = presenceFrame(data as Record<string, unknown>);
+      if (present) { this._presenceFrame(present); return; }
     }
 
     // Incoming topic message — emit to onTopicMessage and on('topic') listeners
-    if (data && typeof data === 'object' && data.action === 'expired') {
+    if (data && typeof data === 'object' && data.action === 'expired' && ownFrame(data as Record<string, unknown>, this._framesMarked)) {
       log.debug('credential expired');
       for (const cb of this._onExpiredCbs) { try { cb(); } catch (err) { log.error('expired handler', err); } }
       return;
     }
-    if (data && typeof data === 'object' && data.action === 'revoked' && typeof data.topic === 'string') {
+    if (data && typeof data === 'object' && data.action === 'revoked' && typeof data.topic === 'string' && ownFrame(data as Record<string, unknown>, this._framesMarked)) {
       log.debug('subscription revoked', data.topic);
       this._meshes.get(data.topic)?.close();
+      this._presenceSeen(data.topic, undefined);
       for (const cb of this._onRevokedCbs) { try { cb(data.topic); } catch (err) { log.error('revoked handler', err); } }
       return;
     }
@@ -1685,6 +1832,7 @@ class MessageClient {
     this._dropInbox();
     this._leadersGone();
     const wasConnected = this._connected;
+    this._presenceGone();
     this._connected = false;
     this._connectionId = null;
     this._callbackUrl = null;
@@ -1713,6 +1861,7 @@ class MessageClient {
     this._disconnectMeshes();
     this._dropInbox();
     this._leadersGone();
+    this._presenceGone();
     if (this._conn) {
       this._conn.close();
       this._conn = null;
@@ -2096,12 +2245,12 @@ export function collabHost(
   };
 }
 
-export { MessageClient, Message, Channel, PeerMesh, TopicLeadership, Collab, COLLAB_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter };
+export { MessageClient, Message, Channel, PeerMesh, TopicLeadership, TopicPresence, Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, CoversTracker, coversTracker };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
   SharedMode, SharedStrategy, ConnectionLike,
-  TopicLeader, TopicState, SetStateError, LeadershipOptions, ByRef, ByRefError,
-  CollabAdapter, CollabOptions, CollabSynced, YjsModule, YDocLike, YjsAdapterOptions,
+  TopicLeader, TopicState, SetStateError, LeadershipOptions, ByRef, ByRefError, PresenceMember, PresenceWireMember,
+  CollabAdapter, CollabOptions, CollabSynced, CollabPayloadKind, YjsModule, YDocLike, YjsAdapterOptions, CoversTrackerOptions,
 };

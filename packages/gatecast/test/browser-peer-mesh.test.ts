@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { PeerMesh, type MeshMessage, type MeshTransport } from '../src/browser/peer-mesh.js';
+import { PeerMesh, type CandidatePolicy, type MeshMessage, type MeshOptions, type MeshTransport } from '../src/browser/peer-mesh.js';
 
 // ── Signaling hub: the proxy's rules, in memory ─────────────────────────────
 
@@ -21,7 +21,7 @@ class Hub {
   readonly log: Signal[] = [];
   /** Connections the proxy would decide read-only (publish denied). */
   readonly readers = new Set<string>();
-  constructor(readonly config: { candidates: 'all' | 'lan'; iceServers: RTCIceServer[] }) {}
+  constructor(readonly config: { candidates: CandidatePolicy; iceServers: RTCIceServer[] }) {}
 
   transport(connectionId: string, sender: string): MeshTransport {
     return {
@@ -84,14 +84,16 @@ class FakePC {
   readonly added: RTCIceCandidateInit[] = [];
   constructor(config: RTCConfiguration) { constructed.push(config); }
   createDataChannel() { this.channel = new FakeChannel(); return this.channel; }
-  async createOffer() { return { type: 'offer' as const, sdp: `offer-${this.id}` }; }
-  async createAnswer() { return { type: 'answer' as const, sdp: `answer-${this.id}` }; }
+  /** Each description carries a private and a public candidate line, as a browser's may once gathering has begun. */
+  private sdp(kind: string) { return `${kind}-${this.id}\r\na=candidate:1 1 udp 1 10.0.1.${this.id} 9 typ srflx\r\na=candidate:1 1 udp 1 203.0.113.${this.id} 9 typ srflx\r\n`; }
+  async createOffer() { return { type: 'offer' as const, sdp: this.sdp('offer') }; }
+  async createAnswer() { return { type: 'answer' as const, sdp: this.sdp('answer') }; }
   async setLocalDescription(d: RTCSessionDescriptionInit) {
     this.localDescription = d;
-    if (d.type === 'offer') registry.set(d.sdp!, this);
+    if (d.type === 'offer') registry.set(d.sdp!.split('\r\n')[0], this);
     queueMicrotask(() => {
-      for (const typ of ['host', 'srflx']) {
-        const candidate = `candidate:1 1 udp 1 10.0.0.${this.id} 5000 typ ${typ}`;
+      for (const [typ, address] of [['host', `10.0.0.${this.id}`], ['srflx', `10.0.0.${this.id}`], ['srflx', `203.0.113.${this.id}`]]) {
+        const candidate = `candidate:1 1 udp 1 ${address} 5000 typ ${typ}`;
         this.onicecandidate?.({ candidate: { candidate, toJSON: () => ({ candidate, sdpMid: '0' }) } });
       }
     });
@@ -100,7 +102,7 @@ class FakePC {
   async setRemoteDescription(d: RTCSessionDescriptionInit) {
     this.remoteDescription = d;
     if (d.type === 'offer') {
-      this.peer = registry.get(d.sdp!);
+      this.peer = registry.get(d.sdp!.split('\r\n')[0]);
       if (this.peer) this.peer.peer = this;
     }
     this.tryOpen();
@@ -127,12 +129,12 @@ class FakePC {
 
 const settle = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setTimeout(r, 0)); };
 
-async function meshes(names: string[], config: Hub['config'] = { candidates: 'all', iceServers: [{ urls: 'stun:stun.test:3478' }] }, readers: string[] = []) {
+async function meshes(names: string[], config: Hub['config'] = { candidates: 'all', iceServers: [{ urls: 'stun:stun.test:3478' }] }, readers: string[] = [], options: Record<string, MeshOptions> = {}) {
   const hub = new Hub(config);
   for (const r of readers) hub.readers.add(`conn-${r}`);
   const out: Record<string, { mesh: PeerMesh; got: MeshMessage[] }> = {};
   for (const name of names) {
-    const mesh = new PeerMesh('doc.1', hub.transport(`conn-${name}`, name), { RTCPeerConnection: FakePC as unknown as typeof RTCPeerConnection });
+    const mesh = new PeerMesh('doc.1', hub.transport(`conn-${name}`, name), { RTCPeerConnection: FakePC as unknown as typeof RTCPeerConnection, ...options[name] });
     hub.meshes.set(`conn-${name}`, [...(hub.meshes.get(`conn-${name}`) ?? []), mesh]);
     const got: MeshMessage[] = [];
     mesh.on('message', (m) => got.push(m));
@@ -197,6 +199,66 @@ describe('PeerMesh', () => {
     const sent = hub.log.filter((s) => s.data.type === 'candidate').map((s) => (s.data.candidate as { candidate: string }).candidate);
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.every((c) => c.includes('typ host'))).toBe(true);
+  });
+
+  it('⚠ private: STUN servers are used, but only host and PRIVATE reflexive candidates leave the browser — in candidates and in SDP', async () => {
+    directWorks = true;
+    constructed.length = 0;
+    const { alice, bob, hub } = await meshes(['alice', 'bob'], { candidates: 'private', iceServers: [{ urls: 'stun:stun.internal:3478' }] });
+    expect(constructed[0].iceServers).toEqual([{ urls: 'stun:stun.internal:3478' }]);
+    const sent = hub.log.filter((s) => s.data.type === 'candidate').map((s) => (s.data.candidate as { candidate: string }).candidate);
+    expect(sent.some((c) => c.includes('typ srflx'))).toBe(true);
+    expect(sent.some((c) => c.includes('203.0.113.'))).toBe(false);
+    const sdps = hub.log.filter((s) => s.data.type === 'offer' || s.data.type === 'answer').map((s) => String(s.data.sdp));
+    expect(sdps.length).toBe(2);
+    expect(sdps.every((sdp) => sdp.includes('10.0.1.') && !sdp.includes('203.0.113.'))).toBe(true);
+    expect(alice.mesh.members()[0].direct).toBe(true);
+    alice.mesh.send('hi');
+    await settle();
+    expect(bob.got.map((m) => m.via)).toEqual(['direct']);
+  });
+
+  it('⚠ the receiving end drops what the policy keeps back, from a member that ignores it', async () => {
+    directWorks = true;
+    const { alice } = await meshes(['alice'], { candidates: 'private', iceServers: [] });
+    // A hand-written member: hello, then an offer and candidates the policy refuses.
+    alice.mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-0', writer: true, data: { type: 'hello', peer: 'x' } });
+    await settle();
+    const pc = new FakePC({});
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    alice.mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-0', writer: true, data: { type: 'offer', peer: 'x', sdp: offer.sdp } });
+    for (const address of ['203.0.113.50', '10.9.9.9']) {
+      alice.mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-0', writer: true, data: { type: 'candidate', peer: 'x', candidate: { candidate: `candidate:1 1 udp 1 ${address} 9 typ srflx` } } });
+    }
+    await settle();
+    const answerer = [...registry.values()].find((p) => p === pc)?.peer;
+    expect(answerer).toBeDefined();
+    expect(String(answerer!.remoteDescription!.sdp)).not.toContain('203.0.113.');
+    expect(answerer!.added.map((c) => c.candidate)).toEqual(['candidate:1 1 udp 1 10.9.9.9 9 typ srflx']);
+  });
+
+  it('⚠ none: no RTCPeerConnection, no offer or candidate — every message through the relay', async () => {
+    directWorks = true;
+    constructed.length = 0;
+    const { alice, bob, hub } = await meshes(['alice', 'bob'], { candidates: 'none', iceServers: [{ urls: 'stun:stun.test:3478' }] });
+    expect(constructed).toHaveLength(0);
+    expect(hub.log.filter((s) => ['offer', 'answer', 'candidate'].includes(s.data.type))).toHaveLength(0);
+    alice.mesh.send('hi');
+    await settle();
+    expect(bob.got).toEqual([{ data: 'hi', from: 'conn-alice', sender: 'alice', via: 'relay' }]);
+  });
+
+  it('direct: false makes one member relay-only; it never dials, and still receives and sends', async () => {
+    directWorks = true;
+    constructed.length = 0;
+    const { alice, bob, hub } = await meshes(['alice', 'bob'], undefined, [], { alice: { direct: false } });
+    expect(hub.log.filter((s) => s.from === 'conn-alice' && ['offer', 'answer', 'candidate'].includes(s.data.type))).toHaveLength(0);
+    alice.mesh.send('from alice');
+    bob.mesh.send('from bob');
+    await settle();
+    expect(bob.got.map((m) => [m.data, m.via])).toEqual([['from alice', 'relay']]);
+    expect(alice.got.map((m) => [m.data, m.via])).toEqual([['from bob', 'relay']]);
   });
 
   it('all: STUN servers from the proxy are used, and reflexive candidates are exchanged', async () => {

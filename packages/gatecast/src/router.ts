@@ -210,6 +210,7 @@ export function resolveRoute(handler: RouteHandler): ResolvedRoute {
     ...compiledOptions(handler),
     replay: handler.replay,
     leadership: handler.leadership,
+    presence: handler.presence,
     // Computed HERE, from the raw handler — the fields above have already had
     // defaultHooks substituted in, so declared-vs-default is not recoverable
     // downstream.

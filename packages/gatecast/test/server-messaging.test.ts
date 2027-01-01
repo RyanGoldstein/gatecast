@@ -131,6 +131,20 @@ describe('messaging.publish', () => {
     vi.unstubAllGlobals();
   });
 
+  it('ephemeral: adds `ephemeral: true` to the message (an object, or JSON text of one); refuses anything else', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 202 }));
+    vi.stubGlobal('fetch', mockFetch);
+    messaging.init({ baseUrl: 'https://proxy.example.com' });
+    await messaging.publish('chat.room1', { text: 'hi' }, { ephemeral: true });
+    await messaging.publish('chat.room1', '{"text":"yo"}', { ephemeral: true });
+    expect(mockFetch.mock.calls.map((c) => (c[1] as { body: string }).body)).toEqual([
+      JSON.stringify({ text: 'hi', ephemeral: true }),
+      JSON.stringify({ text: 'yo', ephemeral: true }),
+    ]);
+    await expect(messaging.publish('chat.room1', [1], { ephemeral: true })).rejects.toThrow(/JSON object/);
+    vi.unstubAllGlobals();
+  });
+
   it('uses custom controlPath', async () => {
     const mockFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 202 }));
     vi.stubGlobal('fetch', mockFetch);

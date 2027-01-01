@@ -65,6 +65,8 @@ export interface ResolvedRoute extends ProxyHooks {
   replay?: import('./replay.js').ReplayOption;
   /** `leadership` as configured (docs/LEADERSHIP.md); the rules are gateway-wide. */
   leadership?: import('./leadership-rules.js').LeadershipOption;
+  /** `presence` as configured (docs/PRESENCE.md); the rules are gateway-wide. */
+  presence?: import('./presence-rules.js').PresenceOption;
   /** Per-route auth settings, merged over the global — see `RouteHandler.authConfig`. */
   authConfig?: Readonly<Record<string, object>>;
   /** Which engine runs this route's stages — see `RouteHandler.engine`. */

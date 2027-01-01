@@ -120,7 +120,7 @@ describe.runIf(url)('leadership through Redis', () => {
       await one.join(c, 'doc.1', true);
       await one.leave(a.connectionId, 'doc.1', false);
       // Two was told by the notice; its subscriber leads.
-      expect(frames.get(b.connectionId)!.at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: { connectionId: b.connectionId, term: 2, you: true } });
+      expect(frames.get(b.connectionId)!.at(-1)).toEqual({ topic: 'doc.1', action: 'leader', leader: { connectionId: b.connectionId, term: 2, you: true }, '$gatecast': true });
       expect(await one.leader('doc.1')).toEqual({ connectionId: b.connectionId, term: 2 });
       // Two's lease is gone: one's sweep reaps its member, and c leads.
       gone.add('two');
@@ -170,13 +170,13 @@ describe.runIf(url)('the topic state through Redis', () => {
       expect(await two.stateFor('doc.7')).toBeNull();
       two.awaitState(b.connectionId, 'doc.7');
       for (let i = 0; i < 50 && !frames.get(a.connectionId)!.some((f) => f.action === 'stateWanted'); i++) await new Promise((r) => setTimeout(r, 10));
-      expect(frames.get(a.connectionId)!.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.7', action: 'stateWanted', stateWanted: true }]);
+      expect(frames.get(a.connectionId)!.filter((f) => f.action === 'stateWanted')).toEqual([{ topic: 'doc.7', action: 'stateWanted', stateWanted: true, '$gatecast': true }]);
       expect(await two.setState(b.connectionId, 'doc.7', 1, 'id-0', 'AQ==', 1), 'fenced in Redis').toEqual({ ok: false, term: 1, leader: { connectionId: a.connectionId } });
       expect(await one.setState(a.connectionId, 'doc.7', 1, 'id-1', 'AQID', 3)).toEqual({ ok: true, term: 1 });
       // In Redis, under the topic's hash tag.
       expect(await redis.hGetAll(stateKey)).toEqual({ data: 'AQID', covers: 'id-1', term: '1', keep: '60000' });
       for (let i = 0; i < 50 && !frames.get(b.connectionId)!.some((f) => f.action === 'state'); i++) await new Promise((r) => setTimeout(r, 10));
-      expect(frames.get(b.connectionId)!.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.7', action: 'state', state: { dataBase64: 'AQID', covers: 'id-1', term: 1 } }]);
+      expect(frames.get(b.connectionId)!.filter((f) => f.action === 'state')).toEqual([{ topic: 'doc.7', action: 'state', state: { dataBase64: 'AQID', covers: 'id-1', term: 1 }, '$gatecast': true }]);
       // A joiner on two reads it from Redis; so does the server API.
       await two.join(c, 'doc.7', true);
       expect(await two.stateFor('doc.7')).toEqual({ data: 'AQID', covers: 'id-1', term: 1 });

@@ -91,7 +91,9 @@ because tabs now share one connection's state:
   subscribed to that topic.
 - **Replies go to the tab that asked.** `_ref` values (pub-sub acks,
   `request()`) carry a per-tab prefix, and the hub routes each reply to its
-  tab. Today's refs (`r<seq>-<time>`) can collide between tabs.
+  tab. The browser client's refs are 128 random bits (RPC refs
+  `r<seq>-<random>`), and a topic message carries its publisher's `_ref` only
+  in an `echo: true` publisher's own copy.
 - **One `connectionId` per browser.** A directed message reaches every tab,
   and each tab passes it to its own handlers. Presence counts one browser,
   not one tab per user.
@@ -110,6 +112,24 @@ because tabs now share one connection's state:
   hub's connection unsubscribes the topic or joins it afresh). Each
   `leadership()` call in a tab is a handle of its own; the tab gives the
   hub's leadership back when its last handle closes.
+- **`whileLeader` work runs in one tab.** The leadership is the browser's,
+  but work an app runs while leading (`lead.whileLeader(start)`) runs in one
+  tab only: the hub keeps, per topic, the tabs that asked, in order (calls
+  `answer`, `answerClose`; one ask per `whileLeader` handle); the first runs
+  it, and when it stops asking or its tab goes, the next is told (event
+  `collab`, `kind: 'answerer'`, `work: 'lead'`). Kept apart from collab's
+  answering tab.
+- **Presence is the browser's** (docs/PRESENCE.md). Membership is per
+  connection, so the browser is one member of a topic however many tabs
+  subscribe. A tab's `presence(topic)` opens the hub's (calls `presence`,
+  `presenceClose`); the hub's `presence` event passes the whole member list
+  (or `null` when cleared) to every tab that opened it, and each tab works out
+  its own `join`, `leave`, `update` and `change` from it; `you` marks the
+  browser's member in every tab. `set(data)` from any tab (call
+  `presenceSet`) sets the browser's data: the last one set wins. Each
+  `presence()` call in a tab is a handle of its own; the tab gives the hub's
+  back when its last handle closes. An app wanting one member per tab uses
+  `shared: false`.
 - **A tab's publish reaches the other tabs.** The gateway never sends a
   connection its own publishes, so the hub hands a tab's publish to the other
   tabs subscribed to the topic, with the replay id from the ack, as it would

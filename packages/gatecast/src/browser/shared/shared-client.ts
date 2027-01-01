@@ -4,12 +4,13 @@
  * socket. The tab keeps what cannot travel — its session, its token, its
  * handlers — and answers the hub's session requests.
  */
-import { Message, createTopicMatcher, TopicLeadership, Collab, collabHost, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
+import { Message, createTopicMatcher, TopicLeadership, TopicPresence, Collab, collabHost, whenConnectedOf, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
 import type { LeadershipOptions, TopicLeader, TopicState } from '../leadership';
 import type { CollabAdapter, CollabOptions, CollabSiblings } from '../collab';
-import { fromWireError, newTabId, toWireError, type CollabEvent, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent } from './protocol';
+import type { PresenceWireMember } from '../presence';
+import { fromWireError, newTabId, toWireError, type CollabEvent, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent, type PresenceEvent } from './protocol';
 
 type Callback = (...args: any[]) => void;
 interface TopicEntry { cb: (msg: Message) => void; match?: (topic: string) => boolean }
@@ -52,8 +53,15 @@ export class SharedClient {
    * open handles and what the hub told of the topic (a later handle starts from it).
    */
   private _leads = new Map<string, { handles: Set<TopicLeadership>; options?: LeadershipOptions; known: { leader?: TopicLeader | null; state?: TopicState | null } }>();
+  /**
+   * This tab's open presences, opened again on a new hub: per topic, its open
+   * handles and the members the hub last told (a later handle starts from them).
+   */
+  private _presences = new Map<string, { handles: Set<TopicPresence<any>>; known?: PresenceWireMember[] }>(); // eslint-disable-line @typescript-eslint/no-explicit-any
   /** This tab's open collabs, opened again on a new hub. */
   private _collabs = new Map<string, Collab>();
+  /** This tab's asks to run `whileLeader` work, per topic: each told whether this tab runs it. Made again on a new hub. */
+  private _answers = new Map<string, Set<(answering: boolean) => void>>();
   /** `connect()` was called (and not `disconnect()`). */
   private _wantsConnection = false;
   /** A hub has answered this tab (`state`). */
@@ -128,6 +136,10 @@ export class SharedClient {
       void this._call('subscribe', [topic]).catch((err) => _emit(this._onError, err));
     }
     for (const [topic, { options }] of this._leads) this._openLeadership(topic, options);
+    for (const topic of this._presences.keys()) this._openPresence(topic);
+    for (const [topic, asks] of this._answers) {
+      for (const ask of asks) this._call('answer', [topic]).then((first) => ask(first === true), (err) => _emit(this._onError, err));
+    }
     for (const [topic, collab] of this._collabs) {
       this._call('collab', [topic]).then((answering) => collab.handleAnswering(answering === true), (err) => _emit(this._onError, err));
     }
@@ -173,6 +185,8 @@ export class SharedClient {
   }
 
   get isConnected(): boolean { return this._connected; }
+  /** As `MessageClient.whenConnected()`. */
+  whenConnected(timeoutMs?: number): Promise<void> { return whenConnectedOf(this, timeoutMs); }
   get canRequest(): boolean { return this._connected && (this._options.transport ?? 'websocket') === 'websocket'; }
   get connectionId(): string | null { return this._connectionId; }
   get callbackUrl(): string | null { return this._callbackUrl; }
@@ -212,6 +226,7 @@ export class SharedClient {
     let open = this._leads.get(topic);
     const lead = new TopicLeadership(topic, {
       setState: (t, data, covers) => this._call('setState', [t, data, covers]).then(() => undefined),
+      answer: (t, onAnswering) => this._answer(t, onAnswering),
       release: (t, closed) => {
         const entry = this._leads.get(t);
         if (!entry?.handles.delete(closed) || entry.handles.size > 0) return;
@@ -224,6 +239,59 @@ export class SharedClient {
     this._leads.set(topic, open);
     this._openLeadership(topic, options);
     return lead;
+  }
+
+  /**
+   * The topic's presence, as `MessageClient.presence()`: the connection's, so
+   * this browser is one member — every tab that opens it sees the same
+   * members (`you` on the browser's), and `set` from any tab sets the
+   * browser's data (the last one set wins). Each call returns a handle of its
+   * own; the tab gives the presence back to the hub when its last closes.
+   */
+  presence<D = unknown>(topic: string): TopicPresence<D> {
+    let open = this._presences.get(topic);
+    const handle = new TopicPresence<D>(topic, {
+      set: (t, data) => this._call('presenceSet', [t, data]).then(() => undefined),
+      release: (t, closed) => {
+        const entry = this._presences.get(t);
+        if (!entry?.handles.delete(closed) || entry.handles.size > 0) return;
+        this._presences.delete(t);
+        void this._call('presenceClose', [t]).catch(() => { /* the hub is gone or closing */ });
+      },
+      connectionId: () => this._connectionId,
+    }, open?.known);
+    if (open) { open.handles.add(handle); return handle; }
+    open = { handles: new Set([handle]) };
+    this._presences.set(topic, open);
+    this._openPresence(topic);
+    return handle;
+  }
+
+  /** Ask the hub for the presence: the members the connection already knows come back. */
+  private _openPresence(topic: string): void {
+    this._call('presence', [topic]).then((members) => this._presenceSeen(topic, (members ?? null) as PresenceWireMember[] | null), (err) => _emit(this._onError, err));
+  }
+
+  private _presenceSeen(topic: string, members: PresenceWireMember[] | null): void {
+    const open = this._presences.get(topic);
+    if (!open) return;
+    open.known = members ?? undefined;
+    for (const handle of [...open.handles]) handle.handleList(open.known);
+  }
+
+  /** Ask the hub to run `topic`'s `whileLeader` work in this tab: `onAnswering` is told whether it does. Returns the release. */
+  private _answer(topic: string, onAnswering: (answering: boolean) => void): () => void {
+    const asks = this._answers.get(topic) ?? new Set();
+    // Its own function: one ask per handle, even when two handles pass the same one.
+    const ask = (answering: boolean) => onAnswering(answering);
+    asks.add(ask);
+    this._answers.set(topic, asks);
+    this._call('answer', [topic]).then((first) => { if (asks.has(ask)) ask(first === true); }, (err) => _emit(this._onError, err));
+    return () => {
+      if (!asks.delete(ask)) return;
+      if (asks.size === 0) this._answers.delete(topic);
+      void this._call('answerClose', [topic]).catch(() => { /* the hub is gone or closing */ });
+    };
   }
 
   /** The state kept for `topic` is an earlier subscription's: forget it, here and in its handles. */
@@ -345,11 +413,20 @@ export class SharedClient {
       case 'gap': _emit(this._onGap, payload); return;
       case 'collab': {
         const e = payload as CollabEvent;
+        if (e.kind === 'answerer' && e.work === 'lead') {
+          for (const ask of [...(this._answers.get(e.topic) ?? [])]) ask(e.answerer === this.tabId);
+          return;
+        }
         const collab = this._collabs.get(e.topic);
         if (!collab) return;
         if (e.kind === 'answerer') collab.handleAnswering(e.answerer === this.tabId);
         else if (e.kind === 'snapshotWanted') collab.handleSnapshotWanted(e.for);
         else collab.handleSnapshot(e.data, e.state);
+        return;
+      }
+      case 'presence': {
+        const { topic, members } = payload as PresenceEvent;
+        this._presenceSeen(topic, members);
         return;
       }
       case 'leadership': {
