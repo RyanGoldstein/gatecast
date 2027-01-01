@@ -464,6 +464,73 @@ describe('unsubscribe forgets the topic; subscribe({ fresh }) too', () => {
     expect(states).toEqual([{ data: new Uint8Array([2]), covers: 'r-0', term: 1 }]);
   });
 
+  it('⚠ a message on its way when the topic was left is neither delivered nor counted: subscribing again is a fresh join', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    client.on('topic', (m) => got.push(String(m.id)));
+    await subscribed(client, ws, 'doc.14', null);
+    ws.deliver({ topic: 'doc.14', id: 'r-1', data: {} });
+    const unsub = client.unsubscribe('doc.14');
+    await tick();
+    // Sent before the gateway had the unsubscribe.
+    ws.deliver({ topic: 'doc.14', id: 'r-2', data: {} });
+    ws.reply(ws.lastSent('unsubscribe'), { action: 'unsubscribed' });
+    await unsub;
+    ws.deliver({ topic: 'doc.14', id: 'r-3', data: {} });
+    expect(got).toEqual(['r-1']);
+    const sub = client.subscribe('doc.14');
+    await tick();
+    expect(ws.lastSent('subscribe').since).toBeUndefined();
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed' });
+    await sub;
+    // A topic never subscribed here (a backend's push) is delivered as always.
+    ws.deliver({ topic: 'pushed.1', data: {} });
+    expect(got).toEqual(['r-1', 'undefined']);
+  });
+
+  it('⚠ each message once, per topic: leaving a topic forgets its ids (its replay is delivered again), not another topic\'s of the same sender', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    const dup: string[] = [];
+    client.on('topic', (m) => got.push(`${m.topic}:${m.mid}`));
+    client.on('duplicate', (m) => dup.push(`${m.topic}:${m.mid}`));
+    await subscribed(client, ws, 'doc.15', null);
+    await subscribed(client, ws, 'doc.16', null);
+    // One sender, its sequence across both topics.
+    ws.deliver({ topic: 'doc.15', id: 'r-1', mid: 'peer.1', data: {} });
+    ws.deliver({ topic: 'doc.16', id: 's-1', mid: 'peer.2', data: {} });
+    const unsub = client.unsubscribe('doc.15');
+    await tick();
+    ws.reply(ws.lastSent('unsubscribe'), { action: 'unsubscribed' });
+    await unsub;
+    const sub = client.subscribe('doc.15');
+    await tick();
+    // The join's replay: delivered again, not a duplicate.
+    ws.deliver({ topic: 'doc.15', id: 'r-1', mid: 'peer.1', data: {} });
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed' });
+    await sub;
+    // A copy of doc.16's message (another id: the gateway's copy after a peer's, say): still a duplicate.
+    ws.deliver({ topic: 'doc.16', id: 's-2', mid: 'peer.2', data: {} });
+    expect(got).toEqual(['doc.15:peer.1', 'doc.16:peer.2', 'doc.15:peer.1']);
+    expect(dup).toEqual(['doc.16:peer.2']);
+  });
+
+  it('a peer\'s direct copy, as a tab\'s, is delivered only on a topic subscribed', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    client.on('topic', (m) => got.push(`${m.topic}:${m.via}`));
+    const direct = (topic: string, mid: string) => (client as unknown as { _directCopy(m: Record<string, unknown>, from: unknown): void })._directCopy({ topic, mid, data: 1 }, {});
+    direct('doc.17', 'peer.1');
+    await subscribed(client, ws, 'doc.17', null);
+    direct('doc.17', 'peer.2');
+    const unsub = client.unsubscribe('doc.17');
+    direct('doc.17', 'peer.3');
+    await tick();
+    ws.reply(ws.lastSent('unsubscribe'), { action: 'unsubscribed' });
+    await unsub;
+    expect(got).toEqual(['doc.17:direct']);
+  });
+
   it('⚠ a transport reconnect still resumes exactly (since the last id)', async () => {
     const { client, ws } = await connected();
     await subscribed(client, ws, 'room.12', null);

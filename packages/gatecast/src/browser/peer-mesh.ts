@@ -135,10 +135,14 @@ export class PeerMesh {
   private iceServers: RTCIceServer[] = [];
   private candidates: CandidatePolicy = 'all';
   private readonly byKey = new Map<string, PeerState>();
-  private readonly listeners = { message: [] as Listener<MeshMessage>[], peer: [] as Listener<MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' }>[] };
+  private readonly listeners = { message: [] as Listener<MeshMessage>[], peer: [] as Listener<MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' }>[], peers: [] as Listener<MeshPeerRoute[]>[] };
   private pingSeq = 0;
   /** Signals that arrived while joining (another member's hello can overtake this one's answer): handled once joined. */
   private early: SignalIn[] = [];
+  /** The join in flight or done, while `joining` or `joined`: `join()` again returns it. */
+  private joining: Promise<void> | undefined;
+  /** Hellos sent: an older one's answer, after a disconnect and a new join, is not this join's. */
+  private hellos = 0;
   private readonly rttWaiters: (() => void)[] = [];
 
   constructor(
@@ -157,10 +161,20 @@ export class PeerMesh {
    * Join the topic's mesh. The connection must already be subscribed to the
    * topic. The proxy decides the join as a publish too: allowed makes this
    * member a `writer`; denied joins it read-only — it receives, and `send`
-   * throws.
+   * throws. Joining while joined or joining is the same join: its promise,
+   * and no second `hello` (which would drop the signals held meanwhile).
    */
-  async join(): Promise<void> {
-    if (this.state === 'closed') throw new Error('mesh is closed');
+  join(): Promise<void> {
+    if (this.state === 'closed') return Promise.reject(new Error('mesh is closed'));
+    if ((this.state === 'joining' || this.state === 'joined') && this.joining) return this.joining;
+    const joining = this.hello();
+    this.joining = joining;
+    joining.catch(() => { if (this.joining === joining) this.joining = undefined; });
+    return joining;
+  }
+
+  private async hello(): Promise<void> {
+    const attempt = ++this.hellos;
     this.state = 'joining';
     this.early = [];
     let res: { data?: { connectionId?: string; writer?: boolean; iceServers?: RTCIceServer[]; candidates?: CandidatePolicy } };
@@ -168,6 +182,8 @@ export class PeerMesh {
       res = (await this.transport.signal(this.topic, { data: { type: 'hello', peer: this.peerId, pub: PUB } })) as typeof res;
     } catch (err) {
       this.early = [];
+      // Not joined: the next `join()` says hello again.
+      if (attempt === this.hellos && this.state === 'joining') this.state = 'idle';
       throw err;
     }
     this.connectionId = res.data?.connectionId ?? null;
@@ -179,6 +195,7 @@ export class PeerMesh {
     // let alone sent. `private` uses them (an internal STUN server) and
     // filters what they find.
     this.iceServers = this.candidates === 'lan' || this.candidates === 'none' ? [] : (this.options.iceServers ?? res.data?.iceServers ?? []);
+    if (attempt !== this.hellos) return; // a later join's hello is the one that counts
     if (this.state !== 'joining') { this.early = []; return; } // closed or disconnected meanwhile
     this.state = 'joined';
     const early = this.early;
@@ -280,7 +297,9 @@ export class PeerMesh {
 
   on(event: 'message', listener: Listener<MeshMessage>): () => void;
   on(event: 'peer', listener: Listener<MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' }>): () => void;
-  on(event: 'message' | 'peer', listener: Listener<never>): () => void {
+  /** `peers` changed: a member came, went or changed route, or a round trip was measured. */
+  on(event: 'peers', listener: Listener<MeshPeerRoute[]>): () => void;
+  on(event: 'message' | 'peer' | 'peers', listener: Listener<never>): () => void {
     const list = this.listeners[event] as Listener<never>[];
     list.push(listener);
     return () => {
@@ -545,6 +564,7 @@ export class PeerMesh {
     peer.pings!.delete(id);
     peer.rttMs = Math.max(0, now() - sent);
     for (const check of [...this.rttWaiters]) check();
+    this.emitPeers();
   }
 
   private setDirect(peer: PeerState, direct: boolean): void {
@@ -574,6 +594,15 @@ export class PeerMesh {
     const view = { key: peer.key, connectionId: peer.connectionId, sender: peer.sender, writer: peer.writer, direct: peer.direct, state };
     for (const listener of [...this.listeners.peer]) {
       try { listener(view); } catch (err) { console.error('[PeerMesh] peer listener', err); }
+    }
+    this.emitPeers();
+  }
+
+  private emitPeers(): void {
+    if (this.listeners.peers.length === 0) return;
+    const peers = this.peers;
+    for (const listener of [...this.listeners.peers]) {
+      try { listener(peers); } catch (err) { console.error('[PeerMesh] peers listener', err); }
     }
   }
 }

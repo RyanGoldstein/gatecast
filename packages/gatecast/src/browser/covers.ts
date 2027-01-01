@@ -90,6 +90,13 @@ export class CoversTracker {
     return Math.max(0, this._marks[0].at + this._lagMs - at);
   }
 
+  /** How long until the newest id received settles (a state set then names it); 0 when every id has. */
+  settleMs(at: number = this._now()): number {
+    this.covers(at);
+    if (this._marks.length === 0) return 0;
+    return Math.max(0, this._marks[this._marks.length - 1].at + this._lagMs - at);
+  }
+
   /** Forget everything (the topic was left). */
   reset(): void {
     this._marks = [];

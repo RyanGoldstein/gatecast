@@ -226,6 +226,8 @@ export interface CollabAdapter {
   onUpdate(cb: (update: Uint8Array) => void): () => void;
   /** Merge updates into one; without it a batch goes update by update. */
   mergeUpdates?(updates: Uint8Array[]): Uint8Array;
+  /** What this document has that `state` lacks, as an update; null for nothing (published after the gateway lost the topic's history). */
+  diff?(state: Uint8Array): Uint8Array | null;
 }
 
 export interface CollabOptions {
@@ -300,7 +302,9 @@ export interface ICollab {
 
 /** The parts of the Yjs module `yjsAdapter` uses (the app's own `import * as Y from 'yjs'`). */
 export interface YjsModule {
-  encodeStateAsUpdate(doc: never): Uint8Array;
+  encodeStateAsUpdate(doc: never, encodedTargetStateVector?: Uint8Array): Uint8Array;
+  /** For the adapter's `diff` (every Yjs 13.5+). */
+  encodeStateVectorFromUpdate?(update: Uint8Array): Uint8Array;
   applyUpdate(doc: never, update: Uint8Array, origin?: unknown): void;
   mergeUpdates(updates: Uint8Array[]): Uint8Array;
 }

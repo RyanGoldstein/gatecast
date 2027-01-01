@@ -7,6 +7,7 @@
  * `Uint8Array`.
  */
 import type { PresenceWireMember } from '../presence';
+import type { MeshMessage, MeshPeer, MeshPeerRoute } from '../peer-mesh';
 
 /** The connection options a tab hands the hub: the serializable part of `MessageClientOptions`. */
 export interface HubClientOptions {
@@ -40,7 +41,16 @@ export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 's
   /** A tab asks to run a topic's `whileLeader` work (answers whether it is the tab that runs it), and stops asking. */
   | 'answer' | 'answerClose'
   /** A tab opens a topic's presence (answers the members the connection knows, or null), closes it, sets the connection's data. */
-  | 'presence' | 'presenceClose' | 'presenceSet';
+  | 'presence' | 'presenceClose' | 'presenceSet'
+  /**
+   * The browser's one member of a topic's peer mesh (docs/SHARED-CONNECTION.md,
+   * "The peer mesh"). Any tab: join (answers whether this tab runs it, and the
+   * view), leave, send through it, measure it. The tab that runs it only:
+   * signal, its view, a direct copy for every tab, a message or peer event for
+   * the others, its join failed.
+   */
+  | 'meshJoin' | 'meshLeave' | 'meshSend' | 'meshMeasure'
+  | 'meshSignal' | 'meshView' | 'meshDeliver' | 'meshEvent' | 'meshFailed';
 
 /**
  * An error as it crosses: its message, `retryAfterMs` for `Unavailable`,
@@ -66,6 +76,33 @@ export type CollabEvent =
   | { topic: string; kind: 'snapshotWanted'; for: string }
   | { topic: string; kind: 'snapshot'; data: Uint8Array; state: 'applied' | 'none' };
 
+/** The browser's member of a topic's mesh, as the tab that runs it last told the hub. */
+export interface MeshView {
+  state: 'idle' | 'joining' | 'joined' | 'disconnected' | 'closed';
+  writer: boolean;
+  connectionId: string | null;
+  peers: MeshPeerRoute[];
+}
+
+/**
+ * A mesh event for one tab. To the tab that runs the mesh: it runs it now
+ * (`host`), a signal from the gateway, a direct copy to send, a message to
+ * send, measure, the connection dropped, rejoin. To the others: the view, a
+ * mesh message or peer event. To every tab: the mesh closed.
+ */
+export type MeshEvent =
+  | { topic: string; kind: 'host' }
+  | { topic: string; kind: 'signal'; signal: unknown }
+  | { topic: string; kind: 'publish'; message: Record<string, unknown> }
+  | { topic: string; kind: 'send'; data: unknown }
+  | { topic: string; kind: 'measure'; timeoutMs?: number }
+  | { topic: string; kind: 'disconnect' }
+  | { topic: string; kind: 'rejoin' }
+  | { topic: string; kind: 'view'; view: MeshView }
+  | { topic: string; kind: 'message'; message: MeshMessage }
+  | { topic: string; kind: 'peer'; peer: MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' } }
+  | { topic: string; kind: 'closed'; error?: WireError };
+
 export type TabToHub =
   | { t: 'hello'; tab: string; options: HubClientOptions }
   | { t: 'connect'; tab: string }
@@ -82,7 +119,9 @@ export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direc
   /** A `PresenceEvent`: only to the tabs that opened that topic's presence. */
   | 'presence'
   /** A new hub is up (a leader was elected): every tab announces itself to it again. */
-  | 'hub';
+  | 'hub'
+  /** A `MeshEvent`: only to the tabs that joined that topic's mesh. */
+  | 'mesh';
 
 export type HubToTab =
   | { t: 'state'; tab: string; connected: boolean; connectionId: string | null; callbackUrl: string | null; mode: string }

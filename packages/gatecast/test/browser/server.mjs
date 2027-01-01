@@ -24,6 +24,10 @@
  * collab (README, "Collaborative Editing"); frames over
  * 4 KiB go by reference (docs/BY-REFERENCE.md). `GET /__uploads` lists the
  * topics of the state uploads (the binary POSTs) received so far.
+ *
+ * The peer mesh is on (docs/PEER-MESH.md), host candidates only.
+ * `GET /__reader/<connectionId>` makes that connection read-only: its
+ * publishes are refused, so it joins a mesh as a reader.
  */
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -31,6 +35,8 @@ import { buildSync } from 'esbuild';
 import { next, reject, respond, startServer } from '../../dist/index.js';
 
 const uploads = [];
+/** Connections whose publishes are refused (`/__reader/<connectionId>`). */
+const readers = new Set();
 /** Yjs as a browser global, for the collab specs: built here, from node_modules. */
 const yjs = buildSync({
   entryPoints: [createRequire(import.meta.url).resolve('yjs')],
@@ -89,14 +95,20 @@ await startServer({
   backends: { default: 'http://127.0.0.1:4792' },
   // Both origins may connect; the second may embed the frame.
   allowedOrigins: ['http://127.0.0.1:4791', 'http://127.0.0.1:4792'],
+  peerMesh: { iceServers: [], candidates: 'lan' },
   hooks: {
-    name: 'rooms', shouldHandle: '/', auth: false, onTopicAuth: () => true,
+    name: 'rooms', shouldHandle: '/', auth: false,
+    onTopicAuth: (ctx) => !(ctx.action === 'publish' && readers.has(ctx.connection.connectionId)),
     messaging: { byReference: { minBytes: 4096 } },
     // keepMs: a state outlives its last member, as when the tab holding the socket closes.
     leadership: { topics: { 'doc.*': { state: { maxBytes: 4 * 1024 * 1024, keepMs: 60_000 } }, 'co.*': { state: { maxBytes: 4 * 1024 * 1024 } } } },
     replay: { topics: { 'co.*': true } },
     onRequest: (ctx) => {
       if (ctx.path === '/__yjs.js') return respond(200, Buffer.from(yjs), { 'content-type': 'text/javascript' });
+      if (ctx.path.startsWith('/__reader/')) {
+        readers.add(decodeURIComponent(ctx.path.slice('/__reader/'.length)));
+        return respond(204, Buffer.alloc(0), {});
+      }
       if (ctx.path === '/__uploads') return respond(200, Buffer.from(JSON.stringify(uploads)), { 'content-type': 'application/json' });
       if (typeof ctx.headers['gatecast-topic'] === 'string') uploads.push(ctx.headers['gatecast-topic']);
       if (ctx.method === 'GET' && ctx.headers['x-fail-byref'] !== undefined) return reject(403, 'refused by the test');

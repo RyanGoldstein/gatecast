@@ -555,3 +555,95 @@ describe('yjsAdapter', () => {
     expect(custom.mergeUpdates!([Y.encodeStateAsUpdate(third)])).toBeInstanceOf(Uint8Array);
   });
 });
+
+describe('joining, refusals and recovery', () => {
+  it('⚠ the first join is fresh: no since, even when the connection knows an id of the topic from an earlier subscription', async () => {
+    const { client, ws } = await connected();
+    const sub = client.subscribe('doc.20');
+    await tick();
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed' });
+    await sub;
+    ws.deliver({ topic: 'doc.20', data: 'x', id: 'r-5' });
+    const collab = client.collab('doc.20', yjsAdapter(Y, new Y.Doc()));
+    await until(() => ws.all('subscribe').length === 2, 'the collab\'s subscribe');
+    expect(ws.lastSent('subscribe').since).toBeUndefined();
+    collab.destroy();
+  });
+
+  it('flush() and whenSynced() reject with codes (isPubSubError); a failed call says which (operation) and on which topic', async () => {
+    const { client, ws } = await connected();
+    const doc = new Y.Doc();
+    const collab = client.collab('doc.21', yjsAdapter(Y, doc), { batchMs: 5 });
+    doc.getText('t').insert(0, 'early');
+    await expect(collab.flush()).rejects.toMatchObject({ code: 'not_synced' });
+    await until(() => ws.all('subscribe').length === 1, 'the subscribe');
+    const errors: (Error & { operation?: string; topic?: string; code?: string })[] = [];
+    collab.on('error', (e) => errors.push(e));
+    ws.reply(ws.lastSent('subscribe'), { action: 'error', data: 'Forbidden' });
+    await until(() => errors.length === 1, 'the error');
+    expect(errors[0]).toMatchObject({ message: 'Forbidden', code: 'forbidden', operation: 'subscribe', topic: 'doc.21' });
+    collab.destroy();
+    await expect(collab.whenSynced()).rejects.toMatchObject({ code: 'closed' });
+
+    const doc2 = new Y.Doc();
+    const { collab: c2 } = await joined(client, ws, 'doc.22', doc2, me(1), [stateFrame('doc.22', null)], { batchMs: 5 });
+    const errors2: (Error & { operation?: string; code?: string })[] = [];
+    c2.on('error', (e) => errors2.push(e));
+    doc2.getText('t').insert(0, 'x');
+    await until(() => ws.publishes.length === 1, 'the publish');
+    ws.reply(ws.publishes[0], { action: 'error', data: 'Forbidden' });
+    await until(() => errors2.length === 1, 'the error');
+    expect(errors2[0]).toMatchObject({ message: 'Forbidden', code: 'forbidden', operation: 'publish' });
+    c2.destroy();
+  });
+
+  it('⚠ a revoked subscription is an error (code revoked) the collab reports', async () => {
+    const { client, ws } = await connected();
+    const { collab } = await joined(client, ws, 'doc.23', new Y.Doc(), other(1), [stateFrame('doc.23', null)]);
+    const errors: (Error & { code?: string; topic?: string })[] = [];
+    collab.on('error', (e) => errors.push(e));
+    ws.deliver({ topic: 'doc.other', action: 'revoked', '$gatecast': true });
+    ws.deliver({ topic: 'doc.23', action: 'revoked', '$gatecast': true });
+    await flush();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: 'revoked', topic: 'doc.23' });
+    collab.destroy();
+  });
+
+  it('⚠ after the gateway lost the topic (a resume that is a gap), a member that does not lead publishes what the new leader\'s state lacks', async () => {
+    const client = new MessageClient({ baseUrl: 'http://proxy.test', reconnect: true, reconnectDelay: 10 });
+    client.connect();
+    await flush();
+    let ws = FakeWebSocket.last!;
+    ws.deliver({ connectionId: 'me', callbackUrl: 'x', messageUrl: 'http://proxy.test/_/message/me' });
+    ackAll(ws);
+    const leaderDoc = new Y.Doc();
+    leaderDoc.getText('t').insert(0, 'hello');
+    const doc = new Y.Doc();
+    const { collab } = await joined(client, ws, 'doc.24', doc, other(1), [stateFrame('doc.24', leaderDoc, 'r-1'), { topic: 'doc.24', data: 'x', id: 'r-2' }], { batchMs: 5 });
+    expect(collab.synced).toBe(true);
+    // An update of another member that reached this one and never the leader, before the gateway went.
+    const lost = new Y.Doc();
+    Y.applyUpdate(lost, Y.encodeStateAsUpdate(leaderDoc));
+    const sv = Y.encodeStateVector(lost);
+    lost.getText('t').insert(5, ' world');
+    ws.deliver({ topic: 'doc.24', contentType: COLLAB_CONTENT_TYPE, dataBase64: b64(Y.encodeStateAsUpdate(lost, sv)), id: 'r-3' });
+    await until(() => text(doc) === 'hello world', 'applied');
+
+    ws.close();
+    await until(() => FakeWebSocket.last !== ws, 'reconnecting');
+    ws = FakeWebSocket.last!;
+    ackAll(ws);
+    await flush();
+    ws.deliver({ connectionId: 'me2', callbackUrl: 'x', messageUrl: 'http://proxy.test/_/message/me2' });
+    await until(() => ws.all('subscribe').length === 1, 'resubscribed');
+    // The history is gone: a gap; then the new leader's state, without " world".
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed', leader: other(2), data: { replayed: 0, gap: true } });
+    await flush();
+    ws.deliver(stateFrame('doc.24', leaderDoc, '', 2));
+    await until(() => ws.publishes.length === 1, 'what the leader lacks, published');
+    Y.applyUpdate(leaderDoc, bytesOf(ws.publishes[0]));
+    expect(text(leaderDoc)).toBe('hello world');
+    client.disconnect();
+  });
+});

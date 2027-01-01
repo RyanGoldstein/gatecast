@@ -4,13 +4,16 @@
  * socket. The tab keeps what cannot travel — its session, its token, its
  * handlers — and answers the hub's session requests.
  */
-import { Message, createTopicMatcher, TopicLeadership, TopicPresence, Collab, collabHost, collabArgs, createDeduper, whenConnectedOf, type MessageVia, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
+import { Message, createTopicMatcher, TopicLeadership, TopicPresence, Collab, collabHost, collabArgs, whenConnectedOf, type MessageVia, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
 import type { LeadershipOptions, TopicLeader, TopicState } from '../leadership';
 import type { CollabAdapter, CollabOptions, CollabSiblings } from '../collab';
 import type { PresenceWireMember } from '../presence';
-import { fromWireError, newTabId, toWireError, type CollabEvent, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent, type PresenceEvent } from './protocol';
+import { fromWireError, newTabId, toWireError, type CollabEvent, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent, type MeshEvent, type PresenceEvent } from './protocol';
+import { SharedMesh } from './shared-mesh';
+import { createTopicDeduper } from '../dedupe';
+import type { MeshOptions } from '../peer-mesh';
 
 type Callback = (...args: any[]) => void;
 interface TopicEntry { cb: (msg: Message) => void; match?: (topic: string) => boolean }
@@ -62,6 +65,12 @@ export class SharedClient {
   private _collabs = new Map<string, Collab>();
   /** This tab's asks to run `whileLeader` work, per topic: each told whether this tab runs it. Made again on a new hub. */
   private _answers = new Map<string, Set<(answering: boolean) => void>>();
+  /** This tab's view of each topic's peer mesh (the browser's one member; joined again on a new hub). */
+  private _meshes = new Map<string, SharedMesh>();
+  /** The meshes `collab()` joined (not the app's own). */
+  private _autoMeshes = new Set<string>();
+  /** The gateway has no peer mesh (a join was refused `Unsupported`): collab stops asking. */
+  private _meshOff = false;
   /** `connect()` was called (and not `disconnect()`). */
   private _wantsConnection = false;
   /** A hub has answered this tab (`state`). */
@@ -85,7 +94,12 @@ export class SharedClient {
   private _onTopic: TopicEntry[] = [];
   private _onDuplicate: TopicEntry[] = [];
   /** Each message once: the hub hands a sibling tab's publish over at once, then again with its replay id (`mid`). */
-  private _dedupe = createDeduper();
+  /** Each message once per topic (`dedupe.ts`); a topic left is forgotten, so joining it again delivers its replay. */
+  private _dedupe = createTopicDeduper();
+  /** Topics and patterns subscribed (or being subscribed) by this tab, and not unsubscribed. */
+  private _wanted = new Map<string, (topic: string) => boolean>();
+  /** Topics and patterns this tab left and did not subscribe again: what still arrives for them is dropped. */
+  private _left = new Map<string, (topic: string) => boolean>();
   private _pagehide = () => this._bye();
 
   constructor(link: HubLink, mode: string, options: SharedClientOptions = {}) {
@@ -124,7 +138,8 @@ export class SharedClient {
    * current one: it connects if this tab wanted to, makes this tab's
    * subscriptions again, and resends the calls still waiting — except
    * `publish`, `send` and `request`, which may have gone out already: those
-   * fail `Unavailable`, which a caller may retry.
+   * fail `Unavailable`, which a caller may retry; and the calls of a mesh
+   * this tab ran on the old hub, whose member is gone (its meshes join again).
    */
   rejoin(link: HubLink = this._link): void {
     if (this._closed) return;
@@ -146,8 +161,11 @@ export class SharedClient {
     for (const [topic, collab] of this._collabs) {
       this._call('collab', [topic]).then((answering) => collab.handleAnswering(answering === true), (err) => _emit(this._onError, err));
     }
+    for (const mesh of this._meshes.values()) mesh.rejoin();
     for (const [id, call] of [...this._calls]) {
-      if (call.method === 'publish' || call.method === 'send' || call.method === 'request') {
+      // A mesh's signals, views and copies were for the old hub's member: dropped (its join is sent again).
+      const meshCall = call.method.startsWith('mesh') && call.method !== 'meshJoin';
+      if (call.method === 'publish' || call.method === 'send' || call.method === 'request' || meshCall) {
         this._calls.delete(id);
         const err = new Error('Unavailable') as Error & { retryAfterMs?: number };
         err.retryAfterMs = 0;
@@ -185,6 +203,8 @@ export class SharedClient {
     this._releaseLock?.();
     for (const pending of this._calls.values()) pending.reject(new Error('Disconnected'));
     this._calls.clear();
+    // What this tab ran for the browser stops; the hub hands it to the next tab on the bye.
+    for (const mesh of this._meshes.values()) mesh.stop();
   }
 
   get isConnected(): boolean { return this._connected; }
@@ -205,12 +225,35 @@ export class SharedClient {
 
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     if (options?.fresh) this._forgetState(topic);
-    return this._call('subscribe', [topic, options]).then((ack) => { this._topics.add(topic); return ack; });
+    this._left.delete(topic);
+    if (!this._wanted.has(topic)) this._wanted.set(topic, createTopicMatcher(topic));
+    return this._call('subscribe', [topic, options]).then((ack) => { this._topics.add(topic); return ack; }, (err: unknown) => {
+      if (!this._topics.has(topic) && this._wanted.delete(topic)) this._leave(topic);
+      throw err;
+    });
   }
   unsubscribe(topic: string): Promise<unknown> {
     this._topics.delete(topic);
+    this._wanted.delete(topic);
+    this._leave(topic);
     this._forgetState(topic);
     return this._call('unsubscribe', [topic]);
+  }
+
+  /** As `MessageClient`'s: what still arrives for `topic` is dropped, and the ids delivered on it forgotten. */
+  private _leave(topic: string): void {
+    const match = createTopicMatcher(topic);
+    this._left.delete(topic);
+    this._left.set(topic, match);
+    if (this._left.size > 1024) this._left.delete(this._left.keys().next().value as string);
+    this._dedupe.forgetWhere((t) => match(t) && ![...this._wanted.values()].some((m) => m(t)));
+  }
+
+  /** On a topic this tab subscribed to, yes; on one it left since, no (it was on its way); otherwise yes. */
+  private _takes(topic: string): boolean {
+    for (const match of this._wanted.values()) if (match(topic)) return true;
+    for (const match of this._left.values()) if (match(topic)) return false;
+    return true;
   }
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> { return this._call('publish', [topic, data, options]); }
   request(init: RpcRequestInit = {}): Promise<RpcResult> { return this._call('request', [init]) as Promise<RpcResult>; }
@@ -323,7 +366,10 @@ export class SharedClient {
     };
     const release = (t: string, closed: Collab) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); };
     const [document, opts] = collabArgs(adapter, options);
-    const collab = new Collab(topic, document, collabHost(this, release, siblings), opts);
+    const host = collabHost(this, release, siblings);
+    host.joinMesh = (t) => this._autoMesh(t);
+    host.leaveMesh = (t) => this._autoMeshLeave(t);
+    const collab = new Collab(topic, document, host, opts);
     this._collabs.set(topic, collab);
     return collab;
   }
@@ -340,9 +386,41 @@ export class SharedClient {
     }, (err) => _emit(this._onError, err));
   }
 
-  /** The peer mesh needs its own connection's signaling: not on a shared one. */
-  mesh(): never {
-    throw new Error('mesh() needs a connection of its own: create the client with shared: false');
+  /**
+   * The peer mesh for `topic`, as `MessageClient.mesh()`: the browser is one
+   * member (the shared connection's), run by the first tab that joined it —
+   * WebRTC needs a page — and shared by the others, which see its members and
+   * messages and send through it. When that tab closes, the next one runs it.
+   * Subscribe first, then `await mesh.join()`.
+   */
+  mesh(topic: string, options?: MeshOptions): SharedMesh {
+    let mesh = this._meshes.get(topic);
+    if (!mesh || mesh.state === 'closed') {
+      const connectionId = () => this._connectionId;
+      mesh = new SharedMesh(topic, { call: (method, args) => this._call(method, args), get connectionId() { return connectionId(); } }, options);
+      this._meshes.set(topic, mesh);
+    }
+    return mesh;
+  }
+
+  /** `collab()` joins the topic's mesh when the gateway offers one (quietly not otherwise). */
+  private _autoMesh(topic: string): void {
+    // A binary socket (`gatecast.binary.v1`) carries no signal: their `data` would be refused there.
+    if (this._meshOff || !this._connected || this._options.protocol === 'binary') return;
+    const existing = this._meshes.get(topic);
+    if (existing && existing.state !== 'closed' && !this._autoMeshes.has(topic)) return;
+    const mesh = this.mesh(topic);
+    if (mesh.state === 'joined' || mesh.state === 'joining') return;
+    this._autoMeshes.add(topic);
+    mesh.join().catch((err: unknown) => {
+      if ((err as { code?: unknown })?.code === 'unsupported' || (err as Error)?.message === 'Unsupported') this._meshOff = true;
+    });
+  }
+
+  private _autoMeshLeave(topic: string): void {
+    if (!this._autoMeshes.delete(topic)) return;
+    const mesh = this._meshes.get(topic);
+    if (mesh) void mesh.leave();
   }
 
   private _call(method: HubMethod, args: unknown[]): Promise<unknown> {
@@ -404,10 +482,12 @@ export class SharedClient {
       case 'error': _emit(this._onError, fromWireError(payload as never)); return;
       case 'topic': {
         const msg = Message.from(payload as { topic: string });
+        // On a topic this tab left: it was on its way; the next subscribe joins afresh.
+        if (!this._takes(msg.topic)) return;
         const via = (payload as { via?: unknown }).via;
         msg.via = via === 'tab' || via === 'direct' ? (via as MessageVia) : 'server';
         // A copy already delivered (a sibling's publish, handed over before the gateway's ack, then with its id).
-        const duplicate = msg.mid !== undefined && !this._dedupe.accept(msg.mid);
+        const duplicate = msg.mid !== undefined && !this._dedupe.accept(msg.topic, msg.mid);
         for (const entry of duplicate ? this._onDuplicate : this._onTopic) {
           try { if (!entry.match || entry.match(msg.topic)) entry.cb(msg); } catch (err) { console.error('[MessageClient] callback error:', err); }
         }
@@ -430,6 +510,11 @@ export class SharedClient {
         if (e.kind === 'answerer') collab.handleAnswering(e.answerer === this.tabId);
         else if (e.kind === 'snapshotWanted') collab.handleSnapshotWanted(e.for);
         else collab.handleSnapshot(e.data, e.state);
+        return;
+      }
+      case 'mesh': {
+        const e = payload as MeshEvent;
+        this._meshes.get(e.topic)?.handleEvent(e);
         return;
       }
       case 'presence': {

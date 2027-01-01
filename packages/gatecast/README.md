@@ -1513,7 +1513,20 @@ copies are taken, and only with a message id of its own connection.
 `client.collab()` joins the mesh and publishes this way by itself.
 `mesh.peers` lists each member's route (`'direct'` or `'relayed'`) and
 `rttMs`, the round trip last measured over its channel (when it opened, and on
-`await mesh.measure()`). See docs/PEER-MESH.md, "Direct publishes". Signals cross pods via
+`await mesh.measure()`); `mesh.on('peers', fn)` fires with the list when it
+changes. See docs/PEER-MESH.md, "Direct publishes".
+
+**On the shared connection** (the default, `shared: 'auto'`) the browser is
+ONE member of a topic's mesh, however many tabs join it: the first tab that
+joined runs it (`mesh.runsMesh`), the others see its state, peers and
+messages, and what any tab sends — `mesh.send`, or a publish with
+`direct: true` — goes out over its channels. Direct copies it receives reach
+every tab subscribed to the topic, once. When that tab closes, the next one
+takes over: the peers see the old member leave and meet the new one. The
+same API, the same writer and reader rules. See docs/SHARED-CONNECTION.md,
+"The peer mesh".
+
+Signals cross pods via
 the configured transport but never through a consumer's `onPublish`, and every
 delivery path (local, transport, publish endpoint, directed callback) shows
 them only to members.
@@ -2459,6 +2472,9 @@ hooks: {
 ```
 
 - **API:** `synced`, `isLeader`, `leader` (`{ connectionId, term, you } | null`), `pending` (unacknowledged changes), `online`; `on('synced' | 'leader' | 'error' | 'pending' | 'status', fn)` returning an unsubscribe; `flush()` (resolves once every change so far is acknowledged, rejects if a publish fails); `close()` (resolves after the last state, bounded by `closeTimeoutMs`; never touches the document) and `destroy()` (the same, not awaited).
+- **Errors:** every rejection and `error` event carries a `code` (`isPubSubError`): `flush()` rejects `not_connected` offline, `not_synced` before the first sync, `closed` once closed (`whenSynced()` too), else with the failed publish's error. A refused call keeps the client's error (its `message` and `code`) and says which it was, `operation` (`'subscribe'`, `'publish'` or `'setState'`), and on which `topic`. A revoked subscription is an `error` with `code: 'revoked'`.
+- **Closing and opening again:** on one connection, a topic `collab()` closed (or the app unsubscribed) starts over: the messages it delivered are forgotten, so a new `collab()` with a fresh document is filled by the state and the replay after it, and its first join is always fresh (no resume from an earlier position).
+- **After the gateway lost the topic** (a restart with no Redis: the reconnect's resume is a gap), a member that does not lead publishes what the new leader's state lacks, with the adapter's `diff(state)` (`yjsAdapter` has it), so a change only it had is not lost.
 - **Options:** `readOnly` (false), `batchMs` (50), `stateIntervalMs` (30 000: how often the leader sets the state while the document changed), `coversLagMs` (1000), `stateWaitMs` (5000), `closeTimeoutMs` (2000), `leadership` (`{ socketMaxBytes }`), `compress` (false), `encode` and `decode` (below).
 - **`await collab.whenSynced()`** resolves with the `synced` event's `{ state, isLeader }` (at once if it fired).
 - **Payloads:** `compress: true` gzips updates and states when it makes them smaller; it is self-describing, so every client reads them whether or not it compresses. On a measured Yjs text document the state shrank to 0.40 of its size, while small updates barely change (0.97): it pays for large documents. `encode(bytes, kind)` and `decode(bytes, kind)` (`kind`: `'update'` or `'state'`; may be async) are the app's own transform, end-to-end encryption for example, after compression; every client of a topic uses the same pair. See docs/LEADERSHIP.md, "Payloads".
@@ -2506,9 +2522,11 @@ The functions are exported by `gatecast/client` and are on `window.gatecast` fro
 | `COLLAB_CONTENT_TYPE`, `COLLAB_GZIP_CONTENT_TYPE` | The content types of collab updates, for an app's own `on('topic')` listeners to skip them |
 | `client.publish(topic, data, { direct: true })` | Publish by the fastest route: the gateway's copy, and directly to the topic's mesh members with an open channel |
 | `client.on('duplicate', [pattern], fn)` | Later copies of a message already delivered (same `mid`), with the gateway's replay `id` |
-| `mesh.peers`, `mesh.measure(timeoutMs?)` | Each mesh member's route (`'direct'` or `'relayed'`) and round trip (`rttMs`); `measure` pings them now |
+| `mesh.peers`, `mesh.measure(timeoutMs?)`, `mesh.on('peers', fn)` | Each mesh member's route (`'direct'` or `'relayed'`) and round trip (`rttMs`); `measure` pings them now; `peers` fires when the list changes |
+| `mesh.runsMesh` | On the shared connection: this tab runs the browser's member (the others share it) |
 | `client.collab(topic)`, `collab.ready` | Collaborative editing with the embedded Yjs (`collab.doc`, `collab.Y`) |
 | `createDeduper({ windowSize?, maxSenders? })` | The filter every client delivers topic messages through: `accept(mid)` is true once per message id (per sender: the highest sequence and a window behind it) |
+| `createTopicDeduper({ maxTopics?, … })` | The same per topic, as the client keeps it: `accept(topic, mid)`, `forget(topic)` when a topic is left (its replay is then delivered again) |
 | `formatMid(connectionId, seq)`, `parseMid(mid)` | A message id, and its `{ sender, seq }` |
 | `createTabChannel(name)`, `tabChannelName(key)` | The tab channel: `post(topic, message)` to the other tabs of the origin, `on(fn)` for theirs |
 | `loadYjs()`, `setYjsLoader(loader)`, `scriptYjsLoader(url)` | The embedded Yjs, loaded once; where it comes from |

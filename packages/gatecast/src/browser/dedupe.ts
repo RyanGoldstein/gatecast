@@ -110,3 +110,54 @@ export function createDeduper(options: DeduperOptions = {}): Deduper {
     get size() { return senders.size; },
   };
 }
+
+export interface TopicDeduperOptions extends DeduperOptions {
+  /** How many topics are remembered, least recently heard forgotten first. Default 4096. */
+  maxTopics?: number;
+}
+
+/**
+ * `createDeduper()` per topic: what a client delivers, once per message id
+ * on each topic. A sender's `seq` counts its publishes on every topic, so a
+ * window per topic holds only that topic's; forgetting a topic (the client
+ * left it) forgets nothing of the others, and the topic's replay is then
+ * delivered again when the client joins it afresh.
+ */
+export interface TopicDeduper {
+  /** True the first time `mid` is seen on `topic`. True for anything not a message id. */
+  accept(topic: string, mid: unknown): boolean;
+  /** Whether `mid` was seen on `topic`, without recording it. */
+  seen(topic: string, mid: unknown): boolean;
+  /** Forget one topic. */
+  forget(topic: string): void;
+  /** Forget every topic `match` says (a pattern left). */
+  forgetWhere(match: (topic: string) => boolean): void;
+  /** Forget everything. */
+  clear(): void;
+  /** How many topics are remembered. */
+  readonly size: number;
+}
+
+export function createTopicDeduper(options: TopicDeduperOptions = {}): TopicDeduper {
+  const maxTopics = Math.max(1, Math.floor(options.maxTopics ?? 4096));
+  const topics = new Map<string, Deduper>();
+  return {
+    accept(topic, mid) {
+      if (!parseMid(mid)) return true;
+      let d = topics.get(topic);
+      if (d) {
+        topics.delete(topic);
+      } else {
+        d = createDeduper(options);
+        if (topics.size >= maxTopics) topics.delete(topics.keys().next().value as string);
+      }
+      topics.set(topic, d);
+      return d.accept(mid);
+    },
+    seen: (topic, mid) => topics.get(topic)?.seen(mid) ?? false,
+    forget(topic) { topics.delete(topic); },
+    forgetWhere(match) { for (const topic of [...topics.keys()]) if (match(topic)) topics.delete(topic); },
+    clear() { topics.clear(); },
+    get size() { return topics.size; },
+  };
+}

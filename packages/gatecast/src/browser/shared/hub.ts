@@ -16,22 +16,28 @@
  *   back to this connection), with its replay id;
  * - the tabs that open collab on a topic are kept in order: the first answers
  *   for the browser's leadership, and a tab opening it later gets a sibling's
- *   document (the connection is not sent the state again).
+ *   document (the connection is not sent the state again);
+ * - a topic's peer mesh has one member for the browser (the connection's),
+ *   run in the first tab that joined it (WebRTC needs a page): the hub
+ *   carries its signals, hands its direct copies to every tab subscribed,
+ *   sends `direct` publishes through it, and when that tab goes says `bye`
+ *   for it and lets the next tab run it (`shared-mesh.ts`).
  *
  * It never holds a credential: before connecting it asks a tab to make the
  * session ready, or for a token, and the tab answers.
  */
-import { MessageClient, createTopicMatcher, publishMessage, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
+import { MessageClient, createTopicMatcher, publishMessage, withBytes, type MeshLike, type MessageClientOptions, type SessionLike, type ConnectInfo } from '../client';
+import { parseMid } from '../mid';
 import type { LeadershipOptions, TopicLeadership, TopicState } from '../leadership';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
-import { toWireError, type CollabEvent, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type PresenceEvent, type TabToHub } from './protocol';
+import { toWireError, type CollabEvent, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type MeshEvent, type MeshView, type PresenceEvent, type TabToHub, type WireError } from './protocol';
 import type { PresenceMember, PresenceWireMember, TopicPresence } from '../presence';
 
 /** What the hub needs of a client: `MessageClient`'s API, or a test double. */
 export type HubClient = Pick<MessageClient,
   'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership' | 'presence'>
-  & Partial<Pick<MessageClient, '_publishOut'>> & { logLevel: string };
+  & Partial<Pick<MessageClient, '_publishOut' | '_signal' | '_attachMesh'>> & { logLevel: string };
 
 export interface HubOptions {
   /** Reported to tabs (`client.sharedMode`): `'worker'`, `'frame'`, `'leader'`, or an app's own name. */
@@ -85,6 +91,24 @@ function wireMembers(handle: TopicPresence): PresenceWireMember[] | null {
   return handle.members.map(({ you: _you, ...m }: PresenceMember) => m);
 }
 
+/**
+ * A topic's peer mesh: the tabs that joined it, in order — the first runs the
+ * browser's one member — and what that tab last told of it.
+ */
+interface MeshRecord {
+  tabs: string[];
+  view: MeshView;
+  /** What the hub's client sees as the topic's mesh: signals, a disconnect, a rejoin and direct copies go to the tab that runs it. */
+  stand: MeshLike;
+}
+
+const IDLE_VIEW: MeshView = { state: 'idle', writer: false, connectionId: null, peers: [] };
+
+/** A refusal a tab's call gets. */
+function refused(message: string, code: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
 interface TopicRecord {
   tabs: Set<string>;
   match: (topic: string) => boolean;
@@ -107,6 +131,8 @@ export function createHub(hubOptions: HubOptions): Hub {
    * (once per handle asking): the first runs it.
    */
   const answers = new Map<string, string[]>();
+  /** Each topic's peer mesh: the browser's one member, run in a tab. */
+  const meshes = new Map<string, MeshRecord>();
   const links = new Map<HubLink, () => void>();
   const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let authSeq = 0;
@@ -356,8 +382,176 @@ export function createHub(hubOptions: HubOptions): Hub {
     if (list[0] !== before) for (const t of new Set(list)) collabEvent(t, { topic, kind: 'answerer', answerer: list[0], work: 'lead' });
   }
 
+  // ── The peer mesh: one member for the browser, run in a tab ───────────
+
+  const meshEvent = (tab: string, payload: MeshEvent) => event(tab, 'mesh', payload);
+  /** The tab that runs `topic`'s member. */
+  const meshHost = (record: MeshRecord | undefined): string | undefined => record?.tabs[0];
+
+  /** Tell the tabs other than the one that runs it the new view. */
+  function meshViewChanged(topic: string, record: MeshRecord): void {
+    for (const t of record.tabs.slice(1)) meshEvent(t, { topic, kind: 'view', view: record.view });
+  }
+
+  /** `tab` joins `topic`'s mesh: whether it runs the browser's member (the first does), and the view. */
+  function meshJoin(tab: string, topic: string): { host: boolean; view: MeshView } {
+    let record = meshes.get(topic);
+    if (!record) {
+      const fresh: MeshRecord = {
+        tabs: [],
+        view: IDLE_VIEW,
+        stand: {
+          get state() { return fresh.view.state; },
+          get writer() { return fresh.view.writer; },
+          // Re-subscribed after a reconnect: the tab that runs it joins again.
+          join: async () => { const host = meshHost(fresh); if (host) meshEvent(host, { topic, kind: 'rejoin' }); },
+          leave: async () => { /* tabs leave, not the hub's client */ },
+          handleSignal: (signal) => { const host = meshHost(fresh); if (host) meshEvent(host, { topic, kind: 'signal', signal }); },
+          handleDisconnect: () => {
+            fresh.view = { ...fresh.view, state: 'disconnected', peers: [] };
+            const host = meshHost(fresh);
+            if (host) meshEvent(host, { topic, kind: 'disconnect' });
+            meshViewChanged(topic, fresh);
+          },
+          // Revoked: closed for good, in every tab.
+          close: () => meshClose(topic, fresh),
+          // `publish(…, { direct: true })` from any tab: out over the member's channels. Only a joined writer sends.
+          publish: (message) => {
+            const host = meshHost(fresh);
+            if (!host || fresh.view.state !== 'joined' || !fresh.view.writer) return [];
+            meshEvent(host, { topic, kind: 'publish', message });
+            return [];
+          },
+        },
+      };
+      meshes.set(topic, fresh);
+      client?._attachMesh?.(topic, fresh.stand);
+      record = fresh;
+    }
+    if (!record.tabs.includes(tab)) record.tabs.push(tab);
+    return { host: record.tabs[0] === tab, view: record.view };
+  }
+
+  /**
+   * `meshJoin` once the topic's subscription is through: the gateway takes a
+   * `hello` only on a topic the connection has subscribed, and a new hub (a
+   * leader handover) has the tabs' calls to connect, to subscribe and to
+   * join the mesh together.
+   */
+  async function meshJoinSubscribed(tab: string, topic: string): Promise<{ host: boolean; view: MeshView }> {
+    await whenConnected();
+    const pending = topics.get(topic)?.pending;
+    if (pending) await pending.catch(() => { /* the join is refused in its turn */ });
+    if (!tabs.has(tab)) throw new Error('Disconnected');
+    return meshJoin(tab, topic);
+  }
+
+  /** `tab` leaves `topic`'s mesh: when it ran the member, the gateway is told (`bye`) and the next tab runs a new one. */
+  function meshLeave(tab: string, topic: string): void {
+    const record = meshes.get(topic);
+    const at = record ? record.tabs.indexOf(tab) : -1;
+    if (!record || at < 0) return;
+    record.tabs.splice(at, 1);
+    if (at !== 0) return;
+    meshHandOver(topic, record);
+  }
+
+  /**
+   * The tab that ran `topic`'s member is gone: the gateway takes the
+   * connection out of the mesh and tells the peers (they drop its channels);
+   * the next tab, if any, runs a new member, which the peers meet afresh.
+   */
+  function meshHandOver(topic: string, record: MeshRecord): void {
+    const was = record.view.state;
+    record.view = IDLE_VIEW;
+    if ((was === 'joined' || was === 'joining') && client?._signal && client.isConnected) {
+      void client._signal(topic, { data: { type: 'bye' } }).catch(() => { /* the connection is closing */ });
+    }
+    if (record.tabs.length === 0) {
+      meshes.delete(topic);
+      client?._attachMesh?.(topic, undefined);
+      return;
+    }
+    meshViewChanged(topic, record);
+    meshEvent(record.tabs[0], { topic, kind: 'host' });
+  }
+
+  /** `topic`'s mesh is closed for good (revoked, or the member could not join): every tab is told. */
+  function meshClose(topic: string, record: MeshRecord, error?: WireError): void {
+    if (meshes.get(topic) !== record) return;
+    meshes.delete(topic);
+    client?._attachMesh?.(topic, undefined);
+    for (const t of record.tabs) meshEvent(t, error ? { topic, kind: 'closed', error } : { topic, kind: 'closed' });
+  }
+
+  /** The calls only the tab that runs the member may make. */
+  function meshHosted(tab: string, topic: string): MeshRecord {
+    const record = meshes.get(topic);
+    if (!record || meshHost(record) !== tab) throw refused('not the tab that runs this mesh', 'not_host');
+    return record;
+  }
+
+  function meshCall(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> | unknown {
+    const topic = args[0] as string;
+    switch (method) {
+      case 'meshJoin': return meshJoinSubscribed(tab, topic);
+      case 'meshLeave': meshLeave(tab, topic); return undefined;
+      case 'meshSend': {
+        const record = meshes.get(topic);
+        const host = meshHost(record);
+        if (!record || !host || record.view.state !== 'joined') throw refused(`mesh is ${record?.view.state ?? 'idle'}`, 'not_joined');
+        if (!record.view.writer) throw refused('read-only mesh member: not allowed to send', 'forbidden');
+        meshEvent(host, { topic, kind: 'send', data: args[1] });
+        return undefined;
+      }
+      case 'meshMeasure': {
+        const host = meshHost(meshes.get(topic));
+        if (host) meshEvent(host, { topic, kind: 'measure', timeoutMs: args[1] as number | undefined });
+        return undefined;
+      }
+      case 'meshSignal': {
+        // ⚠ One member for the browser: only the tab that runs it signals.
+        meshHosted(tab, topic);
+        // Down (or still connecting): the member waits for the topic's re-subscribe.
+        if (!client?._signal || !client.isConnected) throw refused('Not connected', 'not_connected');
+        return client._signal(topic, args[1] as { to?: string; data: Record<string, unknown> });
+      }
+      case 'meshView': {
+        const record = meshHosted(tab, topic);
+        record.view = args[1] as MeshView;
+        meshViewChanged(topic, record);
+        return undefined;
+      }
+      case 'meshDeliver': {
+        meshHosted(tab, topic);
+        // Checked by the member's PeerMesh (a writer's own mid, this topic); checked again, and
+        // stripped of what only the gateway may say, before every tab subscribed gets it.
+        const message = args[1] as Record<string, unknown> | undefined;
+        if (!message || typeof message !== 'object' || message.topic !== topic || parseMid(message.mid) === undefined) return undefined;
+        const { id: _id, _ref, action: _action, $gatecast: _own, via: _via, ...rest } = message;
+        deliverLocally('', { ...withBytes(rest), via: 'direct' });
+        return undefined;
+      }
+      case 'meshEvent': {
+        const record = meshHosted(tab, topic);
+        const [, kind, value] = args as [string, 'message' | 'peer', unknown];
+        for (const t of record.tabs.slice(1)) {
+          meshEvent(t, kind === 'message' ? { topic, kind, message: value as never } : { topic, kind: 'peer', peer: value as never });
+        }
+        return undefined;
+      }
+      case 'meshFailed': {
+        const record = meshHosted(tab, topic);
+        meshClose(topic, record, args[1] as WireError);
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
   async function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
     if (!client) throw new Error('Not connected');
+    if (method.startsWith('mesh')) return meshCall(tab, method, args);
     // Collab's coordination needs no socket.
     switch (method) {
       case 'collab': return openCollab(tab, args[0] as string);
@@ -453,6 +647,7 @@ export function createHub(hubOptions: HubOptions): Hub {
     for (const [topic, open] of [...presences]) if (open.tabs.has(tab)) closePresence(tab, topic);
     for (const topic of [...collabs.keys()]) closeCollab(tab, topic);
     for (const topic of [...answers.keys()]) closeAnswer(tab, topic, true);
+    for (const topic of [...meshes.keys()]) meshLeave(tab, topic);
     tabs.delete(tab);
     if (![...tabs.values()].some((r) => r.connected) && client && started) {
       started = false;
@@ -539,6 +734,8 @@ export function createHub(hubOptions: HubOptions): Hub {
       presences.clear();
       collabs.clear();
       answers.clear();
+      for (const topic of meshes.keys()) client?._attachMesh?.(topic, undefined);
+      meshes.clear();
       if (client && started) client.disconnect();
       started = false;
     },

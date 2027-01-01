@@ -161,6 +161,64 @@ because tabs now share one connection's state:
   - A tab's updates reach the other tabs by the hub's local delivery, above;
     `subscribe(topic, { since })` and `{ fresh: true }` from a tab re-subscribe
     the hub's connection (once at a time, however many tabs ask).
+- **The peer mesh is the browser's** (below, "The peer mesh"): one member
+  per topic, run in one tab, shared by every tab.
+
+## The peer mesh
+
+`client.mesh(topic)` works on the shared connection with the API it has on a
+connection of its own (docs/PEER-MESH.md): `join`, `leave`, `send`, `state`,
+`writer`, `members()`, `peers` (each member's `route` and `rttMs`),
+`measure`, and `on('message' | 'peer' | 'peers')`. `collab(topic)` joins it
+by itself, and `publish(topic, data, { direct: true })` from any tab uses it.
+
+- **One member per browser.** Mesh membership is per connection, and the hub
+  holds the one connection, so the browser is one member of a topic's mesh
+  however many tabs join. A SharedWorker has no WebRTC, so the member runs in
+  a page: the hub keeps, per topic, the tabs that joined, in order (calls
+  `meshJoin`, `meshLeave`), and the first runs a real `PeerMesh`
+  (`mesh.runsMesh`). Its signals cross the hub's socket (call `meshSignal`),
+  and the signals the gateway sends go to it (event `mesh`,
+  `kind: 'signal'`): in the worker and frame modes the hub relays them
+  between the gateway and that tab; in the leader mode it need not be the
+  leader. ⚠ Only that tab may signal or deliver: another tab's call is
+  refused (`not_host`), so the browser never has two members.
+- **The other tabs share it.** The hub passes them its state, writer flag
+  and peers (call `meshView`, event `kind: 'view'`) and its messages and peer
+  events (`meshEvent`); what they send goes through it (`meshSend`,
+  `meshMeasure`). A tab's `join()` resolves once the member has joined. A
+  `measure()` from such a tab resolves with the next view (or at its
+  timeout).
+- **Handover.** When that tab leaves or closes (or its port goes), the hub
+  says `bye` for it, so the gateway takes the connection out of the mesh and
+  the peers close its channels, and the next tab is told to run one
+  (`kind: 'host'`): it joins with a new peer id, and the peers negotiate new
+  channels with it. When the leader tab closes, the connection itself
+  changes: each tab's mesh joins again on the new hub once its connection is
+  up and has the topic again. Signals that arrive during a handover are
+  dropped; the peers meet the new member by its `hello`.
+- **Direct copies reach every tab.** A direct copy the member receives,
+  checked by its `PeerMesh` (a writer's own `mid`, this topic, the sender the
+  gateway stamped), goes to the hub (`meshDeliver`), which checks the topic
+  and `mid` again, strips `id`, `_ref`, `action`, `$gatecast` and `via`, and
+  delivers it to every tab subscribed to the topic, the one that runs the
+  member included, `via: 'direct'`. Each tab delivers it once by its `mid`;
+  the gateway's copy goes to `on('duplicate')`.
+- **Direct sends from any tab.** `publish(topic, data, { direct: true })`
+  from any tab goes to the gateway by the hub's client, which hands the same
+  message (same `mid`) to the member (`kind: 'publish'`) to send over its
+  open channels.
+- **The rules are unchanged.** The gateway decides the member's `hello` as a
+  publish (writer or reader) and checks every signal as it does for any
+  member; the member's `PeerMesh` takes nothing a reader writes to its
+  channels. A read-only browser sends nothing directly, from any tab:
+  `mesh.send` throws in every tab, the hub refuses a `meshSend` (`forbidden`)
+  and hands a direct publish to the member only when it joined as a writer.
+  Signals are read only with the gateway's frame mark, as on any connection.
+- **Options.** The member's `MeshOptions` (`direct`, `iceServers`,
+  `RTCPeerConnection`) are those of the tab that runs it.
+- **Not on a binary socket.** As on a connection of its own, `collab` joins
+  no mesh over `gatecast.binary.v1`, which carries no signal.
 
 ## Tabs without a shared connection
 

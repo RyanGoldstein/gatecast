@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { MessageClient, COLLAB_CONTENT_TYPE, createDeduper, formatMid, parseMid, setYjsLoader, loadYjs, type Message } from '../src/browser/client';
+import { MessageClient, COLLAB_CONTENT_TYPE, createDeduper, createTopicDeduper, formatMid, parseMid, setYjsLoader, loadYjs, type Message } from '../src/browser/client';
 import { createTabChannel, tabChannelName } from '../src/browser/tab-channel';
 import type { MeshPeer, PeerMesh } from '../src/browser/peer-mesh';
 
@@ -113,6 +113,36 @@ describe('message ids', () => {
     await client.publish('doc.1', 'a');
     await client.publish('doc.2', 'b', { ephemeral: true });
     expect(ws.publishes.map((f) => f.mid)).toEqual(['me.1', 'me.2']);
+  });
+});
+
+describe('createTopicDeduper()', () => {
+  it('⚠ once per topic: one sender\'s ids on two topics are apart; forgetting a topic (or the topics a pattern matched) forgets only those', () => {
+    const d = createTopicDeduper({ windowSize: 32 });
+    expect(d.accept('doc.a', 'p.1')).toBe(true);
+    expect(d.accept('doc.b', 'p.2')).toBe(true);
+    expect(d.accept('doc.a', 'p.1')).toBe(false);
+    expect(d.accept('doc.b', 'p.2')).toBe(false);
+    expect(d.seen('doc.a', 'p.1')).toBe(true);
+    d.forget('doc.a');
+    expect(d.accept('doc.a', 'p.1')).toBe(true);
+    expect(d.accept('doc.b', 'p.2')).toBe(false);
+    d.forgetWhere((t) => t.startsWith('doc.'));
+    expect(d.size).toBe(0);
+    expect(d.accept('doc.b', 'p.2')).toBe(true);
+    expect(d.accept('doc.b', 'no-id')).toBe(true);
+    expect(d.accept('doc.b', 'no-id')).toBe(true);
+  });
+
+  it('remembers at most maxTopics, least recently heard forgotten first', () => {
+    const d = createTopicDeduper({ maxTopics: 2 });
+    d.accept('t.1', 'p.1');
+    d.accept('t.2', 'p.2');
+    d.accept('t.1', 'p.3');
+    d.accept('t.3', 'p.4');
+    expect(d.size).toBe(2);
+    expect(d.seen('t.2', 'p.2')).toBe(false);
+    expect(d.seen('t.1', 'p.1')).toBe(true);
   });
 });
 

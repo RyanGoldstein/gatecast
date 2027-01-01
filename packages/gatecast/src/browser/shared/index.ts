@@ -11,9 +11,11 @@ export { createHub } from './hub';
 export type { Hub, HubOptions, HubClient } from './hub';
 export { SharedClient, hubOptionsOf } from './shared-client';
 export type { SharedClientOptions } from './shared-client';
+export { SharedMesh } from './shared-mesh';
+export type { SharedMeshHost } from './shared-mesh';
 export { messagePortLink, broadcastLink, localLinkPair, deferredLink, browserLocks, tabLiveness } from './links';
 export type { HubLink, LockProvider } from './links';
 export { connectShared, sharedOverride, workerStrategy, frameStrategy, leaderStrategy, tabStrategy, defaultStrategies, SharedConnection, elect, ownHub, WORKER_START_TIMEOUT_MS } from './strategies';
-export type { HubClientOptions, HubMethod, HubEventName, TabToHub, HubToTab, HubMessage } from './protocol';
+export type { HubClientOptions, HubMethod, HubEventName, TabToHub, HubToTab, HubMessage, MeshEvent, MeshView } from './protocol';
 
 _registerSharedConnection(connectShared, SharedConnection);

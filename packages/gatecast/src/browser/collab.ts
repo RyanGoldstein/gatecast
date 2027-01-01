@@ -42,6 +42,14 @@ export interface CollabAdapter {
   onUpdate(cb: (update: Uint8Array) => void): () => void;
   /** Merge several updates into one (Yjs: `mergeUpdates`). Without it, a batch is published update by update. */
   mergeUpdates?(updates: Uint8Array[]): Uint8Array;
+  /**
+   * What this document holds that `state` lacks, as an update (Yjs:
+   * `encodeStateAsUpdate(doc, encodeStateVectorFromUpdate(state))`); null
+   * for nothing. After the gateway lost the topic's history (a restart), a
+   * member that is not the leader publishes it when the new leader's state
+   * comes, so nothing only it had is lost. Without it, nothing is published.
+   */
+  diff?(state: Uint8Array): Uint8Array | null;
 }
 
 export interface CollabOptions {
@@ -132,6 +140,8 @@ export interface CollabHost {
   onConnect(handler: () => void): () => void;
   onDisconnect(handler: () => void): () => void;
   onError(handler: (err: unknown) => void): () => void;
+  /** The gateway revoked a subscription of the connection (the topic). */
+  onRevoked?(handler: (topic: string) => void): () => void;
   /** On a shared connection. */
   siblings?: CollabSiblings;
   /** The collab is closed: the client forgets it. */
@@ -189,6 +199,8 @@ export class Collab {
   private _subscribing = 0;
   /** The last catch-up after a pushed state found a gap: the next pushed state is taken as it is. */
   private _catchUpGap = false;
+  /** A resume after a reconnect was a gap (the gateway lost the topic's history): the next state is checked for what it lacks. */
+  private _resumeGap = false;
   private _joinState: TopicState | null | undefined;
   /** The join found no complete state: waiting for the next one, or for a sibling tab's document. */
   private _waiting: 'state' | 'sibling' | null = null;
@@ -219,6 +231,8 @@ export class Collab {
   private _stateInFlight: Promise<void> | null = null;
   private _stateAgain = false;
   private _stateTimer: ReturnType<typeof setTimeout> | null = null;
+  /** After a state that named an older `covers` than the newest id: set it again once that id settles. */
+  private _coversTimer: ReturnType<typeof setTimeout> | null = null;
   private _interval: ReturnType<typeof setInterval> | null = null;
   private _lastLeader: TopicLeader | null | undefined;
 
@@ -284,6 +298,7 @@ export class Collab {
       host.onDisconnect(() => this._disconnected()),
       host.onError((err) => this._hostError(err)),
     );
+    if (host.onRevoked) this._offs.push(host.onRevoked((t) => { if (t === topic) this._revoked(); }));
     this._offUpdate = adapter.onUpdate((update) => this._local(update));
     if (host.siblings) {
       host.siblings.open(topic).then((answering) => this.handleAnswering(answering), (err) => this._error(err));
@@ -340,8 +355,8 @@ export class Collab {
    */
   flush(): Promise<void> {
     if (this.pending === 0) return Promise.resolve();
-    if (!this._online) return Promise.reject(new Error('offline'));
-    if (!this._synced) return Promise.reject(new Error('not_synced'));
+    if (!this._online) return Promise.reject(coded('offline', 'not_connected'));
+    if (!this._synced) return Promise.reject(coded('not_synced', 'not_synced'));
     const upTo = this._seq;
     const done = new Promise<void>((resolve, reject) => this._flushes.push({ upTo, resolve, reject }));
     this._send();
@@ -372,7 +387,7 @@ export class Collab {
   whenSynced(): Promise<CollabSynced> {
     if (this._synced) return Promise.resolve(this._synced);
     if (this._loadError) return Promise.reject(this._loadError);
-    if (this._closed || this._closing) return Promise.reject(new Error('closed'));
+    if (this._closed || this._closing) return Promise.reject(coded('closed', 'closed'));
     return new Promise((resolve, reject) => this._syncWaiters.push({ resolve, reject }));
   }
 
@@ -382,9 +397,17 @@ export class Collab {
     if (this._closed || !this._online) return Promise.resolve(undefined);
     const first = !this._joined && !this._joining;
     if (first) { this._joining = true; this._joinState = undefined; }
+    // The first join is fresh on a connection of its own: the state and the
+    // replay after it, never a resume from an earlier subscription's position.
+    // (On a shared connection a later tab gets a sibling's document instead.)
+    const opts = options ?? (first && !this._host.siblings ? { fresh: true } : undefined);
+    const resume = !first && !options;
     this._subscribing++;
-    return this._host.subscribe(this.topic, options).then((ack) => {
+    return this._host.subscribe(this.topic, opts).then((ack) => {
       this._subscribing--;
+      const gap = (ack as { data?: { gap?: unknown } } | undefined)?.data?.gap === true;
+      // A synced member resuming after a reconnect, into a gap: the history is gone (a gateway restart, say).
+      if (resume && gap && this._synced) this._resumeGap = true;
       // The topic's peer mesh, where the gateway allows it: updates then go straight to its members too.
       this._host.joinMesh?.(this.topic);
       if (first) this._in(() => this._afterJoin(ack));
@@ -394,7 +417,7 @@ export class Collab {
       this._subscribing--;
       if (first) this._joining = false;
       // The connection went: the next connect subscribes again.
-      if (!gone(err)) this._error(err);
+      if (!gone(err)) this._error(failed('subscribe', this.topic, err));
       return undefined;
     });
   }
@@ -554,6 +577,7 @@ export class Collab {
     this._changed = true;
     // Everything up to `covers` is in the document now: it may be named at once.
     this._coversOf.applied(state.covers);
+    if (pushed && this._resumeGap) this._republishLacking(state.data);
     // A join's state is judged by its reply (`_afterJoin`, a catch-up's own); one pushed while waiting, here.
     if (pushed) this._pushed(state);
   }
@@ -582,6 +606,33 @@ export class Collab {
         if (!this._synced) this._sync('applied');
       });
     });
+  }
+
+  /**
+   * After a resume that found the topic's history gone: publish what this
+   * document has that the new leader's state lacks (an update published
+   * before the loss that never reached the leader, say), so the leader, and
+   * the joiners after it, have it too. The leader's own document is the base:
+   * the leader never does this.
+   */
+  private _republishLacking(state: Uint8Array): void {
+    this._resumeGap = false;
+    if (this.isLeader || this._readOnly || !this._adapter.diff) return;
+    let lacking: Uint8Array | null;
+    try {
+      lacking = this._adapter.diff(state);
+    } catch (err) {
+      this._error(err);
+      return;
+    }
+    // An empty Yjs update is two bytes.
+    if (lacking && lacking.length > 2) this._local(lacking);
+  }
+
+  /** The gateway revoked this topic's subscription: the app is told (`error`, code `revoked`); nothing more arrives. */
+  private _revoked(): void {
+    if (this._closed) return;
+    this._error(coded(`collab: the subscription to ${this.topic} was revoked`, 'revoked', { topic: this.topic, operation: 'subscribe' }));
   }
 
   private _leaderChanged(): void {
@@ -713,7 +764,7 @@ export class Collab {
     }, (err: unknown) => {
       this._sending = false;
       this._queue.unshift(unit);
-      const error = err instanceof Error ? err : new Error(String(err));
+      const error = failed('publish', this.topic, err);
       for (const f of this._flushes.splice(0)) f.reject(error);
       // Offline: it goes again on reconnect, no error. Otherwise it goes with the next change.
       if (this._online && !this._closed) this._error(error);
@@ -762,10 +813,10 @@ export class Collab {
     const out = this._payloads.outState(data);
     const lead = this._lead!;
     const sent = out instanceof Promise ? out.then((bytes) => lead.setState(bytes, covers)) : lead.setState(out, covers);
-    const put = sent.then(() => undefined, (err: Error & { code?: string }) => {
+    const put = sent.then(() => { this._coversFollowUp(); }, (err: Error & { code?: string }) => {
       this._changed = true;
       // Lost the leadership meanwhile (the change event says so), or the connection (it says so too).
-      if (err?.code !== 'not_leader' && !gone(err)) this._error(err);
+      if (err?.code !== 'not_leader' && !gone(err)) this._error(failed('setState', this.topic, err));
     }).finally(() => {
       this._stateBusy = false;
       this._stateInFlight = null;
@@ -773,6 +824,23 @@ export class Collab {
     });
     this._stateInFlight = put;
     return put;
+  }
+
+  /**
+   * A state names the last id old enough (`coversLagMs`), so one set soon
+   * after a change names the one before it, and a joiner replays what the
+   * state already holds. Once the newest id settles, set it again — unless
+   * the document changed since (the interval sets it then).
+   */
+  private _coversFollowUp(): void {
+    if (this._closed || this._coversTimer) return;
+    const wait = this._coversOf.settleMs(Date.now());
+    if (wait <= 0) return;
+    this._coversTimer = setTimeout(() => {
+      this._coversTimer = null;
+      if (!this._changed) this._setState();
+    }, wait);
+    (this._coversTimer as { unref?: () => void }).unref?.();
   }
 
   // ── Closing ───────────────────────────────────────────────────────────
@@ -791,11 +859,11 @@ export class Collab {
       }
     }
     this._closed = true;
-    for (const w of this._syncWaiters.splice(0)) w.reject(new Error('closed'));
-    for (const timer of [this._batchTimer, this._stateTimer, this._waitTimer]) if (timer) clearTimeout(timer);
+    for (const w of this._syncWaiters.splice(0)) w.reject(coded('closed', 'closed'));
+    for (const timer of [this._batchTimer, this._stateTimer, this._waitTimer, this._coversTimer]) if (timer) clearTimeout(timer);
     if (this._interval) clearInterval(this._interval);
     for (const off of this._offs.splice(0)) { try { off(); } catch { /* detaching */ } }
-    for (const f of this._flushes.splice(0)) f.reject(new Error('closed'));
+    for (const f of this._flushes.splice(0)) f.reject(coded('closed', 'closed'));
     if (this._started) {
       this._lead?.close();
       this._host.siblings?.close(this.topic);
@@ -839,6 +907,23 @@ function gone(err: unknown): boolean {
   return code === 'disconnected' || code === 'not_connected' || message === 'Disconnected' || message === 'Not connected';
 }
 
+/** An `Error` with a `code` (`isPubSubError`), and more fields. */
+function coded(message: string, code: string, fields: Record<string, unknown> = {}): Error & { code: string } {
+  return Object.assign(new Error(message), { code, ...fields });
+}
+
+/**
+ * A collab call the gateway refused or that failed, as the client gave it
+ * (its `message`, `code` for `isPubSubError`, fields), saying which call
+ * (`operation`: `subscribe`, `publish` or `setState`) and on which `topic`.
+ */
+function failed(operation: 'subscribe' | 'publish' | 'setState', topic: string, err: unknown): Error & { code?: string; operation: string; topic: string } {
+  const error = (err instanceof Error ? err : new Error(String(err))) as Error & { code?: string; operation: string; topic: string };
+  // The gateway's answer: the client's own error object, kept (a caller may compare it).
+  try { error.operation = operation; if (typeof error.topic !== 'string') error.topic = topic; } catch { /* frozen: as it is */ }
+  return error;
+}
+
 function call(handler: Handler, ...args: unknown[]): void {
   try { handler(...args); } catch (err) { console.error('[MessageClient] collab handler error:', err); }
 }
@@ -850,7 +935,9 @@ export const COLLAB_ORIGIN: unique symbol = Symbol.for('gatecast.collab') as nev
 
 /** The parts of the Yjs module `yjsAdapter` uses: the app's own `import * as Y from 'yjs'`. */
 export interface YjsModule {
-  encodeStateAsUpdate(doc: never): Uint8Array;
+  encodeStateAsUpdate(doc: never, encodedTargetStateVector?: Uint8Array): Uint8Array;
+  /** For `diff` (present in every Yjs 13.5+). */
+  encodeStateVectorFromUpdate?(update: Uint8Array): Uint8Array;
   applyUpdate(doc: never, update: Uint8Array, origin?: unknown): void;
   mergeUpdates(updates: Uint8Array[]): Uint8Array;
 }
@@ -890,5 +977,8 @@ export function yjsAdapter(Y: YjsModule, doc: YDocLike, options: YjsAdapterOptio
       return () => doc.off('update', handler);
     },
     mergeUpdates: (updates) => Y.mergeUpdates(updates),
+    ...(typeof Y.encodeStateVectorFromUpdate === 'function'
+      ? { diff: (state: Uint8Array) => Y.encodeStateAsUpdate(d, Y.encodeStateVectorFromUpdate!(state)) }
+      : {}),
   };
 }

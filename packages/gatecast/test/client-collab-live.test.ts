@@ -309,4 +309,51 @@ describe('client.collab() against a gateway', () => {
     expect((await c.collab.whenSynced()).state).toBe('applied');
     await converged([a, b, c], text.length + 1);
   }, 20_000);
+
+  for (const shared of [false, true]) {
+    it(`⚠ a reader closes a field and opens it again on the same connection, with a fresh document: it converges (${shared ? 'a tab on the shared connection' : 'a connection of its own'})`, async () => {
+      const topic = `co.reopen-${shared}`;
+      // The leader sets its state rarely: a joiner gets an older state and the replay after it.
+      const a = edit(await client(), topic, { stateIntervalMs: 60_000 });
+      await a.collab.whenSynced();
+      a.doc.getText('t').insert(0, 'one ');
+      await a.collab.flush();
+      let rc: { collab: MessageClient['collab'] };
+      if (shared) { const h = createHub({ mode: 'test' }); hubs.push(h); rc = await tab(h); } else rc = await client();
+      const first = edit(rc, topic, { readOnly: true });
+      await first.collab.whenSynced();
+      // Delivered to the reader live, with their message ids.
+      a.doc.getText('t').insert(4, 'two ');
+      await a.collab.flush();
+      a.doc.getText('t').insert(8, 'three');
+      await a.collab.flush();
+      await converged([a, first], 13);
+      await first.collab.close();
+      collabs.splice(collabs.indexOf(first.collab), 1);
+
+      // The same connection, a fresh document: the state and the replay after it fill it — none of it a "copy already delivered".
+      const again = edit(rc, topic, { readOnly: true });
+      await again.collab.whenSynced();
+      await converged([a, again], 13);
+      expect(again.text()).toBe('one two three');
+    }, 20_000);
+  }
+
+  it('⚠ covers: a state set soon after a change names the id before it; once the newest settles the leader sets it again, so a joiner replays nothing it has', async () => {
+    const a = edit(await client(), 'co.covers', { stateIntervalMs: 200, coversLagMs: 400 });
+    const watcher = await client();
+    const ids: string[] = [];
+    watcher.on('topic', 'co.covers', (m) => { if (m.id) ids.push(m.id); });
+    await watcher.subscribe('co.covers');
+    await a.collab.whenSynced();
+    for (const word of ['one', 'two', 'three']) {
+      a.doc.getText('t').insert(0, word);
+      await a.collab.flush();
+      await sleep(50);
+    }
+    await until(() => ids.length === 3, 'the watcher has the three');
+    // The interval set the state within the lag of the last change; after it, the newest id settles and the state names it.
+    await sleep(1200);
+    expect((await server.topicState('co.covers'))?.covers).toBe(ids[2]);
+  }, 20_000);
 });

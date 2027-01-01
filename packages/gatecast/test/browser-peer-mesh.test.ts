@@ -428,6 +428,49 @@ describe('PeerMesh joining', () => {
     expect(mesh.members()).toEqual([expect.objectContaining({ connectionId: 'conn-other', sender: 'other' })]);
   });
 
+  it('⚠ join() again while joining or joined is the same join: one hello, and the signals held meanwhile are kept', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => { answer = r; });
+    const hellos: unknown[] = [];
+    const transport: MeshTransport = {
+      signal: async (_topic, body) => {
+        if ((body.data as { type: string }).type === 'hello' && (body.data as { toPeer?: string }).toPeer === undefined) {
+          hellos.push(body);
+          await answered;
+          return { data: { connectionId: 'conn-me', writer: true, iceServers: [], candidates: 'none' } };
+        }
+        return { data: {} };
+      },
+    };
+    const mesh = new PeerMesh('doc.1', transport);
+    const first = mesh.join();
+    mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-other', sender: 'other', writer: true, data: { type: 'hello', peer: 'p-other' } });
+    const second = mesh.join();
+    expect(second).toBe(first);
+    answer();
+    await Promise.all([first, second]);
+    expect(hellos).toHaveLength(1);
+    expect(mesh.members()).toEqual([expect.objectContaining({ connectionId: 'conn-other' })]);
+    // Joined: the same, settled join.
+    await mesh.join();
+    expect(hellos).toHaveLength(1);
+    // After a disconnect, a join is a new one.
+    mesh.handleDisconnect();
+    await mesh.join();
+    expect(hellos).toHaveLength(2);
+    expect(mesh.state).toBe('joined');
+  });
+
+  it('a join whose hello failed leaves the mesh idle: the next join says hello again', async () => {
+    let fail = true;
+    const mesh = new PeerMesh('doc.1', { signal: async () => { if (fail) throw new Error('Not connected'); return { data: { connectionId: 'conn-me', writer: true, candidates: 'none' } }; } });
+    await expect(mesh.join()).rejects.toThrow('Not connected');
+    expect(mesh.state).toBe('idle');
+    fail = false;
+    await mesh.join();
+    expect(mesh.state).toBe('joined');
+  });
+
   it('a mesh closed while joining stays closed, and what arrived meanwhile is dropped', async () => {
     let answer!: () => void;
     const answered = new Promise<void>((r) => { answer = r; });

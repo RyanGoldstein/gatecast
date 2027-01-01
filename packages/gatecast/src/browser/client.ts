@@ -17,9 +17,12 @@ const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : u
 
 import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
 import { PeerMesh, type MeshOptions, type MeshPeer } from './peer-mesh';
+
+/** What the client needs of a topic's mesh: a `PeerMesh`, or the hub's stand-in for one run in a tab. */
+export type MeshLike = Pick<PeerMesh, 'state' | 'writer' | 'join' | 'leave' | 'handleSignal' | 'handleDisconnect' | 'close' | 'publish'>;
 import { framesMarked, isGatecastFrame, ownFrame } from './frames';
 import { formatMid, parseMid } from './mid';
-import { createDeduper, type Deduper } from './dedupe';
+import { createTopicDeduper, type TopicDeduper } from './dedupe';
 import { createTabChannel, tabChannelName, type TabChannel, type TabCopy } from './tab-channel';
 import { loadYjs, type YjsDoc, type YjsNamespace } from './yjs-loader';
 import {
@@ -380,8 +383,11 @@ function bytesForJson(message: Record<string, unknown>): Record<string, unknown>
   return { ...rest, dataBase64: bytesToBase64(bytes) };
 }
 
+/** The most topics remembered as left (`_leave`), oldest forgotten first. */
+const MAX_LEFT = 1024;
+
 /** A received message with a payload as `dataBase64` gets it as `bytes` too. */
-function withBytes(message: Record<string, unknown>): Record<string, unknown> {
+export function withBytes(message: Record<string, unknown>): Record<string, unknown> {
   if (message.bytes === undefined && typeof message.dataBase64 === 'string') {
     const bytes = base64ToBytes(message.dataBase64);
     if (bytes) return { ...message, bytes };
@@ -895,7 +901,8 @@ class MessageClient {
   private _conn: WebSocket | EventSource | null = null;
   private _connectionId: string | null = null;
   /** Peer meshes by topic — see `mesh()`. */
-  private _meshes = new Map<string, PeerMesh>();
+  /** Per topic, its mesh: a `PeerMesh`, or on a shared connection's hub the browser's member run in a tab (`_attachMesh`). */
+  private _meshes = new Map<string, MeshLike>();
   private _callbackUrl: string | null = null;
   private _messageUrl: string | null = null;
   /** The greeting said the gateway marks its own frames (`frames: 1`): `revoked`, `expired` and `signal` then need `$gatecast`. */
@@ -916,8 +923,11 @@ class MessageClient {
   /** A copy of a message already delivered (the same `mid`): its replay id, for `covers`. */
   private _onDuplicateCbs: TopicCallbackEntry[] = [];
   private _cursor = new ReplayCursor();
-  /** Each message once, however many ways it came (`dedupe.ts`). */
-  private _dedupe: Deduper = createDeduper();
+  /**
+   * Each message once per topic, however many ways it came (`dedupe.ts`);
+   * a topic left is forgotten, so joining it again delivers its replay.
+   */
+  private _dedupe: TopicDeduper = createTopicDeduper();
   /** This connection's message ids: the connection they are of, and the last sequence number. */
   private _midConnection: string | null = null;
   private _midSeq = 0;
@@ -931,6 +941,18 @@ class MessageClient {
   private _tabs: TabChannel | null = null;
   /** Subscribed topics and patterns, as matchers: where sibling tabs' copies are delivered. */
   private _subscriptions = new Map<string, (topic: string) => boolean>();
+  /**
+   * Topics and patterns `subscribe()` was called for and not `unsubscribe()`:
+   * their messages are taken from the call on (a join's state and replay come
+   * before its reply).
+   */
+  private _wanted = new Map<string, (topic: string) => boolean>();
+  /**
+   * Topics and patterns unsubscribed and not subscribed again: what still
+   * arrives for them (it was on its way) is dropped, neither delivered nor
+   * counted, so the next subscribe joins afresh.
+   */
+  private _left = new Map<string, (topic: string) => boolean>();
   /** The gateway said the peer mesh is off (`Unsupported`): collab does not try to join again. */
   private _meshOff = false;
   /** Topics whose mesh `collab()` joined itself (and leaves when it closes). */
@@ -1175,6 +1197,8 @@ class MessageClient {
     log.debug('subscribe', topic);
     // A fresh join: what the connection kept of the topic's state was an earlier subscription's.
     if (options?.fresh) this._forgetState(topic);
+    this._left.delete(topic);
+    if (!this._wanted.has(topic)) this._wanted.set(topic, _createMatcher(topic));
     return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), this._unavailableRetries).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       else this._subscribed.add(topic);
@@ -1184,6 +1208,10 @@ class MessageClient {
       if (isGap(ack)) _emit(this._onGapCbs, topic);
       this._rejoinMesh(topic);
       return ack;
+    }, (err: unknown) => {
+      // Never joined: what arrives for it is not taken.
+      if (!this._subscriptions.has(topic) && this._wanted.delete(topic)) this._leave(topic);
+      throw err;
     });
   }
 
@@ -1201,9 +1229,47 @@ class MessageClient {
     // repeat window, no kept state (a transport reconnect still resumes).
     this._subscribed.delete(topic);
     this._subscriptions.delete(topic);
+    this._wanted.delete(topic);
+    this._leave(topic);
     this._cursor.forget(topic);
     this._forgetState(topic);
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
+  }
+
+  /**
+   * `topic` (or a pattern) is left: what still arrives for it is dropped, and
+   * the message ids delivered on it (on each topic it matched that no other
+   * subscription still takes) are forgotten.
+   */
+  private _leave(topic: string): void {
+    const match = _createMatcher(topic);
+    this._left.delete(topic);
+    this._left.set(topic, match);
+    if (this._left.size > MAX_LEFT) this._left.delete(this._left.keys().next().value as string);
+    this._dedupe.forgetWhere((t) => match(t) && !this._wants(t));
+  }
+
+  /** `subscribe()` was called for a topic or pattern matching `topic`, and not undone. */
+  private _wants(topic: string): boolean {
+    for (const match of this._wanted.values()) if (match(topic)) return true;
+    return false;
+  }
+
+  /**
+   * Whether a topic message is taken: on a topic subscribed (or being
+   * subscribed), yes; on one left since, no — it was on its way; on any
+   * other (a backend's push), as always, yes.
+   */
+  private _takes(topic: string): boolean {
+    if (this._wants(topic)) return true;
+    for (const match of this._left.values()) if (match(topic)) return false;
+    return true;
+  }
+
+  /** A subscription the gateway acknowledged takes `topic`: only there are another tab's or a peer's copies delivered. */
+  private _subscribedTo(topic: string): boolean {
+    for (const match of this._subscriptions.values()) if (match(topic)) return true;
+    return false;
   }
 
   /**
@@ -1276,7 +1342,7 @@ class MessageClient {
   private _tabCopy(copy: TabCopy): void {
     const topic = copy.topic;
     if (copy.message.topic !== topic || parseMid(copy.message.mid) === undefined) return;
-    if (![...this._subscriptions.values()].some((match) => match(topic))) return;
+    if (!this._subscribedTo(topic)) return;
     const { id: _id, sender: _sender, _ref, $gatecast: _own, action: _action, ...message } = copy.message;
     const msg = Message.from(withBytes(message) as { topic: string });
     msg.via = 'tab';
@@ -1285,7 +1351,7 @@ class MessageClient {
 
   /** A topic message, once: a copy with a `mid` already delivered goes to `on('duplicate')` instead. */
   private _deliver(msg: Message): void {
-    if (msg.mid !== undefined && !this._dedupe.accept(msg.mid)) {
+    if (msg.mid !== undefined && !this._dedupe.accept(msg.topic, msg.mid)) {
       _emitTopicMessage(this._onDuplicateCbs, msg);
       return;
     }
@@ -1294,6 +1360,8 @@ class MessageClient {
 
   /** A mesh member's direct copy of its publish (`peer-mesh.ts` checked its `mid` and topic). */
   private _directCopy(message: Record<string, unknown>, _from: MeshPeer): void {
+    // As a tab's copy: only on a topic subscribed (a copy on its way when it was left is dropped).
+    if (typeof message.topic !== 'string' || !this._subscribedTo(message.topic)) return;
     const msg = Message.from(withBytes(message) as { topic: string });
     msg.via = 'direct';
     this._deliver(msg);
@@ -1336,14 +1404,32 @@ class MessageClient {
     let mesh = this._meshes.get(topic);
     if (!mesh || mesh.state === 'closed') {
       mesh = new PeerMesh(topic, {
-        // A plain object, not a Message: Message.toJSON knows nothing of `to`,
-        // and dropping it would turn every addressed signal into a broadcast.
-        signal: (t, body) => this._sendPubSub({ topic: t, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) }),
+        signal: (t, body) => this._signal(t, body),
         deliver: (message, from) => this._directCopy(message, from),
       }, options);
       this._meshes.set(topic, mesh);
     }
-    return mesh;
+    return mesh as PeerMesh;
+  }
+
+  /**
+   * Send a peer-mesh signal on `topic`; answers the gateway's reply. A plain
+   * object, not a Message: Message.toJSON knows nothing of `to`, and dropping
+   * it would turn every addressed signal into a broadcast.
+   * @internal the mesh's transport, and the shared connection's hub
+   */
+  _signal(topic: string, body: { to?: string; data: Record<string, unknown> }): Promise<unknown> {
+    return this._sendPubSub({ topic, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) });
+  }
+
+  /**
+   * The shared connection's hub: `topic`'s mesh is the browser's one member,
+   * run in a tab (`shared/hub.ts`). Signals for it, a disconnect, a rejoin and
+   * `direct` publishes go to `mesh`; undefined removes it.
+   * @internal
+   */
+  _attachMesh(topic: string, mesh: MeshLike | undefined): void {
+    if (mesh) this._meshes.set(topic, mesh); else this._meshes.delete(topic);
   }
 
   /** Route a peer-mesh signal to its mesh. True when `data` was one. */
@@ -1986,7 +2072,8 @@ class MessageClient {
       log.debug('topic message', data.topic);
       const msg = Message.from(data as { topic: string });
       msg.via = 'server';
-      if (this._cursor.accept(msg.topic, msg.id)) this._deliver(msg);
+      // Not on a topic left meanwhile: neither delivered nor counted, so the next subscribe is a fresh join.
+      if (this._takes(msg.topic) && this._cursor.accept(msg.topic, msg.id)) this._deliver(msg);
     }
 
     // Decode base64-wrapped non-JSON responses
@@ -2428,6 +2515,7 @@ export function collabHost(
     onConnect: (handler) => client.on('connect', handler),
     onDisconnect: (handler) => client.on('disconnect', handler),
     onError: (handler) => client.on('error', handler),
+    onRevoked: (handler) => client.on('revoked', handler),
     siblings,
     release,
   };
@@ -2455,7 +2543,7 @@ export function embeddedYjs(): Promise<{ adapter: CollabAdapter; doc: YjsDoc; Y:
 export { MessageClient, Message, Channel, PeerMesh, TopicLeadership, TopicPresence, Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, CoversTracker, coversTracker };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
-export { createDeduper, type Deduper, type DeduperOptions } from './dedupe';
+export { createDeduper, createTopicDeduper, type Deduper, type DeduperOptions, type TopicDeduper, type TopicDeduperOptions } from './dedupe';
 export { createTabChannel, tabChannelName, type TabChannel, type TabCopy } from './tab-channel';
 export { formatMid, parseMid, MID_FIELD } from './mid';
 export { loadYjs, setYjsLoader, scriptYjsLoader, type YjsNamespace, type YjsDoc } from './yjs-loader';

@@ -55,7 +55,7 @@ The example is three files:
 
    - **`baseUrl` is required.** `connect()` without one only logs a warning and does nothing.
    - **`from`** is the sending connection; **`sender`** is its *verified* principal — empty when the route is unauthenticated. Key per-peer state on `from`, show `sender` to users.
-   - **One browser, one member.** `MessageClient.init()` shares a single connection across all of a browser's tabs (a SharedWorker), so the tabs are one mesh member and never see each other. That is usually what an application wants. To make each tab its own member — as the example does — construct `new MessageClient({ … })` instead.
+   - **One browser, one member.** `MessageClient.init()` shares a single connection across all of a browser's tabs (a SharedWorker, a frame or a leader tab), so the browser is ONE mesh member and its tabs never see each other as members. `client.mesh(topic)` has the same API there: the first tab that joins runs the member (WebRTC needs a page), every tab sees its state, `peers` and messages, any tab may `send`, direct copies reach every tab subscribed, and when that tab closes the next one takes the member over (docs/SHARED-CONNECTION.md, "The peer mesh"). That is usually what an application wants. To make each tab its own member — as the example does — construct `new MessageClient({ … })` instead.
 
 ## Read-only members
 
@@ -78,7 +78,8 @@ client.on('topic', 'doc.42', (msg) => draw(msg.data, msg.via));   // via: 'direc
 - **Ephemeral too.** `{ direct: true, ephemeral: true }` is the direct copies plus the normal ephemeral publish (live only, never recorded). It is not the mesh's `send()`: a publish reaches subscribers that never joined the mesh, and the gateway authorizes and rate-limits it as any publish.
 - **What it costs.** The gateway still sends its copy to every subscriber, so a direct publish saves latency, not gateway bandwidth: members reached directly drop the second copy themselves.
 - **Collaborative editing uses it.** `client.collab(topic)` joins the topic's mesh where the gateway offers one and publishes its updates with `direct: true` (docs/LEADERSHIP.md, "Collaborative editing").
-- **Routes and round trips.** `mesh.peers` lists each member with its `route` — `'direct'` (an open channel) or `'relayed'` (through the gateway) — and `rttMs`, the round trip last measured over its channel: a ping when the channel opens, and `await mesh.measure(timeoutMs)` pings every member now.
+- **Routes and round trips.** `mesh.peers` lists each member with its `route` — `'direct'` (an open channel) or `'relayed'` (through the gateway) — and `rttMs`, the round trip last measured over its channel: a ping when the channel opens, and `await mesh.measure(timeoutMs)` pings every member now. `mesh.on('peers', fn)` is called with the list whenever it changes (a member came, went or changed route, or a round trip was measured).
+- **On the shared connection** the browser's one member sends and receives direct copies for every tab: a tab's `publish(…, { direct: true })` goes out over the member's channels, whichever tab runs it, and a direct copy the member receives reaches every tab subscribed to the topic, once (docs/SHARED-CONNECTION.md, "The peer mesh").
 - **The channel frames.** Besides `{ data }` (`mesh.send`), a member sends `{ pub: message }` (a direct copy), `{ ping: n }` and `{ pong: n }`. A member says it takes them with `pub: 1` in its `hello`, `offer` and `answer`; a member that does not say so (an older client) gets no direct copies, only the gateway's.
 - **Joining at once.** A member's `hello` can arrive before the gateway's answer to this member's own; it is kept and handled once joined, so two members joining at the same moment still meet.
 
@@ -123,6 +124,6 @@ What the deployment has to get right:
 ## Troubleshooting
 
 - **Peers show `relayed`, never `direct`.** Expected with `none` or `direct: false`, and across NATs or routed segments with `lan` (see *Corporate networks*). With `all`: check that STUN is reachable over UDP and that the source address is preserved (above). Symmetric NATs and strict firewalls always fall back to the relay.
-- **No `peer` events at all.** Both members must subscribe to the topic before `mesh.join()`, and both must be separate connections (see *One browser, one member*).
+- **No `peer` events at all.** Both members must subscribe to the topic before `mesh.join()`, and both must be separate connections: two tabs of one browser on the shared connection are one member (see *One browser, one member*).
 - **`mesh.send` throws.** The member is read-only — `onTopicAuth` denied its publish.
 - **A revoked user still receives.** It should not: revocation sends `bye` and members close their channels. If it does, the revocation did not reach the gateway that holds the connection — check the pub-sub transport between instances.
