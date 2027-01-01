@@ -1,0 +1,259 @@
+packages/gatecast/src/presence.ts
+  s_c839e404d51af9::t_a8e14593388108 1-234
+  s_c839e404d51af9::t_be9842d89b68f4 235-236
+packages/gatecast/src/presence-rules.ts
+  s_c839e404d51af9::t_606305d1e1af7c 1-180
+  s_c839e404d51af9::t_d194738366ac9d 181
+crates/gatecast-proxy/src/presence.rs
+  s_c839e404d51af9::t_037e5dccb24d95 1-411
+packages/gatecast/src/browser/covers.ts
+  s_c839e404d51af9::t_3c512efbdf008b 1-103
+packages/gatecast/test/client-presence-live.test.ts
+  s_c839e404d51af9::t_e69b9aa6b33036 1-156
+  s_c839e404d51af9::t_2a4e553ee87a49 157-160
+packages/gatecast/test/client-presence.test.ts
+  s_c839e404d51af9::t_a6cb83e91e8abf 1-199
+  s_c839e404d51af9::t_0f943256a26cd9 200
+docs/PRESENCE.md
+  s_c839e404d51af9::t_4d5c06763a2818 1-105
+packages/gatecast/test/cross-runtime/frame-forgery.parity.test.ts
+  s_c839e404d51af9::t_57b2d796c99e57 1-229
+  s_c839e404d51af9::t_938483ea2d5672 230-360
+packages/gatecast/src/browser/ice-candidates.ts
+  s_c839e404d51af9::t_03f18358149266 1-86
+  s_c839e404d51af9::t_f1cf3fa8a32a0d 87-88
+packages/gatecast/src/browser/presence.ts
+  s_c839e404d51af9::t_8a117e8bc828ad 1-238
+  s_c839e404d51af9::t_7307000b4f70f9 239-240
+packages/gatecast/src/browser/collab-codec.ts
+  s_c839e404d51af9::t_d9b753aec8bd04 1-114
+crates/gatecast-core/src/presence.rs
+  s_c839e404d51af9::t_5421f2ff788c2e 1-251
+packages/gatecast/test/presence.test.ts
+  s_c839e404d51af9::t_a1e88697af53dd 1-272,276-278
+  s_c839e404d51af9::t_1a89b2e5f49170 273-275,279-286
+CHANGELOG.md
+  s_c839e404d51af9::t_dd9abdd4b92109 17-23
+PARITY.md
+  s_c839e404d51af9::t_829e0638d5718d 109-114,130
+crates/gatecast-core/src/by_reference.rs
+  s_c839e404d51af9::t_2171f25e1e55c3 96
+crates/gatecast-core/src/cluster.rs
+  s_c839e404d51af9::t_5e56297c86e464 46-48,50
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_51a941b4da940c 164-165
+crates/gatecast-core/src/frames.rs
+  s_c839e404d51af9::t_917bd38c533415 1-125
+crates/gatecast-core/src/json.rs
+  s_c839e404d51af9::t_5097941067c98b 154-160,164,179,182-184,202,218,232,241,356-382
+crates/gatecast-core/src/leadership.rs
+  s_c839e404d51af9::t_93d54746862fd0 471-480,487,496
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_25812274018764 27,58
+crates/gatecast-core/src/peer_mesh.rs
+  s_c839e404d51af9::t_3c35a261e33f7e 85-212
+crates/gatecast-core/src/replay.rs
+  s_c839e404d51af9::t_7a2551e225fc73 105-111
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_ed64cd4f70ad9f 284-286,316
+crates/gatecast-core/tests/ephemeral.rs
+  s_c839e404d51af9::t_7b48ee10475be6 1-19
+crates/gatecast-core/tests/frames.rs
+  s_c839e404d51af9::t_86d2c2c83f5669 1-145
+crates/gatecast-core/tests/peer_mesh_candidates.rs
+  s_c839e404d51af9::t_306afa4c8b52d0 1-73
+crates/gatecast-core/tests/presence.rs
+  s_c839e404d51af9::t_22eec1382d69bb 1-126
+crates/gatecast-napi/src/lib.rs
+  s_c839e404d51af9::t_43b591338f3cb9 843-870
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_37d8254ce5c65e 110-111,132,137-144,391-424,428-474,951-953,1183-1184,1357-1363,1427,1431-1433,1480-1485,1490-1491,1677,1713,1738-1742,1832-1836,2034-2036,2126-2127,2163,2332-2334,2618-2645,2680-2683,2689-2693,2965-2982,3074-3075,3091
+crates/gatecast-proxy/src/functions.rs
+  s_c839e404d51af9::t_9d7ac150bf415f 137-142,645-670
+crates/gatecast-proxy/src/leadership.rs
+  s_c839e404d51af9::t_96572ae3fc1478 23,544
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_dd78e1d48cb4ce 34,2963-2969
+crates/gatecast-proxy/src/replay.rs
+  s_c839e404d51af9::t_6597b48a0c16a7 17,191-195
+crates/gatecast-proxy/src/websocket.rs
+  s_c839e404d51af9::t_d5be3fd70f6a93 237,244-245,413-414,801-806
+crates/gatecast-proxy/tests/ephemeral.rs
+  s_c839e404d51af9::t_a3d6808319d9f6 1-46
+crates/gatecast-proxy/tests/leadership.rs
+  s_c839e404d51af9::t_599c08399a93b1 164,402,417,470,478,481,570,582,665,674,682,926,978,998,1017
+crates/gatecast-proxy/tests/presence.rs
+  s_c839e404d51af9::t_499deaafbd9b3e 1-248
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_ae8b54af73f4c4 315,317,777,800-802,817-819,1348,1373-1375,1413-1415,1600-1630
+docs/BY-REFERENCE.md
+  s_c839e404d51af9::t_61195bcb457a24 29,32-33,77
+docs/LEADERSHIP.md
+  s_c839e404d51af9::t_b49adbde08fc7d 105,113,125,244-245,248-268,292-314,317,344-345,360-368
+docs/PEER-MESH.md
+  s_c839e404d51af9::t_b26653913b0657 38,68-70,73-90,94,104
+docs/REPLAY.md
+  s_c839e404d51af9::t_a73da100d804d8 29-36
+docs/SHARED-CONNECTION.md
+  s_c839e404d51af9::t_6f031648b4e3b7 94-96,115-132
+packages/gatecast/README.md
+  s_c839e404d51af9::t_98003e9c6710e0 821,834-835,1333-1334,1447,1490-1499,2321-2326,2350-2357,2381-2390,2428-2430,2438-2471
+packages/gatecast/src/attach.ts
+  s_c839e404d51af9::t_135efabc82f286 104-107
+packages/gatecast/src/attached.ts
+  s_c839e404d51af9::t_cd6b98677e21bc 23-24,26
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_f289d2752f73c2 20,25-27,150,191-197,201,254,328-334,339-340,342-343,415-456,490-513,731-732,768,869-870,896-899,1141,1182,1221-1264,1486-1494,1652,1740,1782-1784,1788,1793,1796,1835,1864,2248,2254-2255
+packages/gatecast/src/browser/collab.ts
+  s_c839e404d51af9::t_61c2ecd2a1fb2c 22,24-27,69-82,153,178-184,206-210,222,307-318,328,396,405-421,423-462,465,467,481,483,504-508,540-544,626-630,633,659,669-671,687-689,718
+packages/gatecast/src/browser/global.ts
+  s_c839e404d51af9::t_419b61804e21dc 11-12,19,101-110
+packages/gatecast/src/browser/index.ts
+  s_c839e404d51af9::t_62652fc23a8562 31
+packages/gatecast/src/browser/peer-mesh.ts
+  s_c839e404d51af9::t_c03549d6aaccca 20-23,31-34,59-64,112,138,142-144,146-148,260-261,266,282,302,318,323,330,338-340,380,393-398
+packages/gatecast/src/browser/shared/hub.ts
+  s_c839e404d51af9::t_99a5f48bd7a101 28-29,33,75-86,101,104-108,284-311,332-349,356-357,376-378,405-406,425,427,510-511,513
+packages/gatecast/src/browser/shared/protocol.ts
+  s_c839e404d51af9::t_92ca57d64f1a5f 9,39-43,52-54,64-65,82-83
+packages/gatecast/src/browser/shared/shared-client.ts
+  s_c839e404d51af9::t_5f8590f7361a0b 7,12-13,56-60,63-64,139-142,188-189,229,244-296,416-419,427-431
+packages/gatecast/src/by-reference-rules.ts
+  s_c839e404d51af9::t_0e84c610d89664 12,98
+packages/gatecast/src/cluster-route.ts
+  s_c839e404d51af9::t_d8f3a382e29843 38-40,44-45
+packages/gatecast/src/connections.ts
+  s_c839e404d51af9::t_c2aa0a676e7ec5 2,8,75,225-226
+packages/gatecast/src/create-server.ts
+  s_c839e404d51af9::t_21fe300b33ce9f 38,82-87,94-95,185-186
+packages/gatecast/src/frames.ts
+  s_c839e404d51af9::t_6b41c9d6c4a10b 1-103
+packages/gatecast/src/functions.ts
+  s_c839e404d51af9::t_489ccb0313413a 27,168-169
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_ae6c8c2018e7bc 515-522
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_5931fd31f90e5e 13,174,190-197
+packages/gatecast/src/leadership-rules.ts
+  s_c839e404d51af9::t_de4bd2a7410b3a 12,371-375,378,383
+packages/gatecast/src/leadership.ts
+  s_c839e404d51af9::t_4890b2fbe9e0ea 27,442
+packages/gatecast/src/peer-mesh.ts
+  s_c839e404d51af9::t_b85d6fdc7b7baa 5,7-9,62-70,72,115-118,121,188-189,199-200
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_eaed408fc59e72 68-69
+packages/gatecast/src/pubsub-handler.ts
+  s_c839e404d51af9::t_e637f85fecd3aa 10,33-34,88,90-91,235-240,361-364,428,430,535-536,539,542,620-658,720-722
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_23ad47663a5d92 76-77,83-92,154-198,233-238,268-269,306-307,309-310,327-328,538-558,581-592
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_fc4a3a1274b83b 213
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_a0646222472771 72,105-106,707-709,852-857,1522-1531,1538-1540,1563-1569,1670,1685,2315,2446-2447,2486,2693-2701
+packages/gatecast/src/server/index.ts
+  s_c839e404d51af9::t_345c1179bc11e7 62-65,67,69-76,80
+packages/gatecast/src/sse.ts
+  s_c839e404d51af9::t_f07441f023ab5b 10,63
+packages/gatecast/src/topics.ts
+  s_c839e404d51af9::t_142a962a4a2ab2 7,353
+packages/gatecast/src/ws.ts
+  s_c839e404d51af9::t_cb57f7a6fef6c0 27,179,544-545
+packages/gatecast/test/attach.test.ts
+  s_c839e404d51af9::t_099592f958916b 117-119
+packages/gatecast/test/browser-peer-mesh.test.ts
+  s_c839e404d51af9::t_48fcd0a51774de 13,24,87-90,93,95-96,105,132,137,204-263
+packages/gatecast/test/client-collab-live.test.ts
+  s_c839e404d51af9::t_3b955eecb51254 279-311
+packages/gatecast/test/client-collab.test.ts
+  s_c839e404d51af9::t_5d7c0fbe9e5aec 70,164-169,235,253,262,272,307,343,352,364,373,458,486,512
+packages/gatecast/test/client-frames.test.ts
+  s_c839e404d51af9::t_f505ec685cb531 1-115
+packages/gatecast/test/client-leadership-live.test.ts
+  s_c839e404d51af9::t_4e8d978faad453 193-215
+packages/gatecast/test/client-leadership.test.ts
+  s_c839e404d51af9::t_528c043b6a110f 9-10,103,108-110,130,137,170,224,277,323,360,383,442,459,514-515,532,534-537,591-717
+packages/gatecast/test/collab-codec.test.ts
+  s_c839e404d51af9::t_336388689cfb7c 1-54
+packages/gatecast/test/conformance/peer-mesh.conformance.test.ts
+  s_c839e404d51af9::t_f958d660dabfa5 13,15,23-26,28-33,91-112
+packages/gatecast/test/cross-runtime/graphql-ws.parity.test.ts
+  s_c839e404d51af9::t_dc2e29ebbd390f 78-80
+packages/gatecast/test/cross-runtime/leadership.parity.test.ts
+  s_c839e404d51af9::t_95a307515b59c6 300,315,327,329,347,349,458,466,480,493,497,506,510,567,705
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_ba9616a4f4fecf 119-125,128-133,266-269
+packages/gatecast/test/cross-runtime/presence.parity.test.ts
+  s_c839e404d51af9::t_cc72ec4ad0372f 1-299
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_eaf0974f47e9ab 275-277
+packages/gatecast/test/cross-runtime/replay.parity.test.ts
+  s_c839e404d51af9::t_983cbf3a40890a 181-201
+packages/gatecast/test/ephemeral.test.ts
+  s_c839e404d51af9::t_2cefe09c6502cb 1-39
+packages/gatecast/test/fixtures/by-reference.json
+  s_c839e404d51af9::t_bbd3058f8cb570 201,208,216
+packages/gatecast/test/fixtures/ephemeral.json
+  s_c839e404d51af9::t_074a8f883ef2cb 1-13
+packages/gatecast/test/fixtures/frames.json
+  s_c839e404d51af9::t_a457a9bed96533 1-361
+packages/gatecast/test/fixtures/leadership.json
+  s_c839e404d51af9::t_a2621fd1e39fda 2143,2163,2181,2202,2214,2222,2241,2318
+packages/gatecast/test/fixtures/peer-mesh-candidates.json
+  s_c839e404d51af9::t_b70a95b4ff4c5d 1-703
+packages/gatecast/test/fixtures/presence.json
+  s_c839e404d51af9::t_6978291aa6a3b2 1-684
+packages/gatecast/test/frames.test.ts
+  s_c839e404d51af9::t_6b7ee9d66f8a14 1-190
+packages/gatecast/test/helpers/gap-joiners.ts
+  s_c839e404d51af9::t_1f9d1f3f86f9d7 80,134
+packages/gatecast/test/leadership-redis-live.test.ts
+  s_c839e404d51af9::t_b287edd679b252 123,173,179
+packages/gatecast/test/leadership.test.ts
+  s_c839e404d51af9::t_6ca4cc1a872ba3 214,217,223,299,301,430,556,641,652,655,718,732,749,827-828
+packages/gatecast/test/peer-mesh-candidates.test.ts
+  s_c839e404d51af9::t_1899b20f56b06c 1-46
+packages/gatecast/test/peer-mesh.test.ts
+  s_c839e404d51af9::t_a94d08c29d7ed9 101-124,156-157,164,167-168,171,174-175
+packages/gatecast/test/presence-rules.test.ts
+  s_c839e404d51af9::t_ae1580c6dc711d 1-61
+packages/gatecast/test/pubsub-revocation.test.ts
+  s_c839e404d51af9::t_5c16f2ecd03513 63-66
+packages/gatecast/test/replay.test.ts
+  s_c839e404d51af9::t_377c462b7a3b08 124-162
+packages/gatecast/test/server-messaging.test.ts
+  s_c839e404d51af9::t_d41fe44ba99331 134-147
+packages/gatecast/test/topic-auth-decisions.test.ts
+  s_c839e404d51af9::t_1c1706618cc9ce 163,180-181
+packages/gatecast/test/types/client-compat.ts
+  s_c839e404d51af9::t_c17713d0c084f9 36-51
+scripts/gen-by-reference-fixture.mjs
+  s_c839e404d51af9::t_db2a0008a69499 14,53-54,56,59-68,104
+scripts/gen-frames-fixture.mjs
+  s_c839e404d51af9::t_66d54d691ee374 1-110
+scripts/gen-presence-fixture.mjs
+  s_c839e404d51af9::t_0557d92ab42b49 1-52
+crates/gatecast-core/src/rpc.rs
+  s_c839e404d51af9::t_c5942eb13dfbaf 150-151
+packages/gatecast/src/browser/frames.ts
+  s_c839e404d51af9::t_236a5c979cc8a2 1-36
+packages/gatecast/src/browser/leadership.ts
+  s_c839e404d51af9::t_c427d354cbc630 12,52-58,61-63,69-71,131-136,144,191-230,236-239,243-263,271-272
+packages/gatecast/src/replay.ts
+  s_c839e404d51af9::t_6747b9d421aa20 17,305-313,317-318,320-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3080e9ceabf47c1518cd9a71d4daaadee01a6509",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
