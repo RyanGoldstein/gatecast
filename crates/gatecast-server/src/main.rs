@@ -202,6 +202,8 @@ struct Served {
     client: Option<String>,
     worker: Option<String>,
     types: Option<String>,
+    /// The embedded Yjs (`dist/served/yjs.js`), served at `{prefix}/yjs.js`.
+    yjs: Option<String>,
     connection_path: String,
 }
 
@@ -256,6 +258,18 @@ fn control_plane(
                 "gatecast-server: invalid configuration — clientBundle and workerBundle go together"
             );
             std::process::exit(2);
+        }
+    }
+    if let Some(yjs) = served.yjs {
+        match std::fs::read(&yjs) {
+            Ok(bytes) => {
+                gatecast_core::dp_info!("gatecast-server:   embedded Yjs: {yjs}");
+                plane = plane.with_yjs_bundle(bytes);
+            }
+            Err(err) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — embedded Yjs unreadable: {err}");
+                std::process::exit(2);
+            }
         }
     }
     if let Some(types) = served.types {
@@ -545,6 +559,7 @@ async fn main() {
                     client: env("CLIENT_BUNDLE"),
                     worker: env("WORKER_BUNDLE"),
                     types: env("CLIENT_TYPES"),
+                    yjs: env("YJS_BUNDLE"),
                     connection_path: env("CONNECTION_PATH").unwrap_or_else(|| "/".into()),
                 },
             ));
@@ -939,6 +954,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                 client: config.control.client_bundle.clone(),
                 worker: config.control.worker_bundle.clone(),
                 types: config.control.client_types.clone(),
+                yjs: config.control.yjs_bundle.clone(),
                 connection_path: config.control.connection_path.clone(),
             },
         ));

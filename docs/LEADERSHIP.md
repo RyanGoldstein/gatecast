@@ -327,12 +327,20 @@ collab.on('synced', ({ state, isLeader }) => { if (state === 'none' && isLeader)
 
 The route needs the topic led with state, and replay: `leadership: { topics: { 'doc.*': { state: true } } }`, `replay: true` (or `replay.topics` naming them); `messaging: { byReference }` for documents larger than a frame.
 
+**With no adapter**, `client.collab(topic, options?)` uses Yjs, loaded on demand (`loadYjs()`), and makes the `Y.Doc` itself: `collab.doc` and `collab.Y` (its Yjs module) once `await collab.ready` resolved. Nothing is subscribed until then; if Yjs cannot be loaded, `ready` and `whenSynced()` reject and `on('error')` says why. Neither `client.js` nor `worker.js` contains Yjs:
+
+- the served script loads `<prefix>/yjs.js` from its gateway (a `<script>` element; `importScripts` in a worker), a separate asset built with the package (yjs and lib0, minified, their MIT notices at the top) and served by both runtimes as `client.js` is — a redirect to `yjs.<hash>.js`, that one cached for a year (gatecast-server: `control.yjsBundle`, the file, or `YJS_BUNDLE`);
+- `gatecast/client` imports `gatecast/yjs`, which re-exports the `yjs` dependency, so the app's bundler resolves the one Yjs in its `node_modules` and splits it into a chunk of its own.
+
+⚠ **One copy of Yjs.** A page with two copies of Yjs breaks its `instanceof` checks (Yjs warns "Yjs was already imported"). An app that imports Yjs itself — for its editor bindings, say — passes its own document, `client.collab(topic, yjsAdapter(Y, doc))`, or sets `setYjsLoader(() => Promise.resolve(Y))` so `collab(topic)` uses its copy.
+
 ### What it does
 
 - **Local changes** (the adapter's `onUpdate`) are batched for `batchMs` (50), merged (`mergeUpdates`) and published on the topic as bytes with `contentType: 'application/vnd.gatecast.collab'` (`COLLAB_CONTENT_TYPE`): a binary payload on a binary socket, `dataBase64` on a JSON one. One publish is in flight at a time; a failed one is put back and goes with the next.
 - **Others' changes** on the topic with that content type are applied (`applyUpdate`). Every message on the topic still reaches the app's own `on('topic')` listeners, collab updates included (they can filter on `contentType`); collab ignores everything else.
 - **The state** sent to a joiner is applied (`applyState`), then the replay after its `covers`. The leader sets it (`encodeState`) when asked (`stateWanted`), when it takes over, every `stateIntervalMs` (30 000) while the document changed, and on `close()`; never with `readOnly`.
 - **Resume and gaps are the gateway's.** After a reconnect collab subscribes again from the last id it received: the replay after it, or a gap, after which it waits for the next state as a joiner does.
+- **The fastest route.** Where the gateway offers a peer mesh (docs/PEER-MESH.md), collab joins the topic's mesh once subscribed (read-only for a reader; quietly not at all with no mesh, on a binary socket, or where the app opened its own mesh on the topic) and publishes its updates with `direct: true`: members with an open channel apply them at once, from a writer only and with its own message id. The gateway's copy still goes to every subscriber and is recorded; it arrives as a duplicate (same `mid`) and is not applied again.
 
 ### Joining and `synced`
 
@@ -354,6 +362,8 @@ A joiner sent `state: null`, or whose reply says `gap: true`, waits (above, "Wai
 A state must cover only messages it contains. If `covers` named an id whose message is not yet in the document, a joiner would be sent the state, then the replay after that id, and that message would be in neither. Too old is harmless: the replay re-sends a few updates the state already has, and applying a CRDT update twice changes nothing. So collab errs old.
 
 It names the last replay id, in arrival order, that arrived at least `coversLagMs` (1000) before the state is encoded. The candidates are the ids of messages received on the topic, the ids in its own publishes' acks (`data.id`), and, on the shared connection, the ids of sibling tabs' publishes the hub hands over. A state that was applied counts as covering its own `covers` at once.
+
+**Copies that came first.** An update can arrive first by a direct or tab copy, which carries no replay id. Its id comes with the gateway's copy, which collab drops as a duplicate (`on('duplicate')`) but still counts: in arrival order after the update was applied, and as of when the gateway's copy arrived, exactly as if it had been the one applied. The rule above holds unchanged, because an id is counted only when its message is in the document and only from the gateway's own delivery.
 
 Why that is never too new: a replay id is given when the message is recorded, and it reaches every subscriber in recording order on one instance. Across instances, a message recorded before another can arrive after it, but only by the time the transport takes between instances (δ). So when id *X* arrived more than `coversLagMs` ≥ δ ago, every message recorded before *X* has arrived too and is in the document. If no id has settled yet but some have arrived, the set waits until the first one settles (at most `coversLagMs`); with no ids at all, `covers` is `''`, which replay does not know: a joiner is sent the state and a gap, and waits for the next one (above). Raise `coversLagMs` if the transport between your instances can take longer than a second.
 
@@ -379,7 +389,7 @@ Ephemeral messages on the topic (docs/REPLAY.md, "Ephemeral messages") are never
 
 The tabs share one connection, so one leadership. Each tab keeps its own document:
 
-- a tab's publishes reach the other tabs through the hub, with their replay ids;
+- a tab's publishes reach the other tabs through the hub: at once where the connection is a writer, and again with their replay ids (counted for `covers`, not applied twice);
 - the first tab that opened collab on the topic answers for the browser's leadership (sets the state, answers `stateWanted`). When it closes, the next tab answers;
 - a tab opened later asks the other tabs for their document, since the connection is already subscribed and the gateway sends it nothing new.
 

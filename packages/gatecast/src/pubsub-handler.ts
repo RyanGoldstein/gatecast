@@ -31,7 +31,7 @@ import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
 import { getLeadership } from './leadership.js';
 import { getPresence } from './presence.js';
-import { echoCopy } from './frames.js';
+import { echoCopy, stampMid } from './frames.js';
 import { DEFAULT_HOLD_MAX, frameIds, joinWaits, joinWithState, wireLeader, type ReplayRead, type TopicState, type WireLeader } from './leadership-rules.js';
 import { dropHold, holdLive, pushLive, releaseLive } from './join-hold.js';
 
@@ -534,7 +534,9 @@ async function handlePublish(
       // themselves.
       // Recorded and delivered without the publisher's `_ref` (`contentMessage`):
       // only its own echo carries it, for the publishing tab to know its own.
-      const message = recordForReplay(topic, stampPublish(published, topic, principal?.id));
+      // Its message id (`mid`) is kept only when it names this connection
+      // (`stampMid`): nobody publishes under another connection's ids.
+      const message = recordForReplay(topic, stampMid(stampPublish(published, topic, principal?.id), id));
       const messageStr = JSON.stringify(message);
       const echoStr = echo ? JSON.stringify(echoCopy(message, _ref)) : messageStr;
 

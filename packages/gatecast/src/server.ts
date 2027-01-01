@@ -3456,13 +3456,14 @@ async function tryControlSurface(
       res.end(frameHtml(`worker.${bundles.hashes.worker}.js`));
       return true;
     }
-    const current = bundle.types ? bundles.hashes.types : bundles.hashes[bundle.endpoint];
+    const current = bundle.yjs ? bundles.hashes.yjs : bundle.types ? bundles.hashes.types : bundles.hashes[bundle.endpoint];
+    // `client.js` and `yjs.js` (the embedded Yjs) redirect to their versioned URLs.
     if (bundle.endpoint === 'client' && !bundle.types && bundle.hash === undefined) {
-      res.writeHead(302, { Location: `client.${current}.js`, 'Cache-Control': BUNDLE_REDIRECT_CACHE });
+      res.writeHead(302, { Location: `${bundle.yjs ? 'yjs' : 'client'}.${current}.js`, 'Cache-Control': BUNDLE_REDIRECT_CACHE });
       res.end();
       return true;
     }
-    const body = bundle.types ? bundles.clientTypes : bundle.endpoint === 'client' ? bundles.clientJs : bundles.workerJs;
+    const body = bundle.yjs ? bundles.yjsJs : bundle.types ? bundles.clientTypes : bundle.endpoint === 'client' ? bundles.clientJs : bundles.workerJs;
     const headers: Record<string, string> = {
       'Content-Type': bundle.types ? 'application/typescript; charset=utf-8' : 'application/javascript',
       'Cache-Control': bundle.hash === undefined ? BUNDLE_SHORT_CACHE : bundle.hash === current ? BUNDLE_IMMUTABLE_CACHE : 'no-cache',
@@ -3470,7 +3471,7 @@ async function tryControlSurface(
     };
     // `X-TypeScript-Types`: where the script's types are, for tools that
     // follow it (Deno); resolved against the script's own URL.
-    if (bundle.endpoint === 'client' && !bundle.types) headers['X-TypeScript-Types'] = `./client.${bundles.hashes.types}.d.ts`;
+    if (bundle.endpoint === 'client' && !bundle.types && !bundle.yjs) headers['X-TypeScript-Types'] = `./client.${bundles.hashes.types}.d.ts`;
     res.writeHead(200, headers);
     res.end(body);
     return true;

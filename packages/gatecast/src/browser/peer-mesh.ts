@@ -29,6 +29,7 @@
  */
 
 import { CANDIDATE_POLICIES, candidateAllowed, filterSdp, type CandidatePolicy } from './ice-candidates';
+import { parseMid } from './mid';
 
 export type { CandidatePolicy } from './ice-candidates';
 
@@ -53,6 +54,14 @@ export interface MeshPeer {
   direct: boolean;
 }
 
+/** A member and how it is reached (`mesh.peers`). */
+export interface MeshPeerRoute extends MeshPeer {
+  /** `direct`: an open data channel; `relayed`: through the gateway. */
+  route: 'direct' | 'relayed';
+  /** The last round trip measured over its channel (a ping), in ms; undefined until one is. */
+  rttMs?: number;
+}
+
 export interface MeshOptions {
   /** Override the ICE servers the proxy hands out on join. */
   iceServers?: RTCIceServer[];
@@ -66,9 +75,16 @@ export interface MeshOptions {
   RTCPeerConnection?: typeof RTCPeerConnection;
 }
 
-/** What the mesh needs from the client: one way to send a signal. */
+/** What the mesh needs from the client: one way to send a signal, and where direct copies of publishes go. */
 export interface MeshTransport {
   signal(topic: string, body: { to?: string; data: Record<string, unknown> }): Promise<unknown>;
+  /**
+   * A writer's direct copy of a publish on this topic (`publish(…, { direct:
+   * true })`), already checked: its `mid` is the sending connection's, its
+   * topic the mesh's. The client delivers it (`via: 'direct'`) and drops the
+   * gateway's copy by `mid`.
+   */
+  deliver?(message: Record<string, unknown>, from: MeshPeer): void;
 }
 
 type SignalIn = {
@@ -83,6 +99,11 @@ type SignalIn = {
 
 interface PeerState extends MeshPeer {
   peerId?: string;
+  /** It takes direct copies of publishes and pings (its hello, offer or answer said `pub: 1`). */
+  pub?: boolean;
+  rttMs?: number;
+  /** Pings sent and not answered: id → when. */
+  pings?: Map<number, number>;
   pc?: RTCPeerConnection;
   channel?: RTCDataChannel;
   /**
@@ -94,6 +115,9 @@ interface PeerState extends MeshPeer {
 }
 
 type Listener<T> = (value: T) => void;
+
+/** This client's channel frames beyond `{ data }`: `pub` (a publish's direct copy), `ping`, `pong`. Said in hello, offer and answer. */
+const PUB = 1;
 
 const randomId = (): string =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
@@ -110,8 +134,12 @@ export class PeerMesh {
   writer = false;
   private iceServers: RTCIceServer[] = [];
   private candidates: CandidatePolicy = 'all';
-  private readonly peers = new Map<string, PeerState>();
+  private readonly byKey = new Map<string, PeerState>();
   private readonly listeners = { message: [] as Listener<MeshMessage>[], peer: [] as Listener<MeshPeer & { state: 'joined' | 'direct' | 'relayed' | 'left' }>[] };
+  private pingSeq = 0;
+  /** Signals that arrived while joining (another member's hello can overtake this one's answer): handled once joined. */
+  private early: SignalIn[] = [];
+  private readonly rttWaiters: (() => void)[] = [];
 
   constructor(
     topic: string,
@@ -134,9 +162,14 @@ export class PeerMesh {
   async join(): Promise<void> {
     if (this.state === 'closed') throw new Error('mesh is closed');
     this.state = 'joining';
-    const res = (await this.transport.signal(this.topic, { data: { type: 'hello', peer: this.peerId } })) as {
-      data?: { connectionId?: string; writer?: boolean; iceServers?: RTCIceServer[]; candidates?: CandidatePolicy };
-    };
+    this.early = [];
+    let res: { data?: { connectionId?: string; writer?: boolean; iceServers?: RTCIceServer[]; candidates?: CandidatePolicy } };
+    try {
+      res = (await this.transport.signal(this.topic, { data: { type: 'hello', peer: this.peerId, pub: PUB } })) as typeof res;
+    } catch (err) {
+      this.early = [];
+      throw err;
+    }
     this.connectionId = res.data?.connectionId ?? null;
     this.writer = res.data?.writer === true;
     // A policy this client does not know is taken as `none`: relay only.
@@ -146,7 +179,11 @@ export class PeerMesh {
     // let alone sent. `private` uses them (an internal STUN server) and
     // filters what they find.
     this.iceServers = this.candidates === 'lan' || this.candidates === 'none' ? [] : (this.options.iceServers ?? res.data?.iceServers ?? []);
+    if (this.state !== 'joining') { this.early = []; return; } // closed or disconnected meanwhile
     this.state = 'joined';
+    const early = this.early;
+    this.early = [];
+    for (const msg of early) this.handleSignal(msg);
   }
 
   /** Send to every member: directly where a channel is open, relayed once for the rest. */
@@ -156,7 +193,7 @@ export class PeerMesh {
     const frame = JSON.stringify({ data });
     const direct: string[] = [];
     let needsRelay = false;
-    for (const peer of this.peers.values()) {
+    for (const peer of this.byKey.values()) {
       if (peer.channel?.readyState === 'open') {
         peer.channel.send(frame);
         direct.push(peer.key);
@@ -171,9 +208,74 @@ export class PeerMesh {
     }
   }
 
+  /**
+   * A publish's direct copy (the client's `publish(topic, data, { direct:
+   * true })`): sent to every member with an open channel that takes them.
+   * Answers the keys it went to; none when this member is not a joined
+   * writer. The gateway's own copy still goes to everyone (the client sends
+   * it); receivers deliver whichever comes first, once.
+   */
+  publish(message: Record<string, unknown>): string[] {
+    if (this.state !== 'joined' || !this.writer) return [];
+    let frame: string;
+    try { frame = JSON.stringify({ pub: message }); } catch { return []; }
+    const sent: string[] = [];
+    for (const peer of this.byKey.values()) {
+      if (!peer.pub || peer.channel?.readyState !== 'open') continue;
+      try { peer.channel.send(frame); sent.push(peer.key); } catch { /* closing: it gets the gateway's copy */ }
+    }
+    return sent;
+  }
+
   /** Members currently known, and whether each is reached directly. */
   members(): MeshPeer[] {
-    return [...this.peers.values()].map(({ key, connectionId, sender, writer, direct }) => ({ key, connectionId, sender, writer, direct }));
+    return [...this.byKey.values()].map(({ key, connectionId, sender, writer, direct }) => ({ key, connectionId, sender, writer, direct }));
+  }
+
+  /**
+   * Each member's route (`direct`: an open data channel; `relayed`: through
+   * the gateway) and the last round trip measured over its channel
+   * (`rttMs`: a ping when the channel opens and on `measure()`).
+   */
+  get peers(): MeshPeerRoute[] {
+    return [...this.peers_()].map((peer) => {
+      const view: MeshPeerRoute = { key: peer.key, connectionId: peer.connectionId, sender: peer.sender, writer: peer.writer, direct: peer.direct, route: peer.direct ? 'direct' : 'relayed' };
+      if (peer.rttMs !== undefined) view.rttMs = peer.rttMs;
+      return view;
+    });
+  }
+
+  /** Ping every member with an open channel; resolves with `peers` once each answered, or after `timeoutMs` (default 2000). */
+  async measure(timeoutMs = 2000): Promise<MeshPeerRoute[]> {
+    const asked = [...this.peers_()].filter((peer) => this.ping(peer));
+    if (asked.length > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, timeoutMs);
+        const check = () => { if (asked.every((peer) => !peer.pings || peer.pings.size === 0)) done(); };
+        function done(): void {
+          clearTimeout(timer);
+          resolve();
+        }
+        this.rttWaiters.push(check);
+        check();
+      });
+      this.rttWaiters.length = 0;
+    }
+    return this.peers;
+  }
+
+  private peers_(): IterableIterator<PeerState> {
+    return this.byKey.values();
+  }
+
+  /** Send a ping over `peer`'s channel; false when it has none open or does not answer pings. */
+  private ping(peer: PeerState): boolean {
+    if (!peer.pub || peer.channel?.readyState !== 'open') return false;
+    const id = ++this.pingSeq;
+    (peer.pings ??= new Map()).set(id, now());
+    // A ping never answered is forgotten after a while.
+    if (peer.pings.size > 8) peer.pings.delete(peer.pings.keys().next().value as number);
+    try { peer.channel.send(JSON.stringify({ ping: id })); return true; } catch { peer.pings.delete(id); return false; }
   }
 
   on(event: 'message', listener: Listener<MeshMessage>): () => void;
@@ -199,6 +301,7 @@ export class PeerMesh {
 
   /** A `signal` for this topic arrived from the proxy. */
   handleSignal(msg: SignalIn): void {
+    if (this.state === 'joining') { if (this.early.length < 64) this.early.push(msg); return; }
     if (this.state !== 'joined') return;
     const d = msg.data;
     if (d.toPeer !== undefined && d.toPeer !== this.peerId) return; // for another tab on this connection
@@ -237,18 +340,20 @@ export class PeerMesh {
 
   private peerFor(msg: SignalIn): PeerState | undefined {
     const key = this.keyOf(msg);
-    return key === undefined ? undefined : this.peers.get(key);
+    return key === undefined ? undefined : this.byKey.get(key);
   }
 
   private remember(msg: SignalIn): PeerState | undefined {
     const key = this.keyOf(msg);
     if (key === undefined || key === this.self) return undefined;
-    let peer = this.peers.get(key);
+    let peer = this.byKey.get(key);
     if (!peer) {
       peer = { key, connectionId: msg.from, sender: msg.sender, peerId: msg.data.peer, writer: msg.writer === true, direct: false };
-      this.peers.set(key, peer);
+      this.byKey.set(key, peer);
       this.emitPeer(peer, 'joined');
     }
+    // Its hello, offer or answer says whether it takes direct copies and pings.
+    if (msg.data.pub === PUB) peer.pub = true;
     // Every signal carries the proxy's current stamp; the latest one wins.
     peer.writer = msg.writer === true;
     return peer;
@@ -268,7 +373,7 @@ export class PeerMesh {
     } else if (msg.data.toPeer === undefined) {
       void this.transport.signal(this.topic, {
         to: peer.connectionId,
-        data: { type: 'hello', peer: this.peerId, toPeer: peer.peerId },
+        data: { type: 'hello', peer: this.peerId, toPeer: peer.peerId, pub: PUB },
       }).catch(() => {});
     }
   }
@@ -299,7 +404,7 @@ export class PeerMesh {
     await pc.setLocalDescription(await pc.createOffer());
     await this.transport.signal(this.topic, {
       to: peer.connectionId,
-      data: { type: 'offer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc) },
+      data: { type: 'offer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc), pub: PUB },
     });
   }
 
@@ -320,13 +425,14 @@ export class PeerMesh {
     await pc.setLocalDescription(await pc.createAnswer());
     await this.transport.signal(this.topic, {
       to: peer.connectionId,
-      data: { type: 'answer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc) },
+      data: { type: 'answer', peer: this.peerId, toPeer: peer.peerId, sdp: this.outgoingSdp(pc), pub: PUB },
     });
   }
 
   private async onAnswer(msg: SignalIn): Promise<void> {
     const peer = this.peerFor(msg);
     if (!peer?.pc) return;
+    if (msg.data.pub === PUB) peer.pub = true;
     await peer.pc.setRemoteDescription({ type: 'answer', sdp: filterSdp(this.candidates, String(msg.data.sdp)) });
     this.flushCandidates(peer);
   }
@@ -361,7 +467,7 @@ export class PeerMesh {
 
   /** A member left. The proxy's own bye (disconnect, revocation) names no peer: drop the whole connection. */
   private onBye(msg: SignalIn): void {
-    for (const peer of [...this.peers.values()]) {
+    for (const peer of [...this.byKey.values()]) {
       if (peer.connectionId !== msg.from) continue;
       if (msg.data.peer !== undefined && peer.peerId !== msg.data.peer) continue;
       this.drop(peer);
@@ -398,33 +504,64 @@ export class PeerMesh {
 
   private attach(peer: PeerState, channel: RTCDataChannel): void {
     peer.channel = channel;
-    channel.onopen = () => this.setDirect(peer, true);
+    channel.onopen = () => { this.setDirect(peer, true); this.ping(peer); };
     channel.onclose = () => this.setDirect(peer, false);
     channel.onmessage = (event) => {
+      let frame: { data?: unknown; pub?: unknown; ping?: unknown; pong?: unknown };
+      try { frame = JSON.parse(String(event.data)) as typeof frame; } catch { return; }
+      if (!frame || typeof frame !== 'object') return;
+      // A ping is answered whoever sends it (a reader measures too); nothing else a reader sends is taken.
+      if (typeof frame.ping === 'number') {
+        try { channel.send(JSON.stringify({ pong: frame.ping })); } catch { /* closing */ }
+        return;
+      }
+      if (typeof frame.pong === 'number') { this.pong(peer, frame.pong); return; }
       // ⚠ A reader's channel exists so it can RECEIVE. The proxy cannot see
       // this channel, so it is here that a reader's sends are refused.
       if (!peer.writer) return;
-      let frame: { data?: unknown };
-      try { frame = JSON.parse(String(event.data)) as { data?: unknown }; } catch { return; }
+      if ('pub' in frame) { this.onPub(peer, frame.pub); return; }
       this.emitMessage({ data: frame.data, from: peer.connectionId, sender: peer.sender, via: 'direct' });
     };
   }
 
+  /**
+   * A writer's direct copy of a publish: taken only with a message id of its
+   * OWN connection (it cannot speak for another) and on this mesh's topic;
+   * its `sender` is the one the gateway stamped on its signals, never what
+   * it wrote, and it carries no replay id or `$gatecast`.
+   */
+  private onPub(peer: PeerState, value: unknown): void {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const message = value as Record<string, unknown>;
+    if (message.topic !== this.topic || parseMid(message.mid)?.sender !== peer.connectionId) return;
+    const { id: _id, sender: _sender, _ref, $gatecast: _own, action: _action, ...rest } = message;
+    const copy: Record<string, unknown> = peer.sender !== undefined ? { ...rest, sender: peer.sender } : rest;
+    try { this.transport.deliver?.(copy, { key: peer.key, connectionId: peer.connectionId, sender: peer.sender, writer: peer.writer, direct: peer.direct }); } catch (err) { console.error('[PeerMesh] deliver', err); }
+  }
+
+  private pong(peer: PeerState, id: number): void {
+    const sent = peer.pings?.get(id);
+    if (sent === undefined) return;
+    peer.pings!.delete(id);
+    peer.rttMs = Math.max(0, now() - sent);
+    for (const check of [...this.rttWaiters]) check();
+  }
+
   private setDirect(peer: PeerState, direct: boolean): void {
-    if (peer.direct === direct || !this.peers.has(peer.key)) return;
+    if (peer.direct === direct || !this.byKey.has(peer.key)) return;
     peer.direct = direct;
     this.emitPeer(peer, direct ? 'direct' : 'relayed');
   }
 
   private drop(peer: PeerState): void {
-    this.peers.delete(peer.key);
+    this.byKey.delete(peer.key);
     try { peer.channel?.close(); } catch { /* already closed */ }
     try { peer.pc?.close(); } catch { /* already closed */ }
     this.emitPeer(peer, 'left');
   }
 
   private dropAll(): void {
-    for (const peer of [...this.peers.values()]) this.drop(peer);
+    for (const peer of [...this.byKey.values()]) this.drop(peer);
   }
 
   private emitMessage(message: MeshMessage): void {
@@ -439,4 +576,8 @@ export class PeerMesh {
       try { listener(view); } catch (err) { console.error('[PeerMesh] peer listener', err); }
     }
   }
+}
+
+function now(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }

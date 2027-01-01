@@ -61,6 +61,27 @@ The example is three files:
 
 A member whose publish `onTopicAuth` denies joins **read-only**: it receives everything, `mesh.writer` is `false`, and `mesh.send` throws. Check `mesh.writer` before sending (or catch), and say so in the UI — a viewer moving the mouse should not produce errors. Readers cannot relay through the gateway, and writers' clients drop anything a reader sends on a data channel, so a modified client gains nothing by ignoring the flag.
 
+## Direct publishes
+
+`client.publish(topic, data, { direct: true })` sends a publish by the fastest route. It is a normal publish — `onTopicAuth` decides it, replay records it, the gateway delivers it to every subscriber, mesh member or not — and the same message also goes straight to every member of the topic's joined mesh that has an open data channel:
+
+```js
+await client.subscribe('doc.42');
+await client.mesh('doc.42').join();
+client.publish('doc.42', { cursor: 120 }, { direct: true, ephemeral: true });
+client.on('topic', 'doc.42', (msg) => draw(msg.data, msg.via));   // via: 'direct' first, else 'server'
+```
+
+- **Once, whichever comes first.** Every client publish carries a message id, `mid` (`<connectionId>.<seq>`), and both copies carry the same one. A client delivers topic messages through a filter that remembers, per sender, its highest sequence and a window of 1024 behind it (`createDeduper()`), so the first copy is delivered (`msg.via`: `'direct'` or `'server'`) and the second goes to `on('duplicate')`. A copy older than the window is delivered again rather than lost.
+- **The gateway vouches for the id.** It keeps a client's `mid` only when its prefix is the publishing connection's id (by the socket or the message POST), and drops it otherwise — the publish still goes. So a member cannot make its message look like another's and get that one dropped. The backend paths (the publish endpoint, a callback, a transport) are trusted and keep theirs. Both runtimes, one fixture (`frames.json`, `mids` and `stamped`).
+- **The receiver checks the copy.** A direct copy is taken only from a **writer** (a reader's channel is for receiving), only on the mesh's topic, and only with a `mid` of the sending member's own connection; its `sender` is the one the gateway stamped on that member's signals, and it carries no replay `id` and no `$gatecast` frame mark. The gateway's copy, dropped as a duplicate, still brings its replay id and sender to `on('duplicate')`.
+- **Ephemeral too.** `{ direct: true, ephemeral: true }` is the direct copies plus the normal ephemeral publish (live only, never recorded). It is not the mesh's `send()`: a publish reaches subscribers that never joined the mesh, and the gateway authorizes and rate-limits it as any publish.
+- **What it costs.** The gateway still sends its copy to every subscriber, so a direct publish saves latency, not gateway bandwidth: members reached directly drop the second copy themselves.
+- **Collaborative editing uses it.** `client.collab(topic)` joins the topic's mesh where the gateway offers one and publishes its updates with `direct: true` (docs/LEADERSHIP.md, "Collaborative editing").
+- **Routes and round trips.** `mesh.peers` lists each member with its `route` — `'direct'` (an open channel) or `'relayed'` (through the gateway) — and `rttMs`, the round trip last measured over its channel: a ping when the channel opens, and `await mesh.measure(timeoutMs)` pings every member now.
+- **The channel frames.** Besides `{ data }` (`mesh.send`), a member sends `{ pub: message }` (a direct copy), `{ ping: n }` and `{ pong: n }`. A member says it takes them with `pub: 1` in its `hello`, `offer` and `answer`; a member that does not say so (an older client) gets no direct copies, only the gateway's.
+- **Joining at once.** A member's `hello` can arrive before the gateway's answer to this member's own; it is kept and handled once joined, so two members joining at the same moment still meet.
+
 ## Choosing candidates
 
 | `candidates` | Direct connections | What peers learn |

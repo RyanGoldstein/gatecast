@@ -15,6 +15,11 @@
  *   client.onTopicMessage('doc.42', (message) => render(message.data));
  */
 export * from './client';
+import { setYjsLoader } from './yjs-loader';
+// `client.collab(topic)` with no adapter: `gatecast/yjs` (the yjs dependency),
+// imported the first time it is needed — the app's bundler splits it out of
+// its main chunk, and resolves the one yjs in node_modules.
+setYjsLoader(() => import('gatecast/yjs'));
 // One connection per browser, as an SDK (docs/SHARED-CONNECTION.md). Importing
 // it makes `MessageClient.init` share the connection; `shared: false` opts out.
 export * from './shared';

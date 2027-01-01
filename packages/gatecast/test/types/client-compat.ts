@@ -49,3 +49,20 @@ export const coversAs: IGatecast['coversTracker'] = coversTracker;
 export const isErrorAs: IGatecast['isPubSubError'] = isPubSubError;
 export const toBase64As: IGatecast['toBase64'] = toBase64;
 export const fromBase64As: IGatecast['fromBase64'] = fromBase64;
+
+// The fastest route: message ids, the filter, direct publishes, duplicates,
+// the tab channel and the embedded Yjs are what the React types declare.
+import { createDeduper, createTabChannel, tabChannelName, formatMid, parseMid, loadYjs, setYjsLoader } from '../../src/browser/index';
+import type { IMessage } from '../../src/react/types';
+export const direct = (c: IMessageClient) => c.publish('doc.1', { x: 1 }, { direct: true });
+export const duplicates = (c: IMessageClient) => c.on('duplicate', 'doc.*', (m: IMessage) => [m.mid, m.via, m.id]);
+export const embedded = (c: MessageClient): ICollab => c.collab('doc.1', { batchMs: 10 });
+export const sharedEmbedded = (c: SharedConnection): ICollab => c.collab('doc.1');
+export const tabsOff = new MessageClient({ tabChannel: false });
+export const deduperAs: IGatecast['createDeduper'] = createDeduper;
+export const tabChannelAs: IGatecast['createTabChannel'] = createTabChannel;
+export const tabNameAs: IGatecast['tabChannelName'] = tabChannelName;
+export const formatMidAs: IGatecast['formatMid'] = formatMid;
+export const parseMidAs: IGatecast['parseMid'] = parseMid;
+export const loadYjsAs: IGatecast['loadYjs'] = loadYjs;
+export const setYjsLoaderAs: IGatecast['setYjsLoader'] = setYjsLoader;

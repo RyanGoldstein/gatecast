@@ -77,7 +77,7 @@ async fn start_configured(bundles: bool, origins: &[&str], tweak: impl FnOnce(&m
 
     let mut plane = ControlPlane::new(gatecast_core::messaging::random_secret(), "/_proxy");
     if bundles {
-        plane = plane.with_browser_bundles("/* client */", "/* worker */").with_client_types("// types");
+        plane = plane.with_browser_bundles("/* client */", "/* worker */").with_client_types("// types").with_yjs_bundle("/* yjs */");
     }
     let mut config = ProxyConfig::new(Backend::http("127.0.0.1:1"));
     config.policy = Some(Arc::new(policy));
@@ -373,8 +373,25 @@ async fn the_bundles_are_served_by_version_as_typescript_serves_them() {
     let (status, headers, _) = get(format!("http://{configured}/_proxy/client.d.ts")).await;
     assert_eq!((status, headers["cache-control"].to_str().unwrap()), (StatusCode::OK, "public, max-age=300"));
 
+    // ⚠ The embedded Yjs: cached as the client is — `yjs.js` redirects to its
+    // versioned URL, that one a year, immutable, with no types header.
+    let yjs_hash = bundle_hash(b"/* yjs */");
+    for plain in ["yjs.js", "yjs"] {
+        let (status, headers, _) = get(format!("http://{configured}/_proxy/{plain}")).await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(headers["location"], format!("yjs.{yjs_hash}.js").as_str());
+        assert_eq!(headers["cache-control"], "public, max-age=300");
+    }
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/yjs.{yjs_hash}.js")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap(), body), (StatusCode::OK, "public, max-age=31536000, immutable", Bytes::from("/* yjs */")));
+    assert_eq!(headers["content-type"], "application/javascript");
+    assert_eq!(headers["etag"], format!("\"{yjs_hash}\"").as_str());
+    assert!(headers.get("x-typescript-types").is_none());
+    let (status, headers, body) = get(format!("http://{configured}/_proxy/yjs.0000000000000000.js")).await;
+    assert_eq!((status, headers["cache-control"].to_str().unwrap(), body), (StatusCode::OK, "no-cache", Bytes::from("/* yjs */")));
+
     let unconfigured = start(false).await;
-    for path in ["client.js", "client.d.ts", format!("client.{client_hash}.js").as_str()] {
+    for path in ["client.js", "client.d.ts", "yjs.js", format!("client.{client_hash}.js").as_str(), format!("yjs.{yjs_hash}.js").as_str()] {
         assert_eq!(get(format!("http://{unconfigured}/_proxy/{path}")).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 }

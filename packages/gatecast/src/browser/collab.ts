@@ -19,6 +19,7 @@
  *   next state, which the gateway asks the leader for.
  */
 import type { LeadershipOptions, TopicLeader, TopicLeadership, TopicState } from './leadership';
+import type { YjsDoc, YjsNamespace } from './yjs-loader';
 import { CoversTracker } from './covers';
 
 import { CollabPayloads, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, canCompress, type CollabCodec, type CollabPayloadKind } from './collab-codec';
@@ -105,15 +106,29 @@ export interface CollabSiblings {
   close(topic: string): void;
 }
 
+/**
+ * `collab(topic)` with no adapter: the document comes later, from the
+ * embedded Yjs (`embeddedYjs` in client.ts) — its adapter, the `Y.Doc` and
+ * the module.
+ */
+export type EmbeddedDocument = () => Promise<{ adapter: CollabAdapter; doc: YjsDoc; Y: YjsNamespace }>;
+
 /** What a collab needs of its client: `MessageClient` or a shared connection's tab. */
 export interface CollabHost {
   readonly isConnected: boolean;
   subscribe(topic: string, options?: { fresh?: boolean }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
-  publish(topic: string, data: unknown, options: { contentType: string }): Promise<unknown>;
+  /** `direct: true`: also straight to the topic's mesh members (when it is joined). */
+  publish(topic: string, data: unknown, options: { contentType: string; direct?: boolean }): Promise<unknown>;
   /** A leadership handle of the collab's own (closed with it). */
   leadership(topic: string, options?: LeadershipOptions): TopicLeadership;
   onTopic(topic: string, handler: (msg: { id?: string; contentType?: string; bytes?: Uint8Array }) => void): () => void;
+  /** A later copy of a message already delivered (a direct or tab copy came first): its replay id still counts for `covers`. */
+  onDuplicate?(topic: string, handler: (msg: { id?: string; ephemeral?: boolean }) => void): () => void;
+  /** Join the topic's peer mesh when the gateway allows it (after each subscribe); nothing where it is off. */
+  joinMesh?(topic: string): void;
+  /** Leave the mesh `joinMesh` joined. */
+  leaveMesh?(topic: string): void;
   onConnect(handler: () => void): () => void;
   onDisconnect(handler: () => void): () => void;
   onError(handler: (err: unknown) => void): () => void;
@@ -131,7 +146,22 @@ interface Unit { bytes: Uint8Array; count: number }
 
 export class Collab {
   readonly topic: string;
-  private readonly _adapter: CollabAdapter;
+  /**
+   * With no adapter (`client.collab(topic)`): the embedded Yjs's `Y.Doc`,
+   * once `ready` resolved — bind the editor to it. Undefined with an adapter.
+   */
+  doc: YjsDoc | undefined = undefined;
+  /**
+   * With no adapter: the embedded Yjs module (`Y.Text`, `Y.Map`, …), the same
+   * copy `doc` is of, once `ready` resolved. Undefined with an adapter.
+   */
+  Y: YjsNamespace | undefined = undefined;
+  /** Resolves once the document is there: at once with an adapter; with none, once Yjs is loaded (rejects when it cannot be). */
+  readonly ready: Promise<void>;
+  private _adapter!: CollabAdapter;
+  private _started = false;
+  /** Yjs could not be loaded: the collab never starts. */
+  private _loadError: Error | null = null;
   private readonly _host: CollabHost;
   private readonly _readOnly: boolean;
   private readonly _batchMs: number;
@@ -139,9 +169,10 @@ export class Collab {
   private readonly _coversLagMs: number;
   private readonly _stateWaitMs: number;
   private readonly _closeTimeoutMs: number;
-  private readonly _lead: TopicLeadership;
+  private _lead: TopicLeadership | undefined;
+  private readonly _options: CollabOptions;
   private readonly _offs: (() => void)[] = [];
-  private readonly _offUpdate: () => void;
+  private _offUpdate: () => void = () => {};
   private readonly _handlers: Record<Event, Handler[]> = { synced: [], leader: [], error: [], pending: [], status: [] };
 
   private _closed = false;
@@ -191,14 +222,15 @@ export class Collab {
   private _interval: ReturnType<typeof setInterval> | null = null;
   private _lastLeader: TopicLeader | null | undefined;
 
-  constructor(topic: string, adapter: CollabAdapter, host: CollabHost, options: CollabOptions = {}) {
+  constructor(topic: string, adapter: CollabAdapter | EmbeddedDocument, host: CollabHost, options: CollabOptions = {}) {
     if (typeof topic !== 'string' || topic === '' || topic.includes('*')) throw new Error('collab() needs an exact topic');
-    if (!adapter || typeof adapter.encodeState !== 'function' || typeof adapter.applyUpdate !== 'function' || typeof adapter.onUpdate !== 'function') {
+    const embedded = typeof adapter === 'function';
+    if (!embedded && (!adapter || typeof adapter.encodeState !== 'function' || typeof adapter.applyUpdate !== 'function' || typeof adapter.onUpdate !== 'function')) {
       throw new Error('collab() needs an adapter (encodeState, applyState, applyUpdate, onUpdate)');
     }
     this.topic = topic;
-    this._adapter = adapter;
     this._host = host;
+    this._options = options;
     this._readOnly = options.readOnly === true;
     this._batchMs = options.batchMs ?? 50;
     this._stateIntervalMs = options.stateIntervalMs ?? 30_000;
@@ -212,9 +244,36 @@ export class Collab {
     this._closeTimeoutMs = options.closeTimeoutMs ?? 2000;
     this._online = host.isConnected;
     this._answering = !host.siblings;
+    if (!embedded) {
+      this._start(adapter);
+      this.ready = Promise.resolve();
+      return;
+    }
+    // The embedded Yjs, on demand: nothing is subscribed until the document is there.
+    this.ready = adapter().then(({ adapter: loaded, doc, Y }) => {
+      this.doc = doc;
+      this.Y = Y;
+      if (!this._closed && !this._closing) this._start(loaded);
+    }, (err: unknown) => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this._loadError = error;
+      this._error(error);
+      for (const w of this._syncWaiters.splice(0)) w.reject(error);
+      throw error;
+    });
+    // `ready` is for the app to await; an unawaited failure is reported as `error` above.
+    this.ready.catch(() => {});
+  }
 
+  /** Listen, subscribe and publish: from the constructor with an adapter, once Yjs is loaded without one. */
+  private _start(adapter: CollabAdapter): void {
+    const { topic, _host: host, _options: options } = this;
+    this._adapter = adapter;
+    this._started = true;
+    this._online = host.isConnected;
     // The topic's messages and the leadership first: the state and the replay come before the subscribe reply.
     this._offs.push(host.onTopic(topic, (msg) => this._message(msg)));
+    if (host.onDuplicate) this._offs.push(host.onDuplicate(topic, (msg) => this._duplicate(msg)));
     const lead = host.leadership(topic, options.leadership);
     this._lead = lead;
     this._offs.push(
@@ -238,7 +297,7 @@ export class Collab {
   /** The document was first filled (see `on('synced')`). */
   get synced(): boolean { return this._synced !== null; }
   /** This client answers for the topic: it leads (on a shared connection, the browser leads and this is the tab that answers). */
-  get isLeader(): boolean { return this._answering && this._lead.isLeader; }
+  get isLeader(): boolean { return this._answering && this._lead?.isLeader === true; }
   /** Who leads, as this connection was told; `you` is `isLeader`. */
   get leader(): TopicLeader | null { return this._leaderView(); }
   /** Local updates not yet acknowledged by the gateway. */
@@ -312,6 +371,7 @@ export class Collab {
    */
   whenSynced(): Promise<CollabSynced> {
     if (this._synced) return Promise.resolve(this._synced);
+    if (this._loadError) return Promise.reject(this._loadError);
     if (this._closed || this._closing) return Promise.reject(new Error('closed'));
     return new Promise((resolve, reject) => this._syncWaiters.push({ resolve, reject }));
   }
@@ -325,6 +385,8 @@ export class Collab {
     this._subscribing++;
     return this._host.subscribe(this.topic, options).then((ack) => {
       this._subscribing--;
+      // The topic's peer mesh, where the gateway allows it: updates then go straight to its members too.
+      this._host.joinMesh?.(this.topic);
       if (first) this._in(() => this._afterJoin(ack));
       if (this._synced) this._send();
       return ack;
@@ -367,7 +429,7 @@ export class Collab {
 
   /** Another connection leads: it was asked for the state. */
   private _otherLeads(): boolean {
-    const leader = this._lead.leader;
+    const leader = this._lead?.leader;
     return Boolean(leader && !leader.you);
   }
 
@@ -447,6 +509,19 @@ export class Collab {
       if (update instanceof Promise) return update.then(apply);
       apply(update);
     });
+  }
+
+  /**
+   * The gateway's copy of an update this client already applied (its direct
+   * or tab copy came first; `mid`): not applied again, but its replay id is
+   * counted for `covers` — after the first copy's apply, in order, and as of
+   * when it arrived, as any id is.
+   */
+  private _duplicate(msg: { id?: string; ephemeral?: boolean }): void {
+    if (this._closed || msg.ephemeral === true || typeof msg.id !== 'string') return;
+    const id = msg.id;
+    const at = Date.now();
+    this._in(() => { if (!this._closed) this._coversOf.seen(id, at); });
   }
 
   /** A state from the leadership: judged as of when it arrived (a join's, or one pushed while waiting). */
@@ -625,8 +700,8 @@ export class Collab {
     this._sending = true;
     const out = this._payloads.outUpdate(unit.bytes);
     const published = out instanceof Promise
-      ? out.then((o) => this._host.publish(this.topic, o.bytes, { contentType: o.contentType }))
-      : this._host.publish(this.topic, out.bytes, { contentType: out.contentType });
+      ? out.then((o) => this._host.publish(this.topic, o.bytes, { contentType: o.contentType, direct: true }))
+      : this._host.publish(this.topic, out.bytes, { contentType: out.contentType, direct: true });
     published.then((ack) => {
       this._sending = false;
       const id = (ack as { data?: { id?: unknown } } | undefined)?.data?.id;
@@ -685,7 +760,8 @@ export class Collab {
     this._stateBusy = true;
     this._changed = false;
     const out = this._payloads.outState(data);
-    const sent = out instanceof Promise ? out.then((bytes) => this._lead.setState(bytes, covers)) : this._lead.setState(out, covers);
+    const lead = this._lead!;
+    const sent = out instanceof Promise ? out.then((bytes) => lead.setState(bytes, covers)) : lead.setState(out, covers);
     const put = sent.then(() => undefined, (err: Error & { code?: string }) => {
       this._changed = true;
       // Lost the leadership meanwhile (the change event says so), or the connection (it says so too).
@@ -720,9 +796,12 @@ export class Collab {
     if (this._interval) clearInterval(this._interval);
     for (const off of this._offs.splice(0)) { try { off(); } catch { /* detaching */ } }
     for (const f of this._flushes.splice(0)) f.reject(new Error('closed'));
-    this._lead.close();
-    this._host.siblings?.close(this.topic);
-    if (this._online) await this._host.unsubscribe(this.topic).catch(() => undefined);
+    if (this._started) {
+      this._lead?.close();
+      this._host.siblings?.close(this.topic);
+      this._host.leaveMesh?.(this.topic);
+      if (this._online) await this._host.unsubscribe(this.topic).catch(() => undefined);
+    }
     for (const list of Object.values(this._handlers)) list.length = 0;
     this._host.release(this.topic, this);
   }
@@ -730,7 +809,7 @@ export class Collab {
   // ── Events ────────────────────────────────────────────────────────────
 
   private _leaderView(): TopicLeader | null {
-    const leader = this._lead.leader;
+    const leader = this._lead?.leader;
     return leader ? { ...leader, you: this.isLeader } : null;
   }
 

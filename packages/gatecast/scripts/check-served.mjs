@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { CLIENT_TYPES_FILE, SERVED_DEFINE, buildBrowserBundles, clientTypes, servedFile } from '../dist/browser-bundle.js';
+import { CLIENT_TYPES_FILE, SERVED_DEFINE, YJS_BUILD, YJS_ENTRY, YJS_FILE, buildBrowserBundles, clientTypes, servedFile, yjsBanner, yjsNotices } from '../dist/browser-bundle.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -41,4 +41,21 @@ for (const bundle of ['client', 'worker']) {
 const types = clientTypes(readFileSync(resolve(root, 'src/react/types.ts'), 'utf8'));
 assert.equal(readFileSync(resolve(root, 'dist/served', CLIENT_TYPES_FILE), 'utf8'), types, `dist/served/${CLIENT_TYPES_FILE} is stale`);
 assert.equal(buildBrowserBundles().clientTypes.toString(), types, 'the built package serves other types');
-console.log('served bundles: ok (prebuilt, current, served without esbuild)');
+// The embedded Yjs (`<prefix>/yjs.js`): built, current, served as built, its
+// license notice first — and never inside the client or the worker.
+const yjsFresh = buildSync({
+  ...YJS_BUILD, write: false,
+  entryPoints: [resolve(root, 'src', YJS_ENTRY)],
+  banner: { js: yjsBanner(yjsNotices(import.meta.url)) },
+}).outputFiles[0].text;
+const yjsBuilt = readFileSync(resolve(root, 'dist/served', YJS_FILE), 'utf8');
+assert.equal(yjsBuilt, yjsFresh, `dist/served/${YJS_FILE} is stale or built differently`);
+assert.ok(yjsBuilt.startsWith('/*! Yjs, embedded') && yjsBuilt.includes('yjs ') && yjsBuilt.includes('lib0 ') && yjsBuilt.includes('MIT License'), 'the embedded Yjs carries its license notices first');
+assert.ok(yjsBuilt.includes('__gatecastYjs'), 'the embedded Yjs sets its global');
+new Script(yjsBuilt);
+const bundles = buildBrowserBundles({ minify: true });
+assert.equal(bundles.yjsJs.toString(), yjsBuilt, 'the built package serves another Yjs');
+for (const js of [bundles.clientJs.toString(), bundles.workerJs.toString()]) {
+  assert.ok(!js.includes('Yjs was already imported'), 'Yjs is bundled into the client or the worker');
+}
+console.log('served bundles: ok (prebuilt, current, served without esbuild; yjs.js apart, with its notice)');

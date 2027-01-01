@@ -90,6 +90,56 @@ pub fn content_message(mut message: Map) -> Map {
     message
 }
 
+/// The message-id field (`mid`): `<connectionId>.<seq>` on every client
+/// publish. ⇄ TypeScript `MID_FIELD`.
+pub const MID_FIELD: &str = "mid";
+
+/// A message id's parts (`sender`, `seq`), or `None` when `mid` is not one: a
+/// string whose part after the LAST `.` is a sequence number (1 …
+/// 2^53 − 1, no leading zero, at most 16 digits) and whose part before it is
+/// not empty. ⇄ TypeScript `parseMid`.
+pub fn parse_mid(mid: &Value) -> Option<(&str, u64)> {
+    let Value::String(mid) = mid else { return None };
+    let dot = mid.rfind('.')?;
+    if dot == 0 {
+        return None;
+    }
+    let digits = &mid[dot + 1..];
+    let well_formed = !digits.is_empty()
+        && digits.len() <= 16
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !digits.starts_with('0');
+    if !well_formed {
+        return None;
+    }
+    let seq: u64 = digits.parse().ok()?;
+    (seq < (1u64 << 53)).then_some((&mid[..dot], seq))
+}
+
+/// The `mid` a publish from `connection_id` keeps: the one it sent when that
+/// names `connection_id` itself, else none. ⇄ TypeScript `publishMid`.
+pub fn publish_mid<'a>(mid: &'a Value, connection_id: &str) -> Option<&'a str> {
+    match parse_mid(mid) {
+        Some((sender, _)) if sender == connection_id => match mid {
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A connection's publish, its message id checked ([`publish_mid`]): the `mid`
+/// it sent, moved last, when it names `connection_id` itself; else the message
+/// without one. Only a client publish passes here: a backend's and another
+/// instance's messages keep theirs. ⇄ TypeScript `stampMid`.
+pub fn stamp_mid(mut message: Map, connection_id: &str) -> Map {
+    let sent = message.shift_remove(MID_FIELD);
+    if let Some(mid) = sent.as_ref().and_then(|m| publish_mid(m, connection_id)) {
+        message.insert(MID_FIELD.to_string(), Value::String(mid.to_string()));
+    }
+    message
+}
+
 /// The copy of its own publish an `echo: true` publisher gets: the message as
 /// delivered, with its `_ref` last. ⇄ TypeScript `echoCopy`.
 pub fn echo_copy(mut message: Map, reference: Option<&str>) -> Map {

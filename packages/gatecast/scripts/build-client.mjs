@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 buildSync({
@@ -22,6 +22,9 @@ buildSync({
   target: 'es2022',
   platform: 'neutral',
   logLevel: 'warning',
+  // Loaded on demand by `collab(topic)` with no adapter: the app's bundler
+  // resolves it (and splits it out), never this file.
+  external: ['gatecast/yjs'],
 });
 // Kept in step with `SERVED_DEFINE` and `servedFile` in src/browser-bundle.ts
 // (scripts/check-served.mjs holds the built files to it).
@@ -41,6 +44,26 @@ for (const bundle of ['client', 'worker']) {
     });
   }
 }
+
+// The embedded Yjs (`<prefix>/yjs.js`, docs/LEADERSHIP.md "Collaborative
+// editing"): the yjs dependency (MIT) with its license notice first, set as a
+// global for the served client's loader. Its own file, never in client.js.
+const { YJS_BUILD, YJS_ENTRY, YJS_FILE, yjsBanner, yjsNotices } = await import('../dist/browser-bundle.js');
+buildSync({
+  ...YJS_BUILD,
+  logLevel: 'warning',
+  entryPoints: [resolve(root, 'src', YJS_ENTRY)],
+  outfile: resolve(root, 'dist/served', YJS_FILE),
+  banner: { js: yjsBanner(yjsNotices(import.meta.url)) },
+});
+// `gatecast/yjs` (npm): the yjs dependency itself, re-exported, so an app's
+// bundler resolves the one yjs in node_modules — the app's own, when it
+// imports yjs too and the versions agree — and splits it out of the app's
+// main chunk. `collab(topic)` imports it on demand.
+mkdirSync(resolve(root, 'dist/yjs'), { recursive: true });
+const yjsReexport = "// gatecast/yjs: the yjs dependency, for client.collab(topic) with no adapter (docs/LEADERSHIP.md).\nexport * from 'yjs';\n";
+writeFileSync(resolve(root, 'dist/yjs/index.js'), yjsReexport);
+writeFileSync(resolve(root, 'dist/yjs/index.d.ts'), yjsReexport);
 
 // The served types (`<prefix>/client.d.ts`). `npm run build` has compiled
 // src/ by now, so the one definition is used.

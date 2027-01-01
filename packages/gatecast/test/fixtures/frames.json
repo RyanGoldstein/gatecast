@@ -357,5 +357,239 @@
       "text": "{\"$gatecast\":true}",
       "pushed": "{}"
     }
+  ],
+  "mids": [
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+        "seq": 1
+      },
+      "kept": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1"
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.42",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+        "seq": 42
+      },
+      "kept": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.42"
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.9007199254740991",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+        "seq": 9007199254740991
+      },
+      "kept": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.9007199254740991"
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.9007199254740992",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.99999999999999999",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.0",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.01",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.-1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1.5",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1",
+        "seq": 5
+      },
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": ".1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1",
+      "connectionId": "other",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+        "seq": 1
+      },
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7ax.1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7ax",
+        "seq": 1
+      },
+      "kept": null
+    },
+    {
+      "mid": "x0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": {
+        "sender": "x0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+        "seq": 1
+      },
+      "kept": null
+    },
+    {
+      "mid": "cluster:a.b.7",
+      "connectionId": "cluster:a.b",
+      "parsed": {
+        "sender": "cluster:a.b",
+        "seq": 7
+      },
+      "kept": "cluster:a.b.7"
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1e3",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.+1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a. 1",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.1 ",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.١",
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": 7,
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": null,
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": true,
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    },
+    {
+      "mid": {
+        "sender": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a"
+      },
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "parsed": null,
+      "kept": null
+    }
+  ],
+  "stamped": [
+    {
+      "message": {
+        "topic": "t",
+        "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.3",
+        "data": 1,
+        "sender": "alice"
+      },
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "stamped": {
+        "topic": "t",
+        "data": 1,
+        "sender": "alice",
+        "mid": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a.3"
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "mid": "someone-else.3",
+        "data": 1
+      },
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "stamped": {
+        "topic": "t",
+        "data": 1
+      }
+    },
+    {
+      "message": {
+        "topic": "t",
+        "data": 1
+      },
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "stamped": {
+        "topic": "t",
+        "data": 1
+      }
+    },
+    {
+      "message": {
+        "mid": 5,
+        "topic": "t"
+      },
+      "connectionId": "0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a",
+      "stamped": {
+        "topic": "t"
+      }
+    }
   ]
 }

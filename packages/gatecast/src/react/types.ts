@@ -43,6 +43,12 @@ export interface MessageClientOptions {
    * token. Defaults then become `cookie` transport and `withCredentials`.
    */
   session?: Pick<ISession, 'ready' | 'refresh'>;
+  /**
+   * Post this tab's publishes to its sibling tabs that have a connection of
+   * their own, over a BroadcastChannel, so they deliver them at once
+   * (`via: 'tab'`; docs/SHARED-CONNECTION.md). Default: on in a page.
+   */
+  tabChannel?: boolean;
 }
 
 export interface ConnectInfo {
@@ -75,6 +81,10 @@ export interface IMessage {
   _ref?: string;
   /** Published as ephemeral: delivered live, never recorded for replay (docs/REPLAY.md). */
   ephemeral?: true;
+  /** The message id, `<connectionId>.<seq>`: every client publish has one; a client delivers each once (docs/PEER-MESH.md, "Direct publishes"). */
+  mid?: string;
+  /** How this copy came: from the gateway, a mesh member's channel, or a sibling tab. */
+  via?: 'server' | 'direct' | 'tab';
   isSubscribe(): boolean;
   isUnsubscribe(): boolean;
   toJSON(): Record<string, unknown>;
@@ -88,6 +98,8 @@ export interface PublishOptions {
   meta?: Record<string, unknown>;
   /** Delivered live, never recorded for replay (docs/REPLAY.md, "Ephemeral messages"). */
   ephemeral?: boolean;
+  /** Also straight to the topic's mesh members with an open channel (docs/PEER-MESH.md, "Direct publishes"); the gateway's copy still goes. */
+  direct?: boolean;
 }
 
 /** A request sent over the connection, answered by a backend (RPC over WebSocket). */
@@ -244,9 +256,20 @@ export interface CollabSynced {
   isLeader: boolean;
 }
 
-/** `client.collab(topic, adapter)`. */
+/** `client.collab(topic, adapter)`, or `client.collab(topic)` with the embedded Yjs. */
 export interface ICollab {
   readonly topic: string;
+  /**
+   * With no adapter: the embedded Yjs's `Y.Doc`, once `ready` resolved.
+   * Undefined with an adapter.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- a `Y.Doc`; the served types carry no Yjs
+  readonly doc: any;
+  /** With no adapter: the Yjs module `doc` is of (`Y.Text`, `Y.Map`, …), once `ready` resolved. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the Yjs module
+  readonly Y: any;
+  /** Resolves once the document is there (at once with an adapter; the embedded Yjs loaded otherwise); rejects when it cannot be loaded. */
+  readonly ready: Promise<void>;
   /** The document was first filled. */
   readonly synced: boolean;
   /** This client answers for the topic (on a shared connection: this tab). */
@@ -317,6 +340,9 @@ export interface IMessageClient {
   on(event: 'message', handler: (data: unknown) => void): () => void;
   on(event: 'topic', handler: (msg: IMessage) => void): () => void;
   on(event: 'topic', pattern: string | RegExp, handler: (msg: IMessage) => void): () => void;
+  /** A later copy of a message already delivered (same `mid`): the gateway's copy after a direct or tab one brings its replay `id` here. */
+  on(event: 'duplicate', handler: (msg: IMessage) => void): () => void;
+  on(event: 'duplicate', pattern: string | RegExp, handler: (msg: IMessage) => void): () => void;
   /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
   on(event: 'gap', handler: (topic: string) => void): () => void;
   addEventListener: IMessageClient['on'];
@@ -324,6 +350,8 @@ export interface IMessageClient {
   leadership(topic: string, options?: LeadershipOptions): ITopicLeadership;
   /** Collaborative editing on `topic` (docs/LEADERSHIP.md): subscribes itself; one per topic per client (a connection never hears its own publishes). */
   collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): ICollab;
+  /** Collaborative editing with the embedded Yjs, loaded on demand: `collab.doc` once `collab.ready` resolved. */
+  collab(topic: string, options?: CollabOptions): ICollab;
   /** A topic's presence (docs/PRESENCE.md): a handle of its own per call; subscribe to the topic to be a member and be told. */
   presence<D = unknown>(topic: string): ITopicPresence<D>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -542,6 +570,33 @@ export interface CoversTrackerOptions {
   now?: () => number;
 }
 
+/** `createDeduper()`: delivers each message id once, whichever copy comes first. */
+export interface IDeduper {
+  /** True the first time `mid` is seen (and for anything without a message id); false for a later copy. */
+  accept(mid: unknown): boolean;
+  /** Whether `mid` was accepted already (nothing is recorded). */
+  seen(mid: unknown): boolean;
+  /** Forget one sender's ids, or everyone's. */
+  forget(sender?: string): void;
+  /** Senders remembered. */
+  readonly size: number;
+}
+
+export interface DeduperOptions {
+  /** Message ids remembered per sender behind its highest. Default 1024. */
+  windowSize?: number;
+  /** Senders remembered, the least recently heard dropped first. Default 1024. */
+  maxSenders?: number;
+}
+
+/** `createTabChannel()`: publishes between the tabs of one origin (docs/SHARED-CONNECTION.md). */
+export interface ITabChannel {
+  readonly tabId: string;
+  post(topic: string, message: Record<string, unknown>): void;
+  on(handler: (copy: { v: 1; tab: string; topic: string; message: Record<string, unknown> }) => void): () => void;
+  close(): void;
+}
+
 /** `coversTracker()`: which replay id a leader's state may name as `covers`. */
 export interface ICoversTracker {
   /** A replay id received (a message on the topic, or an own publish's ack). */
@@ -584,6 +639,22 @@ export interface IGatecast {
   readonly COLLAB_GZIP_CONTENT_TYPE: string;
   /** The `covers` rule for an app's own state loop on `client.leadership()` (docs/LEADERSHIP.md). */
   coversTracker(options?: CoversTrackerOptions): ICoversTracker;
+  /** The filter every client delivers topic messages through: each message id once. */
+  createDeduper(options?: DeduperOptions): IDeduper;
+  /** The tab channel on `name` (undefined without BroadcastChannel). */
+  createTabChannel(name: string): ITabChannel | undefined;
+  /** The tab channel's name for one gateway connection. */
+  tabChannelName(connectionKey: string): string;
+  /** A message id: `<connectionId>.<seq>`. */
+  formatMid(connectionId: string, seq: number): string;
+  /** A message id's sender and sequence, or undefined when it is not one. */
+  parseMid(mid: unknown): { sender: string; seq: number } | undefined;
+  /** The embedded Yjs (`<prefix>/yjs.js`), loaded once. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the Yjs module
+  loadYjs(): Promise<any>;
+  /** How `loadYjs()` (and `collab(topic)` with no adapter) gets Yjs, e.g. `() => import('yjs')` for the page's own copy. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the Yjs module
+  setYjsLoader(loader: (() => Promise<any>) | undefined): void;
   /** Whether `err` is a pub-sub error (it has a string `code`), and, given `code`, one with that code (or one of those). */
   isPubSubError(err: unknown, code?: string | readonly string[]): err is Error & { code: string; status?: number; retryAfterMs?: number };
   /** Bytes as standard base64, as the wire's `dataBase64` carries them. */

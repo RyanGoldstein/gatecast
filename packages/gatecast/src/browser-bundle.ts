@@ -17,8 +17,14 @@ export interface BrowserBundles {
   workerJs: Buffer;
   /** `<prefix>/client.d.ts`: the served script's types (`clientTypes`). */
   clientTypes: Buffer;
+  /**
+   * `<prefix>/yjs.js`: the embedded Yjs a served client loads for
+   * `client.collab(topic)` with no adapter (`yjsBundle`). The same for every
+   * prefix; never part of `client.js`.
+   */
+  yjsJs: Buffer;
   /** Each file's `bundleHash`, its versioned URL's (`client.<hash>.js`). */
-  hashes: { client: string; worker: string; types: string };
+  hashes: { client: string; worker: string; types: string; yjs: string };
 }
 
 /** A versioned bundle URL's cache: a year, never revalidated. */
@@ -77,6 +83,42 @@ declare global {
 `;
 }
 
+/** The embedded Yjs's file name, beside the bundles in `dist/served`. */
+export const YJS_FILE = 'yjs.js';
+
+/**
+ * The embedded Yjs's source: the `yjs` dependency (MIT), set as
+ * `globalThis.__gatecastYjs` for the served client's loader
+ * (`browser/yjs-loader.ts`). Built with the package (`scripts/build-client.mjs`).
+ */
+export const YJS_ENTRY = 'browser/yjs-entry.ts';
+
+/** The esbuild options of the embedded Yjs (kept in step with `scripts/build-client.mjs`; `scripts/check-served.mjs` holds the built file to them). */
+export const YJS_BUILD = { bundle: true, format: 'iife', target: 'es2022', minify: true, legalComments: 'inline', logLevel: 'silent' } as const;
+
+/** The packages the embedded Yjs bundles, whose license notices it carries: yjs and lib0 (both MIT). */
+export const YJS_PACKAGES = ['yjs', 'lib0'] as const;
+
+/**
+ * The license notices first in the built asset: Yjs and lib0 are MIT, and
+ * their notices travel with their code. `notices`: each package's name,
+ * version and LICENSE text, read from the installed packages (`yjsNotices`).
+ */
+export function yjsBanner(notices: readonly { name: string; version: string; license: string }[]): string {
+  const body = notices.map((n) => `${n.name} ${n.version}\n${n.license.trim().replace(/\*\//g, '* /')}`).join('\n\n');
+  return `/*! Yjs, embedded by gatecast for client.collab(topic) with no adapter.\n\n${body}\n*/`;
+}
+
+/** The notices of `YJS_PACKAGES`, as installed beside `from` (a module URL). */
+export function yjsNotices(from: string): { name: string; version: string; license: string }[] {
+  const require = createRequire(from);
+  return YJS_PACKAGES.map((name) => {
+    const dir = dirname(require.resolve(`${name}/package.json`, { paths: [dirname(require.resolve('yjs/package.json'))] }));
+    const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8')) as { version: string };
+    return { name, version: pkg.version, license: readFileSync(resolve(dir, 'LICENSE'), 'utf8') };
+  });
+}
+
 /** Where the prebuilt bundles are: `dist/served`, beside this module once built. */
 export const SERVED_DIR = 'served';
 
@@ -129,6 +171,25 @@ function buildFromSource(bundle: 'client' | 'worker', minify: boolean): string {
   return result.outputFiles[0].text;
 }
 
+/** The embedded Yjs from source: built on the spot with esbuild (a devDependency). */
+function buildYjsFromSource(): string {
+  const { buildSync } = createRequire(import.meta.url)('esbuild') as typeof import('esbuild');
+  const result = buildSync({
+    ...YJS_BUILD,
+    entryPoints: [resolve(here, YJS_ENTRY)],
+    write: false,
+    banner: { js: yjsBanner(yjsNotices(import.meta.url)) },
+  });
+  return result.outputFiles[0].text;
+}
+
+let yjsCache: Buffer | undefined;
+/** `<prefix>/yjs.js`: the same bytes for every prefix. */
+function yjsBundle(): Buffer {
+  yjsCache ??= Buffer.from(fromSource ? buildYjsFromSource() : readFileSync(resolve(servedDir(), YJS_FILE), 'utf8'));
+  return yjsCache;
+}
+
 const cache = new Map<string, BrowserBundles>();
 
 export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBundles {
@@ -156,9 +217,10 @@ export function buildBrowserBundles(options?: BrowserBundleOptions): BrowserBund
   const workerJs = one('worker');
   const workerHash = bundleHash(workerJs);
   const clientJs = one('client', workerHash);
+  const yjsJs = yjsBundle();
   const bundles: BrowserBundles = {
-    clientJs, workerJs, clientTypes: types,
-    hashes: { client: bundleHash(clientJs), worker: workerHash, types: bundleHash(types) },
+    clientJs, workerJs, clientTypes: types, yjsJs,
+    hashes: { client: bundleHash(clientJs), worker: workerHash, types: bundleHash(types), yjs: bundleHash(yjsJs) },
   };
   cache.set(key, bundles);
   return bundles;
@@ -172,6 +234,11 @@ export function getClientJS(options?: BrowserBundleOptions): Buffer {
 /** The served script's types (`<prefix>/client.d.ts`). */
 export function getClientTypes(): Buffer {
   return buildBrowserBundles().clientTypes;
+}
+
+/** The embedded Yjs (`<prefix>/yjs.js`). */
+export function getYjsJS(): Buffer {
+  return yjsBundle();
 }
 
 /** Convenience accessor for the worker bundle. */

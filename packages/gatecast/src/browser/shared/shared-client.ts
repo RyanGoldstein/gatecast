@@ -4,7 +4,7 @@
  * socket. The tab keeps what cannot travel — its session, its token, its
  * handlers — and answers the hub's session requests.
  */
-import { Message, createTopicMatcher, TopicLeadership, TopicPresence, Collab, collabHost, whenConnectedOf, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
+import { Message, createTopicMatcher, TopicLeadership, TopicPresence, Collab, collabHost, collabArgs, createDeduper, whenConnectedOf, type MessageVia, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
 import type { LeadershipOptions, TopicLeader, TopicState } from '../leadership';
@@ -83,6 +83,9 @@ export class SharedClient {
   private _onRevoked: Callback[] = [];
   private _onGap: Callback[] = [];
   private _onTopic: TopicEntry[] = [];
+  private _onDuplicate: TopicEntry[] = [];
+  /** Each message once: the hub hands a sibling tab's publish over at once, then again with its replay id (`mid`). */
+  private _dedupe = createDeduper();
   private _pagehide = () => this._bye();
 
   constructor(link: HubLink, mode: string, options: SharedClientOptions = {}) {
@@ -309,7 +312,7 @@ export class SharedClient {
    * leadership (the next one when it closes), and a tab that opens it later
    * is sent a sibling's document.
    */
-  collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): Collab {
+  collab(topic: string, adapter?: CollabAdapter | CollabOptions, options?: CollabOptions): Collab {
     const open = this._collabs.get(topic);
     if (open && !open.closed) throw new Error(`collab('${topic}') is already open: close() it first`);
     const siblings: CollabSiblings = {
@@ -319,7 +322,8 @@ export class SharedClient {
       close: (t) => { void this._call('collabClose', [t]).catch(() => { /* the hub is gone or closing */ }); },
     };
     const release = (t: string, closed: Collab) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); };
-    const collab = new Collab(topic, adapter, collabHost(this, release, siblings), options);
+    const [document, opts] = collabArgs(adapter, options);
+    const collab = new Collab(topic, document, collabHost(this, release, siblings), opts);
     this._collabs.set(topic, collab);
     return collab;
   }
@@ -400,10 +404,14 @@ export class SharedClient {
       case 'error': _emit(this._onError, fromWireError(payload as never)); return;
       case 'topic': {
         const msg = Message.from(payload as { topic: string });
-        for (const entry of this._onTopic) {
+        const via = (payload as { via?: unknown }).via;
+        msg.via = via === 'tab' || via === 'direct' ? (via as MessageVia) : 'server';
+        // A copy already delivered (a sibling's publish, handed over before the gateway's ack, then with its id).
+        const duplicate = msg.mid !== undefined && !this._dedupe.accept(msg.mid);
+        for (const entry of duplicate ? this._onDuplicate : this._onTopic) {
           try { if (!entry.match || entry.match(msg.topic)) entry.cb(msg); } catch (err) { console.error('[MessageClient] callback error:', err); }
         }
-        _emit(this._onMessage, payload);
+        if (!duplicate) _emit(this._onMessage, payload);
         return;
       }
       case 'direct': _emit(this._onDirect, payload); _emit(this._onMessage, payload); return;
@@ -473,12 +481,13 @@ export class SharedClient {
   }
 
   on(event: string, ...args: unknown[]): () => void {
-    if (event === 'topic') {
+    if (event === 'topic' || event === 'duplicate') {
+      const list = event === 'topic' ? this._onTopic : this._onDuplicate;
       const entry: TopicEntry = args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)
         ? { cb: args[1] as TopicEntry['cb'], match: createTopicMatcher(args[0] as string | RegExp) }
         : { cb: args[0] as TopicEntry['cb'] };
-      this._onTopic.push(entry);
-      return () => { const i = this._onTopic.indexOf(entry); if (i >= 0) this._onTopic.splice(i, 1); };
+      list.push(entry);
+      return () => { const i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); };
     }
     const list = this._list(event);
     if (!list) return () => {};
@@ -488,9 +497,10 @@ export class SharedClient {
   }
 
   off(event: string, handler: Callback): void {
-    if (event === 'topic') {
-      const i = this._onTopic.findIndex((e) => e.cb === handler);
-      if (i >= 0) this._onTopic.splice(i, 1);
+    if (event === 'topic' || event === 'duplicate') {
+      const list = event === 'topic' ? this._onTopic : this._onDuplicate;
+      const i = list.findIndex((e) => e.cb === handler);
+      if (i >= 0) list.splice(i, 1);
       return;
     }
     const list = this._list(event);

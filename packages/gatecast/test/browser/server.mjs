@@ -14,6 +14,10 @@
  * the yjs devDependency, never part of gatecast) and `window.edit(topic)`,
  * which opens `client.collab(topic, gatecast.yjsAdapter(Y, doc))` and
  * exposes `window.editor = { doc, collab, synced, text(), insert(i, s) }`.
+ * `window.embed(topic)` opens `client.collab(topic)` with no adapter (the
+ * embedded Yjs the gateway serves, `/_/yjs.js`) and exposes the same
+ * `window.editor`, with `loaded`. `window.demo.via` and `.duplicates` list
+ * each delivery as `topic:data:via`.
  *
  * Topics `doc.*` have a leader-held state, kept 60 s after the last member
  * leaves (docs/LEADERSHIP.md); topics `co.*` have a state and replay, for
@@ -49,8 +53,10 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test<
 <script src="http://127.0.0.1:4791/_/client.js"></script>
 <script>
   const client = MessageClient.init(options);
-  window.demo = { client, got: [], errors: [] };
+  window.demo = { client, got: [], errors: [], via: [], duplicates: [] };
   client.on('topic', (m) => window.demo.got.push(m.topic + ':' + JSON.stringify(m.data)));
+  client.on('topic', (m) => window.demo.via.push(m.topic + ':' + JSON.stringify(m.data) + ':' + m.via));
+  client.on('duplicate', (m) => window.demo.duplicates.push(m.topic + ':' + JSON.stringify(m.data) + ':' + m.via));
   client.on('error', (e) => { if (e && e.byRef) window.demo.errors.push({ message: e.message, status: e.status, bytes: e.byRef.bytes, topic: e.topic }); });
   client.connect();
   window.edit = (topic, options) => {
@@ -58,6 +64,13 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test<
     const collab = client.collab(topic, gatecast.yjsAdapter(Y, doc), options);
     const editor = { doc, collab, synced: [], text: () => doc.getText('t').toString(), insert: (i, s) => doc.getText('t').insert(i, s) };
     collab.on('synced', (s) => editor.synced.push(s));
+    window.editor = editor;
+  };
+  window.embed = (topic, options) => {
+    const collab = client.collab(topic, options);
+    const editor = { collab, synced: [], loaded: false, text: () => collab.doc ? collab.doc.getText('t').toString() : null, insert: (i, s) => collab.doc.getText('t').insert(i, s) };
+    collab.on('synced', (s) => editor.synced.push(s));
+    collab.ready.then(() => { editor.loaded = collab.doc instanceof collab.Y.Doc; });
     window.editor = editor;
   };
 </script>`;

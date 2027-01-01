@@ -16,13 +16,17 @@ const WORKER_HASH = typeof __WORKER_HASH__ !== 'undefined' ? __WORKER_HASH__ : u
 
 
 import { GATECAST_BINARY, GATECAST_JSON, base64ToBytes, bytesToBase64, decodeBinaryFrame, encodeBinaryFrame, type BinaryMetadata } from './protocols';
-import { PeerMesh, type MeshOptions } from './peer-mesh';
+import { PeerMesh, type MeshOptions, type MeshPeer } from './peer-mesh';
 import { framesMarked, isGatecastFrame, ownFrame } from './frames';
+import { formatMid, parseMid } from './mid';
+import { createDeduper, type Deduper } from './dedupe';
+import { createTabChannel, tabChannelName, type TabChannel, type TabCopy } from './tab-channel';
+import { loadYjs, type YjsDoc, type YjsNamespace } from './yjs-loader';
 import {
   TopicLeadership, leadershipFrame, setStateError, stateMessageBytes, toLeader, toState, uploadError,
   type LeadershipOptions, type SetStateError, type TopicLeader, type TopicState,
 } from './leadership';
-import { Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, type CollabAdapter, type CollabHost, type CollabOptions, type CollabSynced, type CollabPayloadKind, type YjsModule, type YDocLike, type YjsAdapterOptions } from './collab';
+import { Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, type CollabAdapter, type CollabHost, type CollabOptions, type EmbeddedDocument, type CollabSynced, type CollabPayloadKind, type YjsModule, type YDocLike, type YjsAdapterOptions } from './collab';
 import { CoversTracker, coversTracker, type CoversTrackerOptions } from './covers';
 import { TopicPresence, applyPresenceFrame, presenceFrame, type PresenceFrame, type PresenceMember, type PresenceWireMember } from './presence';
 // Types only: the shared connection builds on this module and registers itself.
@@ -130,6 +134,14 @@ interface MessageClientOptions {
    * beats this: `localStorage['gatecast.shared']` or `window.gatecastShared`.
    */
   shared?: SharedMode | false | SharedStrategy;
+  /**
+   * Post this client's publishes to the other tabs of this browser that do
+   * not share its connection, and deliver theirs at once (`via: 'tab'`;
+   * docs/SHARED-CONNECTION.md, "Tabs without a shared connection"). Default
+   * true in a page (where there is a `document`), false elsewhere (Node, a
+   * worker); a shared connection's hub delivers to its tabs itself.
+   */
+  tabChannel?: boolean;
 }
 
 /** The built-in ways to share a connection. */
@@ -327,16 +339,21 @@ function toBytes(data: unknown): Uint8Array | undefined {
 
 /**
  * What `publish` takes beside the data: the payload's metadata
- * (docs/TYPED-STREAMS.md), and `ephemeral` — delivered to the topic's
+ * (docs/TYPED-STREAMS.md); `ephemeral` — delivered to the topic's
  * subscribers but never recorded for replay, so it carries no id and its
- * acknowledgement names none (docs/REPLAY.md). Authorized exactly as any publish.
+ * acknowledgement names none (docs/REPLAY.md); and `direct` — also sent
+ * straight to every member of the topic's peer mesh with an open data
+ * channel (docs/PEER-MESH.md, "Direct publishes"). Authorized exactly as any publish.
  */
-export type PublishOptions = BinaryMetadata & { ephemeral?: boolean };
+export type PublishOptions = BinaryMetadata & { ephemeral?: boolean; direct?: boolean };
+
+/** How a topic message reached this client (`Message.via`). */
+export type MessageVia = 'server' | 'direct' | 'tab';
 
 /** A publish: bytes ride as `bytes` (with a content type), anything else as `data`. */
 export function publishMessage(topic: string, data: unknown, options: PublishOptions | undefined): Record<string, unknown> {
   const bytes = toBytes(data);
-  const { ephemeral, ...metadata } = options ?? {};
+  const { ephemeral, direct: _direct, ...metadata } = options ?? {};
   const head = ephemeral === true ? { topic, ...metadata, ephemeral: true } : { topic, ...metadata };
   return bytes
     ? { ...head, contentType: metadata.contentType ?? 'application/octet-stream', bytes }
@@ -730,6 +747,18 @@ class Message {
   id?: string;
   /** Published with `{ ephemeral: true }`: delivered live, never recorded, so without an id (docs/REPLAY.md). */
   ephemeral?: true;
+  /**
+   * The message id, `<connectionId>.<seq>`: the publishing connection's, on
+   * every client publish (the gateway keeps it only when it is the
+   * publisher's own). A copy with a `mid` already delivered is dropped.
+   */
+  mid?: string;
+  /**
+   * How it reached this client: `server` (the gateway), `direct` (a peer's
+   * data channel, `publish(…, { direct: true })`), `tab` (a sibling tab of
+   * this browser). Only a `server` copy has a replay `id`.
+   */
+  via?: MessageVia;
 
   constructor(topic: string, action?: string, options?: { sender?: string; data?: unknown; _ref?: string });
   constructor(topic: string, options?: { action?: string; sender?: string; data?: unknown; _ref?: string });
@@ -766,6 +795,7 @@ class Message {
     const message = new Message(obj.topic, obj);
     if (typeof obj.id === 'string') message.id = obj.id;
     if (obj.ephemeral === true) message.ephemeral = true;
+    if (typeof obj.mid === 'string') message.mid = obj.mid;
     if (obj.bytes instanceof Uint8Array) message.bytes = obj.bytes;
     for (const field of ['contentType', 'filename', 'correlationId'] as const) {
       if (typeof obj[field] === 'string') message[field] = obj[field] as string;
@@ -791,6 +821,8 @@ class Message {
     for (const field of ['contentType', 'filename', 'correlationId', 'meta'] as const) {
       if (this[field] !== undefined) obj[field] = this[field];
     }
+    if (this.ephemeral === true) obj.ephemeral = true;
+    if (this.mid !== undefined) obj.mid = this.mid;
     return obj;
   }
 }
@@ -881,7 +913,28 @@ class MessageClient {
   private _onRevokedCbs: Array<(topic: string) => void> = [];
   private _onTopicMessageCbs: TopicCallbackEntry[] = [];
   private _onGapCbs: Callback[] = [];
+  /** A copy of a message already delivered (the same `mid`): its replay id, for `covers`. */
+  private _onDuplicateCbs: TopicCallbackEntry[] = [];
   private _cursor = new ReplayCursor();
+  /** Each message once, however many ways it came (`dedupe.ts`). */
+  private _dedupe: Deduper = createDeduper();
+  /** This connection's message ids: the connection they are of, and the last sequence number. */
+  private _midConnection: string | null = null;
+  private _midSeq = 0;
+  /**
+   * The topics where a publish of this connection was accepted: only there
+   * are this client's publishes posted to sibling tabs at once (the writer
+   * rule, docs/SHARED-CONNECTION.md). Forgotten with the connection, and on a refusal.
+   */
+  private _writerTopics = new Set<string>();
+  private _tabChannelWanted: boolean;
+  private _tabs: TabChannel | null = null;
+  /** Subscribed topics and patterns, as matchers: where sibling tabs' copies are delivered. */
+  private _subscriptions = new Map<string, (topic: string) => boolean>();
+  /** The gateway said the peer mesh is off (`Unsupported`): collab does not try to join again. */
+  private _meshOff = false;
+  /** Topics whose mesh `collab()` joined itself (and leaves when it closes). */
+  private _autoMeshes = new Set<string>();
   private _pendingPubSub: Record<string, PendingPubSub> = {};
   /** Open leadership handles by topic — see `leadership()`: each call has its own. */
   private _leaderships = new Map<string, Set<TopicLeadership>>();
@@ -925,6 +978,7 @@ class MessageClient {
     this._tokenSubprotocolPrefix = options.tokenSubprotocolPrefix || 'bearer.';
     this._withCredentials = options.withCredentials ?? sessionCookie;
     this._currentDelay = this._reconnectDelay;
+    this._tabChannelWanted = options.tabChannel ?? typeof document !== 'undefined';
   }
 
   /** The session's cookie in place, when there is a session. A failure still connects: the server decides. */
@@ -970,6 +1024,7 @@ class MessageClient {
     this._intentionalClose = false;
     this._currentDelay = this._reconnectDelay;
     log.info('connecting', this._path, this._transport, this._baseUrl);
+    this._openTabs();
 
     if (this._transport === 'sse') {
       this._connectSSE();
@@ -983,6 +1038,8 @@ class MessageClient {
     log.info('disconnecting');
     this._intentionalClose = true;
     this._cleanup();
+    this._tabs?.close();
+    this._tabs = null;
   }
 
   /**
@@ -1121,6 +1178,7 @@ class MessageClient {
     return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), this._unavailableRetries).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
       else this._subscribed.add(topic);
+      if (!this._subscriptions.has(topic)) this._subscriptions.set(topic, _createMatcher(topic));
       // A topic with leadership (docs/LEADERSHIP.md): the reply names its leader.
       if (ack && typeof ack === 'object' && 'leader' in ack) this._leaderSeen(topic, toLeader((ack as Record<string, unknown>).leader));
       if (isGap(ack)) _emit(this._onGapCbs, topic);
@@ -1142,6 +1200,7 @@ class MessageClient {
     // And it starts over when it subscribes again: no resume position, no
     // repeat window, no kept state (a transport reconnect still resumes).
     this._subscribed.delete(topic);
+    this._subscriptions.delete(topic);
     this._cursor.forget(topic);
     this._forgetState(topic);
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
@@ -1154,8 +1213,117 @@ class MessageClient {
    * `filename`, `correlationId` (ties messages together), `meta`.
    */
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> {
+    return this._publishOut(topic, data, options);
+  }
+
+  /**
+   * `publish`, telling `sent` the message as it goes (with its `mid`), before
+   * the gateway answers: the shared connection's hub hands it to sibling tabs.
+   * Every publish carries a message id (`mid`); `direct: true` also sends it
+   * straight to the topic's mesh members with an open channel; a topic where
+   * this connection's publishes are accepted also posts it to sibling tabs.
+   * @internal
+   */
+  _publishOut(topic: string, data: unknown, options?: PublishOptions, sent?: (message: Record<string, unknown>) => void): Promise<unknown> {
     log.debug('publish', topic);
-    return retryUnavailable(() => this._sendPubSub(options || toBytes(data) ? publishMessage(topic, data, options) : new Message(topic, { data })), this._unavailableRetries);
+    const message = publishMessage(topic, data, options);
+    const mid = this._nextMid();
+    if (mid !== undefined) {
+      message.mid = mid;
+      if (options?.direct === true) this._sendDirect(topic, message);
+      if (this._writerTopics.has(topic)) this._tabs?.post(topic, message);
+    }
+    if (sent) { try { sent(message); } catch (err) { log.error('publish observer', err); } }
+    return retryUnavailable(() => this._sendPubSub(message), this._unavailableRetries).then((ack) => {
+      this._writerTopics.add(topic);
+      return ack;
+    }, (err: unknown) => {
+      if (isPubSubError(err, ['forbidden', 'unauthorized'])) this._writerTopics.delete(topic);
+      throw err;
+    });
+  }
+
+  /** The next message id of this connection; undefined with no connection (the publish fails anyway). */
+  private _nextMid(): string | undefined {
+    const connectionId = this._connectionId;
+    if (!connectionId) return undefined;
+    if (this._midConnection !== connectionId) { this._midConnection = connectionId; this._midSeq = 0; }
+    return formatMid(connectionId, ++this._midSeq);
+  }
+
+  /** `direct: true`: the message to every member of the topic's mesh with an open channel (none when it is not joined as a writer). */
+  private _sendDirect(topic: string, message: Record<string, unknown>): void {
+    const mesh = this._meshes.get(topic);
+    if (!mesh || mesh.state !== 'joined' || !mesh.writer) return;
+    mesh.publish(bytesForJson(message));
+  }
+
+  /** The tab channel, for this connection's gateway (once; not where BroadcastChannel is missing). */
+  private _openTabs(): void {
+    if (this._tabs || !this._tabChannelWanted) return;
+    const tabs = createTabChannel(tabChannelName(_connectionKey({ baseUrl: this._baseUrl, controlPrefix: this._prefix, path: this._path })));
+    if (!tabs) return;
+    this._tabs = tabs;
+    tabs.on((copy) => this._tabCopy(copy));
+  }
+
+  /**
+   * A sibling tab's publish: delivered at once on a topic this client is
+   * subscribed to (`via: 'tab'`), once (`mid`). Without a sender and a
+   * replay id: the gateway vouches for those, and its own copy brings them
+   * (to `on('duplicate')`).
+   */
+  private _tabCopy(copy: TabCopy): void {
+    const topic = copy.topic;
+    if (copy.message.topic !== topic || parseMid(copy.message.mid) === undefined) return;
+    if (![...this._subscriptions.values()].some((match) => match(topic))) return;
+    const { id: _id, sender: _sender, _ref, $gatecast: _own, action: _action, ...message } = copy.message;
+    const msg = Message.from(withBytes(message) as { topic: string });
+    msg.via = 'tab';
+    this._deliver(msg);
+  }
+
+  /** A topic message, once: a copy with a `mid` already delivered goes to `on('duplicate')` instead. */
+  private _deliver(msg: Message): void {
+    if (msg.mid !== undefined && !this._dedupe.accept(msg.mid)) {
+      _emitTopicMessage(this._onDuplicateCbs, msg);
+      return;
+    }
+    _emitTopicMessage(this._onTopicMessageCbs, msg);
+  }
+
+  /** A mesh member's direct copy of its publish (`peer-mesh.ts` checked its `mid` and topic). */
+  private _directCopy(message: Record<string, unknown>, _from: MeshPeer): void {
+    const msg = Message.from(withBytes(message) as { topic: string });
+    msg.via = 'direct';
+    this._deliver(msg);
+  }
+
+  /**
+   * Join `topic`'s mesh for `collab()` when the gateway allows it (a reader
+   * joins read-only); quietly nothing when the mesh is off, on a binary
+   * socket, or the app opened its own mesh on the topic.
+   * @internal
+   */
+  _autoMesh(topic: string): void {
+    // A binary socket (`gatecast.binary.v1`) carries no signal: their `data` would be refused there.
+    if (this._meshOff || !this._connected || this._protocol === 'binary') return;
+    const existing = this._meshes.get(topic);
+    if (existing && existing.state !== 'closed' && !this._autoMeshes.has(topic)) return;
+    const mesh = this.mesh(topic);
+    if (mesh.state === 'joined' || mesh.state === 'joining') return;
+    this._autoMeshes.add(topic);
+    mesh.join().catch((err: unknown) => {
+      if (isPubSubError(err, 'unsupported')) this._meshOff = true;
+      log.debug('collab: no peer mesh on', topic, err);
+    });
+  }
+
+  /** `collab()` closed: leave the mesh it joined. @internal */
+  _autoMeshLeave(topic: string): void {
+    if (!this._autoMeshes.delete(topic)) return;
+    const mesh = this._meshes.get(topic);
+    if (mesh) void mesh.leave().catch(() => { /* leaving */ });
   }
 
   /**
@@ -1171,6 +1339,7 @@ class MessageClient {
         // A plain object, not a Message: Message.toJSON knows nothing of `to`,
         // and dropping it would turn every addressed signal into a broadcast.
         signal: (t, body) => this._sendPubSub({ topic: t, action: 'signal', data: body.data, ...(body.to ? { to: body.to } : {}) }),
+        deliver: (message, from) => this._directCopy(message, from),
       }, options);
       this._meshes.set(topic, mesh);
     }
@@ -1306,10 +1475,14 @@ class MessageClient {
    * a second while one is open throws (a connection never receives its own
    * publishes, so two on one connection would never hear each other).
    */
-  collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): Collab {
+  collab(topic: string, adapter?: CollabAdapter | CollabOptions, options?: CollabOptions): Collab {
     const open = this._collabs.get(topic);
     if (open && !open.closed) throw new Error(`collab('${topic}') is already open: close() it first`);
-    const collab = new Collab(topic, adapter, collabHost(this, (t, closed) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); }), options);
+    const [document, opts] = collabArgs(adapter, options);
+    const host = collabHost(this, (t, closed) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); });
+    host.joinMesh = (t) => this._autoMesh(t);
+    host.leaveMesh = (t) => this._autoMeshLeave(t);
+    const collab = new Collab(topic, document, host, opts);
     this._collabs.set(topic, collab);
     return collab;
   }
@@ -1412,11 +1585,18 @@ class MessageClient {
   on(event: 'revoked', handler: (topic: string) => void): () => void;
   /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
   on(event: 'gap', handler: (topic: string) => void): () => void;
+  /**
+   * A later copy of a topic message already delivered (the same `mid`): not
+   * delivered again, but here — a `server` copy's replay `id` and `sender`
+   * for whoever tracks them (`coversTracker`).
+   */
+  on(event: 'duplicate', handler: (msg: Message) => void): () => void;
+  on(event: 'duplicate', pattern: string | RegExp, handler: (msg: Message) => void): () => void;
   on(event: string, ...args: unknown[]): () => void {
     let handler: Callback;
     let pattern: string | RegExp | undefined;
 
-    if (event === 'topic' && args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
+    if ((event === 'topic' || event === 'duplicate') && args.length >= 2 && (typeof args[0] === 'string' || args[0] instanceof RegExp)) {
       pattern = args[0] as string | RegExp;
       handler = args[1] as Callback;
     } else {
@@ -1445,12 +1625,14 @@ class MessageClient {
       case 'gap':
         this._onGapCbs.push(handler);
         return () => { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); };
-      case 'topic': {
+      case 'topic':
+      case 'duplicate': {
+        const list = event === 'topic' ? this._onTopicMessageCbs : this._onDuplicateCbs;
         const entry: TopicCallbackEntry = pattern !== undefined
           ? { cb: handler, match: _createMatcher(pattern) }
           : { cb: handler };
-        this._onTopicMessageCbs.push(entry);
-        return () => { const i = this._onTopicMessageCbs.indexOf(entry); if (i >= 0) this._onTopicMessageCbs.splice(i, 1); };
+        list.push(entry);
+        return () => { const i = list.indexOf(entry); if (i >= 0) list.splice(i, 1); };
       }
       default:
         return () => {};
@@ -1467,9 +1649,11 @@ class MessageClient {
       case 'expired': { const i = this._onExpiredCbs.indexOf(handler); if (i >= 0) this._onExpiredCbs.splice(i, 1); break; }
       case 'revoked': { const i = this._onRevokedCbs.indexOf(handler); if (i >= 0) this._onRevokedCbs.splice(i, 1); break; }
       case 'gap': { const i = this._onGapCbs.indexOf(handler); if (i >= 0) this._onGapCbs.splice(i, 1); break; }
-      case 'topic': {
-        const idx = this._onTopicMessageCbs.findIndex((e) => e.cb === handler);
-        if (idx >= 0) this._onTopicMessageCbs.splice(idx, 1);
+      case 'topic':
+      case 'duplicate': {
+        const list = event === 'topic' ? this._onTopicMessageCbs : this._onDuplicateCbs;
+        const idx = list.findIndex((e) => e.cb === handler);
+        if (idx >= 0) list.splice(idx, 1);
         break;
       }
     }
@@ -1801,7 +1985,8 @@ class MessageClient {
     if (data && typeof data === 'object' && typeof data.topic === 'string') {
       log.debug('topic message', data.topic);
       const msg = Message.from(data as { topic: string });
-      if (this._cursor.accept(msg.topic, msg.id)) _emitTopicMessage(this._onTopicMessageCbs, msg);
+      msg.via = 'server';
+      if (this._cursor.accept(msg.topic, msg.id)) this._deliver(msg);
     }
 
     // Decode base64-wrapped non-JSON responses
@@ -1828,6 +2013,7 @@ class MessageClient {
 
   private _handleClose(): void {
     log.warn('connection closed');
+    this._writerTopics.clear();
     this._disconnectMeshes();
     this._dropInbox();
     this._leadersGone();
@@ -1858,6 +2044,7 @@ class MessageClient {
 
   private _cleanup(): void {
     log.debug('cleanup');
+    this._writerTopics.clear();
     this._disconnectMeshes();
     this._dropInbox();
     this._leadersGone();
@@ -2237,6 +2424,7 @@ export function collabHost(
     publish: (topic, data, options) => client.publish(topic, data, options),
     leadership: (topic, options) => client.leadership(topic, options),
     onTopic: (topic, handler) => client.on('topic', topic, handler),
+    onDuplicate: (topic, handler) => client.on('duplicate', topic, handler),
     onConnect: (handler) => client.on('connect', handler),
     onDisconnect: (handler) => client.on('disconnect', handler),
     onError: (handler) => client.on('error', handler),
@@ -2245,9 +2433,33 @@ export function collabHost(
   };
 }
 
+/**
+ * `collab(topic, adapter?, options?)`'s arguments: an adapter (the app's
+ * own CRDT document), or none — then the embedded Yjs, loaded on demand
+ * (`embeddedYjs`) — and the options, in either place.
+ */
+export function collabArgs(adapter: CollabAdapter | CollabOptions | undefined, options: CollabOptions | undefined): [CollabAdapter | EmbeddedDocument, CollabOptions | undefined] {
+  const isAdapter = adapter !== undefined && typeof (adapter as CollabAdapter).encodeState === 'function';
+  if (isAdapter) return [adapter as CollabAdapter, options];
+  return [embeddedYjs, options ?? (adapter as CollabOptions | undefined)];
+}
+
+/** The embedded Yjs, loaded (`loadYjs`), with a fresh `Y.Doc` and its adapter: `collab(topic)` with no adapter. */
+export function embeddedYjs(): Promise<{ adapter: CollabAdapter; doc: YjsDoc; Y: YjsNamespace }> {
+  return loadYjs().then((Y) => {
+    const doc = new Y.Doc();
+    return { adapter: yjsAdapter(Y as unknown as YjsModule, doc as unknown as YDocLike), doc, Y };
+  });
+}
+
 export { MessageClient, Message, Channel, PeerMesh, TopicLeadership, TopicPresence, Collab, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, CoversTracker, coversTracker };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
+export { createDeduper, type Deduper, type DeduperOptions } from './dedupe';
+export { createTabChannel, tabChannelName, type TabChannel, type TabCopy } from './tab-channel';
+export { formatMid, parseMid, MID_FIELD } from './mid';
+export { loadYjs, setYjsLoader, scriptYjsLoader, type YjsNamespace, type YjsDoc } from './yjs-loader';
+export type { MeshPeer, MeshPeerRoute, MeshMessage, MeshVia } from './peer-mesh';
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
   SharedMode, SharedStrategy, ConnectionLike,

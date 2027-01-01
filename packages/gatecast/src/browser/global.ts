@@ -9,6 +9,8 @@
  *   gatecast.interceptFetch() matching fetch calls over the socket (createFetch)
  *   gatecast.yjsAdapter()    a Yjs document for `client.collab(topic, adapter)`
  *   gatecast.coversTracker() the `covers` rule, for an app's own state loop
+ *   gatecast.createDeduper(), createTabChannel(), loadYjs()   building blocks
+ *                            of direct and tab delivery and the embedded Yjs
  *   gatecast.isPubSubError(), toBase64(), fromBase64()   small helpers
  *   gatecast.served          the gateway that served this script
  *
@@ -16,7 +18,7 @@
  * an alias of `gatecast.MessageClient`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
-import { MessageClient, Message, Channel, yjsAdapter, COLLAB_ORIGIN, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, coversTracker, isPubSubError, toBase64, fromBase64, type MessageClientOptions } from './client';
+import { MessageClient, Message, Channel, yjsAdapter, COLLAB_ORIGIN, COLLAB_CONTENT_TYPE, COLLAB_GZIP_CONTENT_TYPE, coversTracker, isPubSubError, toBase64, fromBase64, createDeduper, createTabChannel, tabChannelName, formatMid, parseMid, loadYjs, setYjsLoader, scriptYjsLoader, type MessageClientOptions } from './client';
 import * as shared from './shared';
 const { SharedConnection } = shared;
 import { servedBase } from './served';
@@ -35,6 +37,10 @@ const servedFrom = servedBase(
   servedPrefix,
 );
 const served = servedFrom === undefined ? undefined : { baseUrl: servedFrom, prefix: servedPrefix, path: servedPath };
+
+// `client.collab(topic)` with no adapter: the gateway's embedded Yjs
+// (`<prefix>/yjs.js`, a separate asset), loaded the first time it is needed.
+if (servedFrom !== undefined) setYjsLoader(scriptYjsLoader(`${servedFrom}${servedPrefix}/yjs.js`));
 
 const withServedBase = (options?: MessageClientOptions): MessageClientOptions | undefined =>
   servedFrom && options?.baseUrl === undefined ? { ...options, baseUrl: servedFrom } : options;
@@ -103,6 +109,16 @@ const gatecast = {
   COLLAB_GZIP_CONTENT_TYPE,
   /** The `covers` rule for an app's own state loop on `client.leadership()` (docs/LEADERSHIP.md). */
   coversTracker,
+  /** Each message once, by its `mid` (README, "Helpers"): what the client uses for every topic delivery. */
+  createDeduper,
+  /** Publishes between this browser's tabs without a shared connection (docs/SHARED-CONNECTION.md). */
+  createTabChannel,
+  tabChannelName,
+  formatMid,
+  parseMid,
+  /** The embedded Yjs (`<prefix>/yjs.js`), loaded on demand: what `collab(topic)` with no adapter uses. */
+  loadYjs,
+  setYjsLoader,
   /** Whether an error is a pub-sub error, of a given code (README, "Errors"). */
   isPubSubError,
   /** Bytes as base64 and back, as the wire's `dataBase64`. */

@@ -193,7 +193,7 @@ export {
   type PresenceOption, type PresenceTopicOption, type PresenceRule, type PresenceMember, type PresenceChanges,
 } from './presence-rules.js';
 export { getPresence } from './presence.js';
-export { GATECAST_FRAME, FRAMES_MARKED, gatecastFrame, greetingFrame, revokedFrame, expiredFrame, signalFrame, contentMessage, echoCopy, contentPush } from './frames.js';
+export { GATECAST_FRAME, FRAMES_MARKED, gatecastFrame, greetingFrame, revokedFrame, expiredFrame, signalFrame, contentMessage, echoCopy, contentPush, stampMid, parseMid, publishMid, MID_FIELD } from './frames.js';
 export type { Presence, PresenceMode, PresenceSetResult } from './presence.js';
 
 // Path filtering — allow/deny lists that take a path out of service by config
@@ -331,7 +331,7 @@ export { addTopicHandler, removeTopicHandler, dispatchToTopicHandlers, clearTopi
 export type { TopicHandler } from './topic-handlers.js';
 
 // Browser client libraries
-export { buildBrowserBundles, getClientJS, getClientTypes, getWorkerJS } from './browser-bundle.js';
+export { buildBrowserBundles, getClientJS, getClientTypes, getWorkerJS, getYjsJS } from './browser-bundle.js';
 export type { BrowserBundleOptions, BrowserBundles } from './browser-bundle.js';
 
 // Environment reading — empty means unset

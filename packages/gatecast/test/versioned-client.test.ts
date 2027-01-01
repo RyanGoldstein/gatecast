@@ -29,7 +29,11 @@ describe('bundleHash and the bundles', () => {
   it('16 hex digits of the SHA-256; the client carries its worker\'s', () => {
     expect(bundleHash('abc')).toBe('ba7816bf8f01cfea');
     const b = buildBrowserBundles({ controlPrefix: '_v', connectionPath: '/' });
-    expect(b.hashes).toEqual({ client: bundleHash(b.clientJs), worker: bundleHash(b.workerJs), types: bundleHash(b.clientTypes) });
+    expect(b.hashes).toEqual({ client: bundleHash(b.clientJs), worker: bundleHash(b.workerJs), types: bundleHash(b.clientTypes), yjs: bundleHash(b.yjsJs) });
+    // The embedded Yjs is its own asset: never inside the client or the worker.
+    expect(b.yjsJs.toString()).toContain('__gatecastYjs');
+    expect(b.clientJs.toString()).not.toContain('Yjs was already imported');
+    expect(b.workerJs.toString()).not.toContain('Yjs was already imported');
     expect(b.clientJs.toString()).toContain(`"workerHash":"${b.hashes.worker}"`);
     expect(b.workerJs.toString()).not.toContain('workerHash');
   });
@@ -55,9 +59,10 @@ describe.each(engines)('served by version (%s listener)', (engine) => {
 
   const get = (path: string): Promise<Reply> => new Promise((resolve, reject) => {
     httpRequest({ host: '127.0.0.1', port: (server.server.address() as AddressInfo).port, path, agent: false }, (res) => {
-      let body = '';
-      res.on('data', (c: Buffer) => { body += c.toString(); });
-      res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body }));
+      // Decoded once: a multi-byte character may be split across chunks.
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => { chunks.push(c); });
+      res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks).toString() }));
     }).on('error', reject).end();
   });
 
@@ -101,5 +106,21 @@ describe.each(engines)('served by version (%s listener)', (engine) => {
     expect([plain.status, plain.headers['cache-control'], plain.body]).toEqual([200, 'public, max-age=300', worker.body]);
     const types = await get('/_/client.d.ts');
     expect([types.status, types.headers['cache-control']]).toEqual([200, 'public, max-age=300']);
+  });
+
+  it('⚠ the embedded Yjs: yjs.js redirects to its versioned URL, cached as the client is', async () => {
+    const redirect = await get('/_/yjs.js');
+    expect([redirect.status, redirect.headers['cache-control']]).toEqual([302, 'public, max-age=300']);
+    const location = String(redirect.headers.location);
+    expect(location).toMatch(/^yjs\.[0-9a-f]{16}\.js$/);
+    expect((await get('/_/yjs')).headers.location).toBe(location);
+    const script = await get(`/_/${location}`);
+    expect([script.status, script.headers['cache-control'], script.headers['content-type']]).toEqual([200, 'public, max-age=31536000, immutable', 'application/javascript']);
+    expect(script.headers.etag).toBe(`"${location.split('.')[1]}"`);
+    expect(bundleHash(script.body)).toBe(location.split('.')[1]);
+    expect(script.headers['x-typescript-types']).toBeUndefined();
+    expect(script.body.startsWith('/*! Yjs, embedded by gatecast')).toBe(true);
+    const other = await get('/_/yjs.0000000000000000.js');
+    expect([other.status, other.headers['cache-control'], other.body]).toEqual([200, 'no-cache', script.body]);
   });
 });

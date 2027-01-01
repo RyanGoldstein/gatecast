@@ -30,7 +30,8 @@ import type { PresenceMember, PresenceWireMember, TopicPresence } from '../prese
 
 /** What the hub needs of a client: `MessageClient`'s API, or a test double. */
 export type HubClient = Pick<MessageClient,
-  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership' | 'presence'> & { logLevel: string };
+  'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'on' | 'isConnected' | 'connectionId' | 'callbackUrl' | 'leadership' | 'presence'>
+  & Partial<Pick<MessageClient, '_publishOut'>> & { logLevel: string };
 
 export interface HubOptions {
   /** Reported to tabs (`client.sharedMode`): `'worker'`, `'frame'`, `'leader'`, or an app's own name. */
@@ -109,6 +110,12 @@ export function createHub(hubOptions: HubOptions): Hub {
   const links = new Map<HubLink, () => void>();
   const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let authSeq = 0;
+  /**
+   * The topics where a publish of this connection was accepted: there a
+   * tab's publish reaches the other tabs at once, before the gateway's ack
+   * (the writer rule, docs/SHARED-CONNECTION.md); elsewhere after it.
+   */
+  const writers = new Set<string>();
   let client: HubClient | null = null;
   let started = false;
   let everConnected = false;
@@ -160,7 +167,8 @@ export function createHub(hubOptions: HubOptions): Hub {
 
   function makeClient(options: HubClientOptions): HubClient {
     const { session, token, ...rest } = options;
-    const clientOptions: MessageClientOptions = { ...rest };
+    // The hub hands a tab's publishes to the other tabs itself: no tab channel of its own.
+    const clientOptions: MessageClientOptions = { ...rest, tabChannel: false };
     if (session) {
       const stand: SessionLike = { ready: () => askTab('ready'), refresh: () => askTab('refresh') };
       clientOptions.session = stand;
@@ -169,13 +177,14 @@ export function createHub(hubOptions: HubOptions): Hub {
     const c = createClient(clientOptions);
 
     c.on('connect', (info: ConnectInfo) => {
+      writers.clear();
       const reconnect = everConnected;
       everConnected = true;
       settleWaiters();
       post({ t: 'event', tab: null, name: 'connect', payload: info });
       if (reconnect) for (const [topic, record] of topics) resubscribe(topic, record);
     });
-    c.on('disconnect', () => event(null, 'disconnect'));
+    c.on('disconnect', () => { writers.clear(); event(null, 'disconnect'); });
     c.on('error', (err: unknown) => event(null, 'error', toWireError(err)));
     c.on('topic', (msg) => {
       const payload = (msg as { toJSON?: () => unknown }).toJSON ? withExtras(msg as unknown as Record<string, unknown>) : msg;
@@ -383,13 +392,32 @@ export function createHub(hubOptions: HubOptions): Hub {
       case 'unsubscribe': return unsubscribe(tab, args[0] as string);
       case 'publish': {
         const [topic, data, options] = args as [string, unknown, Record<string, unknown> | undefined];
-        const ack = await client.publish(topic, data, options as never);
         // The gateway never sends a publish back to the connection it came
         // from — and every tab shares this one, so the hub delivers it to the
-        // other tabs subscribed, as their own sockets once received it, with
-        // the replay id the ack carries (a collab's `covers` counts it).
+        // other tabs subscribed (`via: 'tab'`). On a topic where this
+        // connection's publishes are accepted, at once, as it goes; then again
+        // with the replay id the ack carries, which the tabs drop as a copy
+        // (`mid`) but count for `covers` (`on('duplicate')`). Elsewhere only
+        // after the ack, so no tab sees what the gateway refuses.
+        let sent: Record<string, unknown> | undefined;
+        const early = writers.has(topic);
+        const publishing = client._publishOut
+          ? client._publishOut(topic, data, options as never, (message) => {
+            sent = message;
+            if (early) deliverLocally(tab, { ...message, via: 'tab' });
+          })
+          : client.publish(topic, data, options as never);
+        let ack: unknown;
+        try {
+          ack = await publishing;
+        } catch (err) {
+          const code = (err as { code?: unknown })?.code;
+          if (code === 'forbidden' || code === 'unauthorized') writers.delete(topic);
+          throw err;
+        }
+        writers.add(topic);
         const id = (ack as { data?: { id?: unknown } } | undefined)?.data?.id;
-        deliverLocally(tab, { ...publishMessage(topic, data, options as never), ...(typeof id === 'string' ? { id } : {}) });
+        deliverLocally(tab, { ...(sent ?? publishMessage(topic, data, options as never)), ...(typeof id === 'string' ? { id } : {}), via: 'tab' });
         return ack;
       }
       case 'request': return client.request(args[0] as never);
@@ -517,11 +545,12 @@ export function createHub(hubOptions: HubOptions): Hub {
   };
 }
 
-/** A Message as a plain object, keeping the fields `toJSON` leaves out (`id`, `bytes`). */
+/** A Message as a plain object, keeping the fields `toJSON` leaves out (`id`, `bytes`, `via`). */
 function withExtras(msg: Record<string, unknown>): Record<string, unknown> {
   const plain = (msg as { toJSON: () => Record<string, unknown> }).toJSON();
   if (msg.id !== undefined) plain.id = msg.id;
   if (msg.bytes !== undefined) plain.bytes = msg.bytes;
+  if (msg.via !== undefined) plain.via = msg.via;
   return plain;
 }
 

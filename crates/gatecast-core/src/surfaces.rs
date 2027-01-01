@@ -420,23 +420,34 @@ pub struct BundlePath {
     /// `frame.html` (or `frame`): the page a cross-origin app embeds to reach
     /// the worker ([`frame_html`]). Hosted with the worker.
     pub frame: bool,
+    /// `yjs.js` (or `yjs`, `yjs.<hash>.js`): the embedded Yjs a served client
+    /// loads for `client.collab(topic)` with no adapter. Hosted with the client.
+    pub yjs: bool,
 }
 
 /// Which browser bundle a path names, the WHOLE url (no query): `<prefix>/client`,
 /// `client.js`, `client.<hash>.js`, `client.d.ts`, `client.<hash>.d.ts`, `worker`,
-/// `worker.js`, `worker.<hash>.js`. A hash is 16 lowercase hex digits; anything
+/// `worker.js`, `worker.<hash>.js`, `yjs`, `yjs.js`, `yjs.<hash>.js`. A hash is 16 lowercase hex digits; anything
 /// else is not a bundle path. TypeScript's `bundlePath`, held to the shared corpus
 /// `test/fixtures/bundle-paths.json`.
 pub fn bundle_path(path: &str, prefix: &str) -> Option<BundlePath> {
     let file = path.strip_prefix(prefix)?.strip_prefix('/')?;
+    // The embedded Yjs is the client's: hosted with it. ⇄ TypeScript.
+    if file == "yjs" || file == "yjs.js" {
+        return Some(BundlePath { endpoint: "client", types: false, hash: None, frame: false, yjs: true });
+    }
+    if let Some(hash) = file.strip_prefix("yjs.").and_then(|r| r.strip_suffix(".js")) {
+        let valid = hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        return valid.then(|| BundlePath { endpoint: "client", types: false, hash: Some(hash.to_string()), frame: false, yjs: true });
+    }
     // The frame is the worker's, for a page on another origin. ⇄ TypeScript.
     let page = file.split('?').next().unwrap_or("");
     if (page == "frame" || page == "frame.html") && (file == page || file[page.len()..].starts_with('?')) {
-        return Some(BundlePath { endpoint: "worker", types: false, hash: None, frame: true });
+        return Some(BundlePath { endpoint: "worker", types: false, hash: None, frame: true, yjs: false });
     }
     for endpoint in ["client", "worker"] {
         if file == endpoint {
-            return Some(BundlePath { endpoint, types: false, hash: None, frame: false });
+            return Some(BundlePath { endpoint, types: false, hash: None, frame: false, yjs: false });
         }
         let Some(rest) = file.strip_prefix(endpoint).and_then(|r| r.strip_prefix('.')) else { continue };
         let (rest, types) = if endpoint == "client" && rest.ends_with("d.ts") {
@@ -445,11 +456,11 @@ pub fn bundle_path(path: &str, prefix: &str) -> Option<BundlePath> {
             (rest.strip_suffix("js")?, false)
         };
         if rest.is_empty() {
-            return Some(BundlePath { endpoint, types, hash: None, frame: false });
+            return Some(BundlePath { endpoint, types, hash: None, frame: false, yjs: false });
         }
         let hash = rest.strip_suffix('.')?;
         let valid = hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        return valid.then(|| BundlePath { endpoint, types, hash: Some(hash.to_string()), frame: false });
+        return valid.then(|| BundlePath { endpoint, types, hash: Some(hash.to_string()), frame: false, yjs: false });
     }
     None
 }

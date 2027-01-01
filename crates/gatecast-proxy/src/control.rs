@@ -86,6 +86,10 @@ pub struct ControlPlane {
     /// `{prefix}/worker` as TypeScript does. `None`: those endpoints 404.
     browser_bundles: Option<(Bytes, Bytes)>,
     client_types: Option<Bytes>,
+    /// The embedded Yjs (`{prefix}/yjs.js`, gatecast's built `dist/served/yjs.js`)
+    /// and its `bundle_hash`: loaded by a served client for `collab(topic)`
+    /// with no adapter. `None`: that path 404s.
+    yjs_bundle: Option<(Bytes, String)>,
     /// Each bundle's `bundle_hash` (client, worker, types): its versioned URL's.
     bundle_hashes: (Option<String>, Option<String>, Option<String>),
     /// Single-flight: concurrent asks for one decision key share one hook call.
@@ -376,6 +380,7 @@ impl ControlPlane {
             limits: std::sync::OnceLock::new(),
             replay: std::sync::OnceLock::new(),
             browser_bundles: None,
+            yjs_bundle: None,
             client_types: None,
             bundle_hashes: (None, None, None),
             in_flight: Mutex::new(HashMap::new()),
@@ -819,8 +824,25 @@ impl ControlPlane {
             "client" => self.bundle_hashes.0.as_deref(),
             "worker" => self.bundle_hashes.1.as_deref(),
             "types" => self.bundle_hashes.2.as_deref(),
+            "yjs" => self.yjs_bundle.as_ref().map(|(_, hash)| hash.as_str()),
             _ => None,
         }
+    }
+
+    /// Serve the embedded Yjs at `{prefix}/yjs.js` (gatecast's built
+    /// `dist/served/yjs.js`, as it is): a served client loads it for
+    /// `client.collab(topic)` with no adapter. Cached as the client is:
+    /// `yjs.js` redirects to `yjs.<hash>.js`, immutable. ⇄ TypeScript.
+    pub fn with_yjs_bundle(mut self, yjs_js: impl Into<Bytes>) -> Self {
+        let yjs = yjs_js.into();
+        let hash = gatecast_core::surfaces::bundle_hash(&yjs);
+        self.yjs_bundle = Some((yjs, hash));
+        self
+    }
+
+    /// The embedded Yjs, when configured.
+    pub fn yjs_bundle(&self) -> Option<Bytes> {
+        self.yjs_bundle.as_ref().map(|(bytes, _)| bytes.clone())
     }
 
     /// Serve the browser client's types at `{prefix}/client.d.ts` (gatecast's
@@ -1475,7 +1497,10 @@ impl ControlPlane {
             published.shift_remove("id");
             // The whole frame is the message, as TypeScript's `{...parsed, topic, sender}`,
             // recorded for replay (an id appended) before it is sent anywhere.
-            let stamped_value = Value::Object(self.record(topic, rules::stamp_publish(&published, topic, principal.as_deref())));
+            // Its message id (`mid`) is kept only when it names this connection
+            // (`stamp_mid`): nobody publishes under another connection's ids.
+            let stamped = gatecast_core::frames::stamp_mid(rules::stamp_publish(&published, topic, principal.as_deref()), id);
+            let stamped_value = Value::Object(self.record(topic, stamped));
             let stamped = Bytes::from(stamped_value.to_string());
             // Delivered without the publisher's `_ref` (`content_message`): only its
             // own echo carries it, for the publishing tab to know its own.

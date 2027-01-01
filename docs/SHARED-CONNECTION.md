@@ -132,8 +132,13 @@ because tabs now share one connection's state:
   `shared: false`.
 - **A tab's publish reaches the other tabs.** The gateway never sends a
   connection its own publishes, so the hub hands a tab's publish to the other
-  tabs subscribed to the topic, with the replay id from the ack, as it would
-  have arrived from the gateway.
+  tabs subscribed to the topic (`via: 'tab'`). On a topic where the
+  connection's publishes were already accepted, it does so at once, as the
+  publish goes, and again with the replay id from the ack, which the tabs drop
+  as a copy (same `mid`) but hand to `on('duplicate')`, so collab still counts
+  it for `covers`. On any other topic only after the ack, so no tab is shown a
+  publish the gateway refuses. A refusal (`forbidden`) and a reconnect forget
+  what was accepted.
 - **Frames by reference are fetched in the hub** (docs/BY-REFERENCE.md, "The
   client"): the hub's client resolves them in order before passing anything
   on; a failed fetch's `error` (with `byRef`, `topic` and `status`) goes to
@@ -156,6 +161,41 @@ because tabs now share one connection's state:
   - A tab's updates reach the other tabs by the hub's local delivery, above;
     `subscribe(topic, { since })` and `{ fresh: true }` from a tab re-subscribe
     the hub's connection (once at a time, however many tabs ask).
+
+## Tabs without a shared connection
+
+Tabs that each have a connection of their own (`shared: false`, the
+`tab` fallback, or a browser with the shared connection unavailable) still
+deliver each other's publishes at once: each `MessageClient` in a page opens
+a BroadcastChannel named for its gateway connection
+(`tabChannelName(<origin, prefix and path>)`, so only clients of the same
+gateway meet), posts its publishes there with their `mid`, and a sibling
+subscribed to the topic delivers the copy at once (`via: 'tab'`) and drops
+the gateway's by its `mid` (to `on('duplicate')`, with the replay id and the
+sender the gateway vouches for). Ephemeral publishes too.
+
+- **⚠ Trust.** A BroadcastChannel reaches only pages of the same origin (and
+  storage partition). All tabs of one origin are one trust domain: they share
+  its cookies and storage, so any of them could open a connection and
+  publish as the user. The client still never lets a tab show its siblings
+  what the gateway would refuse it:
+  - **The writer rule.** A tab posts copies on a topic only once the gateway
+    accepted a publish of its own connection on it (the first publish on a
+    topic goes by the gateway only); a refusal (`forbidden`, `unauthorized`)
+    or a reconnect forgets that.
+  - A sibling delivers a copy only on a topic it is subscribed to.
+  - A copy carries no `sender` and no replay `id`, and `id`, `sender`,
+    `_ref`, `action` and `$gatecast` are stripped from what arrives: those
+    are the gateway's to say.
+  - Not covered: an `onTopicAuth` that decides by the content of each
+    publish. A tab whose earlier publish was accepted shows its siblings the
+    next at once; if the gateway then refuses it, the siblings have seen it.
+    Such a deployment sets `tabChannel: false`.
+- **Off:** `new MessageClient({ tabChannel: false })`. It is on by default in
+  a page (where `document` exists), off elsewhere (Node, a worker); the
+  shared connection's hub does the same for its tabs itself.
+- **The building block:** `createTabChannel(name)` — `post(topic, message)`,
+  `on(handler)`, `close()` — and `createDeduper()` for an app's own.
 
 ## As an SDK
 

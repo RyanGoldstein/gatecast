@@ -11,9 +11,11 @@
  * ⇄ Rust `gatecast_core::frames`.
  */
 import { GATECAST_FRAME } from './browser/frames.js';
+import { MID_FIELD, publishMid } from './browser/mid.js';
 import { EXPIRED_MESSAGE } from './messaging-rules.js';
 
 export { GATECAST_FRAME };
+export { MID_FIELD, parseMid, publishMid } from './browser/mid.js';
 
 /**
  * The greeting's `frames`: this gateway marks its own frames. A client that
@@ -72,6 +74,19 @@ export function signalFrame(text: string): string | undefined {
  */
 export function contentMessage(message: Record<string, unknown>): Record<string, unknown> {
   return without(without(message, GATECAST_FRAME), '_ref');
+}
+
+/**
+ * A connection's publish, its message id checked (`publishMid`): the `mid`
+ * it sent, moved last, when it names `connectionId` itself; else the message
+ * without one. Only a client publish passes here: a backend's, a webhook's
+ * and another instance's messages keep theirs (the gateway trusts them, as it
+ * trusts their `sender` and `id`). ⇄ Rust `stamp_mid`.
+ */
+export function stampMid(message: Record<string, unknown>, connectionId: string): Record<string, unknown> {
+  const mid = publishMid(message[MID_FIELD], connectionId);
+  const rest = without(message, MID_FIELD);
+  return mid === undefined ? rest : { ...rest, [MID_FIELD]: mid };
 }
 
 /**

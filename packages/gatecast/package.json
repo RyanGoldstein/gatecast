@@ -22,6 +22,10 @@
       "types": "./dist/client/index.d.ts",
       "import": "./dist/client/index.js"
     },
+    "./yjs": {
+      "types": "./dist/yjs/index.d.ts",
+      "import": "./dist/yjs/index.js"
+    },
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
@@ -111,7 +115,8 @@
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/api-logs": "^0.57.0",
     "@opentelemetry/core": "^2.12.1",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "@aws-sdk/client-sns": "^3.700.0",
@@ -132,8 +137,7 @@
     "react-dom": "^19.3.1",
     "redis": "^5.11.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.1.0",
-    "yjs": "^13.6.33"
+    "vitest": "^3.1.0"
   },
   "engines": {
     "node": ">=22"

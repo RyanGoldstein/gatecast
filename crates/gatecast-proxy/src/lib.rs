@@ -2577,15 +2577,22 @@ fn serve_frame(control: &crate::control::ControlPlane, config: &ProxyConfig, pat
 }
 
 fn serve_bundle(control: &crate::control::ControlPlane, bundle: &gatecast_core::surfaces::BundlePath) -> Response<ProxyBody> {
-    let file = if bundle.types { "types" } else { bundle.endpoint };
-    let body = if bundle.types { control.client_types() } else { control.browser_bundle(bundle.endpoint) };
+    let file = if bundle.yjs { "yjs" } else if bundle.types { "types" } else { bundle.endpoint };
+    let body = if bundle.yjs {
+        control.yjs_bundle()
+    } else if bundle.types {
+        control.client_types()
+    } else {
+        control.browser_bundle(bundle.endpoint)
+    };
     let (Some(body), Some(current)) = (body, control.bundle_hash(file)) else {
         return error_response(StatusCode::NOT_FOUND, "Not found");
     };
+    // `client.js` and `yjs.js` redirect to their versioned URLs.
     if bundle.endpoint == "client" && !bundle.types && bundle.hash.is_none() {
         return Response::builder()
             .status(StatusCode::FOUND)
-            .header("location", format!("client.{current}.js"))
+            .header("location", format!("{}.{current}.js", if bundle.yjs { "yjs" } else { "client" }))
             .header("cache-control", BUNDLE_SHORT_CACHE)
             .body(Full::new(Bytes::new()).map_err(|never| match never {}).boxed())
             .expect("redirect builds");
@@ -2601,7 +2608,7 @@ fn serve_bundle(control: &crate::control::ControlPlane, bundle: &gatecast_core::
         .header("cache-control", cache)
         .header("etag", format!("\"{current}\""));
     // Where the script's types are, for tools that follow it.
-    if bundle.endpoint == "client" && !bundle.types {
+    if bundle.endpoint == "client" && !bundle.types && !bundle.yjs {
         if let Some(types) = control.bundle_hash("types") {
             response = response.header("x-typescript-types", format!("./client.{types}.d.ts"));
         }

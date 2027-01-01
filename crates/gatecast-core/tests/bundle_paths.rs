@@ -12,6 +12,9 @@ fn the_shared_corpus() {
     for case in corpus["cases"].as_array().unwrap() {
         let got = bundle_path(case["path"].as_str().unwrap(), "/_").map(|b| {
             let mut v = serde_json::json!({ "endpoint": b.endpoint, "types": b.types });
+            if b.yjs {
+                v["yjs"] = serde_json::Value::Bool(true);
+            }
             if let Some(hash) = b.hash {
                 v["hash"] = serde_json::Value::String(hash);
             }

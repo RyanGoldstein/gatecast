@@ -309,9 +309,135 @@ describe('PeerMesh', () => {
 
     expect(() => reggie.mesh.send('nope')).toThrow(/read-only/);
     // A modified client can still write to the open channel; the WRITER's end drops it.
-    const channel = (reggie.mesh as unknown as { peers: Map<string, { channel: { send(s: string): void } }> }).peers.values().next().value!.channel;
+    const channel = (reggie.mesh as unknown as { byKey: Map<string, { channel: { send(s: string): void } }> }).byKey.values().next().value!.channel;
     channel.send(JSON.stringify({ data: 'forged' }));
     await settle();
     expect(alice.got).toEqual([]);
+  });
+});
+
+/** Members whose transports take direct copies of publishes (what `MessageClient` wires), by name. */
+async function publishers(names: string[], readers: string[] = []) {
+  const hub = new Hub({ candidates: 'all', iceServers: [] });
+  for (const r of readers) hub.readers.add(`conn-${r}`);
+  const out: Record<string, { mesh: PeerMesh; copies: { message: Record<string, unknown>; from: string }[] }> = {};
+  for (const name of names) {
+    const copies: { message: Record<string, unknown>; from: string }[] = [];
+    const transport: MeshTransport = { ...hub.transport(`conn-${name}`, name), deliver: (message, from) => copies.push({ message, from: from.connectionId }) };
+    const mesh = new PeerMesh('doc.1', transport, { RTCPeerConnection: FakePC as unknown as typeof RTCPeerConnection });
+    hub.meshes.set(`conn-${name}`, [mesh]);
+    out[name] = { mesh, copies };
+    await mesh.join();
+    await settle();
+  }
+  return { hub, ...out };
+}
+
+describe('PeerMesh direct publishes (publish(…, { direct: true }))', () => {
+  it('⚠ a writer\'s copy goes to every member over its channel; the receiver takes it with the vouched sender, without id or $gatecast', async () => {
+    directWorks = true;
+    const { alice, bob, carol, hub } = await publishers(['alice', 'bob', 'carol']);
+    const sent = alice.mesh.publish({ topic: 'doc.1', data: { n: 1 }, mid: 'conn-alice.1', id: 'forged-id', sender: 'mallory', $gatecast: true, action: 'leader' });
+    expect(sent).toHaveLength(2);
+    await settle();
+    for (const member of [bob, carol]) {
+      expect(member.copies).toEqual([{ message: { topic: 'doc.1', data: { n: 1 }, mid: 'conn-alice.1', sender: 'alice' }, from: 'conn-alice' }]);
+    }
+    // Nothing went through the gateway for it.
+    expect(hub.log.filter((s) => s.data.type === 'relay')).toHaveLength(0);
+  });
+
+  it('⚠ a copy is dropped unless its mid is the sending member\'s own connection and its topic the mesh\'s', async () => {
+    directWorks = true;
+    const { alice, bob } = await publishers(['alice', 'bob']);
+    const channel = (alice.mesh as unknown as { byKey: Map<string, { channel: { send(s: string): void } }> }).byKey.values().next().value!.channel;
+    for (const pub of [
+      { topic: 'doc.1', data: 1, mid: 'conn-bob.1' },
+      { topic: 'doc.1', data: 2, mid: 'conn-carol.1' },
+      { topic: 'doc.1', data: 3 },
+      { topic: 'doc.1', data: 4, mid: 'conn-alice.01' },
+      { topic: 'doc.2', data: 5, mid: 'conn-alice.2' },
+      [1, 2],
+      'text',
+    ]) channel.send(JSON.stringify({ pub }));
+    channel.send(JSON.stringify({ pub: { topic: 'doc.1', data: 'ok', mid: 'conn-alice.3' } }));
+    await settle();
+    expect(bob.copies.map((c) => c.message.data)).toEqual(['ok']);
+  });
+
+  it('⚠ a read-only member sends none, and what it writes to its channel anyway is dropped', async () => {
+    directWorks = true;
+    const { alice, reggie } = await publishers(['alice', 'reggie'], ['reggie']);
+    expect(reggie.mesh.publish({ topic: 'doc.1', data: 1, mid: 'conn-reggie.1' })).toEqual([]);
+    const channel = (reggie.mesh as unknown as { byKey: Map<string, { channel: { send(s: string): void } }> }).byKey.values().next().value!.channel;
+    channel.send(JSON.stringify({ pub: { topic: 'doc.1', data: 'forged', mid: 'conn-reggie.2' } }));
+    await settle();
+    expect(alice.copies).toEqual([]);
+    // It still receives the writers' copies.
+    expect(alice.mesh.publish({ topic: 'doc.1', data: 'to reggie', mid: 'conn-alice.1' })).toHaveLength(1);
+    await settle();
+    expect(reggie.copies.map((c) => c.message.data)).toEqual(['to reggie']);
+  });
+
+  it('without a channel (relayed members) nothing is sent: the gateway\'s copy is the only one', async () => {
+    directWorks = false;
+    const { alice, bob } = await publishers(['alice', 'bob']);
+    expect(alice.mesh.publish({ topic: 'doc.1', data: 1, mid: 'conn-alice.1' })).toEqual([]);
+    await settle();
+    expect(bob.copies).toEqual([]);
+    expect(alice.mesh.peers).toEqual([expect.objectContaining({ connectionId: 'conn-bob', route: 'relayed' })]);
+    expect(alice.mesh.peers[0].rttMs).toBeUndefined();
+    directWorks = true;
+  });
+
+  it('peers: each member\'s route and its round trip, measured when the channel opens and on measure()', async () => {
+    directWorks = true;
+    const { alice } = await publishers(['alice', 'bob']);
+    await settle();
+    const [bob] = alice.mesh.peers;
+    expect(bob).toEqual(expect.objectContaining({ connectionId: 'conn-bob', sender: 'bob', writer: true, direct: true, route: 'direct' }));
+    expect(typeof bob.rttMs).toBe('number');
+    const measured = await alice.mesh.measure(1000);
+    expect(measured[0].route).toBe('direct');
+    expect(measured[0].rttMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('PeerMesh joining', () => {
+  it('⚠ a member\'s hello that overtakes this one\'s answer is kept and handled once joined — two members joining at once still meet', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => { answer = r; });
+    const sent: Record<string, unknown>[] = [];
+    const transport: MeshTransport = {
+      signal: async (_topic, body) => {
+        sent.push(body as Record<string, unknown>);
+        if ((body.data as { type: string }).type === 'hello' && (body.data as { toPeer?: string }).toPeer === undefined) {
+          await answered;
+          return { data: { connectionId: 'conn-me', writer: true, iceServers: [], candidates: 'none' } };
+        }
+        return { data: {} };
+      },
+    };
+    const mesh = new PeerMesh('doc.1', transport);
+    const joining = mesh.join();
+    // The other member's hello arrives before the gateway's answer to ours.
+    mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-other', sender: 'other', writer: true, data: { type: 'hello', peer: 'p-other' } });
+    expect(mesh.members()).toEqual([]);
+    answer();
+    await joining;
+    expect(mesh.members()).toEqual([expect.objectContaining({ connectionId: 'conn-other', sender: 'other' })]);
+  });
+
+  it('a mesh closed while joining stays closed, and what arrived meanwhile is dropped', async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => { answer = r; });
+    const mesh = new PeerMesh('doc.1', { signal: async () => { await answered; return { data: { connectionId: 'conn-me', writer: true, candidates: 'none' } }; } });
+    const joining = mesh.join();
+    mesh.handleSignal({ topic: 'doc.1', action: 'signal', from: 'conn-other', data: { type: 'hello', peer: 'p-other' } });
+    mesh.close();
+    answer();
+    await joining;
+    expect(mesh.state).toBe('closed');
+    expect(mesh.members()).toEqual([]);
   });
 });

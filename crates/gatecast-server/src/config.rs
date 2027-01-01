@@ -389,6 +389,11 @@ pub struct ControlConfig {
     /// `{prefix}/client.d.ts`. Absent: that path 404s.
     #[serde(default, rename = "clientTypes")]
     pub client_types: Option<String>,
+    /// Path to the embedded Yjs (`dist/served/yjs.js`), served at
+    /// `{prefix}/yjs.js` for a served client's `collab(topic)` with no
+    /// adapter. Absent: that path 404s.
+    #[serde(default, rename = "yjsBundle")]
+    pub yjs_bundle: Option<String>,
     /// The default connection path the served client opens — TypeScript's
     /// `connectionPath`. Default `/`.
     #[serde(default = "default_connection_path", rename = "connectionPath")]
@@ -413,6 +418,7 @@ impl Default for ControlConfig {
             client_bundle: None,
             worker_bundle: None,
             client_types: None,
+            yjs_bundle: None,
             connection_path: default_connection_path(),
             auth: Vec::new(),
         }
@@ -735,10 +741,11 @@ mod tests {
     #[test]
     fn control_client_types_and_connection_path() {
         let config: ServerConfig = serde_json::from_str(
-            r#"{"backend":"x","control":{"clientTypes":"/d/client.d.ts","connectionPath":"/events"}}"#,
+            r#"{"backend":"x","control":{"clientTypes":"/d/client.d.ts","yjsBundle":"/d/yjs.js","connectionPath":"/events"}}"#,
         )
         .unwrap();
         assert_eq!(config.control.client_types.as_deref(), Some("/d/client.d.ts"));
+        assert_eq!(config.control.yjs_bundle.as_deref(), Some("/d/yjs.js"));
         assert_eq!(config.control.connection_path, "/events");
         let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x"}"#).unwrap();
         assert_eq!(defaults.control.connection_path, "/");

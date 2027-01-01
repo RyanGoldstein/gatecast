@@ -11,7 +11,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { FRAMES_MARKED, GATECAST_FRAME, contentMessage, contentPush, echoCopy, expiredFrame, gatecastFrame, greetingFrame, revokedFrame, signalFrame } from '../src/frames.js';
+import { FRAMES_MARKED, GATECAST_FRAME, contentMessage, contentPush, echoCopy, expiredFrame, gatecastFrame, greetingFrame, revokedFrame, signalFrame, parseMid, publishMid, stampMid } from '../src/frames.js';
 import { framesMarked, isGatecastFrame } from '../src/browser/frames';
 import { formatResponseForPush, createConnection, removeConnection, type ConnectionEntry } from '../src/connections.js';
 import { recordForReplay } from '../src/replay.js';
@@ -35,6 +35,8 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/frames.json', import
   echoes: { message: Record<string, unknown>; ref: string | null; echo: Record<string, unknown> }[];
   signals: { text: string; framed: string | null }[];
   pushes: { text: string; pushed: string }[];
+  mids: { mid: unknown; connectionId: string; parsed: { sender: string; seq: number } | null; kept: string | null }[];
+  stamped: { message: Record<string, unknown>; connectionId: string; stamped: Record<string, unknown> }[];
 };
 
 describe('frames.json', () => {
@@ -72,6 +74,15 @@ describe('frames.json', () => {
 
   it.each(fixture.signals)('a signal a directed transport delivers to a callback is gatecast\'s own: $text', ({ text, framed }) => {
     expect(signalFrame(text) ?? null).toBe(framed);
+  });
+
+  it.each(fixture.mids)('a message id is read, and kept only by its own connection: $mid', ({ mid, connectionId, parsed, kept }) => {
+    expect(parseMid(mid) ?? null).toEqual(parsed);
+    expect(publishMid(mid, connectionId) ?? null).toBe(kept);
+  });
+
+  it.each(fixture.stamped)('a publish keeps its own mid, last: $message', ({ message, connectionId, stamped }) => {
+    expect(JSON.stringify(stampMid(message, connectionId))).toBe(JSON.stringify(stamped));
   });
 
   it.each(fixture.pushes)('a pushed body loses the field at its top level: $text', ({ text, pushed }) => {

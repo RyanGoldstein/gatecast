@@ -492,6 +492,11 @@ export interface BundlePath {
   hash?: string;
   /** `frame.html` (or `frame`): the page a cross-origin app embeds to reach the worker (`frameHtml`). */
   frame?: boolean;
+  /**
+   * `yjs.js` (or `yjs`, `yjs.<hash>.js`): the embedded Yjs a served client
+   * loads for `client.collab(topic)` with no adapter. Hosted with the client.
+   */
+  yjs?: boolean;
 }
 
 /**
@@ -529,13 +534,20 @@ const BUNDLE_HASH = /^[0-9a-f]{16}$/;
 /**
  * Which browser bundle a path names, the WHOLE url (no query), or undefined:
  * `<prefix>/client`, `client.js`, `client.<hash>.js`, `client.d.ts`,
- * `client.<hash>.d.ts`, `worker`, `worker.js`, `worker.<hash>.js`. A hash is
+ * `client.<hash>.d.ts`, `worker`, `worker.js`, `worker.<hash>.js`, `yjs`,
+ * `yjs.js`, `yjs.<hash>.js`. A hash is
  * 16 lowercase hex digits; anything else is not a bundle path. Rust twin:
  * `gatecast_core::surfaces::bundle_path`, held to `test/fixtures/bundle-paths.json`.
  */
 export function bundlePath(url: string, prefix: string): BundlePath | undefined {
   if (!url.startsWith(prefix + '/')) return undefined;
   const file = url.slice(prefix.length + 1);
+  // The embedded Yjs is the client's: hosted with it.
+  if (file === 'yjs' || file === 'yjs.js') return { endpoint: 'client', types: false, yjs: true };
+  if (file.startsWith('yjs.') && file.endsWith('.js')) {
+    const hash = file.slice('yjs.'.length, -'.js'.length);
+    return BUNDLE_HASH.test(hash) ? { endpoint: 'client', types: false, yjs: true, hash } : undefined;
+  }
   // The frame is the worker's, for a page on another origin: hosted with it.
   if (file === 'frame' || file === 'frame.html' || file.startsWith('frame.html?') || file.startsWith('frame?')) {
     return { endpoint: 'worker', types: false, frame: true };

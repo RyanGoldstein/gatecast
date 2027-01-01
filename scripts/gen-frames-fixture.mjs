@@ -9,7 +9,7 @@
 //   npm run build -w gatecast && node scripts/gen-frames-fixture.mjs
 // Only regenerate for an intended change, and read the diff.
 import { writeFileSync } from 'node:fs';
-import { GATECAST_FRAME, FRAMES_MARKED, gatecastFrame, greetingFrame, revokedFrame, expiredFrame, signalFrame, contentMessage, echoCopy, contentPush } from '../packages/gatecast/dist/frames.js';
+import { GATECAST_FRAME, FRAMES_MARKED, gatecastFrame, greetingFrame, revokedFrame, expiredFrame, signalFrame, contentMessage, echoCopy, contentPush, parseMid, publishMid, stampMid } from '../packages/gatecast/dist/frames.js';
 
 const OUT = new URL('../packages/gatecast/test/fixtures/frames.json', import.meta.url);
 const K = GATECAST_FRAME;
@@ -103,8 +103,26 @@ const pushes = [
     : {}),
 }));
 
+// Message ids (`mid`): `<connectionId>.<seq>`; a publish keeps its own only (docs/PEER-MESH.md, "Direct publishes").
+const C = '0b7c6f0e-5d2a-4c1e-9f3a-2b1c0d9e8f7a';
+const mids = [
+  [`${C}.1`, C], [`${C}.42`, C], [`${C}.9007199254740991`, C], [`${C}.9007199254740992`, C], [`${C}.99999999999999999`, C],
+  [`${C}.0`, C], [`${C}.01`, C], [`${C}.-1`, C], [`${C}.1.5`, C], [`${C}.`, C], [`.1`, C], ['1', C], ['', C],
+  [`${C}.1`, 'other'], [`${C}x.1`, C], [`x${C}.1`, C], ['cluster:a.b.7', 'cluster:a.b'], [`${C}.1e3`, C], [`${C}.+1`, C],
+  [`${C}. 1`, C], [`${C}.1 `, C], [`${C}.١`, C], [7, C], [null, C], [true, C], [{ sender: C }, C],
+].map(([mid, connectionId]) => {
+  const parsed = parseMid(mid);
+  return { mid, connectionId, parsed: parsed ?? null, kept: publishMid(mid, connectionId) ?? null };
+});
+const stamped = [
+  [{ topic: 't', mid: `${C}.3`, data: 1, sender: 'alice' }, C],
+  [{ topic: 't', mid: `someone-else.3`, data: 1 }, C],
+  [{ topic: 't', data: 1 }, C],
+  [{ mid: 5, topic: 't' }, C],
+].map(([message, connectionId]) => ({ message, connectionId, stamped: stampMid(message, connectionId) }));
+
 writeFileSync(OUT, JSON.stringify({
   about: 'gatecast\'s own frames (docs/LEADERSHIP.md "The wire"): the field only the gateway sets. Read by test/frames.test.ts (src/frames.ts) and crates/gatecast-core/tests/frames.rs (gatecast_core::frames).',
   field: K,
-  frames, greeting, built, messages, echoes, signals, pushes,
+  frames, greeting, built, messages, echoes, signals, pushes, mids, stamped,
 }, null, 2) + '\n');

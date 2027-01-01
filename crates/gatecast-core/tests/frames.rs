@@ -3,7 +3,7 @@
 //! (TypeScript's `test/frames.test.ts` reads the same file).
 #![allow(non_snake_case)]
 
-use gatecast_core::frames::{content_message, content_push, gatecast_frame, signal_frame, GATECAST_FRAME};
+use gatecast_core::frames::{content_message, content_push, gatecast_frame, parse_mid, publish_mid, signal_frame, stamp_mid, GATECAST_FRAME};
 use gatecast_core::json::{parse, stringify_js, Map, Value};
 
 fn fixture() -> Map {
@@ -54,6 +54,33 @@ fn a_published_message_loses_the_field_at_its_top_level_only() {
         let message = object(&case, "message");
         let got = stringify_js(&Value::Object(content_message(message.clone())));
         assert_eq!(got, stringify_js(&Value::Object(object(&case, "content"))), "{}", stringify_js(&Value::Object(message)));
+    }
+}
+
+#[test]
+fn a_message_id_is_read_and_kept_only_by_its_own_connection() {
+    let all = cases("mids");
+    assert!(all.len() >= 20);
+    for case in all {
+        let mid = case.get("mid").cloned().unwrap_or(Value::Null);
+        let connection = text(&case, "connectionId");
+        let want = match case.get("parsed") {
+            Some(Value::Object(p)) => Some((text(p, "sender").to_string(), match p.get("seq") { Some(Value::Number(n)) => n.parse::<u64>().unwrap(), other => panic!("{other:?}") })),
+            _ => None,
+        };
+        assert_eq!(parse_mid(&mid).map(|(s, n)| (s.to_string(), n)), want, "{}", stringify_js(&mid));
+        let kept = match case.get("kept") { Some(Value::String(s)) => Some(s.as_str()), _ => None };
+        assert_eq!(publish_mid(&mid, connection), kept, "{}", stringify_js(&mid));
+    }
+}
+
+#[test]
+fn a_publish_keeps_its_own_mid_last() {
+    let all = cases("stamped");
+    assert!(all.len() >= 4);
+    for case in all {
+        let got = stamp_mid(object(&case, "message"), text(&case, "connectionId"));
+        assert_eq!(stringify_js(&Value::Object(got)), stringify_js(&Value::Object(object(&case, "stamped"))));
     }
 }
 

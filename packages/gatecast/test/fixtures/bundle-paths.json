@@ -24,6 +24,16 @@
     { "path": "/_/client.a.b.js", "expect": null },
     { "path": "/_x/client.js", "expect": null },
     { "path": "/_/sub/client.js", "expect": null },
-    { "path": "/client.js", "expect": null }
+    { "path": "/client.js", "expect": null },
+    { "path": "/_/yjs", "expect": { "endpoint": "client", "types": false, "yjs": true } },
+    { "path": "/_/yjs.js", "expect": { "endpoint": "client", "types": false, "yjs": true } },
+    { "path": "/_/yjs.0123456789abcdef.js", "expect": { "endpoint": "client", "types": false, "yjs": true, "hash": "0123456789abcdef" } },
+    { "path": "/_/yjs.0123456789ABCDEF.js", "expect": null },
+    { "path": "/_/yjs.0123456789abcde.js", "expect": null },
+    { "path": "/_/yjs.d.ts", "expect": null },
+    { "path": "/_/yjs..js", "expect": null },
+    { "path": "/_/yjs.js?v=1", "expect": null },
+    { "path": "/_/yjs.mjs", "expect": null },
+    { "path": "/yjs.js", "expect": null }
   ]
 }

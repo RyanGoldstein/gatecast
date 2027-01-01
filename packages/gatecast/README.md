@@ -1501,7 +1501,19 @@ topic, not the network: see docs/PEER-MESH.md, "Corporate networks".
 **Not the topic.** Mesh messages bypass server-side topic handlers, backends and
 subscribers that never joined, carry no history and no cross-member ordering.
 Use them for ephemeral, latency-sensitive traffic (cursors, selections,
-presence); durable changes still go through `publish`. Signals cross pods via
+presence); durable changes still go through `publish`.
+
+**Publishing by the fastest route.** `client.publish(topic, data, { direct: true })`
+is a normal publish — authorized, recorded, delivered to every subscriber by
+the gateway — that also goes, with the same message id (`mid`), straight to
+every member of the topic's joined mesh with an open channel. A member delivers
+whichever copy comes first (`msg.via === 'direct'`) and drops the other; the
+gateway's copy, with its replay id, goes to `on('duplicate')`. Only a writer's
+copies are taken, and only with a message id of its own connection.
+`client.collab()` joins the mesh and publishes this way by itself.
+`mesh.peers` lists each member's route (`'direct'` or `'relayed'`) and
+`rttMs`, the round trip last measured over its channel (when it opened, and on
+`await mesh.measure()`). See docs/PEER-MESH.md, "Direct publishes". Signals cross pods via
 the configured transport but never through a consumer's `onPublish`, and every
 delivery path (local, transport, publish endpoint, directed callback) shows
 them only to members.
@@ -2321,6 +2333,10 @@ client.publish('user.42', { text: 'hello' }).then(function (ack) {
 // Ephemeral: delivered live, never recorded for replay (cursors, typing)
 client.publish('doc.42', { cursor: 120 }, { ephemeral: true });
 
+// Direct: also straight to the topic's peer-mesh members with an open
+// channel (a joined mesh, below); the gateway's copy still goes to everyone
+client.publish('doc.42', { cursor: 121 }, { direct: true, ephemeral: true });
+
 // Wait for the connection (at once if it is up; rejects after the timeout)
 await client.whenConnected(10000);
 
@@ -2334,6 +2350,15 @@ client.subscribe('doc.42', { fresh: true });
 ```
 
 A connection never receives its own publishes, so two parts of one client publishing on a topic do not hear each other; only other connections do.
+
+**Each message once, by the fastest route.** Every publish carries a message id, `msg.mid` (`<connectionId>.<seq>`); the gateway keeps it only when it names the publishing connection, so no client can pass its message off as another's. A message can reach a client more than once — the gateway's copy, a mesh member's direct copy (`direct: true`), a sibling tab's copy (below) — and the client delivers whichever comes first, once: `msg.via` says how (`'server'`, `'direct'` or `'tab'`). A later copy goes to `on('duplicate')` instead of `on('topic')`; the gateway's copy brings the replay `id` and the `sender` it vouches for, which a direct or tab copy cannot:
+
+```javascript
+client.on('topic', 'doc.*', function (msg) { render(msg.data, msg.via); });
+client.on('duplicate', 'doc.*', function (msg) { remember(msg.id); });  // optional
+```
+
+**Tabs with a connection each** (per-tab mode, or where the shared connection is unavailable) also post their publishes to each other over a BroadcastChannel, so a sibling tab subscribed to the topic has them at once (`via: 'tab'`) rather than after the gateway's round trip. A tab posts copies on a topic only once the gateway accepted a publish of its own connection there, and a copy carries no `sender` or replay `id`. Off with `tabChannel: false`; on the shared connection the hub does the same for its tabs. See docs/SHARED-CONNECTION.md, "Tabs without a shared connection".
 
 ### Errors
 
@@ -2395,7 +2420,16 @@ On a route with `messaging: { byReference }` (docs/BY-REFERENCE.md), a large fra
 
 ### Collaborative Editing
 
-`client.collab(topic, adapter)` keeps a CRDT document in step with every client on a topic: local changes are published, others' are applied, and a newcomer gets the leader's copy of the document (the topic state) and the changes after it from replay. It works with any CRDT through an adapter; `yjsAdapter` is built in for [Yjs](https://yjs.dev), which the app brings (gatecast does not bundle it):
+`client.collab(topic)` keeps a CRDT document in step with every client on a topic: local changes are published, others' are applied, and a newcomer gets the leader's copy of the document (the topic state) and the changes after it from replay. With no adapter it uses [Yjs](https://yjs.dev), loaded on demand — the served script loads `<prefix>/yjs.js` from its gateway, and `gatecast/client` imports `gatecast/yjs` (the `yjs` dependency, which the app's bundler splits out); neither `client.js` nor `worker.js` contains it:
+
+```javascript
+const collab = client.collab('doc.42');
+await collab.ready;                        // Yjs loaded; rejects if it cannot be
+bindEditor(collab.doc.getText('body'));    // collab.doc: a Y.Doc; collab.Y: its Yjs module
+await collab.whenSynced();
+```
+
+An app that imports Yjs itself passes its own document instead, so the page holds one copy of Yjs (two copies of Yjs in one page break its type checks). It works with any CRDT through an adapter; `yjsAdapter` is built in for Yjs:
 
 ```javascript
 import * as Y from 'yjs';
@@ -2431,6 +2465,8 @@ hooks: {
 - **Seeding:** changes made before `synced` wait, and `synced` fires before they go, so a handler can seed an empty document. Two writers seeding at the same moment both publish, and the content appears twice: seed only when `isLeader`, or seed deterministically (Yjs: a fixed `clientID` for the seeding transaction).
 - **Origins:** collab applies others' changes with the origin `COLLAB_ORIGIN` (or `yjsAdapter(Y, doc, { remoteOrigin })`) and publishes every other change to the document, whatever its origin.
 - **Wire:** each update is a publish on the topic with `contentType: 'application/vnd.gatecast.collab'` (`COLLAB_CONTENT_TYPE`), as bytes. Other messages on the topic pass through to `on('topic')` as before; the app's listeners also see collab updates, and can skip them by content type.
+- **The peer mesh:** where the gateway offers a mesh (`peerMesh`, below) collab joins the topic's mesh (read-only for a reader) and publishes its updates with `direct: true`, so members with an open channel apply them without the gateway's round trip. Only a writer's direct copies are taken, and only with its own message id. The gateway's copy still goes to every subscriber and is recorded; dropped as a duplicate, its replay id still counts for the leader's `covers`.
+- **Embedded Yjs:** `collab.doc`, `collab.Y` (undefined with an adapter) and `collab.ready` (resolves once Yjs is loaded, at once with an adapter; `whenSynced()` rejects too if it cannot be). Nothing is subscribed until it is loaded. To have the served script's `collab(topic)` use the page's own Yjs: `gatecast.setYjsLoader(() => Promise.resolve(Y))`.
 - **One per topic per client:** a second `collab()` on an open topic throws. On the shared connection each tab has its own document and its own `collab()`; one tab answers for the browser's leadership, and a tab opened later gets a sibling's document.
 
 How it works (the `covers` rule, waiting, the pushed-state catch-up): docs/LEADERSHIP.md, "Collaborative editing".
@@ -2468,6 +2504,14 @@ The functions are exported by `gatecast/client` and are on `window.gatecast` fro
 | `lead.whileLeader(start)`, `lead.whenLeader()` | Work only the leader runs; wait to lead |
 | `collab.whenSynced()` | Wait for the document's first fill |
 | `COLLAB_CONTENT_TYPE`, `COLLAB_GZIP_CONTENT_TYPE` | The content types of collab updates, for an app's own `on('topic')` listeners to skip them |
+| `client.publish(topic, data, { direct: true })` | Publish by the fastest route: the gateway's copy, and directly to the topic's mesh members with an open channel |
+| `client.on('duplicate', [pattern], fn)` | Later copies of a message already delivered (same `mid`), with the gateway's replay `id` |
+| `mesh.peers`, `mesh.measure(timeoutMs?)` | Each mesh member's route (`'direct'` or `'relayed'`) and round trip (`rttMs`); `measure` pings them now |
+| `client.collab(topic)`, `collab.ready` | Collaborative editing with the embedded Yjs (`collab.doc`, `collab.Y`) |
+| `createDeduper({ windowSize?, maxSenders? })` | The filter every client delivers topic messages through: `accept(mid)` is true once per message id (per sender: the highest sequence and a window behind it) |
+| `formatMid(connectionId, seq)`, `parseMid(mid)` | A message id, and its `{ sender, seq }` |
+| `createTabChannel(name)`, `tabChannelName(key)` | The tab channel: `post(topic, message)` to the other tabs of the origin, `on(fn)` for theirs |
+| `loadYjs()`, `setYjsLoader(loader)`, `scriptYjsLoader(url)` | The embedded Yjs, loaded once; where it comes from |
 
 ### Message Class
 

@@ -7,5 +7,5 @@
     "outDir": "../../dist/client",
     "rootDir": "."
   },
-  "include": ["index.ts", "client.ts", "peer-mesh.ts"]
+  "include": ["index.ts", "client.ts", "peer-mesh.ts", "gatecast-yjs.d.ts"]
 }
