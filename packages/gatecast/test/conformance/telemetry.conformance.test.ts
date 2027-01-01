@@ -45,13 +45,13 @@ describe.runIf(nativeAvailable())('telemetry — TypeScript vs Rust', () => {
     const rust = (JSON.parse(native().telemetryInstruments()) as (Seen & { key: string })[])
       .map(({ key: _key, ...rest }) => rest);
     expect(rust).toEqual(seen);
-    expect(seen.length).toBe(44);
+    expect(seen.length).toBe(54);
   });
 
   it('⚠ the same route_type for every control path, SSE and proxied URL', () => {
     const endpointSets = [[], ['client', 'worker', 'message'], ['publish', 'callback'], ['client', 'worker', 'message', 'publish', 'callback']];
     const urls = ['/', '/x', '/_/client', '/_/client.js', '/_/clientx', '/_/worker.js', '/_/message/abc',
-      '/_/message', '/_/publish/t', '/_/callback/c/s', '/_api/message/abc', '/_/publish/'];
+      '/_/message', '/_/publish/t', '/_/callback/c/s', '/_api/message/abc', '/_/publish/', '/_/peer'];
     const disagreements: string[] = [];
     for (const endpoints of endpointSets) {
       const surface = { name: 'main', prefix: '/_', endpoints: new Set(endpoints) } as unknown as ResolvedSurface;

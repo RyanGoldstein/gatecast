@@ -1674,6 +1674,13 @@ more specialised transport should sit high in that order and be pinned with
 `pubsub: '<name>'` — that way adding its configuration changes nothing until
 somebody deliberately switches over.
 
+One more needs no broker at all and is never selected automatically: **`peer`**
+(`pubsub: 'peer'`, `pubsubConfig: { peer: { dns | urls, secret } }`) connects
+the instances to each other over authenticated WebSockets and carries messages
+by interest — every recorded message and cluster message to every instance, so
+replay, topic leadership and the topic state work without Redis. It is meant for
+tens of instances; see [docs/PEER-TRANSPORT.md](../../docs/PEER-TRANSPORT.md).
+
 Three of these need the same non-obvious thing: **a consumer identity per
 instance**. Kafka delivers a partition to one consumer per group, GCP delivers a
 message to one subscriber per subscription, and AMQP delivers to one consumer per

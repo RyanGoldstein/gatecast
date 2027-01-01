@@ -167,7 +167,7 @@ Transport-only, an instance with no copy of a topic's state asks for it when a s
 | The gateway has | Membership is kept | Who leads is |
 |---|---|---|
 | the app's Redis (`pubsubConfig.redis` / `gatecast-server`'s `pubsub.redis`, as for replay), whatever the transport | in Redis | the same everywhere, at once |
-| a pub-sub transport and no Redis | by the instances themselves, told to each other over the transport | **eventually agreed** (below) |
+| a pub-sub transport and no Redis — a broker's, or the peer transport with no broker at all (docs/PEER-TRANSPORT.md) | by the instances themselves, told to each other over the transport | **eventually agreed** (below) |
 | neither: one instance | in memory | exact |
 
 The mode is logged at startup: `leadership: 2 topic rules, kept in Redis` (or `by the transport (eventually agreed: docs/LEADERSHIP.md)`, or `in memory (one instance)`).
@@ -192,7 +192,7 @@ Membership (and a topic's state) lives in four keys per topic, sharing the `{<to
 
 ### Transport-only: "eventually agreed"
 
-Without Redis there is no shared store. Each instance keeps its own members and tells the others:
+Without Redis there is no shared store. Each instance keeps its own members and tells the others, over whichever transport runs — the peer transport included, which sends every `$gatecast.cluster` message to every connected instance (docs/PEER-TRANSPORT.md), so a fleet needs no Redis and no broker for leadership and the topic state (`state.request`, above):
 
 - **Every 5 seconds, and on every change,** each instance publishes `{ op: 'members', from, full, topics: { <topic>: { members: [{ c, p?, e, j, h? }], term } } }` on `$gatecast.cluster`. `full` messages list every topic the instance has members in; the others replace what they knew of that instance with it.
 - **In parts of at most 6,000 bytes:** a list that would be bigger goes as several messages, `{ op: 'members', from, full, round, part, parts, topics }`, each with whole members (a topic's list may span parts). The others apply a round only once they have all its parts, merged; a newer round from the same instance replaces an incomplete one. A single member bigger than that (a very long principal) goes alone, over the limit.

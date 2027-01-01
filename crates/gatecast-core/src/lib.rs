@@ -55,6 +55,7 @@ pub mod retry;
 pub mod route;
 pub mod upstream_log;
 pub mod rpc;
+pub mod peer;
 pub mod peer_mesh;
 pub mod presence;
 pub mod stun;

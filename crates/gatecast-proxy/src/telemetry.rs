@@ -182,6 +182,16 @@ instruments! {
     crossing_duration: histogram = "crossingDuration",
     pipeline_compile_duration: histogram = "pipelineCompileDuration",
     pipeline_modules: updown = "pipelineModules",
+    pubsub_peer_connected: updown = "pubsubPeerConnected",
+    pubsub_peer_messages: counter = "pubsubPeerMessages",
+    pubsub_peer_bytes: counter = "pubsubPeerBytes",
+    pubsub_peer_interest: updown = "pubsubPeerInterest",
+    pubsub_peer_reconnects: counter = "pubsubPeerReconnects",
+    pubsub_peer_refused: counter = "pubsubPeerRefused",
+    pubsub_peer_dropped: counter = "pubsubPeerDropped",
+    replay_remote_requests: counter = "replayRemoteRequests",
+    replay_remote_answers: counter = "replayRemoteAnswers",
+    replay_remote_gaps: counter = "replayRemoteGaps",
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
@@ -600,3 +610,58 @@ pub fn record_refusal(reason: Refusal) {
     instruments().refusals.add(1, &[KeyValue::new("reason", reason.as_str())]);
 }
 
+
+// ── the peer transport and replay across instances ─────────────────────
+
+/// One message (and its bytes) sent to or received from a peer.
+/// `direction` is `sent` or `received`.
+pub fn record_peer_message(direction: &'static str, bytes: usize) {
+    let i = instruments();
+    let attrs = [KeyValue::new("direction", direction)];
+    i.pubsub_peer_messages.add(1, &attrs);
+    i.pubsub_peer_bytes.add(bytes as u64, &attrs);
+}
+
+/// A peer connection became (+1) or stopped being (−1) the active one.
+pub fn record_peer_connected(delta: i64) {
+    instruments().pubsub_peer_connected.add(delta, &[]);
+}
+
+/// The table of peers' interest grew or shrank by `delta` entries.
+pub fn record_peer_interest(delta: i64) {
+    if delta != 0 {
+        instruments().pubsub_peer_interest.add(delta, &[]);
+    }
+}
+
+/// A connection to a peer that had been connected before.
+pub fn record_peer_reconnect() {
+    instruments().pubsub_peer_reconnects.add(1, &[]);
+}
+
+/// A peer connection refused: `network` or `unauthorized`.
+pub fn record_peer_refused(reason: &'static str) {
+    instruments().pubsub_peer_refused.add(1, &[KeyValue::new("reason", reason)]);
+}
+
+/// Messages dropped from a peer's queue: `queue_full` or `expired`.
+pub fn record_peer_dropped(reason: &'static str, count: u64) {
+    if count > 0 {
+        instruments().pubsub_peer_dropped.add(count, &[KeyValue::new("reason", reason)]);
+    }
+}
+
+/// A resume this instance asked the others to answer.
+pub fn record_replay_remote_request() {
+    instruments().replay_remote_requests.add(1, &[]);
+}
+
+/// An answer to `replay.request` sent or received.
+pub fn record_replay_remote_answer(direction: &'static str) {
+    instruments().replay_remote_answers.add(1, &[KeyValue::new("direction", direction)]);
+}
+
+/// A resume no instance could answer.
+pub fn record_replay_remote_gap() {
+    instruments().replay_remote_gaps.add(1, &[]);
+}

@@ -601,5 +601,82 @@
         }
       ]
     }
+  ],
+  "transports": [
+    {
+      "setting": "auto",
+      "transport": null,
+      "enabled": false
+    },
+    {
+      "setting": "auto",
+      "transport": "peer",
+      "enabled": true
+    },
+    {
+      "setting": "auto",
+      "transport": "redis",
+      "enabled": false
+    },
+    {
+      "setting": "auto",
+      "transport": "elasticsearch",
+      "enabled": false
+    },
+    {
+      "setting": "auto",
+      "transport": "nats",
+      "enabled": false
+    },
+    {
+      "setting": "on",
+      "transport": null,
+      "enabled": true
+    },
+    {
+      "setting": "on",
+      "transport": "peer",
+      "enabled": true
+    },
+    {
+      "setting": "on",
+      "transport": "redis",
+      "enabled": true
+    },
+    {
+      "setting": "on",
+      "transport": "elasticsearch",
+      "enabled": true
+    },
+    {
+      "setting": "on",
+      "transport": "nats",
+      "enabled": true
+    },
+    {
+      "setting": "off",
+      "transport": null,
+      "enabled": false
+    },
+    {
+      "setting": "off",
+      "transport": "peer",
+      "enabled": false
+    },
+    {
+      "setting": "off",
+      "transport": "redis",
+      "enabled": false
+    },
+    {
+      "setting": "off",
+      "transport": "elasticsearch",
+      "enabled": false
+    },
+    {
+      "setting": "off",
+      "transport": "nats",
+      "enabled": false
+    }
   ]
 }

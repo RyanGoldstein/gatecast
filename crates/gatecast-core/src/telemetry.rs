@@ -352,6 +352,76 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         description: "Modules in the compiled route pipelines, by host (portable, node) and the engine whose controller compiled them (js, native)",
         unit: None,
     },
+    InstrumentSpec {
+        key: "pubsubPeerConnected",
+        name: "proxy.pubsub.peer.connected",
+        kind: Kind::UpDownCounter,
+        description: "Peers connected (the peer transport)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubPeerMessages",
+        name: "proxy.pubsub.peer.messages",
+        kind: Kind::Counter,
+        description: "Messages exchanged with peers (direction: sent, received)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubPeerBytes",
+        name: "proxy.pubsub.peer.bytes",
+        kind: Kind::Counter,
+        description: "Bytes of messages exchanged with peers (direction: sent, received)",
+        unit: Some("By"),
+    },
+    InstrumentSpec {
+        key: "pubsubPeerInterest",
+        name: "proxy.pubsub.peer.interest",
+        kind: Kind::UpDownCounter,
+        description: "Entries in the table of peers' interest",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubPeerReconnects",
+        name: "proxy.pubsub.peer.reconnects",
+        kind: Kind::Counter,
+        description: "Connections to a peer made again after one was lost",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubPeerRefused",
+        name: "proxy.pubsub.peer.refused",
+        kind: Kind::Counter,
+        description: "Peer connections refused (reason: network, unauthorized)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pubsubPeerDropped",
+        name: "proxy.pubsub.peer.dropped",
+        kind: Kind::Counter,
+        description: "Messages for a peer dropped from its queue (reason: queue_full, expired)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "replayRemoteRequests",
+        name: "proxy.replay.remote.requests",
+        kind: Kind::Counter,
+        description: "Resumes this instance asked the others to answer (replay.request)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "replayRemoteAnswers",
+        name: "proxy.replay.remote.answers",
+        kind: Kind::Counter,
+        description: "Answers to replay.request (direction: sent, received)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "replayRemoteGaps",
+        name: "proxy.replay.remote.gaps",
+        kind: Kind::Counter,
+        description: "Resumes no instance could answer",
+        unit: None,
+    },
 ];
 
 /// The instrument with this TypeScript key.
@@ -418,7 +488,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 44);
+        assert_eq!(INSTRUMENTS.len(), 54);
     }
 
     #[test]

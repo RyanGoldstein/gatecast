@@ -83,6 +83,22 @@
 //! OTEL_EXPORTER_OTLP_ENDPOINT (or …_METRICS_ENDPOINT / …_TRACES_ENDPOINT) is
 //! set, with OTEL_EXPORTER_OTLP_HEADERS, OTEL_METRIC_EXPORT_INTERVAL and
 //! OTEL_SERVICE_NAME; off otherwise. Startup says which.
+//!
+//! The peer transport (docs/PEER-TRANSPORT.md) — instances connected to each other, no
+//! broker. Chosen by name only; a configuration it cannot run REFUSES TO START:
+//!
+//!   PUBSUB_PLUGIN=peer
+//!   PEER_URLS            comma-separated base URLs of other instances
+//!   PEER_DNS             a base URL whose host name resolves to every instance
+//!                        (a headless Service); each address is dialed on its port
+//!   PEER_SECRET          shared secret, at least 16 characters — proves both ends
+//!   PEER_RESOLVE_INTERVAL_MS  how often PEER_DNS is resolved again (10000)
+//!   PEER_CIDRS           networks peers connect from; default INTERNAL_CIDRS.
+//!                        Needed unless the surface hosting `callback` is trusted.
+//!   PEER_QUEUE_MESSAGES  per-peer queue bound in messages (10000)
+//!   PEER_QUEUE_BYTES     per-peer queue bound in bytes (16 MiB)
+//!
+//! Peers connect to `{CONTROL_PREFIX}/peer` on the listener hosting `callback`.
 
 mod config;
 mod telemetry;
@@ -822,7 +838,7 @@ async fn run() {
     let cluster_redis = pubsub.as_ref().ok().map(|c| c.redis.clone());
     let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
     // The deprecated environment has no setting: the cluster runs only when a route needs it.
-    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, None, cluster_redis.as_ref());
+    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, transport.as_ref().map(|(t, _)| t.name()), None, cluster_redis.as_ref());
     let leadership = enable_leadership(&config, cluster.as_ref(), cluster_redis.as_ref());
     let presence = enable_presence(&config, cluster.as_ref());
     log_policy_summary(&config, port, transport.is_some());
@@ -1399,7 +1415,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
-    let cluster = enable_cluster(&proxy, config.cluster, config.cluster_timing.as_ref(), Some(&pubsub.redis));
+    let cluster = enable_cluster(&proxy, config.cluster, transport.as_ref().map(|(t, _)| t.name()), config.cluster_timing.as_ref(), Some(&pubsub.redis));
     let leadership = enable_leadership(&proxy, cluster.as_ref(), Some(&pubsub.redis));
     let presence = enable_presence(&proxy, cluster.as_ref());
     log_policy_summary(&proxy, config.port, transport.is_some());
@@ -1594,11 +1610,13 @@ fn attach_transport(
 fn enable_cluster(
     config: &gatecast_proxy::ProxyConfig,
     setting: gatecast_core::cluster::ClusterSetting,
+    transport: Option<&str>,
     timing: Option<&config::ClusterTimingConfig>,
     redis: Option<&gatecast_proxy::pubsub::RedisConfig>,
 ) -> Option<std::sync::Arc<gatecast_proxy::cluster::Cluster>> {
     let control = config.control.as_ref()?;
-    if !gatecast_core::cluster::cluster_enabled(setting, policy_routes(config)) {
+    // ⚠ The peer transport turns the cluster on under Auto (docs/CLUSTER.md); Off still wins.
+    if !gatecast_core::cluster::cluster_enabled_with(setting, policy_routes(config), transport) {
         return None;
     }
     let base = gatecast_proxy::cluster_base(config);
@@ -1706,10 +1724,16 @@ fn attach_replay(
     }
 }
 
-/// Start it once listening. Loud, not fatal: this pod still serves its own subscribers.
+/// Start it once listening. Loud, not fatal: this pod still serves its own
+/// subscribers — except `peer`, whose start fails only on its configuration
+/// (nowhere peers could connect), which is refused like any other.
 async fn start_transport(started: &Started) {
     if let Some((transport, ctx)) = started {
         if let Err(why) = transport.start(ctx).await {
+            if transport.name() == "peer" {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+                std::process::exit(2);
+            }
             gatecast_core::dp_error!("gatecast-server: pub-sub transport {} failed to start: {why}", transport.name());
         }
     }
@@ -1809,6 +1833,15 @@ fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
             aws_endpoint: None,
         },
         postgres: PostgresConfig { url: env("POSTGRES_PUBSUB_URL"), channel: env("POSTGRES_PUBSUB_CHANNEL") },
+        peer: gatecast_core::peer::PeerConfig {
+            dns: env("PEER_DNS"),
+            urls: env("PEER_URLS").map(|raw| gatecast_core::peer::peer_urls_from_str(&raw)).unwrap_or_default(),
+            secret: env("PEER_SECRET"),
+            resolve_interval_ms: number("PEER_RESOLVE_INTERVAL_MS")?,
+            cidrs: env("PEER_CIDRS"),
+            queue_messages: number("PEER_QUEUE_MESSAGES")?,
+            queue_bytes: number("PEER_QUEUE_BYTES")?,
+        },
     })
 }
 

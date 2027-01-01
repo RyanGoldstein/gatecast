@@ -8,7 +8,7 @@ Only when something needs it: a deployment that uses none of its features sends 
 
 | `cluster` | The cluster |
 |---|---|
-| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md) and frames fetched by reference (`messaging.byReference`, docs/BY-REFERENCE.md). |
+| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md), presence and frames fetched by reference (`messaging.byReference`, docs/BY-REFERENCE.md); and when the **peer transport** is selected (`transportNeedsCluster` / `transport_needs_cluster`, docs/PEER-TRANSPORT.md): its instances are already connected, so the cluster costs no broker traffic, and it gives the peers discovery by `hello` and replay across instances. `cluster: false` still turns it off. |
 | `true` | on |
 | `false` | off; a route with `leadership` then refuses to start; one with `messaging.byReference` runs, with plain message URLs (a ref is then fetched only from the pod that keeps it) |
 
@@ -31,6 +31,7 @@ Every 5 seconds (and once at start) an instance publishes `{ "op": "hello", "fro
 - **Broadcast transports** (Redis, NATS, Kafka, …) carry the message to every instance; it is handed to the cluster, never to subscribers or topic handlers, and never recorded for replay.
 - **Directed transports** (Elasticsearch) deliver only to recorded subscribers, so each instance subscribes itself to `$gatecast.cluster` as the pseudo-connection `cluster:<instanceId>`, with a signed callback URL on its `callbackBaseUrl`. A directed transport therefore needs `callbackBaseUrl` for the cluster to work; without it the instance logs so and hears nothing.
 - **SNS** (which delivers through the publish endpoint) carries them too: a cluster message the transport decoded is handed to the cluster.
+- **The peer transport** (docs/PEER-TRANSPORT.md) — instances connected to each other, no broker — sends every cluster message to every connected instance; a `hello` it carries also tells it one more address to dial.
 - **Your own transport plugin** sees these publishes (only with the cluster on) beside content, on `$gatecast.cluster`. They go to the transport directly, never through `onPublish` (which is for content).
 - An instance ignores its own `hello`; unknown `op`s are ignored, not refused, so later features can add messages.
 
@@ -38,7 +39,7 @@ With the app's Redis configured (`pubsubConfig.redis` / `pubsub.redis`), every i
 
 **Timing:** `clusterTiming: { intervalMs, leaseMs }` (TypeScript `startServer`, `gatecast-server`'s `"clusterTiming"`; Rust `Cluster::set_timing`) changes the 5-second interval and the 15-second lease: the `hello`s, the registry, the Redis lease and leadership's messages all follow it. It is meant for tests; in production keep the defaults, and the same values on every instance.
 
-**Other messages on `$gatecast.cluster`:** topic leadership's `leader`, `members`, `state.wanted`, `state.changed` and `state.request` (docs/LEADERSHIP.md). A message about one topic names it in `subject`, never `topic`: a directed transport (Elasticsearch) sets a delivery's `topic` to `$gatecast.cluster`, overwriting a field of that name.
+**Other messages on `$gatecast.cluster`:** topic leadership's `leader`, `members`, `state.wanted`, `state.changed` and `state.request` (docs/LEADERSHIP.md), and replay's `replay.request` (docs/REPLAY.md). A message about one topic names it in `subject`, never `topic`: a directed transport (Elasticsearch) sets a delivery's `topic` to `$gatecast.cluster`, overwriting a field of that name.
 
 ## Gatecast's own topics
 

@@ -121,6 +121,8 @@ const PROBES = [
   '/_/publish/a/b', '/_/publish/', '/_/publish/t?x=1', '/_/callback/c1/sig', '/_/callback/c1',
   '/_/message/c1', '/_/client.js', '/_/client', '/_/client.js?v=2', '/_/worker.js',
   '/_/config', '/_ops/config', '/_ingest/publish/t', '/_hooks/callback/c/s', '/_api/client.js', '/anything',
+  // The peer transport's listener rides on the surface hosting callback (docs/PEER-TRANSPORT.md).
+  '/_/peer', '/_/peer?x=1', '/_/peers', '/_/peer/x', '/_hooks/peer',
 ];
 
 const ALL: RouteCapabilities = { messaging: true, pubsub: true };

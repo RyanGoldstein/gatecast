@@ -50,12 +50,29 @@ pub fn cluster_needed(routes: &[crate::route::Route]) -> bool {
     crate::leadership::routes_use_leadership(routes) || crate::presence::routes_use_presence(routes) || routes.iter().any(|route| route.by_reference.is_some())
 }
 
-/// Whether the cluster runs, given the setting and the routes. ⇄ TypeScript `clusterEnabled`.
+/// Whether the cluster runs, given the setting and the routes, with no
+/// transport that needs it. ⇄ TypeScript `clusterEnabled(setting, routes)`.
 pub fn cluster_enabled(setting: ClusterSetting, routes: &[crate::route::Route]) -> bool {
+    cluster_enabled_with(setting, routes, None)
+}
+
+/// Whether the selected transport needs the cluster under `Auto`: the peer
+/// transport does (docs/PEER-TRANSPORT.md). Its instances are already
+/// connected to each other, so the cluster's messages cost no broker traffic,
+/// and its `hello`s add dial targets and let replay ask the other instances.
+/// ⇄ TypeScript `transportNeedsCluster`.
+pub fn transport_needs_cluster(transport: Option<&str>) -> bool {
+    transport == Some("peer")
+}
+
+/// Whether the cluster runs, given the setting, the routes and the selected
+/// transport's name. `On` and `Off` always win; `Auto` (the default) runs it
+/// when a route or the transport needs it. ⇄ TypeScript `clusterEnabled`.
+pub fn cluster_enabled_with(setting: ClusterSetting, routes: &[crate::route::Route], transport: Option<&str>) -> bool {
     match setting {
         ClusterSetting::On => true,
         ClusterSetting::Off => false,
-        ClusterSetting::Auto => cluster_needed(routes),
+        ClusterSetting::Auto => cluster_needed(routes) || transport_needs_cluster(transport),
     }
 }
 

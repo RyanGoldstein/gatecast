@@ -38,6 +38,41 @@ struct Subscription {
     matcher: Option<Pattern>,
 }
 
+/// Told when a pattern gains its first subscription (`true`) or loses its
+/// last (`false`) — the peer transport's interest (docs/PEER-TRANSPORT.md).
+pub type InterestHook = Box<dyn FnMut(&str, bool) + Send>;
+
+/// Per pattern, how many subscriptions hold it, and who is told of changes.
+struct Interest {
+    counts: HashMap<String, usize>,
+    hook: InterestHook,
+}
+
+impl std::fmt::Debug for Interest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Interest").field("patterns", &self.counts.len()).finish()
+    }
+}
+
+impl Interest {
+    fn add(&mut self, pattern: &str) {
+        let count = self.counts.entry(pattern.to_string()).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            (self.hook)(pattern, true);
+        }
+    }
+
+    fn remove(&mut self, pattern: &str) {
+        let Some(count) = self.counts.get_mut(pattern) else { return };
+        *count -= 1;
+        if *count == 0 {
+            self.counts.remove(pattern);
+            (self.hook)(pattern, false);
+        }
+    }
+}
+
 /// Subscriptions, indexed for fan-out.
 #[derive(Debug, Default)]
 pub struct SubscriptionIndex {
@@ -48,6 +83,9 @@ pub struct SubscriptionIndex {
     /// The full list per connection, so removal can rebuild the index from the
     /// truth rather than trying to subtract from it.
     by_connection: HashMap<String, Vec<Subscription>>,
+    /// Kept only once someone asks ([`set_interest_hook`](Self::set_interest_hook)):
+    /// an index nobody watches pays nothing for it.
+    interest: Option<Interest>,
 }
 
 impl SubscriptionIndex {
@@ -72,6 +110,23 @@ impl SubscriptionIndex {
             .push(subscription.clone());
 
         self.reindex(connection_id);
+        if let Some(interest) = self.interest.as_mut() {
+            interest.add(pattern);
+        }
+    }
+
+    /// Watch the set of patterns held: `hook` is told when one gains its
+    /// first subscription or loses its last, from now on. Returns the
+    /// patterns held now, sorted. Replaces any earlier hook.
+    pub fn set_interest_hook(&mut self, hook: InterestHook) -> Vec<String> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for sub in self.by_connection.values().flatten() {
+            *counts.entry(sub.pattern.clone()).or_insert(0) += 1;
+        }
+        let mut held: Vec<String> = counts.keys().cloned().collect();
+        held.sort();
+        self.interest = Some(Interest { counts, hook });
+        held
     }
 
     /// Unsubscribe one pattern.
@@ -81,18 +136,28 @@ impl SubscriptionIndex {
     /// subtracting one occurrence from a set would remove both — so the set is
     /// rebuilt from what remains.
     pub fn remove(&mut self, connection_id: &str, pattern: &str) {
+        let mut removed = false;
         if let Some(subs) = self.by_connection.get_mut(connection_id) {
             if let Some(i) = subs.iter().position(|s| s.pattern == pattern) {
                 subs.remove(i);
+                removed = true;
             }
         }
         self.reindex(connection_id);
+        if let Some(interest) = self.interest.as_mut().filter(|_| removed) {
+            interest.remove(pattern);
+        }
     }
 
     /// Drop every subscription a connection holds. Called when it closes.
     pub fn remove_connection(&mut self, connection_id: &str) {
-        self.by_connection.remove(connection_id);
+        let gone = self.by_connection.remove(connection_id);
         self.reindex(connection_id);
+        if let (Some(interest), Some(gone)) = (self.interest.as_mut(), gone) {
+            for sub in gone {
+                interest.remove(&sub.pattern);
+            }
+        }
     }
 
     fn reindex(&mut self, connection_id: &str) {
@@ -317,5 +382,26 @@ mod tests {
         let mut index = index(&[("c1", "a")]);
         index.remove("c1", "never-subscribed");
         assert_eq!(index.subscribers("a"), vec!["c1"]);
+    }
+
+    #[test]
+    fn the_interest_hook_hears_a_patterns_first_and_last_subscription_only() {
+        let mut index = index(&[("c1", "a"), ("c2", "a")]);
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let sink = std::sync::Arc::clone(&heard);
+        let held = index.set_interest_hook(Box::new(move |p, on| sink.lock().unwrap().push((p.to_string(), on))));
+        assert_eq!(held, ["a"]);
+        index.add("c3", "b.*");
+        index.add("c3", "b.*"); // the same pattern twice: no second event
+        index.remove("c1", "a");
+        index.remove("c1", "never-subscribed");
+        index.remove("c3", "b.*");
+        index.remove_connection("c2");
+        index.remove_connection("c3");
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(
+            heard,
+            [("b.*".to_string(), true), ("a".to_string(), false), ("b.*".to_string(), false)]
+        );
     }
 }

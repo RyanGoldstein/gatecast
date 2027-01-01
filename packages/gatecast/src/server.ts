@@ -1,5 +1,6 @@
 import type { BackendFunction } from './functions.js';
 import { IncomingMessage, ServerResponse, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { closeGrpcSessions } from './grpc-upstream.js';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
@@ -15,7 +16,7 @@ import { globMatch } from './glob.js';
 import { admitConnection, callerOf, connectionLimits, limitedAction } from './limits.js';
 import { ipPermits, resolveIpList } from './ip-list.js';
 import { corsAllows, corsResponseHeaders } from './cors-core.js';
-import { expandRules } from './auth/net.js';
+import { expandRules, parseRules } from './auth/net.js';
 import { configurePeerMesh, deliverSignal, isSignal, signalEligible, type PeerMeshOptions } from './peer-mesh.js';
 import { startStunServer, type StunOptions, type StunServer } from './stun.js';
 import { createListener, resolveTls, describeTls, watchTlsMaterial, watchTlsFiles, readPem, tlsForHttp2 } from './tls.js';
@@ -100,7 +101,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadyCheck, type ReadyCheck } from './ready.js';
 import { serveHttp3Pipe, protocolVersion, type Http3Pipe } from './h3-socket.js';
 import { nativeAuthFor, planNativeRoutes, startNativeTcp, type NativeTcp, type NativeTcpBindings } from './native-tcp.js';
-import { configureReplay, recordForReplay, replayRules, setReplayDirected } from './replay.js';
+import { configureReplay, recordForReplay, replayRules, setReplayDirected, setReplayRemote } from './replay.js';
 import { publishToSubscribers } from './publish.js';
 import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic, parseRoutedPath, routeDecision, type ClusterSetting } from './cluster-route.js';
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
@@ -108,6 +109,9 @@ import { Leadership, setLeadership, getLeadership, type LeaderChange, type Topic
 import { Presence, setPresence, getPresence } from './presence.js';
 import { presenceRules, type PresenceMember, type PresenceRule } from './presence-rules.js';
 import { leadershipRules, TRANSFER_REQUEST_HEADER, type LeadershipRule } from './leadership-rules.js';
+import { PEER_PATH, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, decodeReplayAnswer, type PeerConfig } from './peer-rules.js';
+import { PeerTransport } from './peer.js';
+import { ReplayRemote, getReplayRemote, setReplayRemoteInstance } from './replay-remote.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
 import { createPubSubRuntime, type PubSubRuntime } from './pubsub/registry.js';
@@ -586,6 +590,8 @@ export interface ServerOptions {
    * - `false`: no external transport; the proxy fans out locally only
    * - omitted: activate the first plugin, in priority order, whose configuration
    *   is present — `sns` (priority 10) ahead of `redis` (20)
+   * - `'peer'`: instances connect to each other, no broker
+   *   (docs/PEER-TRANSPORT.md; `pubsubConfig.peer`). Only ever by name.
    *
    * `onPublish` and `decodePublishMessage` wrap the selected plugin's `publish`
    * and `decode` rather than replacing them — each receives the plugin's own
@@ -1519,6 +1525,29 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // Where `publish` is, or would be once a transport is selected.
   const publishPath = `${surfaceFor(surfacesFor({ ...capabilities, pubsub: true }), 'publish')?.prefix ?? DEFAULT_PREFIX}/publish`;
 
+  // The peer transport (docs/PEER-TRANSPORT.md): only when named. Its
+  // configuration and where it listens are checked now — a peer transport that
+  // cannot authenticate or be reached fails startServer, never the first message.
+  const pubsubSelect = routePubSub.length > 0
+    ? [...new Set([...routePubSub, ...(typeof options.pubsub === 'string' && options.pubsub ? [options.pubsub] : [])])]
+    : options.pubsub;
+  const peer = (Array.isArray(pubsubSelect) ? pubsubSelect : typeof pubsubSelect === 'string' ? [pubsubSelect] : []).includes('peer')
+    ? new PeerTransport((options.pubsubConfig?.peer ?? {}) as PeerConfig)
+    : undefined;
+  if (peer) {
+    const callbackSurface = surfaces.find((surface) => surface.endpoints.has('callback'));
+    const internal = (options.authConfig?.internal as { cidrs?: string } | undefined)?.cidrs;
+    peer.listenOn({
+      hosted: callbackSurface !== undefined,
+      trusted: callbackSurface?.trusted ?? false,
+      prefix: callbackSurface?.prefix ?? DEFAULT_PREFIX,
+      internalCidrs: expandRules(parseRules(internal)),
+    });
+    const why = peer.listenError();
+    if (why) throw new Error(why);
+  }
+  peerListener = peer;
+
   const pubsub = await createPubSubRuntime({
     config: options.pubsubConfig,
     // One transport per process, in the server-wide engine (`planPipeline`).
@@ -1527,11 +1556,10 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     // Routes name the transport they publish through; the server-wide `pubsub`
     // is the default for routes that name none. The union is started, so one
     // instance exists per named transport however many routes reference it.
-    select: routePubSub.length > 0
-      ? [...new Set([...routePubSub, ...(typeof options.pubsub === 'string' && options.pubsub ? [options.pubsub] : [])])]
-      : options.pubsub,
+    select: pubsubSelect,
     dirs: options.pubsubPluginsDir,
-    inline: options.pubsubPlugins,
+    // The peer transport first, so an app's own inline `peer` still wins by name.
+    inline: peer ? [peer.plugin(), ...(options.pubsubPlugins ?? [])] : options.pubsubPlugins,
     builtins: options.builtinPlugins,
     instanceId,
     publishPath,
@@ -1586,7 +1614,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   }
   const clusterRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
   const sharedRedis = clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined;
-  const clusterOn = clusterEnabled(options.cluster, clusterRoutes);
+  // ⚠ The peer transport turns the cluster on under 'auto' (docs/CLUSTER.md); `cluster: false` still wins.
+  const clusterOn = clusterEnabled(options.cluster, clusterRoutes, peer ? ['peer'] : []);
   if (leadRules.length > 0 && !clusterOn) {
     throw new Error('leadership needs the cluster (docs/LEADERSHIP.md): remove `cluster: false`');
   }
@@ -1606,10 +1635,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     : undefined;
   if (cluster) {
     setCluster(cluster);
+    peer?.setTiming(cluster.intervalMs, cluster.leaseMs);
     logInfo(`${logPrefix()}: cluster: on (instance ${cluster.tag}, ${cluster.base ? `reached at ${cluster.base}` : 'no callbackBaseUrl: known, not routable'})`);
   }
   // Callback URLs name their instance once another can forward to it.
   const routedTag = cluster?.active && cluster.base ? cluster.tag : undefined;
+
+  // Replay across instances without Redis (docs/REPLAY.md): a resume this
+  // instance cannot answer asks the others.
+  const replayRemote = cluster ? new ReplayRemote(cluster, () => pubsub.directed) : undefined;
+  setReplayRemoteInstance(replayRemote);
+  setReplayRemote(replayRemote ? (topic, since) => replayRemote.ask(topic, since) : undefined);
 
   const leadership = cluster && leadRules.length > 0
     ? new Leadership({ rules: leadRules, tag: cluster.tag, cluster, redis: sharedRedis, intervalMs: cluster.intervalMs, leaseMs: cluster.leaseMs })
@@ -2203,6 +2239,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         return;
       }
 
+      // Another instance (docs/PEER-TRANSPORT.md): proven in-band by the
+      // shared secret, after the network check — not a route's upgrade.
+      const peerSurface = peerSurfaceAt(req.url ?? '/', mainSurfaces);
+      if (peerSurface) {
+        if (peer) peer.handleUpgrade(req, socket, head, peerSurface.trusted);
+        else rejectUpgrade(socket, 404, undefined, { error: 'Not found' });
+        return;
+      }
+
       if (!proxySurface || proxySurface.port !== config.port) {
         rejectUpgrade(socket, 404);
         return;
@@ -2509,6 +2554,21 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         }
       }
     }, surfaceTls, http2, listenerLimits, options.h2c === true);
+    // Only the peer transport upgrades on a surface's own port (docs/PEER-TRANSPORT.md).
+    extra.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      socket.on('error', () => socket.destroy());
+      if (!pathFilter.allows(req.url ?? '/')) {
+        recordRefusal('path_filtered');
+        rejectUpgrade(socket, pathFilter.status);
+        return;
+      }
+      const peerSurface = peerSurfaceAt(req.url ?? '/', bound);
+      if (peer && peerSurface) {
+        peer.handleUpgrade(req, socket, head, peerSurface.trusted);
+        return;
+      }
+      rejectUpgrade(socket, 404, undefined, { error: 'Not found' });
+    });
     if (surfaceTls) {
       watchTlsMaterial(extra, surfaceTls, {
         log: (message) => logInfo(`${logPrefix()}: :${port} ${message}`),
@@ -2539,6 +2599,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       logError(`${logPrefix()}: pub-sub stop error:`, err);
     });
     if (cluster && getCluster() === cluster) setCluster(undefined);
+    replayRemote?.stop();
+    if (replayRemote && getReplayRemote() === replayRemote) {
+      setReplayRemoteInstance(undefined);
+      setReplayRemote(undefined);
+    }
+    if (peerListener === peer) peerListener = undefined;
     if (leadership && getLeadership() === leadership) setLeadership(undefined);
     presence?.stop();
     if (presence && getPresence() === presence) setPresence(undefined);
@@ -2673,6 +2739,14 @@ async function handleCallback(
   signature: string,
   stripPrefix: string,
 ): Promise<void> {
+  // Another instance answering this one's `replay.request` (docs/REPLAY.md):
+  // read only while it is waited on.
+  const asked = getCluster();
+  if (asked && connectionId === asked.connectionId && req.headers[REPLAY_REQUEST_HEADER] !== undefined) {
+    await handleReplayAnswer(req, res, connectionId, signature);
+    return;
+  }
+
   // Another instance answering this one's `state.request` (docs/LEADERSHIP.md):
   // raw bytes, read up to the topic's `maxBytes`.
   const transfer = getCluster();
@@ -3131,6 +3205,49 @@ async function handleTransferAnswer(req: IncomingMessage, res: ServerResponse, c
 }
 
 /**
+ * Another instance's answer to this one's `replay.request` (docs/REPLAY.md),
+ * POSTed to its cluster callback URL: the signature (403), the request id —
+ * pending and in time, else 404 with nothing read — the body up to
+ * `REPLAY_ANSWER_MAX_BYTES` (413), the frames (400), accepted once (404
+ * after). ⇄ Rust `serve_replay_answer`.
+ */
+async function handleReplayAnswer(req: IncomingMessage, res: ServerResponse, connectionId: string, signature: string): Promise<void> {
+  const reply = (status: number, body: Record<string, unknown>): void => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (!verifySignature(connectionId, signature)) {
+    req.resume();
+    reply(403, { error: 'Invalid signature' });
+    return;
+  }
+  const value = req.headers[REPLAY_REQUEST_HEADER];
+  const requestId = typeof value === 'string' ? value : '';
+  const remote = getReplayRemote();
+  if (!remote || !remote.waiting(requestId)) {
+    req.resume();
+    reply(404, { error: 'Not found' });
+    return;
+  }
+  const body = await readBounded(req, REPLAY_ANSWER_MAX_BYTES);
+  if (body === 'too-large') {
+    recordRefusal('body_too_large');
+    reply(413, { error: 'too_large' });
+    return;
+  }
+  const frames = decodeReplayAnswer(body.toString('utf8'));
+  if (!frames) {
+    reply(400, { error: 'invalid' });
+    return;
+  }
+  if (!remote.accept(requestId, frames)) {
+    reply(404, { error: 'Not found' });
+    return;
+  }
+  reply(200, { ok: true });
+}
+
+/**
  * A GET for a frame kept by reference (docs/BY-REFERENCE.md): authorized as
  * every message request (the route's auth on this request, `limits.rate` on
  * messages, `onRequest`), then the frame — once. Unknown, used, expired and
@@ -3343,6 +3460,15 @@ async function handlePublishMessage(
   res.end(JSON.stringify({ ok: true, recipients: subscribers.length }));
 }
 
+/** The process's peer transport, when selected (docs/PEER-TRANSPORT.md). */
+let peerListener: PeerTransport | undefined;
+
+/** Of `surfaces`, the one hosting `callback` whose `{prefix}/peer` is `url` (the query aside). */
+function peerSurfaceAt(url: string, surfaces: readonly ResolvedSurface[]): ResolvedSurface | undefined {
+  const path = url.split('?')[0];
+  return surfaces.find((surface) => surface.endpoints.has('callback') && path === `${surface.prefix}${PEER_PATH}`);
+}
+
 /**
  * Try to handle a request as a backend control endpoint (callback, publish).
  * Returns true if the request was handled.
@@ -3429,6 +3555,15 @@ async function tryControlSurface(
   }
 
   const proxyPath = parseProxyPath(url, prefix);
+
+  // ── the peer transport's listener (docs/PEER-TRANSPORT.md) ─────────
+  // Only a WebSocket upgrade is served there; a plain request is refused, never proxied.
+  if (surface.endpoints.has('callback') && url.split('?')[0] === `${prefix}${PEER_PATH}`) {
+    const running = peerListener?.running === true;
+    res.writeHead(running ? 400 : 404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: running ? 'Peers connect with a WebSocket offering gatecast.peer.v1' : 'Not found' }));
+    return true;
+  }
 
   // ── callback ──────────────────────────────────────────────────────
   if (surface.endpoints.has('callback') && proxyPath?.type === 'callback') {

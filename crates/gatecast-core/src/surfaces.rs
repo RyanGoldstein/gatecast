@@ -369,6 +369,12 @@ pub fn control_endpoint_at(path: &str, surface: &ResolvedSurface) -> Option<&'st
         Some(crate::messaging::ControlPath::Message { .. }) => return hosted("message"),
         None => {}
     }
+    // The peer transport's listener (docs/PEER-TRANSPORT.md) rides on the surface
+    // hosting `callback`: other instances already reach that one.
+    let peer = format!("{prefix}{}", crate::peer::PEER_PATH);
+    if path == peer || path.strip_prefix(peer.as_str()).is_some_and(|rest| rest.starts_with('?')) {
+        return hosted("callback");
+    }
     if let Some(bundle) = bundle_path(path, prefix) {
         return hosted(bundle.endpoint);
     }
@@ -645,6 +651,17 @@ mod tests {
         assert_eq!(control_endpoint_at("/_/client.d.ts", &main), Some("client"));
         let none = ResolvedSurface::main("/_", Vec::new());
         assert_eq!(control_endpoint_at("/_/client.d.ts", &none), None);
+    }
+
+    #[test]
+    fn the_peer_listener_is_the_callback_endpoint() {
+        let main = ResolvedSurface::main("/_", vec!["callback".into()]);
+        assert_eq!(control_endpoint_at("/_/peer", &main), Some("callback"));
+        assert_eq!(control_endpoint_at("/_/peer?x=1", &main), Some("callback"));
+        assert_eq!(control_endpoint_at("/_/peers", &main), None);
+        assert_eq!(control_endpoint_at("/_/peer/x", &main), None);
+        let none = ResolvedSurface::main("/_", vec!["publish".into()]);
+        assert_eq!(control_endpoint_at("/_/peer", &none), None, "only where callback is hosted");
     }
 
     fn surface(name: &str, trusted: bool, proxy: bool) -> SurfaceConfig {

@@ -47,10 +47,26 @@ export function clusterNeeded(routes: readonly object[]): boolean {
   });
 }
 
-/** Whether the cluster runs, given the `cluster` option and the routes. ⇄ Rust `cluster_enabled`. */
-export function clusterEnabled(setting: ClusterSetting | undefined, routes: readonly object[]): boolean {
+/**
+ * Whether the selected transports need the cluster under `'auto'`: the peer
+ * transport does (docs/PEER-TRANSPORT.md). Its instances are already connected
+ * to each other, so the cluster's messages cost no broker traffic, and its
+ * `hello`s add dial targets and let replay ask the other instances.
+ * ⇄ Rust `transport_needs_cluster`.
+ */
+export function transportNeedsCluster(transports: readonly string[] = []): boolean {
+  return transports.includes('peer');
+}
+
+/**
+ * Whether the cluster runs, given the `cluster` option, the routes and the
+ * selected transports' names. `true` and `false` always win; `'auto'` (the
+ * default) runs it when a route or the transport needs it.
+ * ⇄ Rust `cluster_enabled_with`.
+ */
+export function clusterEnabled(setting: ClusterSetting | undefined, routes: readonly object[], transports: readonly string[] = []): boolean {
   if (setting === true || setting === false) return setting;
-  if (setting === undefined || setting === 'auto') return clusterNeeded(routes);
+  if (setting === undefined || setting === 'auto') return clusterNeeded(routes) || transportNeedsCluster(transports);
   throw new Error(`cluster must be true, false or 'auto', not ${JSON.stringify(setting)}`);
 }
 

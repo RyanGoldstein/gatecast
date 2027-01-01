@@ -1430,6 +1430,17 @@ async fn forward(
                         &format!("control endpoint {endpoint} is not served here"),
                     ));
                 }
+                // The peer transport's listener (docs/PEER-TRANSPORT.md), on the surface
+                // hosting `callback`: before the POST-only rule and the
+                // surface's own gate — peers prove themselves in-band (the
+                // shared secret), after the network check.
+                if endpoint == "callback" && parts.uri.path() == format!("{}{}", surface.prefix, gatecast_core::peer::PEER_PATH) {
+                    let remote = peer.map(|p| p.ip().to_string());
+                    return Ok(match config.control.as_ref().and_then(|c| c.peer()) {
+                        Some(listener) => listener.serve(&mut parts, surface.trusted, remote.as_deref()),
+                        None => error_response(StatusCode::NOT_FOUND, "Not found"),
+                    });
+                }
                 // ⚠ Provenance comes from the SOCKET, never from a header.
                 // `X-Forwarded-For` is client-supplied unless something strips
                 // it, and an internal caller may assert any identity — so
@@ -2751,6 +2762,13 @@ async fn serve_control(
                     "malformed callback path",
                 ));
             };
+            // Another instance answering this one's `replay.request`
+            // (docs/REPLAY.md): read only while it is waited on.
+            if control.cluster().is_some_and(|c| c.connection_id() == connection_id)
+                && parts.headers.contains_key(gatecast_core::peer::REPLAY_REQUEST_HEADER)
+            {
+                return Ok(serve_replay_answer(&control, &connection_id, &signature, parts, body).await);
+            }
             // Another instance answering this one's `state.request`
             // (docs/LEADERSHIP.md): raw bytes, read up to the topic's `maxBytes`.
             if control.cluster().is_some_and(|c| c.connection_id() == connection_id)
@@ -3210,6 +3228,60 @@ async fn serve_transfer_answer(
         return error_response(StatusCode::NOT_FOUND, "Not found");
     }
     json_response(StatusCode::OK, r#"{"ok":true}"#)
+}
+
+/// Another instance's answer to this one's `replay.request` (docs/REPLAY.md),
+/// POSTed to its cluster callback URL — TypeScript's `handleReplayAnswer`:
+/// the signature (403), the request id — pending and in time, else 404 with
+/// nothing read — the body up to `REPLAY_ANSWER_MAX_BYTES` (413), the frames
+/// (400), accepted once (404 after).
+async fn serve_replay_answer(
+    control: &Arc<crate::control::ControlPlane>,
+    connection_id: &str,
+    signature: &str,
+    parts: &http::request::Parts,
+    body: UpstreamBody,
+) -> Response<ProxyBody> {
+    use http_body_util::BodyExt;
+    if !control.verify_callback(connection_id, signature) {
+        return error_response(StatusCode::FORBIDDEN, "Invalid signature");
+    }
+    let request_id = parts
+        .headers
+        .get(gatecast_core::peer::REPLAY_REQUEST_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let Some(replay) = control.replay().filter(|r| r.answer_waiting(&request_id)) else {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    let bytes = match http_body_util::Limited::new(body, gatecast_core::peer::REPLAY_ANSWER_MAX_BYTES).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => {
+            crate::telemetry::record_refusal(crate::telemetry::Refusal::BodyTooLarge);
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        }
+    };
+    let Some(frames) = std::str::from_utf8(&bytes).ok().and_then(gatecast_core::peer::decode_replay_answer) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid");
+    };
+    if !replay.accept_answer(&request_id, frames) {
+        return error_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    json_response(StatusCode::OK, r#"{"ok":true}"#)
+}
+
+/// Where the peer transport listens (docs/PEER-TRANSPORT.md): the surface hosting
+/// `callback` — its prefix and whether it is trusted — and the internal
+/// networks that may connect when the transport names none.
+pub fn peer_listen(config: &ProxyConfig) -> crate::pubsub::peer::PeerListen {
+    let surface = config.policy.as_ref().and_then(|p| p.surfaces.iter().find(|s| s.hosts("callback")));
+    crate::pubsub::peer::PeerListen {
+        hosted: surface.is_some(),
+        trusted: surface.is_some_and(|s| s.trusted),
+        prefix: surface.map(|s| s.prefix.clone()).unwrap_or_default(),
+        internal_cidrs: config.internal_cidrs.clone(),
+    }
 }
 
 /// A GET for a frame kept by reference (docs/BY-REFERENCE.md) — TypeScript's
@@ -3774,6 +3846,10 @@ impl HttpServer {
                 jwks: Arc::clone(&config.jwks),
             });
             control.set_forwarder(crate::client_message::MessageForwarder::new(&config));
+            // The peer transport listens on this server's callback surface.
+            if let Some(peer) = control.peer() {
+                peer.listen_on(peer_listen(&config));
+            }
         }
         // Every route's module array, compiled now rather than on the first
         // request (`compiled.rs`).

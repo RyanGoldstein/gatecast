@@ -112,6 +112,8 @@ impl OpCode {
 pub enum ProtocolError {
     /// ⚠ A client frame arrived unmasked.
     Unmasked,
+    /// A server frame arrived masked (§5.1) — read by a client only.
+    Masked,
     /// RSV1/2/3 set with no extension negotiated.
     ReservedBitsSet,
     UnknownOpcode(u8),
@@ -148,6 +150,7 @@ impl std::fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProtocolError::Unmasked => write!(f, "client frame was not masked"),
+            ProtocolError::Masked => write!(f, "server frame was masked"),
             ProtocolError::ReservedBitsSet => write!(f, "reserved bits set"),
             ProtocolError::UnknownOpcode(n) => write!(f, "reserved opcode 0x{n:x}"),
             ProtocolError::FragmentedControlFrame => write!(f, "fragmented control frame"),
@@ -196,6 +199,17 @@ pub enum Decoded {
 
 /// Decode one frame from the front of `buf`.
 pub fn decode_frame(buf: &[u8], limits: &WsLimits) -> Decoded {
+    decode_frame_as(buf, limits, true)
+}
+
+/// Decode one frame a SERVER sent — what a client (a peer dialing another
+/// instance) reads. §5.1: a server MUST NOT mask, so a masked frame is a
+/// protocol error here, as an unmasked one is in [`decode_frame`].
+pub fn decode_server_frame(buf: &[u8], limits: &WsLimits) -> Decoded {
+    decode_frame_as(buf, limits, false)
+}
+
+fn decode_frame_as(buf: &[u8], limits: &WsLimits, expect_masked: bool) -> Decoded {
     if buf.len() < 2 {
         return Decoded::Incomplete;
     }
@@ -212,9 +226,13 @@ pub fn decode_frame(buf: &[u8], limits: &WsLimits) -> Decoded {
     };
 
     // ⚠ §5.1: every client→server frame is masked. Not optional, and not a
-    // compatibility knob — see the module header.
-    if b1 & 0x80 == 0 {
+    // compatibility knob — see the module header. And no server→client frame is.
+    let masked = b1 & 0x80 != 0;
+    if expect_masked && !masked {
         return Decoded::Error(ProtocolError::Unmasked);
+    }
+    if !expect_masked && masked {
+        return Decoded::Error(ProtocolError::Masked);
     }
 
     let (payload_len, header_len): (u64, usize) = match b1 & 0x7F {
@@ -265,15 +283,18 @@ pub fn decode_frame(buf: &[u8], limits: &WsLimits) -> Decoded {
     }
 
     let payload_len = payload_len as usize;
-    let total = header_len + 4 + payload_len; // +4: the masking key
+    let key_len = if masked { 4 } else { 0 }; // the masking key
+    let total = header_len + key_len + payload_len;
     if buf.len() < total {
         return Decoded::Incomplete;
     }
 
-    let mask = &buf[header_len..header_len + 4];
-    let mut payload = buf[header_len + 4..total].to_vec();
-    for (i, byte) in payload.iter_mut().enumerate() {
-        *byte ^= mask[i & 3];
+    let mut payload = buf[header_len + key_len..total].to_vec();
+    if masked {
+        let mask = &buf[header_len..header_len + 4];
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[i & 3];
+        }
     }
 
     if opcode == OpCode::Close {
@@ -431,6 +452,25 @@ pub fn encode_frame(opcode: OpCode, payload: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     }
     out.extend_from_slice(payload);
+    out
+}
+
+/// Encode a client→server frame: masked with `mask` (§5.3: a fresh random
+/// key per frame), FIN set. What a peer dialing another instance writes.
+pub fn encode_client_frame(opcode: OpCode, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push(0x80 | opcode.as_u8());
+    if payload.len() < 126 {
+        out.push(0x80 | payload.len() as u8);
+    } else if payload.len() <= 0xFFFF {
+        out.push(0x80 | 126);
+        out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        out.push(0x80 | 127);
+        out.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    out.extend_from_slice(&mask);
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i & 3]));
     out
 }
 
@@ -884,5 +924,64 @@ mod tests {
         let limits = WsLimits::default();
         assert!(limits.max_frame <= 1 << 20);
         assert!(limits.max_message <= 8 << 20);
+    }
+
+    // ── the client side (a peer dialing another instance) ─────────────
+
+    #[test]
+    fn a_client_frame_round_trips_through_the_server_decoder() {
+        for len in [0usize, 5, 125, 126, 300, 0xFFFF, 0x10000] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let bytes = encode_client_frame(OpCode::Binary, &payload, MASK);
+            assert_eq!(bytes, masked(OpCode::Binary, true, &payload), "len {len}");
+            match decode_frame(&bytes, &WsLimits { max_frame: 1 << 20, max_message: 1 << 20 }) {
+                Decoded::Frame { frame, consumed } => {
+                    assert_eq!(consumed, bytes.len());
+                    assert!(frame.fin);
+                    assert_eq!(frame.opcode, OpCode::Binary);
+                    assert_eq!(frame.payload, payload);
+                }
+                other => panic!("len {len}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_frame_round_trips_through_the_client_decoder() {
+        for len in [0usize, 5, 125, 126, 300, 0xFFFF, 0x10000] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 253) as u8).collect();
+            let bytes = encode_frame(OpCode::Text, &payload);
+            match decode_server_frame(&bytes, &WsLimits { max_frame: 1 << 20, max_message: 1 << 20 }) {
+                Decoded::Frame { frame, consumed } => {
+                    assert_eq!(consumed, bytes.len());
+                    assert!(frame.fin);
+                    assert_eq!(frame.opcode, OpCode::Text);
+                    assert_eq!(frame.payload, payload);
+                }
+                other => panic!("len {len}: {other:?}"),
+            }
+        }
+        let close = close_frame(4401, "unauthorized");
+        match decode_server_frame(&close, &WsLimits::default()) {
+            Decoded::Frame { frame, .. } => assert_eq!(frame.opcode, OpCode::Close),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_MASKED_server_frame_is_refused_by_the_client() {
+        // §5.1: a client MUST close the connection on a masked server frame.
+        let bytes = encode_client_frame(OpCode::Text, b"hi", MASK);
+        assert_eq!(decode_server_frame(&bytes, &WsLimits::default()), Decoded::Error(ProtocolError::Masked));
+        assert_eq!(ProtocolError::Masked.close_code(), 1002);
+        // And the server decoder still refuses what a server would send.
+        assert_eq!(decode(&encode_frame(OpCode::Text, b"hi")), Decoded::Error(ProtocolError::Unmasked));
+    }
+
+    #[test]
+    fn the_client_decoder_waits_for_a_whole_unmasked_frame() {
+        let bytes = encode_frame(OpCode::Text, b"hello");
+        assert_eq!(decode_server_frame(&bytes[..bytes.len() - 1], &WsLimits::default()), Decoded::Incomplete);
+        assert_eq!(decode_server_frame(&bytes[..1], &WsLimits::default()), Decoded::Incomplete);
     }
 }

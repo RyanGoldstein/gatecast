@@ -5,9 +5,10 @@
 //! instances: where a locally published message goes, and how one arriving
 //! from elsewhere is handed back in ([`TransportContext::deliver`]).
 //!
-//! All eleven of TypeScript's: `redis` and `elasticsearch` (the two the host application
-//! deploys) always; the rest each behind a cargo feature, OFF by default, so
-//! the napi addon — which links this crate — never grows by a broker client.
+//! All twelve of TypeScript's: `redis`, `elasticsearch` and `peer` (instances
+//! connected to each other, no broker: docs/PEER-TRANSPORT.md) always; the rest each
+//! behind a cargo feature, OFF by default, so the napi addon — which links
+//! this crate — never grows by a broker client.
 //! A broadcast transport speaks `gatecast_core::broadcast`, the same bytes as the
 //! TypeScript plugin, so a mixed fleet shares one broker.
 //!
@@ -42,6 +43,7 @@ pub mod mqtt;
 pub mod multicast;
 #[cfg(feature = "transport-nats")]
 pub mod nats;
+pub mod peer;
 #[cfg(feature = "transport-postgres")]
 pub mod postgres;
 pub mod redis;
@@ -102,6 +104,14 @@ impl TransportContext {
                 .map(|p| p.publish_path())
                 .unwrap_or_else(|| format!("{}/publish", gatecast_core::surfaces::DEFAULT_PREFIX)),
             Sink::Callback { publish_path, .. } => publish_path.clone(),
+        }
+    }
+
+    /// This crate's control plane, when the context delivers to one.
+    pub(crate) fn plane(&self) -> Option<Arc<ControlPlane>> {
+        match &self.sink {
+            Sink::Plane(plane) => plane.upgrade(),
+            Sink::Callback { .. } => None,
         }
     }
 
@@ -167,6 +177,12 @@ pub trait PubSubTransport: Send + Sync {
     /// transport that DELIVERS through that endpoint (SNS) needs it.
     async fn decode(&self, _body: &[u8], _headers: &::http::HeaderMap, _url_topic: &str, _ctx: &TransportContext) -> Decoded {
         Decoded::NotDecoded
+    }
+
+    /// The peer transport's listener, when this is it: the server hands it
+    /// connections arriving at `{callbackPrefix}/peer` (docs/PEER-TRANSPORT.md).
+    fn peer(&self) -> Option<peer::PeerHandle> {
+        None
     }
 }
 
@@ -378,6 +394,8 @@ pub struct PubSubConfig {
     pub gcp_pubsub: GcpPubSubConfig,
     pub kinesis: KinesisConfig,
     pub postgres: PostgresConfig,
+    /// `peer` — never chosen automatically: only `select: Named("peer")`.
+    pub peer: gatecast_core::peer::PeerConfig,
 }
 
 fn present(v: &Option<String>) -> bool {
@@ -385,10 +403,11 @@ fn present(v: &Option<String>) -> bool {
 }
 
 /// Every transport, in TypeScript's priority order (`priority` ascending):
-/// the order AUTOMATIC selection walks.
-pub const TRANSPORTS: [&str; 11] = [
+/// the order AUTOMATIC selection walks. `peer` is last and never configured
+/// automatically — it is chosen by name only.
+pub const TRANSPORTS: [&str; 12] = [
     "sns", "redis", "elasticsearch", "nats", "kafka", "mqtt", "amqp", "gcp-pubsub", "kinesis", "postgres",
-    "multicast",
+    "multicast", "peer",
 ];
 
 /// Whether this build carries a transport — each broker client is behind a
@@ -398,7 +417,7 @@ pub const TRANSPORTS: [&str; 11] = [
 #[allow(clippy::match_like_matches_macro)]
 pub fn compiled(name: &str) -> bool {
     match name {
-        "redis" | "elasticsearch" => true,
+        "redis" | "elasticsearch" | "peer" => true,
         "sns" => cfg!(feature = "transport-sns"),
         "multicast" => cfg!(feature = "transport-multicast"),
         "nats" => cfg!(feature = "transport-nats"),
@@ -443,6 +462,8 @@ impl PubSubConfig {
                     "gcp-pubsub" => present(&self.gcp_pubsub.topic),
                     "kinesis" => present(&self.kinesis.stream_name),
                     "postgres" => present(&self.postgres.url),
+                    // Chosen by name only (`PUBSUB_PLUGIN=peer`).
+                    "peer" => false,
                     _ => present(&self.multicast.address) || self.multicast.enabled == Some(true),
                 };
                 (name, on)
@@ -489,6 +510,7 @@ pub fn build(config: &PubSubConfig) -> Result<Option<Arc<dyn PubSubTransport>>, 
             config.redis.key_prefix.as_deref(),
         )?),
         Some("elasticsearch") => Arc::new(elasticsearch::ElasticsearchTransport::new(config.elasticsearch.clone())?),
+        Some("peer") => Arc::new(peer::PeerTransport::new(config.peer.clone())?),
         #[cfg(feature = "transport-sns")]
         Some("sns") => Arc::new(sns::SnsTransport::new(config.sns.clone())?),
         #[cfg(feature = "transport-multicast")]
@@ -579,10 +601,11 @@ mod tests {
     #[test]
     fn the_priority_order_is_TypeScripts() {
         // sns 10, redis 20, elasticsearch 25, nats 30, kafka 40, mqtt 50,
-        // amqp 60, gcp-pubsub 70, kinesis 80, postgres 90, multicast 200.
+        // amqp 60, gcp-pubsub 70, kinesis 80, postgres 90, multicast 200, peer
+        // last (named only).
         assert_eq!(
             TRANSPORTS,
-            ["sns", "redis", "elasticsearch", "nats", "kafka", "mqtt", "amqp", "gcp-pubsub", "kinesis", "postgres", "multicast"]
+            ["sns", "redis", "elasticsearch", "nats", "kafka", "mqtt", "amqp", "gcp-pubsub", "kinesis", "postgres", "multicast", "peer"]
         );
         let mut config = PubSubConfig::default();
         config.multicast.enabled = Some(true);
@@ -603,5 +626,23 @@ mod tests {
         assert!(build(&config).is_err(), "named but unconfigured fails loudly");
         config.elasticsearch.url = Some("http://es:9200".into());
         assert_eq!(build(&config).unwrap().unwrap().name(), "elasticsearch");
+    }
+
+    #[test]
+    fn peer_is_chosen_by_name_only_and_refused_when_misconfigured() {
+        let mut config = PubSubConfig::default();
+        config.peer.urls = vec!["http://10.0.0.2:3000".into()];
+        config.peer.secret = Some("0123456789abcdef-secret".into());
+        assert!(build(&config).unwrap().is_none(), "never automatic");
+        config.select = Selection::Named("peer".into());
+        let built = build(&config).unwrap().unwrap();
+        assert_eq!(built.name(), "peer");
+        assert!(!built.directed());
+        assert!(built.peer().is_some());
+        config.peer.secret = Some("short".into());
+        assert!(build(&config).err().unwrap().contains("secret"));
+        config.peer.secret = Some("0123456789abcdef-secret".into());
+        config.peer.urls.clear();
+        assert!(build(&config).is_err(), "nowhere to find peers");
     }
 }

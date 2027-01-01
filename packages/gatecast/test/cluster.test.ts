@@ -11,7 +11,7 @@ import { createServer as createNetServer } from 'node:net';
 
 import {
   CLUSTER_TOPIC, ClusterRegistry, clusterEnabled, clusterNeeded, decodeCluster, helloMessage, instanceTag,
-  isReservedTopic, parseRoutedPath, routeDecision, routedUrl,
+  isReservedTopic, parseRoutedPath, routeDecision, routedUrl, transportNeedsCluster,
 } from '../src/cluster-route.js';
 import { getCluster } from '../src/cluster.js';
 import { buildCallbackUrl, buildMessageUrl } from '../src/connections.js';
@@ -28,6 +28,7 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/cluster.json', impor
   decode: { value: unknown; valid: boolean }[];
   hello: { from: string; base: string | null; message: unknown }[];
   registry: { ownTag: string; ownBase: string | null; steps: Record<string, unknown>[] }[];
+  transports: { setting: 'auto' | 'on' | 'off'; transport: string | null; enabled: boolean }[];
 };
 
 describe('the cluster rules (fixtures/cluster.json)', () => {
@@ -47,6 +48,17 @@ describe('the cluster rules (fixtures/cluster.json)', () => {
     for (const c of fixture.routes) {
       expect(routeDecision({ ...c, baseOf: (tag) => c.registered[tag] }), `${c.url} hopped=${c.hopped}`).toEqual(c.decision);
     }
+  });
+
+  it('⚠ the peer transport turns the cluster on under auto; true and false always win', () => {
+    const setting = { auto: 'auto', on: true, off: false } as const;
+    expect(fixture.transports.length).toBeGreaterThan(0);
+    for (const c of fixture.transports) {
+      const transports = c.transport === null ? [] : [c.transport];
+      expect(clusterEnabled(setting[c.setting], [], transports), JSON.stringify(c)).toBe(c.enabled);
+      if (c.setting === 'auto') expect(transportNeedsCluster(transports), JSON.stringify(c)).toBe(c.enabled);
+    }
+    expect(clusterEnabled(undefined, [], ['peer'])).toBe(true);
   });
 
   it('routed URLs', () => {

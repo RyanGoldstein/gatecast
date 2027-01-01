@@ -36,11 +36,22 @@ A publish marked `ephemeral: true` is delivered live, as any other, and never re
 
 ## Storage, and the fallback
 
-- **Memory, always:** each instance keeps the recorded messages per topic, trimmed by count and age. With a broadcast transport (Redis, NATS, Kafka, …) instances receive each other's messages, so a client reconnecting to another instance can resume too — from what that instance has seen. ⚠ A **directed** transport (elasticsearch) delivers to an instance only while one of its own clients is subscribed, so its memory can hold the client's last id and still have missed what followed: there, memory never answers a resume — Redis does, or it is a gap.
+- **Memory, always:** each instance keeps the recorded messages per topic, trimmed by count and age. With a broadcast transport (Redis, NATS, Kafka, … and the peer transport, which sends every recorded message to every instance: docs/PEER-TRANSPORT.md) instances receive each other's messages, so a client reconnecting to another instance can resume too — from what that instance has seen. Memory answers only from where it is **whole**: since the instance started, or since it last learned that it missed messages (the peer transport's `lost` frame, or a peer connection lost without an orderly `bye`). A resume from before that is asked of the others (below), read from Redis, or is a gap. ⚠ A **directed** transport (elasticsearch) delivers to an instance only while one of its own clients is subscribed, so its memory can hold the client's last id and still have missed what followed: there, memory never answers a resume — Redis does, or it is a gap.
 - **Redis, when one is configured** — TypeScript `pubsubConfig.redis`, `gatecast-server`'s `pubsub.redis` (or `REDIS_URL`/`REDIS_KEY_PREFIX`), Rust `ServerOptions.replay_redis` — even when another transport is selected: also written to a list per topic (`<keyPrefix>:replay:<topic>`, trimmed, expiring), and read first, so a new or restarted instance can serve messages from before it started. The entry is `{"id","at","frame"}`, the same from both runtimes, so a mixed fleet shares one store.
   - Only the instance that gives a message its id writes it to Redis. One that arrives with an id (through the transport, or a backend's publish carrying one) goes to that instance's memory only — otherwise every instance would write it again, and the list would hold each message once per instance.
   - The connection is made at start-up, and writes go in the background, in order. A resume on another instance within moments of a publish — before that one write lands — can miss it.
 - **When Redis fails** (every step is bounded at one second; then it is left alone for 30 seconds), reads and writes continue from memory. A resume that memory cannot answer is reported as a gap, never served incompletely.
+
+### Across instances, without Redis
+
+Without Redis, a resume this instance's memory cannot answer — it started after the client's last message, or its memory is not whole since then — is asked of the other instances. It works on any transport that is not directed, with the cluster on (docs/CLUSTER.md: `cluster: true`, or `'auto'` with the peer transport or a route that needs it — replay alone does not turn it on over a broker) and a `callbackBaseUrl`; with Redis nothing changes (Redis answers, as above).
+
+1. The instance publishes on `$gatecast.cluster`: `{ "op": "replay.request", "from", "subject", "since", "requestId", "replyUrl" }` — `subject` is the topic (never `topic`: a directed transport overwrites that field), `replyUrl` the instance's own signed cluster callback URL, as `state.request`'s (docs/LEADERSHIP.md). Fixture: `test/fixtures/peer.json` `replay.request`, `replay.decode`.
+2. Every instance whose memory holds `since` and is whole since then answers, if the frames come to at most 4 MiB: an HTTP `POST` to `replyUrl`, `Content-Type: application/json`, header `gatecast-replay: <requestId>`, body `{ "frames": ["<frame>", …] }` — each frame exactly as recorded (fixture `replay.bodies`, `replay.answers`). A `replyUrl` not under the base its sender announced is ignored, so a request cannot make an instance post anywhere else.
+3. The asker takes the first answer for a request it still waits on (`200`; a later or unknown one `404`; a bad signature `403`; over 4 MiB `413`; malformed `400`) and replays it (fixture `replay.book`).
+4. No answer within **1 second** is a gap, as before.
+
+Only a resume of one topic by its id is asked for; a pattern resume's new topics (below) and leadership's covers are answered from memory and Redis only. Metrics: `proxy.replay.remote.requests`, `proxy.replay.remote.answers` (`direction`: `sent`, `received`), `proxy.replay.remote.gaps` (docs/PEER-TRANSPORT.md).
 
 ## Resuming
 
@@ -79,9 +90,9 @@ A pattern subscription on a replaying route is answered with `data.at`: the serv
 A gap when any part cannot be answered exactly:
 
 - a named topic's id is unknown or aged out, a named topic does not match the pattern, or more than 256 are named (the client then sends no `at`);
-- `at` less the margin is before this instance started, or older than the shortest retention;
+- `at` less the margin is before this instance's memory was last whole (when it started, or last missed messages), or older than the shortest retention;
 - a new topic dropped messages by count after it;
-- the transport is **directed** (elasticsearch): an instance receives only what its own clients subscribed to, so its memory cannot vouch for a topic it never heard of. With a broadcast transport (Redis, NATS, Kafka, …) or a single instance, every instance has seen every message.
+- the transport is **directed** (elasticsearch): an instance receives only what its own clients subscribed to, so its memory cannot vouch for a topic it never heard of. With a broadcast transport (Redis, NATS, Kafka, …, peer) or a single instance, every instance has seen every message.
 
 So a client may reconnect to any instance. New topics come from memory only: their Redis lists are not searched (that would scan keys).
 

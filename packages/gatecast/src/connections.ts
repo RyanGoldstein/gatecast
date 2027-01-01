@@ -7,6 +7,7 @@ import { logPrefix, logError } from './log.js';
 import { debug } from './debug.js';
 import { contentPush, expiredFrame } from './frames.js';
 import { getInstruments } from './telemetry.js';
+import { removeInterest } from './interest.js';
 import type { TopicSubscription } from './topics.js';
 import type { Principal } from './auth/types.js';
 
@@ -147,6 +148,7 @@ export function removeConnection(connectionId: string): void {
         logError(`${logPrefix()}: connection close listener error:`, err);
       }
     }
+    for (const sub of entry.subscriptions) removeInterest(sub.pattern);
     entry.subscriptions.length = 0;
   }
   connections.delete(connectionId);

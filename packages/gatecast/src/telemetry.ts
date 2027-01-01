@@ -131,6 +131,27 @@ export interface Instruments {
   pipelineCompileDuration: Histogram;
   /** Modules in the compiled route pipelines. Attributes: host (portable|node), engine (js|native: whose controller compiled them). */
   pipelineModules: UpDownCounter;
+  // ── The peer transport and replay across instances ──────
+  /** Peers connected (docs/PEER-TRANSPORT.md). */
+  pubsubPeerConnected: UpDownCounter;
+  /** Messages exchanged with peers. Attributes: direction (sent|received). */
+  pubsubPeerMessages: Counter;
+  /** Bytes of messages exchanged with peers. Attributes: direction. */
+  pubsubPeerBytes: Counter;
+  /** Entries in the table of peers' interest. */
+  pubsubPeerInterest: UpDownCounter;
+  /** Connections to a peer made again after one was lost. */
+  pubsubPeerReconnects: Counter;
+  /** Peer connections refused. Attributes: reason (network|unauthorized). */
+  pubsubPeerRefused: Counter;
+  /** Messages for a peer dropped from its queue. Attributes: reason (queue_full|expired). */
+  pubsubPeerDropped: Counter;
+  /** Resumes this instance asked the others to answer (replay.request). */
+  replayRemoteRequests: Counter;
+  /** Answers to replay.request. Attributes: direction (sent|received). */
+  replayRemoteAnswers: Counter;
+  /** Resumes no instance could answer. */
+  replayRemoteGaps: Counter;
 
   // ── Request/response over a connection ──────────────────
   rpcRequests: Counter;
@@ -412,6 +433,38 @@ function createInstruments(meter: Meter): Instruments {
     }),
     pipelineModules: meter.createUpDownCounter('proxy.pipeline.modules', {
       description: 'Modules in the compiled route pipelines, by host (portable, node) and the engine whose controller compiled them (js, native)',
+    }),
+    // The peer transport (docs/PEER-TRANSPORT.md) and replay across instances (docs/REPLAY.md).
+    pubsubPeerConnected: meter.createUpDownCounter('proxy.pubsub.peer.connected', {
+      description: 'Peers connected (the peer transport)',
+    }),
+    pubsubPeerMessages: meter.createCounter('proxy.pubsub.peer.messages', {
+      description: 'Messages exchanged with peers (direction: sent, received)',
+    }),
+    pubsubPeerBytes: meter.createCounter('proxy.pubsub.peer.bytes', {
+      description: 'Bytes of messages exchanged with peers (direction: sent, received)',
+      unit: 'By',
+    }),
+    pubsubPeerInterest: meter.createUpDownCounter('proxy.pubsub.peer.interest', {
+      description: "Entries in the table of peers' interest",
+    }),
+    pubsubPeerReconnects: meter.createCounter('proxy.pubsub.peer.reconnects', {
+      description: 'Connections to a peer made again after one was lost',
+    }),
+    pubsubPeerRefused: meter.createCounter('proxy.pubsub.peer.refused', {
+      description: 'Peer connections refused (reason: network, unauthorized)',
+    }),
+    pubsubPeerDropped: meter.createCounter('proxy.pubsub.peer.dropped', {
+      description: 'Messages for a peer dropped from its queue (reason: queue_full, expired)',
+    }),
+    replayRemoteRequests: meter.createCounter('proxy.replay.remote.requests', {
+      description: 'Resumes this instance asked the others to answer (replay.request)',
+    }),
+    replayRemoteAnswers: meter.createCounter('proxy.replay.remote.answers', {
+      description: 'Answers to replay.request (direction: sent, received)',
+    }),
+    replayRemoteGaps: meter.createCounter('proxy.replay.remote.gaps', {
+      description: 'Resumes no instance could answer',
     }),
   };
 }

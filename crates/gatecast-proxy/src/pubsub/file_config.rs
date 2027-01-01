@@ -34,6 +34,39 @@ pub struct PubSubFileConfig {
     pub kinesis: Option<KinesisFileConfig>,
     #[serde(default)]
     pub postgres: Option<PostgresFileConfig>,
+    #[serde(default)]
+    pub peer: Option<PeerFileConfig>,
+}
+
+/// `peer` (docs/PEER-TRANSPORT.md) — TypeScript's `PeerConfig`: `urls` a list or one
+/// comma-separated string.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PeerFileConfig {
+    pub dns: Option<String>,
+    pub urls: Option<StringOrList>,
+    pub secret: Option<String>,
+    pub resolve_interval_ms: Option<u64>,
+    pub cidrs: Option<String>,
+    pub queue_messages: Option<u64>,
+    pub queue_bytes: Option<u64>,
+}
+
+/// One string (comma-separated) or a list of them.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum StringOrList {
+    One(String),
+    List(Vec<String>),
+}
+
+impl StringOrList {
+    fn urls(self) -> Vec<String> {
+        match self {
+            StringOrList::One(raw) => gatecast_core::peer::peer_urls_from_str(&raw),
+            StringOrList::List(list) => gatecast_core::peer::peer_urls(&list),
+        }
+    }
 }
 
 // Each as TypeScript's plugin config interface spells it (camelCase), plus
@@ -255,6 +288,15 @@ impl PubSubFileConfig {
                 aws_endpoint: c.aws_endpoint,
             }).unwrap_or_default(),
             postgres: self.postgres.map(|c| crate::pubsub::PostgresConfig { url: c.url, channel: c.channel }).unwrap_or_default(),
+            peer: self.peer.map(|c| gatecast_core::peer::PeerConfig {
+                dns: c.dns,
+                urls: c.urls.map(StringOrList::urls).unwrap_or_default(),
+                secret: c.secret,
+                resolve_interval_ms: c.resolve_interval_ms,
+                cidrs: c.cidrs,
+                queue_messages: c.queue_messages,
+                queue_bytes: c.queue_bytes,
+            }).unwrap_or_default(),
         }
     }
 }
@@ -263,5 +305,26 @@ impl PubSubFileConfig {
     /// From JSON text (`pubsubConfig`, or the config file's `pubsub` block).
     pub fn from_json(json: &str) -> Result<Self, String> {
         serde_json::from_str(json).map_err(|e| format!("pubsub configuration: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_urls_are_a_list_or_one_comma_separated_string() {
+        let one = PubSubFileConfig::from_json(r#"{"plugin":"peer","peer":{"urls":"http://a:1, http://b:2","secret":"s","queueMessages":5}}"#)
+            .unwrap()
+            .into_config();
+        assert_eq!(one.peer.urls, ["http://a:1", "http://b:2"]);
+        assert_eq!(one.peer.queue_messages, Some(5));
+        let list = PubSubFileConfig::from_json(r#"{"peer":{"urls":["http://a:1","http://b:2"],"dns":"http://gc:3000","resolveIntervalMs":50,"cidrs":"loopback","queueBytes":9}}"#)
+            .unwrap()
+            .into_config();
+        assert_eq!(list.peer.urls, ["http://a:1", "http://b:2"]);
+        assert_eq!(list.peer.dns.as_deref(), Some("http://gc:3000"));
+        assert_eq!(list.peer.resolve_interval_ms, Some(50));
+        assert!(PubSubFileConfig::from_json(r#"{"peer":{"url":"x"}}"#).is_err(), "unknown fields are refused");
     }
 }

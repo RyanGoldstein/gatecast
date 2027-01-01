@@ -9,7 +9,7 @@
 //! exactly is a gap, never an incomplete replay.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -89,6 +89,9 @@ impl Redis {
     }
 }
 
+/// Who waits on each of this instance's `replay.request`s.
+type Waiters = HashMap<String, tokio::sync::oneshot::Sender<Vec<String>>>;
+
 /// One topic's recorded entries, oldest first, and their ids.
 type Recorded = (VecDeque<Entry>, HashSet<String>);
 
@@ -100,8 +103,13 @@ pub struct Replay {
     seq: AtomicU32,
     memory: Mutex<HashMap<String, Recorded>>,
     redis: Option<Arc<Redis>>,
-    /// Since when memory has seen every message (this store's start).
-    started_at: u64,
+    /// Since when memory has seen every message recorded anywhere: this
+    /// store's start (TypeScript's `startedAt`), or the last time messages from another instance may
+    /// have been missed ([`note_hole`](Self::note_hole)).
+    whole_from: AtomicU64,
+    /// This instance's `replay.request`s (docs/REPLAY.md, across instances),
+    /// and who waits on each.
+    asks: Mutex<(gatecast_core::peer::ReplayAskBook, Waiters)>,
     /// Per topic, the time of the newest message trimmed by count — a pattern
     /// resume of a new topic from before it is a gap.
     dropped_at: Mutex<HashMap<String, u64>>,
@@ -148,7 +156,8 @@ impl Replay {
             seq: AtomicU32::new(0),
             memory: Mutex::new(HashMap::new()),
             redis,
-            started_at: now_ms(),
+            whole_from: AtomicU64::new(now_ms()),
+            asks: Mutex::new((gatecast_core::peer::ReplayAskBook::default(), HashMap::new())),
             dropped_at: Mutex::new(HashMap::new()),
         }))
     }
@@ -170,6 +179,23 @@ impl Replay {
     /// How many messages replay keeps for `topic`, or `None` when it does not record it.
     pub fn max_messages(&self, topic: &str) -> Option<usize> {
         limits_for(&self.rules, topic).map(|l| l.max_messages)
+    }
+
+    /// Memory may have missed messages recorded elsewhere from now on back —
+    /// a peer connection lost without `bye`, or a peer's queue overflowed —
+    /// so it answers no resume from before now. ⇄ TypeScript `noteHole`.
+    pub fn note_hole(&self) {
+        self.whole_from.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// Since when memory has seen every message (ms since the epoch).
+    pub fn whole_from(&self) -> u64 {
+        self.whole_from.load(Ordering::Relaxed)
+    }
+
+    /// Whether the app's Redis backs this store (then no instance asks the others).
+    pub fn has_redis(&self) -> bool {
+        self.redis.is_some()
     }
 
     /// May connections on this route resume?
@@ -248,12 +274,86 @@ impl Replay {
         if directed {
             return None;
         }
+        self.memory_since(topic, since)
+    }
+
+    /// [`since`](Self::since) from memory alone: only when memory holds
+    /// `since` and has missed nothing since it was recorded (`whole_from`).
+    /// What a holder answers another instance's `replay.request` with.
+    pub fn memory_since(&self, topic: &str, since: &str) -> Option<Vec<String>> {
+        let limits = limits_for(&self.rules, topic)?;
+        let now = now_ms();
+        let whole_from = self.whole_from();
         let mut memory = self.memory.lock().expect("replay lock");
         let (list, seen) = memory.get_mut(topic)?;
         if let Some(dropped) = trim(list, seen, limits, now) {
             self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
         }
-        after(&mut list.iter())
+        let at = list.iter().position(|entry| entry.id == since)?;
+        if list[at].at < whole_from {
+            return None;
+        }
+        Some(list.iter().skip(at + 1).filter(|e| now.saturating_sub(e.at) <= limits.max_age_ms).map(|e| e.frame.clone()).collect())
+    }
+
+    // ── Across instances, without Redis (docs/REPLAY.md) ─────────────────
+
+    /// Ask the other instances for what followed `since` on `topic`: one
+    /// `replay.request` on the cluster, answered to `reply_url` by an instance
+    /// whose memory holds it. The frames, or `None` (a gap) after
+    /// [`REPLAY_REQUEST_WAIT_MS`](gatecast_core::peer::REPLAY_REQUEST_WAIT_MS).
+    pub(crate) async fn ask_others(&self, cluster: &crate::cluster::Cluster, topic: &str, since: &str, reply_url: &str) -> Option<Vec<String>> {
+        let id = gatecast_core::by_reference::new_ref_id();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut asks = self.asks.lock().expect("replay lock");
+            let now = now_ms();
+            asks.0.ask(&id, topic, since, now);
+            let book = &asks.0;
+            let waiting: HashSet<String> = asks.1.keys().filter(|id| book.waiting(id, now)).cloned().collect();
+            asks.1.retain(|id, _| waiting.contains(id));
+            asks.1.insert(id.clone(), tx);
+        }
+        crate::telemetry::record_replay_remote_request();
+        gatecast_core::dp_debug!("[replay] topic={topic} replay.request {id}");
+        cluster.send(gatecast_core::peer::replay_request_message(cluster.tag(), topic, since, &id, reply_url)).await;
+        let wait = Duration::from_millis(gatecast_core::peer::REPLAY_REQUEST_WAIT_MS);
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(frames)) => Some(frames),
+            _ => {
+                let mut asks = self.asks.lock().expect("replay lock");
+                asks.0.timeout(&id);
+                asks.1.remove(&id);
+                drop(asks);
+                gatecast_core::dp_debug!("[replay] topic={topic} replay.request {id}: no answer");
+                crate::telemetry::record_replay_remote_gap();
+                None
+            }
+        }
+    }
+
+    /// Whether `request_id` is one of this instance's, still waited on.
+    pub fn answer_waiting(&self, request_id: &str) -> bool {
+        self.asks.lock().expect("replay lock").0.waiting(request_id, now_ms())
+    }
+
+    /// An answer to this instance's `replay.request`: accepted once, in time.
+    /// False: unknown, already answered or too late.
+    pub fn accept_answer(&self, request_id: &str, frames: Vec<String>) -> bool {
+        let waiter = {
+            let mut asks = self.asks.lock().expect("replay lock");
+            if asks.0.answer(request_id, now_ms()).is_none() {
+                asks.1.remove(request_id);
+                return false;
+            }
+            asks.1.remove(request_id)
+        };
+        crate::telemetry::record_replay_remote_answer("received");
+        gatecast_core::dp_debug!("[replay] replay.request {request_id}: {} frames", frames.len());
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(frames);
+        }
+        true
     }
 
     /// Resume a pattern subscription (docs/REPLAY.md): each topic the client
@@ -283,7 +383,7 @@ impl Replay {
     /// vouch for that. ⇄ TypeScript `newTopicsSince`.
     fn new_topics_since(&self, pattern: &str, known: &HashSet<&str>, cutoff: u64, directed: bool) -> Option<Vec<String>> {
         let now = now_ms();
-        if directed || cutoff < self.started_at {
+        if directed || cutoff < self.whole_from() {
             return None;
         }
         // Aged out under the shortest retention: a topic may be gone from memory entirely.
@@ -343,4 +443,50 @@ fn spawn_writer(redis: Arc<Redis>) -> tokio::sync::mpsc::UnboundedSender<(String
         }
     });
     tx
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    fn replay() -> Arc<Replay> {
+        let mut route = Route::new("all", gatecast_core::route::ShouldHandle::path("/"));
+        route.replay = gatecast_core::json::parse(r#"{"maxMessages":10}"#);
+        Replay::from_routes(&[route], "test", None).unwrap()
+    }
+
+    fn record(replay: &Replay, topic: &str, n: u64) -> String {
+        let message = gatecast_core::json::parse(&format!(r#"{{"topic":"{topic}","n":{n}}}"#)).unwrap().as_object().unwrap().clone();
+        match replay.record(topic, message).get("id") {
+            Some(Value::String(id)) => id.clone(),
+            _ => panic!("not recorded"),
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_answers_only_from_an_entry_recorded_since_it_was_last_WHOLE() {
+        let replay = replay();
+        // A store whole for long enough that a pattern resume may reach back.
+        replay.whole_from.store(0, Ordering::Relaxed);
+        let first = record(&replay, "room.a", 1);
+        record(&replay, "room.a", 2);
+        assert_eq!(replay.since("room.a", &first, false).await.map(|f| f.len()), Some(1));
+        assert_eq!(replay.memory_since("room.a", &first).map(|f| f.len()), Some(1));
+        let at = now_ms();
+        assert!(replay.pattern_since("room.*", &[], at, false).await.is_some());
+
+        // Messages from elsewhere may have been missed: nothing from before is vouched for.
+        std::thread::sleep(Duration::from_millis(3));
+        replay.note_hole();
+        assert!(replay.since("room.a", &first, false).await.is_none());
+        assert!(replay.memory_since("room.a", &first).is_none());
+        assert!(replay.pattern_since("room.*", &[], at, false).await.is_none(), "new topics from before the hole");
+
+        // Recorded after it: answered again.
+        let third = record(&replay, "room.a", 3);
+        record(&replay, "room.a", 4);
+        assert_eq!(replay.memory_since("room.a", &third).map(|f| f.len()), Some(1));
+        assert!(!replay.has_redis());
+    }
 }

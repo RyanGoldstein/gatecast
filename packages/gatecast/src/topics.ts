@@ -6,6 +6,7 @@ import { nativeBindings } from './native.js';
 import { debug } from './debug.js';
 import { revokedFrame } from './frames.js';
 import { getInstruments } from './telemetry.js';
+import { addInterest, removeInterest } from './interest.js';
 
 export interface TopicSubscription {
   pattern: string | RegExp;
@@ -234,6 +235,7 @@ export function addSubscription(connectionId: string, pattern: string | RegExp):
   };
   entry.subscriptions.push(sub);
   indexAdd(connectionId, sub);
+  addInterest(pattern);
   debug('[topics] addSubscription connectionId=%s pattern=%s', connectionId, String(pattern));
 }
 
@@ -245,8 +247,9 @@ export function removeSubscription(connectionId: string, pattern: string | RegEx
   const patternStr = pattern.toString();
   const idx = entry.subscriptions.findIndex((s) => s.pattern.toString() === patternStr);
   if (idx >= 0) {
-    entry.subscriptions.splice(idx, 1);
+    const [removed] = entry.subscriptions.splice(idx, 1);
     reindex(connectionId, entry.subscriptions);
+    removeInterest(removed!.pattern);
     debug('[topics] removeSubscription connectionId=%s pattern=%s', connectionId, patternStr);
   }
 }
@@ -255,6 +258,7 @@ export function removeSubscription(connectionId: string, pattern: string | RegEx
 export function clearSubscriptions(connectionId: string): void {
   const entry = getConnection(connectionId);
   if (!entry) return;
+  for (const sub of entry.subscriptions) removeInterest(sub.pattern);
   entry.subscriptions.length = 0;
   indexForget(connectionId);
 }

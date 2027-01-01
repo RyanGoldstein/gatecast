@@ -120,6 +120,12 @@ impl Registry {
         self.subscriptions.remove(id, pattern);
     }
 
+    /// Watch which patterns are subscribed at all — see
+    /// [`SubscriptionIndex::set_interest_hook`]. Returns those held now.
+    pub fn set_interest_hook(&mut self, hook: crate::fanout::InterestHook) -> Vec<String> {
+        self.subscriptions.set_interest_hook(hook)
+    }
+
     /// Who a publish reaches, excluding the sender.
     /// Connections holding a wildcard subscription.
     pub fn wildcard_subscribers(&self) -> usize {

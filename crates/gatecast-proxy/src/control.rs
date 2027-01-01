@@ -117,6 +117,51 @@ pub struct ControlPlane {
     /// Set the first time the plane is used through its `Arc` (a connection
     /// admitted or connected).
     me: std::sync::OnceLock<std::sync::Weak<ControlPlane>>,
+    /// The patterns this instance wants from others — subscriptions and
+    /// topic handlers — for the peer transport ([`ControlPlane::watch_interest`]).
+    interest: Arc<Mutex<InterestWatch>>,
+}
+
+/// What this instance wants delivered from elsewhere: per pattern, how many
+/// sources want it (the subscription index counts as one, each topic handler
+/// as one), and who is told when a pattern is first or last wanted.
+#[derive(Default)]
+struct InterestWatch {
+    counts: HashMap<String, usize>,
+    tx: Option<mpsc::UnboundedSender<(String, bool)>>,
+}
+
+impl InterestWatch {
+    fn add(&mut self, pattern: &str) {
+        // gatecast's own topics are never asked for: cluster messages reach
+        // every instance regardless (docs/CLUSTER.md).
+        if gatecast_core::cluster::is_reserved_topic(pattern) {
+            return;
+        }
+        let count = self.counts.entry(pattern.to_string()).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            if let Some(tx) = &self.tx {
+                let _ = tx.send((pattern.to_string(), true));
+            }
+        }
+    }
+
+    fn remove(&mut self, pattern: &str) {
+        let Some(count) = self.counts.get_mut(pattern) else { return };
+        *count -= 1;
+        if *count == 0 {
+            self.counts.remove(pattern);
+            if let Some(tx) = &self.tx {
+                let _ = tx.send((pattern.to_string(), false));
+            }
+        }
+    }
+}
+
+/// A topic handler's pattern as interest: every topic when it names none.
+fn handler_interest(pattern: Option<&str>) -> &str {
+    pattern.unwrap_or("**")
 }
 
 /// A server-side topic handler: called with the topic and the message as
@@ -399,12 +444,69 @@ impl ControlPlane {
             leader_tx: tokio::sync::broadcast::channel(256).0,
             presence: std::sync::OnceLock::new(),
             me: std::sync::OnceLock::new(),
+            interest: Arc::new(Mutex::new(InterestWatch::default())),
         }
     }
 
     /// This plane, weakly, for the `ConnectionInfo`s hooks receive.
     fn weak_self(&self) -> std::sync::Weak<ControlPlane> {
         self.me.get().cloned().unwrap_or_default()
+    }
+
+    // ── Interest (the peer transport, docs/PEER-TRANSPORT.md) ──────────────────────
+
+    /// Watch the patterns this instance wants from other instances: every
+    /// subscription pattern (client or server-side) and every topic handler's
+    /// (`**` for one with none), gatecast's own topics never. Returns those
+    /// wanted now, sorted, and a channel told `(pattern, wanted)` when one is
+    /// first wanted or no longer is. A second call replaces the first.
+    pub fn watch_interest(&self) -> (Vec<String>, mpsc::UnboundedReceiver<(String, bool)>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let watch = Arc::clone(&self.interest);
+        let mut inner = self.inner.lock().expect("control plane lock");
+        let mut guard = self.interest.lock().expect("interest lock");
+        // The index's patterns are one source each; re-count them from scratch.
+        let hook_watch = Arc::clone(&watch);
+        let held = inner.registry.set_interest_hook(Box::new(move |pattern, on| {
+            let mut watch = hook_watch.lock().expect("interest lock");
+            if on {
+                watch.add(pattern)
+            } else {
+                watch.remove(pattern)
+            }
+        }));
+        let handlers: Vec<String> = self
+            .topic_handlers
+            .lock()
+            .expect("topic handlers lock")
+            .iter()
+            .map(|(_, pattern, _)| handler_interest(pattern.as_deref()).to_string())
+            .collect();
+        guard.counts.clear();
+        guard.tx = None;
+        for pattern in held.iter().chain(handlers.iter()) {
+            guard.add(pattern);
+        }
+        guard.tx = Some(tx);
+        let mut now: Vec<String> = guard.counts.keys().cloned().collect();
+        now.sort();
+        drop(guard);
+        drop(inner);
+        (now, rx)
+    }
+
+    /// Replay memory may have missed messages from another instance (a peer
+    /// connection lost without `bye`, or a peer's queue overflowed): a resume
+    /// from before now is no longer answered from memory alone (docs/REPLAY.md).
+    pub fn note_replay_hole(&self) {
+        if let Some(replay) = self.replay.get() {
+            replay.note_hole();
+        }
+    }
+
+    /// The peer transport, when it is the one attached.
+    pub(crate) fn peer(&self) -> Option<crate::pubsub::peer::PeerHandle> {
+        self.pubsub.get().and_then(|a| a.transport.peer())
     }
 
     // ── Presence (docs/PRESENCE.md) ──────────────────────────────────────
@@ -625,8 +727,69 @@ impl ControlPlane {
     /// [`crate::cluster::Cluster::start`] once the transport has started.
     pub fn enable_cluster(self: &Arc<Self>, base: Option<&str>, redis: Option<(&str, Option<&str>)>) -> Arc<crate::cluster::Cluster> {
         Arc::clone(self.cluster.get_or_init(|| {
-            Arc::new(crate::cluster::Cluster::new(Arc::downgrade(self), &self.instance_id, base, redis))
+            let cluster = Arc::new(crate::cluster::Cluster::new(Arc::downgrade(self), &self.instance_id, base, redis));
+            // Another instance resuming a topic this one may hold (docs/REPLAY.md).
+            let weak = Arc::downgrade(self);
+            cluster.on_message(Arc::new(move |message| {
+                if message.op == "replay.request" {
+                    if let Some(plane) = weak.upgrade() {
+                        plane.answer_replay_request(message);
+                    }
+                }
+            }));
+            cluster
         }))
+    }
+
+    /// A resume from `since` on one topic: this instance's replay, then —
+    /// with no Redis behind it, the cluster on and another instance known —
+    /// the others' memory (`replay.request`). `None`: a gap.
+    async fn replay_since(&self, replay: &crate::replay::Replay, topic: &str, since: &str, directed: bool) -> Option<Vec<String>> {
+        if let Some(frames) = replay.since(topic, since, directed).await {
+            return Some(frames);
+        }
+        if directed || replay.has_redis() || replay.max_messages(topic).is_none() {
+            return None;
+        }
+        let cluster = self.cluster.get().filter(|c| c.active())?.clone();
+        let reply_url = cluster.reply_url()?;
+        if cluster.others().is_empty() {
+            return None;
+        }
+        replay.ask_others(&cluster, topic, since, &reply_url).await
+    }
+
+    /// Another instance asks what followed `since` on a topic: answered only
+    /// by an instance whose memory holds it whole, to the asker's own
+    /// address, never through a directed transport. ⇄ TypeScript `answerReplayRequest`.
+    fn answer_replay_request(&self, message: &gatecast_core::cluster::ClusterMessage) {
+        let (Some(replay), Some(cluster)) = (self.replay.get().cloned(), self.cluster.get().cloned()) else { return };
+        if self.transport_directed() {
+            return;
+        }
+        let Some(request) = gatecast_core::peer::decode_replay_request(&message.fields) else { return };
+        if !gatecast_core::leadership::reply_url_allowed(&request.reply_url, cluster.base_known(&message.from).as_deref()) {
+            gatecast_core::dp_debug!("[replay] replay.request from {}: reply URL not under its base, ignored", message.from);
+            return;
+        }
+        let Some(frames) = replay.memory_since(&request.subject, &request.since) else { return };
+        let Some(body) = gatecast_core::peer::replay_answer_body(&frames, gatecast_core::peer::REPLAY_ANSWER_MAX_BYTES) else {
+            gatecast_core::dp_debug!("[replay] replay.request {}: answer too large, not sent", request.request_id);
+            return;
+        };
+        let headers = vec![
+            ("content-type", gatecast_core::peer::REPLAY_ANSWER_TYPE.to_string()),
+            (gatecast_core::peer::REPLAY_REQUEST_HEADER, request.request_id.clone()),
+        ];
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            let wait = std::time::Duration::from_millis(gatecast_core::peer::REPLAY_REQUEST_WAIT_MS);
+            let status = cluster.post(&request.reply_url, &headers, body.into_bytes(), wait).await;
+            if status == Some(http::StatusCode::OK) {
+                crate::telemetry::record_replay_remote_answer("sent");
+            }
+            gatecast_core::dp_debug!("[replay] topic={} answered replay.request {}: {status:?}", request.subject, request.request_id);
+        });
     }
 
     /// This instance's cluster, once enabled.
@@ -1158,11 +1321,22 @@ impl ControlPlane {
     pub fn on_topic(&self, pattern: Option<&str>, handler: TopicHandler) -> u64 {
         let id = self.next_handler_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.topic_handlers.lock().expect("topic handlers lock").push((id, pattern.map(str::to_string), handler));
+        self.interest.lock().expect("interest lock").add(handler_interest(pattern));
         id
     }
 
     pub fn off_topic(&self, id: u64) {
-        self.topic_handlers.lock().expect("topic handlers lock").retain(|(h, _, _)| *h != id);
+        let mut gone = Vec::new();
+        self.topic_handlers.lock().expect("topic handlers lock").retain(|(h, pattern, _)| {
+            if *h == id {
+                gone.push(handler_interest(pattern.as_deref()).to_string());
+            }
+            *h != id
+        });
+        let mut interest = self.interest.lock().expect("interest lock");
+        for pattern in gone {
+            interest.remove(&pattern);
+        }
     }
 
     /// `dispatchToTopicHandlers`: every matching handler, in registration
@@ -1200,6 +1374,11 @@ impl ControlPlane {
     /// Record and resume (docs/REPLAY.md). The first setting wins; `HttpServer::bind` calls this.
     pub fn set_replay(&self, replay: Arc<crate::replay::Replay>) {
         let _ = self.replay.set(replay);
+    }
+
+    /// Replay (docs/REPLAY.md), when set.
+    pub fn replay(&self) -> Option<&Arc<crate::replay::Replay>> {
+        self.replay.get()
     }
 
     /// Record `message` (with its topic) for replay when the policy says so.
@@ -1300,7 +1479,7 @@ impl ControlPlane {
             Some(since) => {
                 let answer = match (replay.as_ref(), since) {
                     (None, _) => None,
-                    (Some(replay), Value::String(since)) if !pattern => replay.since(topic, since, directed).await,
+                    (Some(replay), Value::String(since)) if !pattern => self.replay_since(replay, topic, since, directed).await,
                     (Some(replay), since) if pattern => match gatecast_core::replay::pattern_since(since) {
                         Some((topics, at)) => replay.pattern_since(topic, &topics, at, directed).await,
                         None => None,

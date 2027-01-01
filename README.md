@@ -1,6 +1,6 @@
 # gatecast
 
-A realtime edge gateway: HTTP routing, authentication, pub/sub messaging over SSE and WebSocket, topic authorization, WebRTC peer mesh with a STUN listener, gRPC transcoding and HTTP/3 — in one process, in **TypeScript or Rust**, held to the same behaviour by shared conformance tests.
+A realtime edge gateway: HTTP routing, authentication, pub/sub messaging over SSE and WebSocket (across instances through a broker, or directly with the peer transport), topic authorization, WebRTC peer mesh with a STUN listener, gRPC transcoding and HTTP/3 — in one process, in **TypeScript or Rust**, held to the same behaviour by shared conformance tests.
 
 | Package | Registry | What |
 |---|---|---|

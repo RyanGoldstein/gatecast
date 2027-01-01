@@ -104,8 +104,12 @@ class ReplayStore {
   private writes: Promise<void> = Promise.resolve();
   private redisDownUntil = 0;
   private seq = 0;
-  /** Since when memory has seen every message (this store's start). */
-  private readonly startedAt = Date.now();
+  /**
+   * Since when memory has seen every message recorded anywhere: this store's
+   * start, or the last time messages from another instance may have been
+   * missed (`noteHole`). ⇄ Rust `whole_from`.
+   */
+  wholeFrom = Date.now();
   /** Per topic, the time of the newest message trimmed by count — a resume from before it is a gap. */
   private readonly droppedAt = new Map<string, number>();
   /**
@@ -137,6 +141,34 @@ class ReplayStore {
       if (topicMatch(rule.pattern, topic)) return rule.limits === false ? undefined : rule.limits;
     }
     return undefined;
+  }
+
+  /** Whether the app's Redis backs this store (then no instance asks the others). */
+  get hasRedis(): boolean {
+    return this.redisSettings !== undefined;
+  }
+
+  /**
+   * Memory may have missed messages recorded elsewhere from now on back — a
+   * peer connection lost without `bye`, or a peer's queue overflowed — so it
+   * answers no resume from before now. ⇄ Rust `note_hole`.
+   */
+  noteHole(): void {
+    this.wholeFrom = Date.now();
+  }
+
+  /**
+   * The frames after `since` from memory alone: only when memory holds
+   * `since` and has missed nothing since it was recorded (`wholeFrom`). What
+   * a holder answers another instance's `replay.request` with. ⇄ Rust `memory_since`.
+   */
+  memorySince(topic: string, since: string, limits: Required<ReplayLimits>): string[] | undefined {
+    const now = Date.now();
+    const list = this.memory.get(topic) ?? [];
+    this.trim(topic, list, limits, now);
+    const at = list.findIndex((entry) => entry.id === since);
+    if (at < 0 || list[at].at < this.wholeFrom) return undefined;
+    return list.slice(at + 1).filter((entry) => now - entry.at <= limits.maxAgeMs).map((entry) => entry.frame);
   }
 
   /** A fresh id: time, then a sequence, then this instance. Opaque to clients. */
@@ -183,9 +215,7 @@ class ReplayStore {
     // clients is subscribed: memory may hold `since` and still miss what came
     // after. Only Redis — written by whichever instance gave the id — is whole.
     if (this.directed) return undefined;
-    const list = this.memory.get(topic) ?? [];
-    this.trim(topic, list, limits, now);
-    return after(list);
+    return this.memorySince(topic, since, limits);
   }
 
   /**
@@ -195,7 +225,7 @@ class ReplayStore {
    */
   newTopicsSince(pattern: string, known: ReadonlySet<string>, cutoff: number): string[] | undefined {
     const now = Date.now();
-    if (this.directed || cutoff < this.startedAt) return undefined;
+    if (this.directed || cutoff < this.wholeFrom) return undefined;
     // Aged out under the shortest retention: a topic may be gone from memory entirely.
     const shortest = Math.min(...this.rules.flatMap((rule) => (rule.limits ? [rule.limits.maxAgeMs] : [])));
     if (now - cutoff > shortest) return undefined;
@@ -348,6 +378,56 @@ export async function replaySince(topic: string, since: string): Promise<ReplayA
   if (!store || !limits) return { gap: true };
   const frames = await store.since(topic, since, limits);
   return frames ? { frames } : { gap: true };
+}
+
+/**
+ * Asks the other instances for what followed `since` on `topic`
+ * (`replay.request`, docs/REPLAY.md): the frames, or undefined — a gap. Set
+ * by the server when the cluster is on (`replay-remote.ts`).
+ */
+export type ReplayAsk = (topic: string, since: string) => Promise<string[] | undefined>;
+
+let remote: ReplayAsk | undefined;
+
+/** Set (or clear) who is asked when this instance cannot answer a resume. */
+export function setReplayRemote(ask: ReplayAsk | undefined): void {
+  remote = ask;
+}
+
+/**
+ * A client's resume of one topic from `since`: this instance's replay, then —
+ * with no Redis behind it, a transport that is not directed, and the topic
+ * recorded — the other instances' memory (`replay.request`). A gap when none
+ * can answer. ⇄ Rust `ControlPlane::replay_since`.
+ */
+export async function replayResume(topic: string, since: string): Promise<ReplayAnswer> {
+  const local = await replaySince(topic, since);
+  if ('frames' in local) return local;
+  const limits = store?.limitsFor(topic);
+  if (!store || !limits || store.directed || store.hasRedis || !remote) return local;
+  const frames = await remote(topic, since);
+  return frames ? { frames } : local;
+}
+
+/** Memory may have missed messages from another instance: see `ReplayStore.noteHole`. */
+export function noteReplayHole(): void {
+  store?.noteHole();
+}
+
+/**
+ * The frames after `since` on `topic` from this instance's memory, only when
+ * memory holds it whole (another instance's `replay.request`). Undefined:
+ * this instance cannot answer. Never through a directed transport.
+ */
+export function replayMemorySince(topic: string, since: string): string[] | undefined {
+  const limits = store?.limitsFor(topic);
+  if (!store || !limits || store.directed) return undefined;
+  return store.memorySince(topic, since, limits);
+}
+
+/** Whether the app's Redis backs replay. */
+export function replayHasRedis(): boolean {
+  return store?.hasRedis ?? false;
 }
 
 /** Whether the active transport is directed (`docs/REPLAY.md`): set once it is known. */

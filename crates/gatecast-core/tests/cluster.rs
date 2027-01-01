@@ -131,3 +131,25 @@ fn the_cluster_runs_by_default_for_a_route_fetching_large_frames_by_reference() 
     assert!(cluster_enabled(ClusterSetting::Auto, &routes));
     assert!(!cluster_enabled(ClusterSetting::Off, &routes));
 }
+
+#[test]
+fn the_peer_transport_turns_the_cluster_on_under_auto_as_typescript() {
+    use gatecast_core::cluster::{cluster_enabled_with, transport_needs_cluster, ClusterSetting};
+    let cases = fixture()["transports"].as_array().unwrap().clone();
+    assert!(!cases.is_empty());
+    for c in cases {
+        let setting = match s(&c["setting"]) {
+            "auto" => ClusterSetting::Auto,
+            "on" => ClusterSetting::On,
+            "off" => ClusterSetting::Off,
+            other => panic!("setting {other}"),
+        };
+        let transport = c["transport"].as_str();
+        let enabled = c["enabled"].as_bool().unwrap();
+        assert_eq!(cluster_enabled_with(setting, &[], transport), enabled, "{c}");
+        if setting == ClusterSetting::Auto {
+            assert_eq!(transport_needs_cluster(transport), enabled, "{c}");
+        }
+    }
+    assert!(cluster_enabled_with(ClusterSetting::default(), &[], Some("peer")));
+}

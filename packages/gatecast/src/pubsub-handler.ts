@@ -1,4 +1,4 @@
-import { isTopicPattern, patternSince, recordForReplay, replayMaxMessages, replayPatternSince, replaySince } from './replay.js';
+import { isTopicPattern, patternSince, recordForReplay, replayMaxMessages, replayPatternSince, replayResume, replaySince } from './replay.js';
 import type { ConnectionInfo, TopicAuthContext, TopicAuthDecision } from './hooks.js';
 import { TopicDecisionCache, decisionKey, refusalData, stampPublish, reauthAllowed } from './messaging-rules.js';
 import {
@@ -313,7 +313,7 @@ async function handleSubscribe(
           const pattern = isTopicPattern(topic) ? patternSince(since) : undefined;
           const answer = !route.replay ? { gap: true as const }
             : pattern ? await replayPatternSince(topic, pattern)
-            : typeof since === 'string' ? await replaySince(topic, since)
+            : typeof since === 'string' ? await replayResume(topic, since)
             : { gap: true as const };
           if ('frames' in answer) {
             frames = answer.frames;

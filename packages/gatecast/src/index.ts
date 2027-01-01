@@ -180,7 +180,7 @@ export type { PolicySummaryInput, PolicySummaryData } from './policy-summary.js'
 export {
   CLUSTER_TOPIC, RESERVED_TOPIC_PREFIX, HOP_HEADER, ROUTABLE_ENDPOINTS, HELLO_INTERVAL_MS, LEASE_MS,
   ClusterRegistry, instanceTag, isReservedTopic, parseRoutedPath, routedEndpoint, routedUrl, routeDecision,
-  decodeCluster, helloMessage, clusterNeeded, clusterEnabled,
+  decodeCluster, helloMessage, clusterNeeded, clusterEnabled, transportNeedsCluster,
 } from './cluster-route.js';
 export type { RoutedPath, RouteDecision, RouteInput, ClusterMessage, HelloMessage, ClusterSetting } from './cluster-route.js';
 export { getCluster } from './cluster.js';
@@ -200,6 +200,21 @@ export type {
   Outcome as LeadershipOutcome, LeaderId, WireLeader, TopicState, StoredState, StateAnswer, StateJoin, WireMember,
 } from './leadership-rules.js';
 export { getLeadership, leadershipScript } from './leadership.js';
+// The peer transport (docs/PEER-TRANSPORT.md) and replay across instances (docs/REPLAY.md)
+export {
+  PEER_PATH, PEER_SUBPROTOCOL, PEER_HANDSHAKE_MS, PEER_RESOLVE_INTERVAL_MS, PEER_BACKOFF_MIN_MS, PEER_BACKOFF_MAX_MS,
+  PEER_QUEUE_MESSAGES, PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_HIGH_WATER_BYTES, PEER_MAX_FRAME_BYTES,
+  INTEREST_PART_MAX_BYTES, PEER_SECRET_MIN_LENGTH, PEER_CLOSE_UNAUTHORIZED, PEER_CLOSE_SELF, PEER_CLOSE_DUPLICATE,
+  LOST_FRAME, BYE_FRAME, REPLAY_REQUEST_WAIT_MS, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, REPLAY_ANSWER_TYPE,
+  peerIdleMs, peerUrls, peerConfigError, dnsTargets, dnsHost, peerEndpoint, peerBackoffMs, peerNetworkAllowed, peerListenError,
+  isPeerTag, peerProof, verifyPeerProof, decodePeerFrame, challengeFrame, authFrame, acceptFrame, msgFrame, interestDeltaFrame,
+  interestFrames, interestKey, peerRecorded, InterestTable, peerRecipients, keepConnection,
+  replayRequestMessage, decodeReplayRequest, replayAnswerBody, decodeReplayAnswer, ReplayAskBook,
+} from './peer-rules.js';
+export type { PeerConfig, PeerFrame } from './peer-rules.js';
+export { PeerTransport } from './peer.js';
+export type { PeerStats, PeerListen, PeerHost, PeerLookup } from './peer.js';
+export { interestPatterns, onInterestChange } from './interest.js';
 export type { Leadership, LeaderChange, TopicLeader, LeadershipMode, TopicStateValue, SetStateResult } from './leadership.js';
 export type { Cluster } from './cluster.js';
 export {

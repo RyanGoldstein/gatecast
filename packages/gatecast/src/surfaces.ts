@@ -1,6 +1,7 @@
 import { ROUTABLE_ENDPOINTS, parseRoutedPath, routedEndpoint } from './cluster-route.js';
 import { logPrefix } from './log.js';
 import { parseProxyPath, parsePublishPath } from './connections.js';
+import { PEER_PATH } from './peer-rules.js';
 
 /**
  * Surfaces — named ways into the proxy.
@@ -372,6 +373,9 @@ export function controlEndpointAt(url: string, surface: ResolvedSurface): Contro
   }
   const parsed = parseProxyPath(url, prefix);
   if (parsed) return hosted(parsed.type);
+  // The peer transport's listener (docs/PEER-TRANSPORT.md) rides on the
+  // surface hosting `callback`: other instances already reach that one.
+  if (url === `${prefix}${PEER_PATH}` || url.startsWith(`${prefix}${PEER_PATH}?`)) return hosted('callback');
   const bundle = bundlePath(url, prefix);
   if (bundle) return hosted(bundle.endpoint);
   if (url === `${prefix}/config`) return hosted('config');
