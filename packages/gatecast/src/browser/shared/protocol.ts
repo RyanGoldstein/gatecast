@@ -33,17 +33,29 @@ export interface HubClientOptions {
 /** The calls a tab makes on the hub's connection. */
 export type HubMethod = 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken' | 'logLevel'
   /** A tab opens a topic's leadership (answers what the connection knows), closes it, sets the state. */
-  | 'leadership' | 'leadershipClose' | 'setState';
+  | 'leadership' | 'leadershipClose' | 'setState'
+  /** A tab opens collab on a topic (answers whether it answers for it), closes it, asks its siblings for their document, sends its own. */
+  | 'collab' | 'collabClose' | 'collabSync' | 'collabSnapshot';
 
 /**
  * An error as it crosses: its message, `retryAfterMs` for `Unavailable`,
  * `code` and `leader` for a refused `setState`, `byRef` and `status` for a
  * message whose GET failed.
  */
-export interface WireError { message: string; retryAfterMs?: number; code?: string; leader?: unknown; byRef?: unknown; status?: number }
+export interface WireError { message: string; retryAfterMs?: number; code?: string; leader?: unknown; byRef?: unknown; status?: number; topic?: string }
 
 /** A leadership event for the tabs that opened the topic's leadership. */
 export interface LeadershipEvent { topic: string; kind: 'change' | 'state' | 'stateWanted'; value?: unknown }
+
+/**
+ * A collab event for one tab (docs/SHARED-CONNECTION.md, "Collaborative
+ * editing"): which tab answers for the topic now; a sibling wants this tab's
+ * document; a sibling's document.
+ */
+export type CollabEvent =
+  | { topic: string; kind: 'answerer'; answerer: string }
+  | { topic: string; kind: 'snapshotWanted'; for: string }
+  | { topic: string; kind: 'snapshot'; data: Uint8Array; state: 'applied' | 'none' };
 
 export type TabToHub =
   | { t: 'hello'; tab: string; options: HubClientOptions }
@@ -56,6 +68,8 @@ export type TabToHub =
 export type HubEventName = 'connect' | 'disconnect' | 'error' | 'topic' | 'direct' | 'expired' | 'revoked' | 'gap'
   /** A `LeadershipEvent`: only to the tabs that opened that topic's leadership. */
   | 'leadership'
+  /** A `CollabEvent`: only to the tabs that opened collab on that topic. */
+  | 'collab'
   /** A new hub is up (a leader was elected): every tab announces itself to it again. */
   | 'hub';
 
@@ -69,13 +83,14 @@ export type HubMessage = TabToHub | HubToTab;
 
 export function toWireError(err: unknown): WireError {
   if (err instanceof Error) {
-    const e = err as Error & { retryAfterMs?: unknown; code?: unknown; leader?: unknown; byRef?: unknown; status?: unknown };
+    const e = err as Error & { retryAfterMs?: unknown; code?: unknown; leader?: unknown; byRef?: unknown; status?: unknown; topic?: unknown };
     const wire: WireError = { message: err.message };
     if (typeof e.retryAfterMs === 'number') wire.retryAfterMs = e.retryAfterMs;
     if (typeof e.code === 'string') wire.code = e.code;
     if (e.leader !== undefined) wire.leader = e.leader;
     if (e.byRef !== undefined) wire.byRef = e.byRef;
     if (typeof e.status === 'number') wire.status = e.status;
+    if (typeof e.topic === 'string') wire.topic = e.topic;
     return wire;
   }
   return { message: String(err) };
@@ -88,6 +103,7 @@ export function fromWireError(wire: WireError | undefined): Error {
   if (wire?.leader !== undefined) err.leader = wire.leader;
   if (wire?.byRef !== undefined) err.byRef = wire.byRef;
   if (typeof wire?.status === 'number') err.status = wire.status;
+  if (typeof wire?.topic === 'string') err.topic = wire.topic;
   return err;
 }
 

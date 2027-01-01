@@ -3,7 +3,7 @@
 //! TypeScript, which reads the same file).
 
 use gatecast_core::by_reference::{
-    by_ref_frame, by_ref_url, by_ref_wanted, by_reference_rule, messaging_enabled, new_ref_id, ref_query, ByReferenceRule, RefStore, DEFAULT_MAX_HELD_BYTES,
+    by_ref_frame, by_ref_url, by_ref_wanted, by_reference_rule, frame_topic, messaging_enabled, new_ref_id, ref_query, ByReferenceRule, RefStore, DEFAULT_MAX_HELD_BYTES,
     DEFAULT_TTL_MS,
 };
 use serde_json::Value as J;
@@ -64,7 +64,14 @@ fn the_by_ref_frame_and_url_are_the_typescript_bytes() {
     for case in fixture()["frames"].as_array().unwrap() {
         let url = by_ref_url(case["messageUrl"].as_str().unwrap(), case["refId"].as_str().unwrap());
         assert_eq!(url, case["url"].as_str().unwrap());
-        assert_eq!(by_ref_frame(&url, case["bytes"].as_u64().unwrap()), case["frame"].as_str().unwrap());
+        assert_eq!(by_ref_frame(&url, case["bytes"].as_u64().unwrap(), case["topic"].as_str()), case["frame"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn the_by_ref_frame_names_the_kept_frames_topic() {
+    for case in fixture()["topics"].as_array().unwrap() {
+        assert_eq!(frame_topic(case["frame"].as_str().unwrap().as_bytes()).as_deref(), case["topic"].as_str(), "{case}");
     }
 }
 

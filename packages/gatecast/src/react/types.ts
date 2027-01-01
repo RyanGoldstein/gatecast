@@ -143,6 +143,91 @@ export interface ITopicLeadership {
   close(): void;
 }
 
+// ── Collaborative editing (docs/LEADERSHIP.md, "Collaborative editing") ──
+
+/** A CRDT document, as `client.collab()` needs it (`yjsAdapter` for Yjs). */
+export interface CollabAdapter {
+  /** The whole document, as one update. */
+  encodeState(): Uint8Array;
+  /** Apply a topic state (a whole document). */
+  applyState(state: Uint8Array): void;
+  /** Apply another client's update. */
+  applyUpdate(update: Uint8Array): void;
+  /** Report each LOCAL change (never what `applyState`/`applyUpdate` applied); returns the stop. */
+  onUpdate(cb: (update: Uint8Array) => void): () => void;
+  /** Merge updates into one; without it a batch goes update by update. */
+  mergeUpdates?(updates: Uint8Array[]): Uint8Array;
+}
+
+export interface CollabOptions {
+  /** Apply others' changes and the state; never publish or set the state. */
+  readOnly?: boolean;
+  /** Local changes within this many ms go as one message. Default 50. */
+  batchMs?: number;
+  /** The leader sets the state this often while the document changed. Default 30 000. */
+  stateIntervalMs?: number;
+  /** How old a replay id must be before a state names it as `covers`. Default 1000. */
+  coversLagMs?: number;
+  /** How long a joiner with no state waits for the leader's before `synced` fires anyway. Default 5000. */
+  stateWaitMs?: number;
+  /** How long `close()` waits for unsent changes and the leader's last state. Default 2000. */
+  closeTimeoutMs?: number;
+  leadership?: LeadershipOptions;
+}
+
+/** How the document was first filled: `'none'` — no state anywhere, the app may seed (deterministically). */
+export interface CollabSynced {
+  state: 'applied' | 'none';
+  isLeader: boolean;
+}
+
+/** `client.collab(topic, adapter)`. */
+export interface ICollab {
+  readonly topic: string;
+  /** The document was first filled. */
+  readonly synced: boolean;
+  /** This client answers for the topic (on a shared connection: this tab). */
+  readonly isLeader: boolean;
+  /** Who leads; `you` is `isLeader`. */
+  readonly leader: TopicLeader | null;
+  /** Local updates not yet acknowledged. */
+  readonly pending: number;
+  /** The connection is up. */
+  readonly online: boolean;
+  readonly closed: boolean;
+  /** Fired before the changes made meanwhile are published (seed an empty document here); a handler added later is called at once. */
+  on(event: 'synced', handler: (synced: CollabSynced) => void): () => void;
+  on(event: 'leader', handler: (leader: TopicLeader | null) => void): () => void;
+  /** A publish failed, the state was refused (not `not_leader`), or a `byRef` frame on the topic failed (the topic is joined afresh). */
+  on(event: 'error', handler: (err: Error) => void): () => void;
+  on(event: 'pending', handler: (pending: number) => void): () => void;
+  on(event: 'status', handler: (online: boolean) => void): () => void;
+  /** Resolves once every change so far is acknowledged; rejects on failure, or at once offline (`'offline'`) or before `synced` (`'not_synced'`). */
+  flush(): Promise<void>;
+  /** Unsent changes go, the leader sets a last state (bounded), then everything is detached and the topic unsubscribed. Never touches the document. */
+  close(): Promise<void>;
+  /** `close()`, not waited for. */
+  destroy(): void;
+}
+
+/** The parts of the Yjs module `yjsAdapter` uses (the app's own `import * as Y from 'yjs'`). */
+export interface YjsModule {
+  encodeStateAsUpdate(doc: never): Uint8Array;
+  applyUpdate(doc: never, update: Uint8Array, origin?: unknown): void;
+  mergeUpdates(updates: Uint8Array[]): Uint8Array;
+}
+
+/** The parts of a `Y.Doc` `yjsAdapter` uses. */
+export interface YDocLike {
+  on(event: 'update', handler: (update: Uint8Array, origin: unknown, ...rest: never[]) => void): void;
+  off(event: 'update', handler: (update: Uint8Array, origin: unknown, ...rest: never[]) => void): void;
+}
+
+export interface YjsAdapterOptions {
+  /** The origin the topic's changes are applied with (never published). Default `COLLAB_ORIGIN`. */
+  remoteOrigin?: unknown;
+}
+
 export interface IMessageClient {
   connect(): void;
   disconnect(): void;
@@ -151,7 +236,7 @@ export interface IMessageClient {
   onConnect(cb: (info: ConnectInfo) => void): void;
   onDisconnect(cb: () => void): void;
   onError(cb: (err: unknown) => void): void;
-  subscribe(topic: string, options?: { since?: string }): Promise<unknown>;
+  subscribe(topic: string, options?: { since?: string; fresh?: boolean }): Promise<unknown>;
   unsubscribe(topic: string): Promise<unknown>;
   publish(topic: string, data: unknown): Promise<unknown>;
   request(init?: RpcRequestInit): Promise<RpcResult>;
@@ -167,8 +252,10 @@ export interface IMessageClient {
   /** A resume could not be exact (docs/REPLAY.md): reload this topic's state. */
   on(event: 'gap', handler: (topic: string) => void): () => void;
   addEventListener: IMessageClient['on'];
-  /** A topic's leadership (docs/LEADERSHIP.md): one per topic; subscribe to the topic to be told. */
+  /** A topic's leadership (docs/LEADERSHIP.md): a handle of its own per call; subscribe to the topic to be told. */
   leadership(topic: string, options?: LeadershipOptions): ITopicLeadership;
+  /** Collaborative editing on `topic` (docs/LEADERSHIP.md): subscribes itself; one per topic per client (a connection never hears its own publishes). */
+  collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): ICollab;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void;
   readonly isConnected: boolean;
@@ -396,6 +483,10 @@ export interface IGatecast {
   createFetch(options: GatecastFetchOptions): typeof fetch;
   /** `createFetch` in place of `window.fetch`; returns the function that undoes it. */
   interceptFetch(options: GatecastFetchOptions): () => void;
+  /** A Yjs document as `client.collab()`'s adapter, given the page's own Yjs module. */
+  yjsAdapter(Y: YjsModule, doc: YDocLike, options?: YjsAdapterOptions): CollabAdapter;
+  /** The origin `yjsAdapter` applies others' changes with, by default. */
+  readonly COLLAB_ORIGIN: symbol;
   /** The gateway that served this script. */
   readonly served?: ServedInfo;
 }

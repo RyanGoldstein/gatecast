@@ -2306,13 +2306,34 @@ client.publish('user.42', { text: 'hello' }).then(function (ack) {
   console.log('Delivered to', ack.data.recipients, 'recipients');
 });
 
-// Unsubscribe
+// Unsubscribe: the client forgets the topic (its resume position and the
+// state it kept), so subscribing again is a fresh join
 client.unsubscribe('user.42');
+
+// Join afresh while subscribed: no resume, and on a topic with state, the
+// state and the replay after it
+client.subscribe('doc.42', { fresh: true });
 ```
+
+A connection never receives its own publishes, so two parts of one client publishing on a topic do not hear each other; only other connections do.
+
+### Errors
+
+Pub-sub calls (`subscribe`, `unsubscribe`, `publish`) reject with an `Error` whose `message` is the gateway's reason (`Forbidden`, `Unavailable`, …) and whose `code` is stable:
+
+| `code` | When |
+|---|---|
+| the reason in snake case: `forbidden`, `unavailable`, `rate_limited`, `too_many_subscriptions`, `connection_not_found`, … | the gateway refused it over the socket (`retryAfterMs` when it asked for a wait) |
+| `invalid`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `too_large`, `rate_limited`, `unavailable`, else `http_error` | an SSE client's message POST failed: 400, 401, 403, 404, 409, 413, 429, 503, other; `status` is the HTTP status |
+| `timeout` | no reply within 10 s |
+| `disconnected` | the connection closed while it waited |
+| `not_connected` | there was no connection to send it on |
+
+`setState` rejects with `not_leader`, `too_large` or `invalid` (below). A failed `byRef` GET is an `on('error')` with `byRef`, `topic` and `status`.
 
 ### Topic Leadership
 
-On a topic a route leads (`leadership`, docs/LEADERSHIP.md), `client.leadership(topic)` says who leads, hands over the topic's state, and lets the leader set it. One per topic per client, like `client.mesh()`. Subscribe to the topic itself for the connection to be told anything:
+On a topic a route leads (`leadership`, docs/LEADERSHIP.md), `client.leadership(topic)` says who leads, hands over the topic's state, and lets the leader set it. Each call returns a handle of its own: its handlers are its own, and its `close()` removes only them. Subscribe to the topic itself for the connection to be told anything:
 
 ```javascript
 var lead = client.leadership('doc.42');
@@ -2327,14 +2348,55 @@ await lead.setState(bytes, coversId);  // rejects 'not_leader' | 'too_large' | '
 lead.close();
 ```
 
+- `change` fires when the leader changed (its connection, its term or `you`; `null` and back count), not on every subscribe reply.
 - The `leader`, `state` and `stateWanted` frames go to the leadership, never to `on('topic')` or `onMessage()`; an app that never calls `leadership()` sees its topic messages as before.
 - `setState` uses the term of the latest leader frame. A state whose frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB) goes over the connection; a larger one is POSTed as bytes to the connection's message URL, with the same credentials as a message POST.
-- A `state` handler added after a state arrived is given the last one at once.
+- A `state` handler added after a state arrived is given the last one at once; `unsubscribe(topic)` and `subscribe(topic, { fresh: true })` forget it.
 - On the shared connection the leadership is the connection's, so the browser's: every tab that opened it sees the same leader (`you` in each) and the same states, `stateWanted` fires in each of them, and any of them may `setState` through the shared socket (setting the same state twice in a term is harmless).
 
 ### Large Messages by Reference
 
-On a route with `messaging: { byReference }` (docs/BY-REFERENCE.md), a large frame arrives as `{ byRef: { url, bytes, contentType } }`. The client fetches it (with the message POST's credentials) and handles it as if it had arrived on the socket; the frames after it wait, so order holds. When the fetch fails, `on('error')` gets an `Error` with `byRef` and the HTTP `status`, the message is dropped, and the frames behind it go on. On the shared connection the fetch is made where the socket is (the SharedWorker or the leader tab).
+On a route with `messaging: { byReference }` (docs/BY-REFERENCE.md), a large frame arrives as `{ byRef: { url, bytes, contentType, topic } }`. The client fetches it (with the message POST's credentials) and handles it as if it had arrived on the socket; the frames after it wait, so order holds. When the fetch fails, `on('error')` gets an `Error` with `byRef`, `topic` and the HTTP `status`, the message is dropped, and the frames behind it go on; the client then joins that topic again so nothing is resumed past the hole (a topic with state afresh, any other from the last id before the hole; with nowhere to resume from, `gap`). On the shared connection the fetch is made where the socket is (the SharedWorker or the leader tab).
+
+### Collaborative Editing
+
+`client.collab(topic, adapter)` keeps a CRDT document in step with every client on a topic: local changes are published, others' are applied, and a newcomer gets the leader's copy of the document (the topic state) and the changes after it from replay. It works with any CRDT through an adapter; `yjsAdapter` is built in for [Yjs](https://yjs.dev), which the app brings (gatecast does not bundle it):
+
+```javascript
+import * as Y from 'yjs';
+import { MessageClient, yjsAdapter } from 'gatecast/client';
+
+const doc = new Y.Doc();
+const collab = client.collab('doc.42', yjsAdapter(Y, doc));
+collab.on('synced', function (s) {
+  // s.state: 'applied' (the document came from others) or 'none' (nobody has one yet)
+  if (s.state === 'none' && s.isLeader) doc.getText('body').insert(0, 'Untitled');
+});
+collab.on('error', function (err) { console.warn(err.code, err.message); });
+// …edit `doc` as usual (bind it to an editor); collab publishes each change.
+await collab.close();  // pending changes go, the leader sets a last state, then it unsubscribes
+```
+
+With the served `client.js`, the adapter is `gatecast.yjsAdapter(Y, doc)`.
+
+The route leads the topic with a state, and records replay; large documents go by reference:
+
+```javascript
+hooks: {
+  messaging: { byReference: { minBytes: 256 * 1024 } },
+  replay: { topics: { 'doc.*': true } },
+  leadership: { topics: { 'doc.*': { state: { maxBytes: 8 * 1024 * 1024 } } } },
+}
+```
+
+- **API:** `synced`, `isLeader`, `leader` (`{ connectionId, term, you } | null`), `pending` (unacknowledged changes), `online`; `on('synced' | 'leader' | 'error' | 'pending' | 'status', fn)` returning an unsubscribe; `flush()` (resolves once every change so far is acknowledged, rejects if a publish fails); `close()` (resolves after the last state, bounded by `closeTimeoutMs`; never touches the document) and `destroy()` (the same, not awaited).
+- **Options:** `readOnly` (false), `batchMs` (50), `stateIntervalMs` (30 000: how often the leader sets the state while the document changed), `coversLagMs` (1000), `stateWaitMs` (5000), `closeTimeoutMs` (2000), `leadership` (`{ socketMaxBytes }`).
+- **Seeding:** changes made before `synced` wait, and `synced` fires before they go, so a handler can seed an empty document. Two writers seeding at the same moment both publish, and the content appears twice: seed only when `isLeader`, or seed deterministically (Yjs: a fixed `clientID` for the seeding transaction).
+- **Origins:** collab applies others' changes with the origin `COLLAB_ORIGIN` (or `yjsAdapter(Y, doc, { remoteOrigin })`) and publishes every other change to the document, whatever its origin.
+- **Wire:** each update is a publish on the topic with `contentType: 'application/vnd.gatecast.collab'` (`COLLAB_CONTENT_TYPE`), as bytes. Other messages on the topic pass through to `on('topic')` as before; the app's listeners also see collab updates, and can skip them by content type.
+- **One per topic per client:** a second `collab()` on an open topic throws. On the shared connection each tab has its own document and its own `collab()`; one tab answers for the browser's leadership, and a tab opened later gets a sibling's document.
+
+How it works (the `covers` rule, waiting, the pushed-state catch-up): docs/LEADERSHIP.md, "Collaborative editing".
 
 ### Message Class
 

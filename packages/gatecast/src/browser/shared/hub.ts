@@ -11,7 +11,12 @@
  * - a tab that leaves (its `bye`, or its Web Lock freed) releases its topics;
  * - a topic's leadership is the connection's, so the browser's: each tab that
  *   opens it gets its `change`, `state` and `stateWanted` events, and any of
- *   them may set the state through it.
+ *   them may set the state through it;
+ * - a publish reaches the other tabs subscribed (the gateway never sends it
+ *   back to this connection), with its replay id;
+ * - the tabs that open collab on a topic are kept in order: the first answers
+ *   for the browser's leadership, and a tab opening it later gets a sibling's
+ *   document (the connection is not sent the state again).
  *
  * It never holds a credential: before connecting it asks a tab to make the
  * session ready, or for a token, and the tab answers.
@@ -20,7 +25,7 @@ import { MessageClient, createTopicMatcher, publishMessage, type MessageClientOp
 import type { LeadershipOptions, TopicLeadership, TopicState } from '../leadership';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
-import { toWireError, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type TabToHub } from './protocol';
+import { toWireError, type CollabEvent, type HubClientOptions, type HubEventName, type HubMethod, type HubToTab, type LeadershipEvent, type TabToHub } from './protocol';
 
 /** What the hub needs of a client: `MessageClient`'s API, or a test double. */
 export type HubClient = Pick<MessageClient,
@@ -80,6 +85,8 @@ export function createHub(hubOptions: HubOptions): Hub {
   const tabs = new Map<string, TabRecord>();
   const topics = new Map<string, TopicRecord>();
   const leads = new Map<string, LeadRecord>();
+  /** The tabs that opened collab on each topic, in order: the first answers for it. */
+  const collabs = new Map<string, string[]>();
   const links = new Map<HubLink, () => void>();
   const auths = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let authSeq = 0;
@@ -169,9 +176,9 @@ export function createHub(hubOptions: HubOptions): Hub {
     return c;
   }
 
-  function resubscribe(topic: string, record: TopicRecord): void {
+  function resubscribe(topic: string, record: TopicRecord, options?: { fresh?: boolean; since?: string }): void {
     if (!client) return;
-    const pending = client.subscribe(topic).then((ack) => {
+    const pending = client.subscribe(topic, options).then((ack) => {
       if (record.pending === pending) { record.ack = ack; record.pending = null; }
       return ack;
     });
@@ -187,6 +194,14 @@ export function createHub(hubOptions: HubOptions): Hub {
     tabs.get(tab)?.topics.add(topic);
     if (record) {
       record.tabs.add(tab);
+      // Joining afresh or resuming from an id (a collab after a dropped byRef frame, or catching up after a
+      // pushed state): to the gateway, once at a time, however many tabs ask.
+      const o = options as { fresh?: boolean; since?: string } | undefined;
+      if ((o?.fresh || o?.since) && !record.pending) {
+        // A fresh join's state replaces the one kept: a tab opening the leadership now is given none until it comes.
+        if (o.fresh) { const lead = leads.get(topic); if (lead) delete lead.state; }
+        resubscribe(topic, record, o.fresh ? { fresh: true } : { since: o.since });
+      }
       return record.pending ?? record.ack;
     }
     const fresh: TopicRecord = { tabs: new Set([tab]), match: createTopicMatcher(topic), pending: null, ack: undefined };
@@ -210,6 +225,9 @@ export function createHub(hubOptions: HubOptions): Hub {
     if (!record || !record.tabs.delete(tab)) return Promise.resolve({ topic, action: 'unsubscribed' });
     if (record.tabs.size > 0) return Promise.resolve({ topic, action: 'unsubscribed' });
     topics.delete(topic);
+    // The connection forgets the topic (its position, and the state kept from this subscription).
+    const lead = leads.get(topic);
+    if (lead) delete lead.state;
     return client ? client.unsubscribe(topic) : Promise.resolve({ topic, action: 'unsubscribed' });
   }
 
@@ -244,8 +262,44 @@ export function createHub(hubOptions: HubOptions): Hub {
     record.lead.close();
   }
 
+  /** Tell a topic's collab tabs (or one of them) a `CollabEvent`. */
+  const collabEvent = (tab: string, payload: CollabEvent) => event(tab, 'collab', payload);
+
+  function openCollab(tab: string, topic: string): boolean {
+    const list = collabs.get(topic) ?? [];
+    if (!list.includes(tab)) list.push(tab);
+    collabs.set(topic, list);
+    return list[0] === tab;
+  }
+
+  /** `tab` closes collab on `topic`: when it answered, the next tab does. */
+  function closeCollab(tab: string, topic: string): void {
+    const list = collabs.get(topic);
+    const at = list ? list.indexOf(tab) : -1;
+    if (!list || at < 0) return;
+    list.splice(at, 1);
+    if (list.length === 0) { collabs.delete(topic); return; }
+    if (at === 0) for (const t of list) collabEvent(t, { topic, kind: 'answerer', answerer: list[0] });
+  }
+
   async function call(tab: string, method: HubMethod, args: unknown[]): Promise<unknown> {
     if (!client) throw new Error('Not connected');
+    // Collab's coordination needs no socket.
+    switch (method) {
+      case 'collab': return openCollab(tab, args[0] as string);
+      case 'collabClose': closeCollab(tab, args[0] as string); return undefined;
+      case 'collabSync': {
+        const topic = args[0] as string;
+        const others = (collabs.get(topic) ?? []).filter((t) => t !== tab);
+        for (const t of others) collabEvent(t, { topic, kind: 'snapshotWanted', for: tab });
+        return others.length;
+      }
+      case 'collabSnapshot': {
+        const [topic, forTab, data, state] = args as [string, string, Uint8Array, 'applied' | 'none'];
+        if (collabs.get(topic)?.includes(forTab)) collabEvent(forTab, { topic, kind: 'snapshot', data, state });
+        return undefined;
+      }
+    }
     // Opening a leadership needs no socket: it is told once there is one.
     if (method === 'leadership') {
       const record = openLeadership(tab, args[0] as string, args[1] as LeadershipOptions | undefined);
@@ -262,8 +316,10 @@ export function createHub(hubOptions: HubOptions): Hub {
         const ack = await client.publish(topic, data, options as never);
         // The gateway never sends a publish back to the connection it came
         // from — and every tab shares this one, so the hub delivers it to the
-        // other tabs subscribed, as their own sockets once received it.
-        deliverLocally(tab, publishMessage(topic, data, options as never));
+        // other tabs subscribed, as their own sockets once received it, with
+        // the replay id the ack carries (a collab's `covers` counts it).
+        const id = (ack as { data?: { id?: unknown } } | undefined)?.data?.id;
+        deliverLocally(tab, { ...publishMessage(topic, data, options as never), ...(typeof id === 'string' ? { id } : {}) });
         return ack;
       }
       case 'request': return client.request(args[0] as never);
@@ -294,6 +350,7 @@ export function createHub(hubOptions: HubOptions): Hub {
     if (!record) return;
     for (const topic of [...record.topics]) void unsubscribe(tab, topic).catch(() => { /* the connection may be closing */ });
     for (const [topic, lead] of [...leads]) if (lead.tabs.has(tab)) closeLeadership(tab, topic);
+    for (const topic of [...collabs.keys()]) closeCollab(tab, topic);
     tabs.delete(tab);
     if (![...tabs.values()].some((r) => r.connected) && client && started) {
       started = false;
@@ -376,6 +433,7 @@ export function createHub(hubOptions: HubOptions): Hub {
       topics.clear();
       for (const record of leads.values()) record.lead.close();
       leads.clear();
+      collabs.clear();
       if (client && started) client.disconnect();
       started = false;
     },

@@ -21,6 +21,7 @@ import {
   TopicLeadership, leadershipFrame, setStateError, stateMessageBytes, toLeader, toState, uploadError,
   type LeadershipOptions, type SetStateError, type TopicLeader, type TopicState,
 } from './leadership';
+import { Collab, COLLAB_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter, type CollabAdapter, type CollabHost, type CollabOptions, type CollabSynced, type YjsModule, type YDocLike, type YjsAdapterOptions } from './collab';
 // Types only: the shared connection builds on this module and registers itself.
 import type { SharedConnection as SharedConnectionClass } from './shared/strategies';
 
@@ -143,7 +144,7 @@ interface SharedStrategy {
 /** What a page's client is, however it is shared: `MessageClient`'s API. */
 type ConnectionLike = Pick<MessageClient,
   'connect' | 'disconnect' | 'subscribe' | 'unsubscribe' | 'publish' | 'request' | 'send' | 'sendMessage' | 'refreshToken'
-  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel' | 'leadership'
+  | 'isConnected' | 'canRequest' | 'connectionId' | 'callbackUrl' | 'baseUrl' | 'logLevel' | 'leadership' | 'collab'
   | 'on' | 'off' | 'addEventListener' | 'onConnect' | 'onMessage' | 'onDisconnect' | 'onError' | 'onTopicMessage' | 'sharedMode'>;
 
 /** What a client needs of a session (`Session` from `./session`). */
@@ -165,11 +166,16 @@ interface PendingPubSub {
   raw?: boolean;
 }
 
-/** What a `byRef` frame names (docs/BY-REFERENCE.md): the URL to GET, the kept frame's size and type. */
-interface ByRef { url: string; bytes: number; contentType: string }
+/** What a `byRef` frame names (docs/BY-REFERENCE.md): the URL to GET, the kept frame's size and type, and its topic when it has one. */
+interface ByRef { url: string; bytes: number; contentType: string; topic?: string }
 
-/** The `error` event for a `byRef` frame whose GET failed: the message is dropped, the frames behind it go on. */
-type ByRefError = Error & { byRef: ByRef; status?: number };
+/**
+ * The `error` event for a `byRef` frame whose GET failed: the message is
+ * dropped, the frames behind it go on. `topic`: the topic it was on (a
+ * gateway that names it), which the client then joins again (`MessageClient`,
+ * "A dropped message").
+ */
+type ByRefError = Error & { byRef: ByRef; status?: number; topic?: string };
 
 /** One frame waiting its turn behind a `byRef` GET: done once its text (or its failure) is in. */
 interface Inbound {
@@ -184,9 +190,11 @@ function byRefOf(data: unknown): ByRef | undefined {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const ref = (data as Record<string, unknown>).byRef;
   if (!ref || typeof ref !== 'object') return undefined;
-  const { url, bytes, contentType } = ref as Record<string, unknown>;
+  const { url, bytes, contentType, topic } = ref as Record<string, unknown>;
   if (typeof url !== 'string') return undefined;
-  return { url, bytes: typeof bytes === 'number' ? bytes : 0, contentType: typeof contentType === 'string' ? contentType : 'application/json' };
+  const out: ByRef = { url, bytes: typeof bytes === 'number' ? bytes : 0, contentType: typeof contentType === 'string' ? contentType : 'application/json' };
+  if (typeof topic === 'string') out.topic = topic;
+  return out;
 }
 
 /** A value a header can carry (printable ASCII): a topic or replay id that is not goes over the socket only. */
@@ -366,9 +374,39 @@ interface TopicCallbackEntry {
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-/** A pub-sub refusal as an Error: its message the reason (`Forbidden`, `Unavailable`), and the wait the gateway asked for. */
-function pubSubError(data: Record<string, unknown>): Error & { retryAfterMs?: number } {
-  const error = new Error(typeof data.data === 'string' ? data.data : 'Pub-sub error') as Error & { retryAfterMs?: number };
+/**
+ * A pub-sub error: its message as before (the gateway's reason, `Forbidden`,
+ * `Unavailable`, …), a stable `code` (README, "Errors"), the HTTP `status`
+ * when an HTTP call failed, and the wait the gateway asked for.
+ */
+export type PubSubError = Error & { code: string; status?: number; retryAfterMs?: number };
+
+/** `Forbidden` → `forbidden`, `TooManySubscriptions` → `too_many_subscriptions`, `Connection not found` → `connection_not_found`. */
+function codeOf(reason: string): string {
+  const code = reason.trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase();
+  return code || 'error';
+}
+
+/** An HTTP status as a pub-sub error's code. */
+const STATUS_CODES: Record<number, string> = { 400: 'invalid', 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 409: 'conflict', 413: 'too_large', 429: 'rate_limited', 503: 'unavailable' };
+
+/** An error with a code (and an HTTP status). */
+export function codedError(message: string, code: string, status?: number): PubSubError {
+  const error = new Error(message) as PubSubError;
+  error.code = code;
+  if (status !== undefined) error.status = status;
+  return error;
+}
+
+/** A failed HTTP call (a message POST): `<what> failed: <status>`, coded by its status. */
+function httpError(what: string, status: number): PubSubError {
+  return codedError(`${what} failed: ${status}`, STATUS_CODES[status] ?? 'http_error', status);
+}
+
+/** A pub-sub refusal as an Error: its message the reason (`Forbidden`, `Unavailable`), its code, and the wait the gateway asked for. */
+function pubSubError(data: Record<string, unknown>): PubSubError {
+  const reason = typeof data.data === 'string' ? data.data : typeof data.error === 'string' ? data.error : 'Pub-sub error';
+  const error = codedError(reason, codeOf(reason));
   if (typeof data.retryAfterMs === 'number' && data.retryAfterMs >= 0) error.retryAfterMs = data.retryAfterMs;
   return error;
 }
@@ -384,7 +422,7 @@ const MAX_UNAVAILABLE_WAIT_MS = 30000;
  */
 export function retryUnavailable<T>(operation: () => Promise<T>, retries: number): Promise<T> {
   return operation().catch((err: Error & { retryAfterMs?: number }) => {
-    if (retries <= 0 || !(err instanceof Error) || err.message !== 'Unavailable') throw err;
+    if (retries <= 0 || !(err instanceof Error) || (err.message !== 'Unavailable' && (err as { code?: string }).code !== 'unavailable')) throw err;
     const wait = Math.min(err.retryAfterMs ?? 2000, MAX_UNAVAILABLE_WAIT_MS);
     log.debug('Unavailable; retrying in', wait, 'ms');
     return new Promise<T>((resolve, reject) => {
@@ -521,6 +559,14 @@ class ReplayCursor {
     this.accept(topic, id);
     this.last.set(topic, id);
   }
+
+
+  /** Forget `topic`: its resume position and its repeat window (an unsubscribe, a fresh join). */
+  forget(topic: string): void {
+    this.last.delete(topic);
+    this.recent.delete(topic);
+    this.patterns.delete(topic);
+  }
 }
 
 /** `subscribe` options. */
@@ -532,6 +578,13 @@ export interface SubscribeOptions {
    * it, the client resumes from the last id it received on this topic, if any.
    */
   since?: string;
+  /**
+   * Join afresh, whatever this client received on the topic before: no
+   * `since`, and the topic's resume position, repeat window and kept state
+   * are forgotten, so a topic with state sends its state and the replay after
+   * it (docs/LEADERSHIP.md) and nothing replayed is dropped as a repeat.
+   */
+  fresh?: boolean;
 }
 
 /** The most topics a pattern resume names. ⇄ the gateway's `MAX_PATTERN_TOPICS`. */
@@ -545,6 +598,7 @@ function subscribeFrame(topic: string, cursor: ReplayCursor, options?: Subscribe
     const resume = cursor.patternSince(topic);
     return resume ? { topic, action: 'subscribe', since: resume } : new Message(topic, { action: 'subscribe' });
   }
+  if (options?.fresh) { cursor.forget(topic); return new Message(topic, { action: 'subscribe' }); }
   if (options?.since) cursor.seed(topic, options.since);
   const since = cursor.since(topic);
   return since ? { topic, action: 'subscribe', since } : new Message(topic, { action: 'subscribe' });
@@ -554,6 +608,9 @@ function subscribeFrame(topic: string, cursor: ReplayCursor, options?: Subscribe
 function isGap(ack: unknown): boolean {
   return Boolean(ack && typeof ack === 'object' && (ack as { data?: { gap?: unknown } }).data?.gap === true);
 }
+
+/** A topic is joined again after a dropped message at most this often (`_recover`). */
+const RECOVER_EVERY_MS = 5000;
 
 /** Replies to a pub-sub request — on a shared connection, possibly another tab's. */
 const SHARED_REPLY_ACTIONS = new Set(['subscribed', 'unsubscribed', 'published', 'error']);
@@ -742,8 +799,14 @@ class MessageClient {
   private _onGapCbs: Callback[] = [];
   private _cursor = new ReplayCursor();
   private _pendingPubSub: Record<string, PendingPubSub> = {};
-  /** Open leaderships by topic — see `leadership()`. */
-  private _leaderships = new Map<string, TopicLeadership>();
+  /** Open leadership handles by topic — see `leadership()`: each call has its own. */
+  private _leaderships = new Map<string, Set<TopicLeadership>>();
+  /** The exact topics subscribed (acknowledged, not unsubscribed). */
+  private _subscribed = new Set<string>();
+  /** When each topic was last joined again after a dropped message (`_recover`). */
+  private _recovered = new Map<string, number>();
+  /** Open collabs by topic — see `collab()`. */
+  private _collabs = new Map<string, Collab>();
   /** What this connection was last told of each topic's leadership, for a `leadership()` opened later. */
   private _leads = new Map<string, { leader: TopicLeader | null; state?: TopicState | null }>();
   /** Frames held behind a `byRef` GET, in arrival order. */
@@ -915,7 +978,7 @@ class MessageClient {
     }
 
     if (!this._messageUrl) {
-      return Promise.reject(new Error('Not connected'));
+      return Promise.reject(codedError('Not connected', 'not_connected'));
     }
 
     // Unlike the connection itself, this is a plain fetch — so the credential
@@ -935,7 +998,7 @@ class MessageClient {
         credentials: this._withCredentials ? 'include' : 'same-origin',
         body: payload,
       }).then((res) => {
-        if (!res.ok) throw new Error('sendMessage failed: ' + res.status);
+        if (!res.ok) throw httpError('sendMessage', res.status);
       });
     });
   }
@@ -965,8 +1028,11 @@ class MessageClient {
   /** Subscribe to a topic. Returns a Promise that resolves when the server acknowledges. */
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
     log.debug('subscribe', topic);
+    // A fresh join: what the connection kept of the topic's state was an earlier subscription's.
+    if (options?.fresh) this._forgetState(topic);
     return retryUnavailable(() => this._sendPubSub(subscribeFrame(topic, this._cursor, options)), this._unavailableRetries).then((ack) => {
       if (topic.includes('*')) this._cursor.patternSubscribed(topic, ack);
+      else this._subscribed.add(topic);
       // A topic with leadership (docs/LEADERSHIP.md): the reply names its leader.
       if (ack && typeof ack === 'object' && 'leader' in ack) this._leaderSeen(topic, toLeader((ack as Record<string, unknown>).leader));
       if (isGap(ack)) _emit(this._onGapCbs, topic);
@@ -984,6 +1050,11 @@ class MessageClient {
     this._meshes.get(topic)?.handleDisconnect();
     // Unsubscribed, the connection leads nothing there and is told nothing more.
     if (this._leads.get(topic)?.leader) this._leaderSeen(topic, null);
+    // And it starts over when it subscribes again: no resume position, no
+    // repeat window, no kept state (a transport reconnect still resumes).
+    this._subscribed.delete(topic);
+    this._cursor.forget(topic);
+    this._forgetState(topic);
     return this._sendPubSub(new Message(topic, { action: 'unsubscribe' }));
   }
 
@@ -1037,38 +1108,94 @@ class MessageClient {
 
   /**
    * The leadership of `topic` (docs/LEADERSHIP.md, "In the browser"): who
-   * leads it, its state, and `setState` for the leader. One per topic, like
-   * `mesh()`; `close()` it to stop listening. Subscribe to the topic for the
+   * leads it, its state, and `setState` for the leader. Each call returns a
+   * handle of its own over what the connection was told: its handlers are its
+   * own, and its `close()` removes only them. Subscribe to the topic for the
    * connection to be told anything: the leadership frames then come here, and
-   * never to the topic's message listeners.
+   * never to the topic's message listeners. A connection never receives its
+   * own publishes, so two parts of one client do not hear each other's.
    */
   leadership(topic: string, options?: LeadershipOptions): TopicLeadership {
-    let lead = this._leaderships.get(topic);
-    if (!lead || lead.closed) {
-      lead = new TopicLeadership(topic, {
-        setState: (t, data, covers, term, socketMaxBytes) => this._setState(t, data, covers, term, socketMaxBytes),
-        release: (t, closed) => { if (this._leaderships.get(t) === closed) this._leaderships.delete(t); },
-      }, this._leads.get(topic) ?? {}, options);
-      this._leaderships.set(topic, lead);
-    }
+    const lead = new TopicLeadership(topic, {
+      setState: (t, data, covers, term, socketMaxBytes) => this._setState(t, data, covers, term, socketMaxBytes),
+      release: (t, closed) => {
+        const handles = this._leaderships.get(t);
+        if (handles?.delete(closed) && handles.size === 0) this._leaderships.delete(t);
+      },
+    }, this._leads.get(topic) ?? {}, options);
+    const handles = this._leaderships.get(topic) ?? new Set<TopicLeadership>();
+    handles.add(lead);
+    this._leaderships.set(topic, handles);
     return lead;
   }
 
-  /** A topic's leader, as told: kept for later, and passed to its open leadership. */
+  /** Each open leadership handle of `topic`, in the order opened. */
+  private _handles(topic: string): TopicLeadership[] {
+    return [...(this._leaderships.get(topic) ?? [])];
+  }
+
+  /** The state kept for `topic` is an earlier subscription's: forget it, here and in its handles. */
+  private _forgetState(topic: string): void {
+    const known = this._leads.get(topic);
+    if (known) delete known.state;
+    for (const lead of this._handles(topic)) lead.forgetState();
+  }
+
+  /**
+   * A message on `topic` was dropped (its `byRef` GET failed): join the topic
+   * again, so nothing is resumed past the hole. A topic with state joins
+   * afresh (its state, then the replay after it); any other resumes from
+   * where it was before the hole (its replay re-sends the dropped message).
+   * With no id received yet, a topic with leadership joins afresh too (with
+   * no state yet, a joiner is sent the next one); any other has nowhere to
+   * resume from: `gap`, the app reloads it. At most once per topic in
+   * `RECOVER_EVERY_MS`: a message that fails again is left as a hole (`error` only).
+   */
+  private _recover(topic: string): void {
+    const at = Date.now();
+    if (!this._subscribed.has(topic) || !this._connected || at - (this._recovered.get(topic) ?? -Infinity) < RECOVER_EVERY_MS) return;
+    this._recovered.set(topic, at);
+    const known = this._leads.get(topic);
+    const since = known?.state != null ? undefined : this._cursor.since(topic);
+    if (since === undefined && !known) { _emit(this._onGapCbs, topic); return; }
+    const options: SubscribeOptions = since === undefined ? { fresh: true } : { since };
+    log.warn('rejoining', topic, 'after a dropped message', options);
+    // Sent now, before the frames that waited behind the dropped one are handed on: `since` is the last id before the hole.
+    this.subscribe(topic, options).catch((err) => log.warn('rejoin failed', topic, err));
+  }
+
+  /**
+   * Collaborative editing on `topic` (docs/LEADERSHIP.md, "Collaborative
+   * editing"): keeps a CRDT document (through `adapter`; `yjsAdapter` for
+   * Yjs) in step with every client on the topic, using the topic's messages,
+   * its leadership and its state. It subscribes to the topic itself (and
+   * again after a reconnect) and unsubscribes on `close()`. One per topic:
+   * a second while one is open throws (a connection never receives its own
+   * publishes, so two on one connection would never hear each other).
+   */
+  collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): Collab {
+    const open = this._collabs.get(topic);
+    if (open && !open.closed) throw new Error(`collab('${topic}') is already open: close() it first`);
+    const collab = new Collab(topic, adapter, collabHost(this, (t, closed) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); }), options);
+    this._collabs.set(topic, collab);
+    return collab;
+  }
+
+  /** A topic's leader, as told: kept for later, and passed to its open leaderships (each fires `change` only when it changed). */
   private _leaderSeen(topic: string, leader: TopicLeader | null): void {
     const known = this._leads.get(topic);
     if (known) known.leader = leader; else this._leads.set(topic, { leader });
-    this._leaderships.get(topic)?.handleLeader(leader);
+    for (const lead of this._handles(topic)) lead.handleLeader(leader);
   }
 
   /** A leadership frame from the gateway. */
   private _leadershipFrame(topic: string, kind: 'leader' | 'state' | 'stateWanted', value: unknown): void {
     if (kind === 'leader') { this._leaderSeen(topic, toLeader(value)); return; }
-    if (kind === 'stateWanted') { this._leaderships.get(topic)?.handleStateWanted(); return; }
+    if (kind === 'stateWanted') { for (const lead of this._handles(topic)) lead.handleStateWanted(); return; }
     const state = toState(value);
     const known = this._leads.get(topic);
     if (known) known.state = state; else this._leads.set(topic, { leader: null, state });
-    this._leaderships.get(topic)?.handleState(state);
+    for (const lead of this._handles(topic)) lead.handleState(state);
   }
 
   /**
@@ -1093,7 +1220,7 @@ class MessageClient {
   /** The state as raw bytes, POSTed to the message URL (docs/LEADERSHIP.md, "Setting the state"). */
   private _uploadState(topic: string, data: Uint8Array, covers: string, term: number): Promise<void> {
     const url = this._messageUrl;
-    if (!url) return Promise.reject(new Error('Not connected'));
+    if (!url) return Promise.reject(codedError('Not connected', 'not_connected'));
     if (!HEADER_SAFE.test(topic) || !HEADER_SAFE.test(covers)) return Promise.reject(setStateError('invalid'));
     return this._resolveToken().then((token) => {
       const headers: Record<string, string> = Object.assign({}, this._headers, {
@@ -1259,10 +1386,17 @@ class MessageClient {
         raw,
         timer: setTimeout(() => {
           delete this._pendingPubSub[ref];
-          reject(new Error('Pub-sub operation timed out'));
+          reject(codedError('Pub-sub operation timed out', 'timeout'));
         }, 10000),
       };
-      this.sendMessage(msg);
+      // An SSE client's POST (or a closed socket) can fail before any reply: the call fails with it.
+      this.sendMessage(msg).catch((err: unknown) => {
+        const pending = this._pendingPubSub[ref];
+        if (!pending) return;
+        delete this._pendingPubSub[ref];
+        clearTimeout(pending.timer);
+        pending.reject(err instanceof Error ? err : new Error(String(err)));
+      });
     });
   }
 
@@ -1382,8 +1516,10 @@ class MessageClient {
 
   private _fetchByRef(slot: Inbound, byRef: ByRef, epoch: number): void {
     const failed = (status: number | undefined, cause?: unknown): ByRefError => {
-      const err = new Error(`byRef fetch failed${status !== undefined ? ': ' + status : ''} (a ${byRef.bytes}-byte message was dropped)`) as ByRefError;
+      const on = byRef.topic !== undefined ? ` on ${byRef.topic}` : '';
+      const err = new Error(`byRef fetch failed${status !== undefined ? ': ' + status : ''} (a ${byRef.bytes}-byte message${on} was dropped)`) as ByRefError;
       err.byRef = byRef;
+      if (byRef.topic !== undefined) err.topic = byRef.topic;
       if (status !== undefined) err.status = status;
       if (cause !== undefined) (err as Error & { cause?: unknown }).cause = cause;
       return err;
@@ -1414,7 +1550,9 @@ class MessageClient {
       const slot = this._inbox.shift()!;
       if (slot.error) {
         log.warn(slot.error.message);
+        const topic = slot.error.topic;
         _emit(this._onErrorCbs, slot.error);
+        if (topic !== undefined) this._recover(topic);
         continue;
       }
       let frame = slot.frame!;
@@ -1588,7 +1726,7 @@ class MessageClient {
     for (const ref in this._pendingPubSub) {
       const p = this._pendingPubSub[ref];
       clearTimeout(p.timer);
-      p.reject(new Error('Disconnected'));
+      p.reject(codedError('Disconnected', 'disconnected'));
     }
     this._pendingPubSub = {};
   }
@@ -1934,11 +2072,36 @@ Object.defineProperty(MessageClient, 'connectionId', {
 // No side effects: `gatecast/client` imports this module, and so may a server
 // render. The served script installs `window.MessageClient` (global.ts).
 
-export { MessageClient, Message, Channel, PeerMesh, TopicLeadership };
+/**
+ * What a collab needs of a client (`MessageClient`, or a shared connection's
+ * tab): its subscribe, publish, leadership and events.
+ */
+export function collabHost(
+  client: Pick<MessageClient, 'subscribe' | 'unsubscribe' | 'publish' | 'on'> & { readonly isConnected: boolean; leadership(topic: string, options?: LeadershipOptions): TopicLeadership },
+  release: CollabHost['release'],
+  siblings?: CollabHost['siblings'],
+): CollabHost {
+  return {
+    get isConnected() { return client.isConnected; },
+    subscribe: (topic, options) => client.subscribe(topic, options),
+    unsubscribe: (topic) => client.unsubscribe(topic),
+    publish: (topic, data, options) => client.publish(topic, data, options),
+    leadership: (topic, options) => client.leadership(topic, options),
+    onTopic: (topic, handler) => client.on('topic', topic, handler),
+    onConnect: (handler) => client.on('connect', handler),
+    onDisconnect: (handler) => client.on('disconnect', handler),
+    onError: (handler) => client.on('error', handler),
+    siblings,
+    release,
+  };
+}
+
+export { MessageClient, Message, Channel, PeerMesh, TopicLeadership, Collab, COLLAB_CONTENT_TYPE, COLLAB_ORIGIN, yjsAdapter };
 /** A topic or pattern (`doc.*`, `doc.**`, a RegExp) as a matcher, as `on('topic', pattern)` matches. */
 export { _createMatcher as createTopicMatcher };
 export type {
   MessageClientOptions, ConnectInfo, RpcResult, RpcRequestInit, TabInfo, TokenTransport, MeshOptions, SessionLike,
   SharedMode, SharedStrategy, ConnectionLike,
   TopicLeader, TopicState, SetStateError, LeadershipOptions, ByRef, ByRefError,
+  CollabAdapter, CollabOptions, CollabSynced, YjsModule, YDocLike, YjsAdapterOptions,
 };

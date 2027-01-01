@@ -23,3 +23,13 @@ export const createAs: IGatecast['createSession'] = createSession;
 import type { ITopicLeadership } from '../../src/react/types';
 export const lead = (c: MessageClient): ITopicLeadership => c.leadership('doc.1');
 export const sharedLead = (c: SharedConnection): ITopicLeadership => c.leadership('doc.1');
+
+// Collaborative editing: the client's collab and yjsAdapter are what the React types declare.
+import { yjsAdapter } from '../../src/browser/index';
+import * as Y from 'yjs';
+import type { CollabAdapter, ICollab } from '../../src/react/types';
+export const doc = new Y.Doc();
+export const adapter: CollabAdapter = yjsAdapter(Y, doc);
+export const yjsAs: IGatecast['yjsAdapter'] = yjsAdapter;
+export const collab = (c: MessageClient): ICollab => c.collab('doc.1', adapter);
+export const sharedCollab = (c: SharedConnection): ICollab => c.collab('doc.1', adapter, { readOnly: true });

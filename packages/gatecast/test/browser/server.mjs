@@ -10,21 +10,34 @@
  * the page-wide override), `?brokenWorker=1` (a SharedWorker that never
  * starts) and `?failRefs=1` (its client sends `x-fail-byref`, so the gateway
  * refuses its byRef GETs), and exposes `window.demo = { client, got, errors }`.
+ * `?yjs=1` loads Yjs (`window.Y`, from `/__yjs.js`: the test's own bundle of
+ * the yjs devDependency, never part of gatecast) and `window.edit(topic)`,
+ * which opens `client.collab(topic, gatecast.yjsAdapter(Y, doc))` and
+ * exposes `window.editor = { doc, collab, synced, text(), insert(i, s) }`.
  *
  * Topics `doc.*` have a leader-held state, kept 60 s after the last member
- * leaves (docs/LEADERSHIP.md); frames over
+ * leaves (docs/LEADERSHIP.md); topics `co.*` have a state and replay, for
+ * collab (README, "Collaborative Editing"); frames over
  * 4 KiB go by reference (docs/BY-REFERENCE.md). `GET /__uploads` lists the
  * topics of the state uploads (the binary POSTs) received so far.
  */
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
 import { next, reject, respond, startServer } from '../../dist/index.js';
 
 const uploads = [];
+/** Yjs as a browser global, for the collab specs: built here, from node_modules. */
+const yjs = buildSync({
+  entryPoints: [createRequire(import.meta.url).resolve('yjs')],
+  bundle: true, format: 'iife', globalName: 'Y', platform: 'browser', write: false, minify: true,
+}).outputFiles[0].contents;
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test</title>
 <script>
   const params = new URLSearchParams(location.search);
   if (params.has('shared')) window.gatecastShared = params.get('shared');
+  if (params.has('yjs')) document.write('<script src="/__yjs.js"></' + 'script>');
   const options = params.has('failRefs') ? { headers: { 'x-fail-byref': '1' } } : {};
   if (params.has('brokenWorker')) {
     window.SharedWorker = class {
@@ -38,8 +51,15 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>gatecast browser test<
   const client = MessageClient.init(options);
   window.demo = { client, got: [], errors: [] };
   client.on('topic', (m) => window.demo.got.push(m.topic + ':' + JSON.stringify(m.data)));
-  client.on('error', (e) => { if (e && e.byRef) window.demo.errors.push({ message: e.message, status: e.status, bytes: e.byRef.bytes }); });
+  client.on('error', (e) => { if (e && e.byRef) window.demo.errors.push({ message: e.message, status: e.status, bytes: e.byRef.bytes, topic: e.topic }); });
   client.connect();
+  window.edit = (topic, options) => {
+    const doc = new Y.Doc();
+    const collab = client.collab(topic, gatecast.yjsAdapter(Y, doc), options);
+    const editor = { doc, collab, synced: [], text: () => doc.getText('t').toString(), insert: (i, s) => doc.getText('t').insert(i, s) };
+    collab.on('synced', (s) => editor.synced.push(s));
+    window.editor = editor;
+  };
 </script>`;
 
 const pages = createServer((req, res) => {
@@ -60,8 +80,10 @@ await startServer({
     name: 'rooms', shouldHandle: '/', auth: false, onTopicAuth: () => true,
     messaging: { byReference: { minBytes: 4096 } },
     // keepMs: a state outlives its last member, as when the tab holding the socket closes.
-    leadership: { topics: { 'doc.*': { state: { maxBytes: 4 * 1024 * 1024, keepMs: 60_000 } } } },
+    leadership: { topics: { 'doc.*': { state: { maxBytes: 4 * 1024 * 1024, keepMs: 60_000 } }, 'co.*': { state: { maxBytes: 4 * 1024 * 1024 } } } },
+    replay: { topics: { 'co.*': true } },
     onRequest: (ctx) => {
+      if (ctx.path === '/__yjs.js') return respond(200, Buffer.from(yjs), { 'content-type': 'text/javascript' });
       if (ctx.path === '/__uploads') return respond(200, Buffer.from(JSON.stringify(uploads)), { 'content-type': 'application/json' });
       if (typeof ctx.headers['gatecast-topic'] === 'string') uploads.push(ctx.headers['gatecast-topic']);
       if (ctx.method === 'GET' && ctx.headers['x-fail-byref'] !== undefined) return reject(403, 'refused by the test');

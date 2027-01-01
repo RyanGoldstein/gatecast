@@ -26,11 +26,12 @@ export default {
 ## The frame
 
 ```json
-{ "byRef": { "url": "https://gw.example.com/_/i/3f9c…/message/c-…?ref=IQeECFkWFhXEq8cjTyl52A", "bytes": 1039, "contentType": "application/json" } }
+{ "byRef": { "url": "https://gw.example.com/_/i/3f9c…/message/c-…?ref=IQeECFkWFhXEq8cjTyl52A", "bytes": 1039, "contentType": "application/json", "topic": "doc.1" } }
 ```
 
 - It goes **where the frame would have gone**, in the same position in the stream: the frames before it and after it are sent as they are.
 - `bytes` is the kept frame's size. `contentType` is always `application/json`: what is kept is the text frame, exactly as it would have been sent.
+- `topic` is the kept frame's own top-level `topic`, when it has a string one (a topic message, a state, a leadership frame, a reply to a subscribe), and is absent otherwise. It is there so a client whose GET fails knows which topic has a hole. It is the last field, so a frame without it is byte for byte what an older gateway sent (`byRefFrame(url, bytes, topic?)`, `frameTopic`; Rust `by_ref_frame(url, bytes, topic)`, `frame_topic`).
 - It applies to every frame after the greeting, over WebSocket and SSE. The greeting is never sent by reference: it carries the `messageUrl` the refs are built on.
 
 ## The URL
@@ -72,9 +73,15 @@ The browser client (`gatecast/client`, the served `client.js`) does this for eve
 - **In order.** A `byRef` frame is fetched at once; every frame after it is held until it has been handled, so the app sees the frames in the order they were sent. Several `byRef` frames in a row are fetched together and handled in order. With nothing held, a frame is handled as it arrives.
 - **As if it had arrived on the socket.** The body is handled as the frame it replaces: a topic message reaches `on('topic')`, a reply settles its call (a subscribe, a publish, a `request()`), a leadership frame reaches `leadership()` (docs/LEADERSHIP.md).
 - **The GET** carries the credentials of a message POST: the `Authorization` header when the client has a token, the client's `headers` (without `Content-Type`), and `credentials: 'include'` with `withCredentials` (else `same-origin`). `cache: 'no-store'`.
-- **A failed GET** (any status but 200, or a network error) drops that message and fires `on('error')` with an `Error` naming it: its `byRef` (`url`, `bytes`, `contentType`) and the HTTP `status` when there was one. The frames behind it are then released.
+- **A failed GET** (any status but 200, or a network error) drops that message and fires `on('error')` with an `Error` naming it: its `byRef` (`url`, `bytes`, `contentType`, `topic`), its `topic`, and the HTTP `status` when there was one. The frames behind it are then released.
+- **The topic is joined again**, so nothing is resumed past the hole, when the frame names a topic the client subscribes to (an exact topic). The subscribe is sent before the frames that waited behind the dropped one are handled, so its `since` is still the last id before the hole:
+  - a topic whose state the client holds (docs/LEADERSHIP.md) joins afresh (`{ fresh: true }`): the state, then the replay after it;
+  - any other topic resumes from that last id (`{ since }`), and its replay re-sends the dropped message; the messages after it that were already handled are dropped as repeats;
+  - with no id received yet, a topic with leadership joins afresh too (with no state yet, the joiner is sent the next one), and any other cannot be resumed: the client emits `gap` and the app reloads it.
+
+  At most once per topic every 5 s: a message that fails again within that time is left as a hole (`error` only). A frame without `topic` (an older gateway) is only reported.
 - **A close drops what is held.** The gateway drops a connection's kept frames when it closes, so frames still waiting behind a GET are dropped with the connection, and a GET that answers afterwards is ignored. None of them was handed to the app, so a resume (docs/REPLAY.md) sends their messages again.
-- **The shared connection** (docs/SHARED-CONNECTION.md): the GET is made where the socket is, in the SharedWorker or the leader tab, and the tabs get the frames as the hub passes them on, in order. An `error` for a failed GET goes to every tab.
+- **The shared connection** (docs/SHARED-CONNECTION.md): the GET is made where the socket is, in the SharedWorker or the leader tab, and the tabs get the frames as the hub passes them on, in order. An `error` for a failed GET goes to every tab, with its `topic`; the topic is joined again once, by the hub's connection.
 
 ## In code
 

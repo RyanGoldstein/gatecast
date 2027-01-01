@@ -92,9 +92,25 @@ export function byRefUrl(messageUrl: string, refId: string): string {
   return `${messageUrl}?ref=${refId}`;
 }
 
-/** The frame sent in a kept frame's place. ⇄ Rust `by_ref_frame`. */
-export function byRefFrame(url: string, bytes: number): string {
-  return JSON.stringify({ byRef: { url, bytes, contentType: BY_REFERENCE_CONTENT_TYPE } });
+/** The frame sent in a kept frame's place, naming the kept frame's topic when it has one. ⇄ Rust `by_ref_frame`. */
+export function byRefFrame(url: string, bytes: number, topic?: string): string {
+  return JSON.stringify({ byRef: { url, bytes, contentType: BY_REFERENCE_CONTENT_TYPE, ...(topic === undefined ? {} : { topic }) } });
+}
+
+/**
+ * The topic a kept frame is about — its top-level string `topic` — for the
+ * `byRef` frame in its place, so a client whose GET fails knows which topic
+ * has a hole; undefined for any other frame. ⇄ Rust `frame_topic`.
+ */
+export function frameTopic(frame: string): string | undefined {
+  try {
+    const value = JSON.parse(frame) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const topic = (value as { topic?: unknown }).topic;
+    return typeof topic === 'string' ? topic : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A ref id as the server makes them: 22 base64url characters (128 random bits). */

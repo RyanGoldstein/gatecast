@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { getConnection, onConnectionClosed, type ConnectionEntry } from './connections.js';
-import { RefStore, byRefFrame, byRefUrl, byRefWanted, type ByReferenceRule } from './by-reference-rules.js';
+import { RefStore, byRefFrame, byRefUrl, byRefWanted, frameTopic, type ByReferenceRule } from './by-reference-rules.js';
 import { debug } from './debug.js';
 
 interface Kept {
@@ -64,7 +64,7 @@ export function byReferencePush(entry: ConnectionEntry, push: (data: string) => 
     const dropped = connection.store.put(id, data, bytes, Date.now());
     if (dropped.length > 0) debug('[byref] connectionId=%s dropped %d kept frame(s)', entry.connectionId, dropped.length);
     if (!connection.timer) sweep(entry.connectionId);
-    push(byRefFrame(byRefUrl(messageUrl, id), bytes));
+    push(byRefFrame(byRefUrl(messageUrl, id), bytes, frameTopic(data)));
   };
 }
 

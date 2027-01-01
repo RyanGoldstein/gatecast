@@ -174,6 +174,19 @@ describe('client.leadership() against a gateway', () => {
     await until(() => seenB.wanted === 3, 'tab B still asked');
     expect(seenA.wanted).toBe(2);
     expect(seenA.changes.every((l) => l === null || l.you)).toBe(true);
+
+    // Two handles in one tab: closing one leaves the other its handlers (the tab keeps the hub's leadership).
+    const leadB2 = tb.leadership('doc.sh');
+    expect(leadB2).not.toBe(leadB);
+    expect(leadB2.isLeader).toBe(true);
+    const seenB2 = watch(leadB2);
+    leadB.close();
+    // A state set re-arms the ask (no replay here, so every joiner waits).
+    await leadB2.setState(new Uint8Array([7]), '');
+    const joiner4 = await client();
+    await joiner4.subscribe('doc.sh');
+    await until(() => seenB2.wanted === 1, 'the second handle still asked');
+    expect(seenB.wanted).toBe(3);
   });
 });
 
@@ -183,10 +196,12 @@ describe('byRef frames from a gateway', () => {
     const failing = await client({ headers: { 'x-fail-byref': '1' } });
     const got: string[] = [];
     const failedGot: string[] = [];
-    const errors: (Error & { status?: number; byRef?: { bytes: number } })[] = [];
+    const errors: (Error & { status?: number; topic?: string; byRef?: { bytes: number } })[] = [];
     reader.on('topic', (m) => got.push(`${(m.data as { n: number }).n}:${String((m.data as { pad?: string }).pad?.length ?? 0)}`));
     failing.on('topic', (m) => failedGot.push(String((m.data as { n: number }).n)));
     failing.on('error', (e) => errors.push(e as Error));
+    const gaps: string[] = [];
+    failing.on('gap', (t: string) => gaps.push(t));
     await reader.subscribe('room.big');
     await failing.subscribe('room.big');
     const writer = await client();
@@ -197,7 +212,10 @@ describe('byRef frames from a gateway', () => {
     expect(got).toEqual(['1:0', '2:10000', '3:0']);
     await until(() => failedGot.length === 2 && errors.length === 1, 'the failing reader');
     expect(failedGot).toEqual(['1', '3']);
-    expect(errors[0]).toMatchObject({ status: 403 });
+    expect(errors[0]).toMatchObject({ status: 403, topic: 'room.big' });
     expect(errors[0].byRef?.bytes).toBeGreaterThan(10_000);
+    // No replay on room.big, so nowhere to resume from: the app is told to reload it.
+    await until(() => gaps.length === 1, 'gap');
+    expect(gaps).toEqual(['room.big']);
   });
 });

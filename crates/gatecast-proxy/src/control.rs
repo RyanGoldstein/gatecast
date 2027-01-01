@@ -1782,7 +1782,7 @@ impl ControlPlane {
     /// route's `messaging.byReference.minBytes`, it is kept and a `byRef`
     /// frame goes in its place. ⇄ TypeScript `byReferencePush`.
     pub fn egress(self: &Arc<Self>, id: &str, frame: Bytes) -> Bytes {
-        use gatecast_core::by_reference::{by_ref_frame, by_ref_url, by_ref_wanted, new_ref_id, RefStore};
+        use gatecast_core::by_reference::{by_ref_frame, by_ref_url, by_ref_wanted, frame_topic, new_ref_id, RefStore};
         let mut inner = self.inner.lock().expect("control plane lock");
         let Some(meta) = inner.meta.get(id) else { return frame };
         let bytes = frame.len() as u64;
@@ -1791,6 +1791,7 @@ impl ControlPlane {
         }
         let (Some(rule), Some(message_url)) = (meta.by_reference, meta.message_url.clone()) else { return frame };
         let ref_id = new_ref_id();
+        let topic = frame_topic(&frame);
         let refs = inner.refs.entry(id.to_string()).or_insert_with(|| Refs { store: RefStore::new(rule.max_held_bytes, rule.ttl_ms), sweeping: false });
         let dropped = refs.store.put(&ref_id, frame, bytes, now_ms());
         if !dropped.is_empty() {
@@ -1801,7 +1802,7 @@ impl ControlPlane {
             drop(inner);
             self.sweep_refs(id);
         }
-        Bytes::from(by_ref_frame(&by_ref_url(&message_url, &ref_id), bytes))
+        Bytes::from(by_ref_frame(&by_ref_url(&message_url, &ref_id), bytes, topic.as_deref()))
     }
 
     /// Drop connection `id`'s expired kept frames when they expire, while it keeps any.

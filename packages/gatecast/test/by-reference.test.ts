@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 import {
-  BY_REFERENCE_DEFAULT_MAX_HELD_BYTES, BY_REFERENCE_DEFAULT_TTL_MS, RefStore, byRefFrame, byRefUrl, byRefWanted, byReferenceRule, messagingEnabled, refQuery,
+  BY_REFERENCE_DEFAULT_MAX_HELD_BYTES, BY_REFERENCE_DEFAULT_TTL_MS, RefStore, byRefFrame, byRefUrl, byRefWanted, byReferenceRule, frameTopic, messagingEnabled, refQuery,
   type ByReferenceRule,
 } from '../src/by-reference-rules.js';
 import { newRefId } from '../src/by-reference.js';
@@ -44,8 +44,12 @@ describe('the by-reference rules (fixtures/by-reference.json)', () => {
     for (const c of fixture.wanted) expect(byRefWanted(c.bytes, c.rule ?? undefined)).toBe(c.wanted);
     for (const c of fixture.frames) {
       expect(byRefUrl(c.messageUrl, c.refId)).toBe(c.url);
-      expect(byRefFrame(c.url, c.bytes)).toBe(c.frame);
+      expect(byRefFrame(c.url, c.bytes, (c as { topic?: string }).topic)).toBe(c.frame);
     }
+  });
+
+  it('the byRef frame names the kept frame\'s topic (its top-level string topic) and nothing else', () => {
+    for (const c of (fixture as unknown as { topics: { frame: string; topic: string | null }[] }).topics) expect(frameTopic(c.frame) ?? null, c.frame).toBe(c.topic);
   });
 
   it('⚠ the query names only a ref id the server could have made', () => {

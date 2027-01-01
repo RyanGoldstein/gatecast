@@ -206,6 +206,40 @@
       "bytes": 101,
       "url": "http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST",
       "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-2?ref=abcdefghij_-KLMNOPQRST\",\"bytes\":101,\"contentType\":\"application/json\"}}"
+    },
+    {
+      "messageUrl": "http://localhost:8080/_/message/c-3",
+      "refId": "BBBBBBBBBBBBBBBBBBBBBB",
+      "bytes": 90000,
+      "topic": "doc.\"1\"",
+      "url": "http://localhost:8080/_/message/c-3?ref=BBBBBBBBBBBBBBBBBBBBBB",
+      "frame": "{\"byRef\":{\"url\":\"http://localhost:8080/_/message/c-3?ref=BBBBBBBBBBBBBBBBBBBBBB\",\"bytes\":90000,\"contentType\":\"application/json\",\"topic\":\"doc.\\\"1\\\"\"}}"
+    }
+  ],
+  "topics": [
+    {
+      "frame": "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":null}",
+      "topic": "doc.1"
+    },
+    {
+      "frame": "{\"data\":{\"topic\":\"inner\"},\"topic\":\"room.7\",\"id\":\"x\"}",
+      "topic": "room.7"
+    },
+    {
+      "frame": "{\"action\":\"published\",\"data\":{\"topic\":\"inner\"}}",
+      "topic": null
+    },
+    {
+      "frame": "{\"topic\":5}",
+      "topic": null
+    },
+    {
+      "frame": "[{\"topic\":\"a\"}]",
+      "topic": null
+    },
+    {
+      "frame": "not json",
+      "topic": null
     }
   ],
   "queries": [

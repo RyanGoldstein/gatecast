@@ -32,7 +32,8 @@ import { join } from 'node:path';
 import { getLeadership, type LeaderChange } from '../../src/leadership.js';
 import { gapJoinersWait, type GapClient } from '../helpers/gap-joiners.js';
 import { startServer, type StartServerResult } from '../../src/server.js';
-import { MessageClient } from '../../src/browser/index';
+import * as Y from 'yjs';
+import { MessageClient, yjsAdapter, type Collab } from '../../src/browser/index';
 import type { TopicState } from '../../src/browser/leadership';
 
 const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
@@ -242,7 +243,8 @@ async function reply(client: Client, frame: Frame): Promise<Frame> {
 
 describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', () => {
   const keyPrefix = `gc-leader-parity-${Date.now().toString(36)}:`;
-  const STATE_LEADERSHIP = { topics: { 'doc.*': { state: { maxBytes: 64 } } } };
+  // `co.*`: collab documents, with the default 1 MiB state.
+  const STATE_LEADERSHIP = { topics: { 'doc.*': { state: { maxBytes: 64 } }, 'co.*': { state: true } } };
   let ts: StartServerResult;
   let rust: ChildProcess;
   let rustLog = '';
@@ -351,6 +353,40 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
     expect(joiner.frames.find((f) => f.action === 'state')).toEqual(sent);
     for (const c of [leader, waiting, joiner]) c.close();
   }, 20_000);
+
+  it('⚠ client.collab() across runtimes: writers on each converge, and a late joiner on the other runtime gets the state and the replay after it', async () => {
+    const connect = async (port: number): Promise<MessageClient> => {
+      const c = new MessageClient({ baseUrl: `http://127.0.0.1:${port}`, reconnect: false });
+      await new Promise<void>((resolve) => { const off = c.on('connect', () => { off(); resolve(); }); c.connect(); });
+      return c;
+    };
+    const open = (c: MessageClient) => {
+      const doc = new Y.Doc();
+      const collab: Collab = c.collab('co.x', yjsAdapter(Y, doc), { coversLagMs: 200, stateIntervalMs: 300 });
+      return { c, doc, collab, text: () => doc.getText('t').toString() };
+    };
+    const a = open(await connect(tsPort));
+    await until(() => a.collab.synced, 'the first writer synced');
+    const b = open(await connect(rustPort));
+    await until(() => b.collab.synced, 'the second writer synced');
+    for (let i = 0; i < 20; i++) {
+      a.doc.getText('t').insert(0, 'a');
+      b.doc.getText('t').insert(0, 'b');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await Promise.all([a.collab.flush(), b.collab.flush()]);
+    await until(() => a.text().length === 40 && a.text() === b.text(), 'the writers converge');
+    // The leader (on TypeScript) sets the state on its timer; then more typing, which only replay carries.
+    await new Promise((r) => setTimeout(r, 800));
+    a.doc.getText('t').insert(0, 'z');
+    await a.collab.flush();
+    await new Promise((r) => setTimeout(r, 200));
+
+    const late = open(await connect(rustPort));
+    await until(() => late.collab.synced, 'the late joiner synced');
+    await until(() => late.text() === a.text() && late.text().length === 41, 'the late joiner has the document');
+    for (const e of [a, b, late]) { await e.collab.close(); e.c.disconnect(); }
+  }, 20_000);
 });
 
 // ── Transport-only: the state moved between pods, and large frames by GET ──
@@ -412,7 +448,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
   });
 
   const states = (c: Client) => c.frames.filter((f) => f.action === 'state' && f._ref === undefined);
-  const byRefs = (c: Client) => c.frames.filter((f) => f.byRef !== undefined).map((f) => f.byRef as { url: string; bytes: number; contentType: string });
+  const byRefs = (c: Client) => c.frames.filter((f) => f.byRef !== undefined).map((f) => f.byRef as { url: string; bytes: number; contentType: string; topic?: string });
   /** The same URL, sent to the other pod (which forwards it). */
   const via = (url: string, port: number) => url.replace(/:\d+\//, `:${port}/`);
 
@@ -492,6 +528,8 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
       expect(ref.url.startsWith(`${String(who.hello.messageUrl)}?ref=`), ref.url).toBe(true);
       expect(ref.url).toContain(`:${own}/_/i/`);
       expect(ref.contentType).toBe('application/json');
+      // It names the kept frame's topic, on both runtimes.
+      expect(ref.topic).toBe('big.1');
       // Another connection's message URL with this ref: 404, and it is not used up.
       const query = ref.url.slice(ref.url.indexOf('?'));
       const stranger = who === b ? c : b;

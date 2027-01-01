@@ -252,7 +252,7 @@ A change is pushed to the topic's exact subscribers on every instance:
 The browser client (`gatecast/client`, the served `client.js`) reads all of the above for the app:
 
 ```ts
-const lead = client.leadership('doc.1');          // one per topic, like client.mesh()
+const lead = client.leadership('doc.1');          // a handle of its own per call
 lead.on('change', (leader) => { /* { connectionId, principal?, term, you } | null */ });
 lead.on('state', (state) => { /* { data: Uint8Array, covers, term } | null */ });
 lead.on('stateWanted', () => lead.setState(snapshot(), lastId));
@@ -260,15 +260,76 @@ await client.subscribe('doc.1');                  // the connection is told only
 
 lead.leader; lead.isLeader;                       // as last told
 await lead.setState(bytes, covers);               // rejects 'not_leader' | 'too_large' | 'invalid'
-lead.close();                                     // stop listening; the subscription stays the app's
+lead.close();                                     // this handle's handlers go; the subscription stays the app's
 ```
 
 - **The frames are the leadership's.** `leader`, `state` (with `state`, no `dataBase64`) and `stateWanted` frames, and the subscribe reply's `leader`, go to `leadership()`, never to `on('topic')` or `onMessage()`. A published `action: 'state'` on a topic without state carries `dataBase64` and stays an ordinary message. An app that never calls `leadership()` sees its topic messages as before.
-- **What the connection was told is kept**, per topic: a `leadership()` opened after the subscribe starts with its leader, and a `state` handler added after a state arrived is given the last one at once.
+- **A handle per call.** Each `leadership(topic)` returns a handle of its own over what the connection was told of the topic: its handlers are its own, and `close()` removes only them, so two parts of an app (or the app and `collab()`, below) never take each other's handlers away.
+- **What the connection was told is kept**, per topic: a `leadership()` opened after the subscribe starts with its leader, and a `state` handler added after a state arrived is given the last one at once. The kept state is the current subscription's only: `unsubscribe(topic)` and `subscribe(topic, { fresh: true })` forget it (docs/REPLAY.md, "Resuming"), so a handler added after them waits for the next state.
+- **`change` fires when the leader changed**: its connection, its term or `you` (`null` to a leader and back counts). A subscribe reply or a `leader` frame naming the leader already known fires nothing.
+- **A connection never receives its own publishes** (the gateway does not echo them), so two parts of one client publishing on a topic do not hear each other: only other connections do. On the shared connection that is the browser's connection; the hub hands a tab's publish to the other tabs subscribed, as it would have arrived.
 - **`setState(data, covers)`** sends under the term of the latest leader frame. It is refused at once (`not_leader`, with `leader`) when the connection was told it does not lead, and `invalid` when `data` is not bytes. When the frame fits `socketMaxBytes` (`client.leadership(topic, { socketMaxBytes })`, default 1 MiB: under the 1 MiB message-body cap an SSE client's JSON POST meets, and the WebSocket's 8 MiB) it is the socket's `action: 'state'`; a binary socket carries the bytes as the frame's payload, and an empty state goes by POST there. Otherwise it is the upload POST above, with the credentials of a message POST. The refusals reject with an `Error` whose message and `code` are `not_leader` (with `leader`), `too_large` or `invalid`; 409, 413 and 400 map to the same.
 - **A disconnect ends it:** leadership is per connection, so on a close every topic's leader becomes `null` (`change`), and the reconnected connection is told afresh when it subscribes again.
 - **The shared connection** (docs/SHARED-CONNECTION.md) holds one socket per browser, so the leadership is the browser's: every tab that opened `leadership(topic)` sees the same leader (`you` in each tab), the same states and every `stateWanted`. `stateWanted` therefore may fire in several tabs; any of them may answer, and setting the same state twice in a term is harmless. `setState` from any tab goes through the shared socket (or its POST is made where the socket is), under the term the connection was last told, with the `socketMaxBytes` of the tab that opened the topic's leadership first.
-- **In code:** `TopicLeadership` (`packages/gatecast/src/browser/leadership.ts`), opened by `MessageClient.leadership` (`client.ts`) or, on the shared connection, by `SharedClient.leadership` through the hub's `leadership`, `leadershipClose` and `setState` calls and its `leadership` event (`shared/hub.ts`). The types are `ITopicLeadership`, `TopicLeader` and `TopicState` in `gatecast/react` and the served `client.d.ts`.
+- **In code:** `TopicLeadership` (`packages/gatecast/src/browser/leadership.ts`), opened by `MessageClient.leadership` (`client.ts`) or, on the shared connection, by `SharedClient.leadership` through the hub's `leadership`, `leadershipClose` and `setState` calls and its `leadership` event (`shared/hub.ts`; a tab gives the hub's leadership back when its last handle closes). The types are `ITopicLeadership`, `TopicLeader` and `TopicState` in `gatecast/react` and the served `client.d.ts`.
+
+## Collaborative editing
+
+`client.collab(topic, adapter, options?)` keeps a CRDT document in step with every client on a topic, using only what this page and replay provide: the topic's messages and their replay ids, the leadership and the leader-held state. It knows nothing of the CRDT: an adapter turns the document into bytes and back (`yjsAdapter(Y, doc)` for Yjs; any CRDT with mergeable updates fits `CollabAdapter`). The README's "Collaborative Editing" shows the app's side; this section is how it works.
+
+```ts
+const collab = client.collab('doc.42', yjsAdapter(Y, doc));
+collab.on('synced', ({ state, isLeader }) => { if (state === 'none' && isLeader) seed(doc); });
+```
+
+The route needs the topic led with state, and replay: `leadership: { topics: { 'doc.*': { state: true } } }`, `replay: true` (or `replay.topics` naming them); `messaging: { byReference }` for documents larger than a frame.
+
+### What it does
+
+- **Local changes** (the adapter's `onUpdate`) are batched for `batchMs` (50), merged (`mergeUpdates`) and published on the topic as bytes with `contentType: 'application/vnd.gatecast.collab'` (`COLLAB_CONTENT_TYPE`): a binary payload on a binary socket, `dataBase64` on a JSON one. One publish is in flight at a time; a failed one is put back and goes with the next.
+- **Others' changes** on the topic with that content type are applied (`applyUpdate`). Every message on the topic still reaches the app's own `on('topic')` listeners, collab updates included (they can filter on `contentType`); collab ignores everything else.
+- **The state** sent to a joiner is applied (`applyState`), then the replay after its `covers`. The leader sets it (`encodeState`) when asked (`stateWanted`), when it takes over, every `stateIntervalMs` (30 000) while the document changed, and on `close()`; never with `readOnly`.
+- **Resume and gaps are the gateway's.** After a reconnect collab subscribes again from the last id it received: the replay after it, or a gap, after which it waits for the next state as a joiner does.
+
+### Joining and `synced`
+
+Local changes made before `synced` are queued, not published. `on('synced', { state, isLeader })` fires once, **before** that queue is published:
+
+- `state: 'applied'`: a state (the leader's, or on the shared connection a sibling tab's document) or others' changes filled the document.
+- `state: 'none'`: no state exists anywhere and nothing arrived. The app may seed the document now (in the handler); the seed goes out with the queue.
+
+A joiner sent `state: null`, or whose reply says `gap: true`, waits (above, "Waiting"): the gateway asks the leader, and the next state is pushed to it. When another connection leads, collab waits for that state up to `stateWaitMs` (5000) before firing `synced` anyway; when nobody else leads (it leads itself, or nobody does), there is no one to wait for and it fires at once (`'none'` unless something arrived).
+
+⚠ **Seeding.** Two writers that both see `'none'` and seed at the same moment both publish their seed, and the CRDT merges both: the content appears twice. Seed only from the leader (`isLeader` in the event), or seed deterministically, so the two seeds are the same operations (Yjs: the same fixed `clientID` for the seeding transaction, the same content).
+
+**A pushed state the leader encoded before this client subscribed.** The pushed state carries no replay. If the leader encoded it before the joiner subscribed but it landed after, updates published in between are in neither the state nor the joiner's live stream. So on a pushed state, collab catches up: it subscribes again with `since: covers` (with `fresh` when `covers` is empty), and the replay fills the hole. If that catch-up is itself a gap, the next pushed state is taken as it is.
+
+### `covers`: never too new
+
+A state must cover only messages it contains. If `covers` named an id whose message is not yet in the document, a joiner would be sent the state, then the replay after that id, and that message would be in neither. Too old is harmless: the replay re-sends a few updates the state already has, and applying a CRDT update twice changes nothing. So collab errs old.
+
+It names the last replay id, in arrival order, that arrived at least `coversLagMs` (1000) before the state is encoded. The candidates are the ids of messages received on the topic, the ids in its own publishes' acks (`data.id`), and, on the shared connection, the ids of sibling tabs' publishes the hub hands over. A state that was applied counts as covering its own `covers` at once.
+
+Why that is never too new: a replay id is given when the message is recorded, and it reaches every subscriber in recording order on one instance. Across instances, a message recorded before another can arrive after it, but only by the time the transport takes between instances (δ). So when id *X* arrived more than `coversLagMs` ≥ δ ago, every message recorded before *X* has arrived too and is in the document. If no id has settled yet but some have arrived, the set waits until the first one settles (at most `coversLagMs`); with no ids at all, `covers` is `''`, which replay does not know: a joiner is sent the state and a gap, and waits for the next one (above). Raise `coversLagMs` if the transport between your instances can take longer than a second.
+
+### Errors, status and closing
+
+- `on('error')`: a publish failed (`flush()` rejects; the change stays pending and goes again), a state was refused (`too_large`, `invalid`; `not_leader` is quiet, the `leader` event says who leads), or a `byRef` frame on the topic failed. The client then joins the topic afresh (docs/BY-REFERENCE.md, "The client"): the state and the replay after it.
+- `pending` and `on('pending', n)`: local updates not yet acknowledged. `await flush()` publishes now and resolves once every change made so far is acknowledged; it rejects when a publish fails, and at once offline or before `synced`.
+- `online` and `on('status', online)` follow the connection; changes made offline go once it is back and the topic is joined again.
+- `isLeader`, `leader` and `on('leader', { connectionId, term, you } | null)`: who answers for the topic.
+- `close()` publishes what is pending and, when leading, sets a last state, both bounded by `closeTimeoutMs` (2000), then unsubscribes, so the next member leads at once. It resolves after that and never rejects. It never touches the document. `destroy()` is the same, not awaited.
+- **One per topic per client:** a second `collab()` on an open topic throws. A connection never receives its own publishes, so two collabs on one connection would never hear each other.
+
+### On the shared connection
+
+The tabs share one connection, so one leadership. Each tab keeps its own document:
+
+- a tab's publishes reach the other tabs through the hub, with their replay ids;
+- the first tab that opened collab on the topic answers for the browser's leadership (sets the state, answers `stateWanted`). When it closes, the next tab answers;
+- a tab opened later asks the other tabs for their document, since the connection is already subscribed and the gateway sends it nothing new.
+
+See docs/SHARED-CONNECTION.md.
 
 ## On the server
 

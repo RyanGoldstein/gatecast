@@ -1,7 +1,9 @@
 /**
  * Topic leadership in the browser (docs/LEADERSHIP.md, "In the browser"):
  * `client.leadership(topic)` — who leads a topic, the topic's state, and the
- * leader's `setState`. One per topic per client, like `client.mesh()`.
+ * leader's `setState`. Each call returns a handle of its own over what the
+ * connection was told of the topic: its handlers are its own, and `close()`
+ * removes only them.
  *
  * The gateway's leadership frames (`leader`, `state`, `stateWanted`) are
  * consumed here and never reach the app's topic listeners as messages.
@@ -177,9 +179,9 @@ export class TopicLeadership {
 
   // ── From the connection ───────────────────────────────────────────────
 
-  /** The leader changed (a leader frame, a subscribe reply, a disconnect). */
+  /** The leader, as told (a leader frame, a subscribe reply, a disconnect): `change` only when it changed. */
   handleLeader(leader: TopicLeader | null): void {
-    if (this._closed) return;
+    if (this._closed || sameLeader(leader, this._leader)) return;
     this._leader = leader;
     for (const h of [...this._handlers.change]) call(h, leader);
   }
@@ -189,6 +191,11 @@ export class TopicLeadership {
     if (this._closed) return;
     this._state = state;
     for (const h of [...this._handlers.state]) call(h, state);
+  }
+
+  /** The state kept was an earlier subscription's (an unsubscribe, a fresh join): a handler added now is given none. */
+  forgetState(): void {
+    this._state = undefined;
   }
 
   /** A `stateWanted` frame. */
@@ -203,7 +210,7 @@ export class TopicLeadership {
    */
   seed(leader: TopicLeader | null, state: TopicState | null | undefined): void {
     if (this._closed) return;
-    if (!sameLeader(leader, this._leader)) this.handleLeader(leader);
+    this.handleLeader(leader);
     if (state !== undefined && this._state === undefined) this.handleState(state);
   }
 }

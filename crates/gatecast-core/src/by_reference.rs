@@ -1,7 +1,7 @@
 //! Large messages fetched by GET (docs/BY-REFERENCE.md): the pure rules. A
 //! frame for one connection larger than its route's
 //! `messaging.byReference.minBytes` is kept by the server, and the connection
-//! gets `{"byRef":{"url","bytes","contentType"}}` in its place; the client
+//! gets `{"byRef":{"url","bytes","contentType","topic"?}}` in its place; the client
 //! GETs the URL (the connection's message URL with `?ref=`) once, within
 //! `ttlMs`. The runtime is `gatecast_proxy::control` (`egress`, `take_ref`).
 //!
@@ -81,15 +81,30 @@ pub fn by_ref_url(message_url: &str, ref_id: &str) -> String {
     format!("{message_url}?ref={ref_id}")
 }
 
-/// The frame sent in a kept frame's place. ⇄ TypeScript `byRefFrame`.
-pub fn by_ref_frame(url: &str, bytes: u64) -> String {
+/// The frame sent in a kept frame's place, naming the kept frame's topic when
+/// it has one (`frame_topic`). ⇄ TypeScript `byRefFrame`.
+pub fn by_ref_frame(url: &str, bytes: u64, topic: Option<&str>) -> String {
     let mut inner = Map::new();
     inner.insert("url".into(), Value::String(url.to_string()));
     inner.insert("bytes".into(), Value::Number(bytes.to_string()));
     inner.insert("contentType".into(), Value::String(CONTENT_TYPE.into()));
+    if let Some(topic) = topic {
+        inner.insert("topic".into(), Value::String(topic.to_string()));
+    }
     let mut outer = Map::new();
     outer.insert("byRef".into(), Value::Object(inner));
     Value::Object(outer).to_string()
+}
+
+/// The topic a kept frame is about — its top-level string `topic` — for the
+/// `byRef` frame in its place, so a client whose GET fails knows which topic
+/// has a hole; `None` for any other frame. ⇄ TypeScript `frameTopic`.
+pub fn frame_topic(frame: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(frame).ok()?;
+    match crate::json::parse(text)?.as_object()?.get("topic")? {
+        Value::String(topic) => Some(topic.clone()),
+        _ => None,
+    }
 }
 
 /// A ref id as the server makes them: 22 base64url characters (128 random bits).

@@ -90,7 +90,8 @@ describe('client.leadership(topic)', () => {
     client.on('topic', (m) => topics.push(m.topic));
     client.onMessage((d) => messages.push(d));
     const lead = client.leadership('doc.1');
-    expect(client.leadership('doc.1')).toBe(lead);
+    // Each call is a handle of its own.
+    expect(client.leadership('doc.1')).not.toBe(lead);
     const changes: (TopicLeader | null)[] = [];
     const states: (TopicState | null)[] = [];
     let wanted = 0;
@@ -314,5 +315,275 @@ describe('byRef frames, resolved in order', () => {
     await flush();
     expect(got).toEqual(['a', 'c']);
     expect(errors).toMatchObject([{ status: 410, byRef: byRef(8).byRef }]);
+  });
+});
+
+describe('a dropped byRef frame names its topic, and the client joins that topic again', () => {
+  const byRefOn = (topic: string, n: number) => ({ byRef: { url: `http://proxy.test/_/message/me?ref=t${n}`, bytes: 5000, contentType: 'application/json', topic } });
+
+  it('⚠ a topic without state resumes from before the hole: the error names the topic, and the subscribe asks from the last id before it', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    const errors: (Error & { topic?: string })[] = [];
+    client.on('topic', (m) => got.push(String((m.data as { n: string }).n)));
+    client.on('error', (e) => errors.push(e as Error));
+    await subscribed(client, ws, 'room.9', null);
+    ws.deliver({ topic: 'room.9', id: 'r-1', data: { n: 'a' } });
+    ws.deliver(byRefOn('room.9', 1));
+    ws.deliver({ topic: 'room.9', id: 'r-3', data: { n: 'c' } });
+    await flush();
+    const before = ws.sent.filter((f) => f.action === 'subscribe').length;
+    fetches[0].answer(403);
+    await flush();
+    expect(got).toEqual(['a', 'c']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].topic).toBe('room.9');
+    expect(errors[0].message).toContain('on room.9');
+    const rejoin = ws.sent.filter((f) => f.action === 'subscribe');
+    expect(rejoin).toHaveLength(before + 1);
+    // From r-1, the last id before the hole, not r-3 (delivered behind it): the replay re-sends the dropped message.
+    expect(rejoin.at(-1)).toMatchObject({ topic: 'room.9', since: 'r-1' });
+    ws.reply(rejoin.at(-1)!, { action: 'subscribed', leader: null });
+    // The replay: the dropped message, and r-3 again (seen once).
+    ws.deliver({ topic: 'room.9', id: 'r-2', data: { n: 'b' } });
+    ws.deliver({ topic: 'room.9', id: 'r-3', data: { n: 'c' } });
+    expect(got).toEqual(['a', 'c', 'b']);
+    // Released: later messages move the position on.
+    ws.deliver({ topic: 'room.9', id: 'r-4', data: { n: 'd' } });
+    ws.close();
+  });
+
+  it('⚠ a topic with state joins afresh: no since, the state and the replay after it', async () => {
+    const { client, ws } = await connected();
+    const lead = client.leadership('doc.9');
+    await subscribed(client, ws, 'doc.9', other(1), [{ topic: 'doc.9', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-1', term: 1 } }]);
+    ws.deliver({ topic: 'doc.9', id: 'r-2', data: { n: 'x' } });
+    ws.deliver(byRefOn('doc.9', 2));
+    await flush();
+    fetches[0].answer(500);
+    await flush();
+    const rejoin = ws.sent.filter((f) => f.action === 'subscribe').at(-1)!;
+    expect(rejoin.topic).toBe('doc.9');
+    expect(rejoin.since).toBeUndefined();
+    // The kept state was the earlier join's: a handler added now waits for the new one.
+    const states: (TopicState | null)[] = [];
+    lead.on('state', (s) => states.push(s));
+    await tick();
+    expect(states).toEqual([]);
+  });
+
+  it('a frame on a topic this client does not subscribe to (or without a topic, an older gateway) is only reported', async () => {
+    const { client, ws } = await connected();
+    const errors: unknown[] = [];
+    client.on('error', (e) => errors.push(e));
+    await subscribed(client, ws, 'room.10', null);
+    const before = ws.sent.length;
+    ws.deliver(byRefOn('room.other', 3));
+    ws.deliver({ byRef: { url: 'http://proxy.test/_/message/me?ref=x', bytes: 5000, contentType: 'application/json' } });
+    await flush();
+    fetches[0].answer(404);
+    fetches[1].answer(404);
+    await flush();
+    expect(errors).toHaveLength(2);
+    expect(ws.sent.length).toBe(before);
+  });
+
+  it('with no id received yet: a topic without leadership has nowhere to resume from (gap, no subscribe); one with leadership joins afresh', async () => {
+    const { client, ws } = await connected();
+    const gaps: string[] = [];
+    client.on('gap', (t: string) => gaps.push(t));
+    // A topic without leadership: the reply names no leader.
+    const sub = client.subscribe('room.18');
+    await tick();
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed' });
+    await sub;
+    const before = ws.sent.length;
+    ws.deliver(byRefOn('room.18', 6));
+    await flush();
+    fetches[0].answer(404);
+    await flush();
+    expect(gaps).toEqual(['room.18']);
+    expect(ws.sent.length).toBe(before);
+    // A topic with leadership (the reply named its leader) and no state yet joins afresh: a joiner is sent the next state.
+    await subscribed(client, ws, 'doc.18', other(1));
+    ws.deliver(byRefOn('doc.18', 7));
+    await flush();
+    fetches[1].answer(404);
+    await flush();
+    expect(gaps).toEqual(['room.18']);
+    expect(ws.lastSent('subscribe')).toMatchObject({ topic: 'doc.18' });
+    expect(ws.lastSent('subscribe').since).toBeUndefined();
+    expect(ws.sent.length).toBe(before + 2);
+  });
+
+  it('a topic whose message fails again within the window is not joined again (the hole is left: error, then gap if any)', async () => {
+    const { client, ws } = await connected();
+    await subscribed(client, ws, 'room.11', null);
+    ws.deliver({ topic: 'room.11', id: 'r-1', data: {} });
+    ws.deliver(byRefOn('room.11', 4));
+    await flush();
+    fetches[0].answer(404);
+    await flush();
+    const after1 = ws.sent.filter((f) => f.action === 'subscribe').length;
+    ws.deliver(byRefOn('room.11', 5));
+    await flush();
+    fetches[1].answer(404);
+    await flush();
+    expect(ws.sent.filter((f) => f.action === 'subscribe').length).toBe(after1);
+  });
+});
+
+describe('unsubscribe forgets the topic; subscribe({ fresh }) too', () => {
+  it('⚠ subscribing again after an unsubscribe asks for no since, replays nothing as a repeat, and keeps no earlier state', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    client.on('topic', (m) => got.push(String(m.id)));
+    await subscribed(client, ws, 'doc.10', other(1), [{ topic: 'doc.10', action: 'state', state: { dataBase64: 'AQ==', covers: 'r-0', term: 1 } }]);
+    ws.deliver({ topic: 'doc.10', id: 'r-1', data: {} });
+    const unsub = client.unsubscribe('doc.10');
+    await tick();
+    ws.reply(ws.lastSent('unsubscribe'), { action: 'unsubscribed' });
+    await unsub;
+    // A leadership opened now starts from nothing kept.
+    const lead = client.leadership('doc.10');
+    const states: (TopicState | null)[] = [];
+    lead.on('state', (s) => states.push(s));
+    await tick();
+    expect(states).toEqual([]);
+    expect(lead.leader).toBeNull();
+
+    const sub = client.subscribe('doc.10');
+    await tick();
+    expect(ws.lastSent('subscribe').since).toBeUndefined();
+    ws.deliver({ topic: 'doc.10', action: 'state', state: { dataBase64: 'Ag==', covers: 'r-0', term: 1 } });
+    ws.deliver({ topic: 'doc.10', id: 'r-1', data: {} });
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed', leader: other(1) });
+    await sub;
+    expect(got).toEqual(['r-1', 'r-1']);
+    expect(states).toEqual([{ data: new Uint8Array([2]), covers: 'r-0', term: 1 }]);
+  });
+
+  it('⚠ a transport reconnect still resumes exactly (since the last id)', async () => {
+    const { client, ws } = await connected();
+    await subscribed(client, ws, 'room.12', null);
+    ws.deliver({ topic: 'room.12', id: 'r-5', data: {} });
+    client.disconnect();
+    client.connect();
+    await flush();
+    const ws2 = FakeWebSocket.last!;
+    expect(ws2).not.toBe(ws);
+    ws2.deliver({ connectionId: 'me2', messageUrl: 'http://proxy.test/_/message/me2' });
+    const sub = client.subscribe('room.12');
+    await tick();
+    expect(ws2.lastSent('subscribe')).toMatchObject({ topic: 'room.12', since: 'r-5' });
+    ws2.reply(ws2.lastSent('subscribe'), { action: 'subscribed' });
+    await sub;
+    client.disconnect();
+  });
+
+  it('subscribe(topic, { fresh: true }) while subscribed: no since, and the window is forgotten', async () => {
+    const { client, ws } = await connected();
+    const got: string[] = [];
+    client.on('topic', (m) => got.push(String(m.id)));
+    await subscribed(client, ws, 'room.13', null);
+    ws.deliver({ topic: 'room.13', id: 'r-1', data: {} });
+    const sub = client.subscribe('room.13', { fresh: true });
+    await tick();
+    expect(ws.lastSent('subscribe').since).toBeUndefined();
+    ws.deliver({ topic: 'room.13', id: 'r-1', data: {} });
+    ws.reply(ws.lastSent('subscribe'), { action: 'subscribed', leader: null });
+    await sub;
+    expect(got).toEqual(['r-1', 'r-1']);
+  });
+});
+
+describe('leadership(): a handle per call', () => {
+  it('⚠ closing one handle removes only its handlers; the others keep theirs', async () => {
+    const { client, ws } = await connected();
+    const a = client.leadership('doc.11');
+    const b = client.leadership('doc.11');
+    const seen: string[] = [];
+    a.on('change', () => seen.push('a'));
+    b.on('change', () => seen.push('b'));
+    a.on('stateWanted', () => seen.push('a-wanted'));
+    b.on('stateWanted', () => seen.push('b-wanted'));
+    await subscribed(client, ws, 'doc.11', me(1));
+    expect(seen).toEqual(['a', 'b']);
+    a.close();
+    ws.deliver({ topic: 'doc.11', action: 'stateWanted', stateWanted: true });
+    ws.deliver({ topic: 'doc.11', action: 'leader', leader: other(2) });
+    expect(seen).toEqual(['a', 'b', 'b-wanted', 'b']);
+    expect(b.leader).toEqual(other(2));
+    // A handle opened after starts from what the connection was told.
+    const c = client.leadership('doc.11');
+    expect(c.leader).toEqual(other(2));
+    b.close();
+    c.close();
+  });
+
+  it('⚠ change fires only when the leader changed: a reply naming the same leader fires nothing; null and back fire', async () => {
+    const { client, ws } = await connected();
+    const lead = client.leadership('doc.12');
+    const changes: (TopicLeader | null)[] = [];
+    lead.on('change', (l) => changes.push(l));
+    await subscribed(client, ws, 'doc.12', other(1));
+    await subscribed(client, ws, 'doc.12', other(1));
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1) });
+    expect(changes).toEqual([other(1)]);
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: null });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(1) });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: other(2) });
+    ws.deliver({ topic: 'doc.12', action: 'leader', leader: { ...other(2), you: true } });
+    expect(changes).toEqual([other(1), null, other(1), other(2), { ...other(2), you: true }]);
+  });
+});
+
+describe('pub-sub errors carry a stable code', () => {
+  /** The last frame the client sent on `topic`. */
+  const sentOn = (ws: FakeWebSocket, topic: string) => ws.sent.filter((f) => f.topic === topic).at(-1)!;
+
+  it('⚠ over the socket: the reason as before, its code snake-cased; retryAfterMs kept', async () => {
+    const { client, ws } = await connected();
+    const pub = client.publish('room.14', { n: 1 });
+    await tick();
+    ws.reply(sentOn(ws, 'room.14'), { action: 'error', error: 'Forbidden' });
+    await expect(pub).rejects.toMatchObject({ message: 'Forbidden', code: 'forbidden' });
+    const sub = client.subscribe('room.15');
+    await tick();
+    ws.reply(ws.lastSent('subscribe'), { action: 'error', error: 'TooManySubscriptions' });
+    await expect(sub).rejects.toMatchObject({ code: 'too_many_subscriptions' });
+    const pub2 = client.publish('room.14', { n: 2 });
+    await tick();
+    ws.reply(sentOn(ws, 'room.14'), { action: 'error', error: 'Connection not found' });
+    await expect(pub2).rejects.toMatchObject({ code: 'connection_not_found' });
+    const pub3 = client.publish('room.14', { n: 3 });
+    await tick();
+    ws.reply(sentOn(ws, 'room.14'), { action: 'error', error: 'RateLimited', retryAfterMs: 750 });
+    await expect(pub3).rejects.toMatchObject({ message: 'RateLimited', code: 'rate_limited', retryAfterMs: 750 });
+  });
+
+  it('⚠ over POST (SSE): an HTTP failure rejects the call with its status and a code for it', async () => {
+    const client = new MessageClient({ baseUrl: 'http://proxy.test', transport: 'sse', reconnect: false });
+    client.connect();
+    await flush();
+    FakeEventSource.last!.deliver({ connectionId: 'me', messageUrl: 'http://proxy.test/_/message/me' });
+    for (const [status, code] of [[403, 'forbidden'], [413, 'too_large'], [429, 'rate_limited'], [418, 'http_error']] as const) {
+      const pub = client.publish('room.16', { n: status });
+      await flush();
+      fetches.at(-1)!.answer(status);
+      await expect(pub).rejects.toMatchObject({ code, status });
+    }
+    client.disconnect();
+  });
+
+  it('a call on a closed connection rejects with code not_connected; a pending one with disconnected', async () => {
+    const { client, ws } = await connected();
+    void ws;
+    const pub = client.publish('room.17', {});
+    await tick();
+    client.disconnect();
+    await expect(pub).rejects.toMatchObject({ code: 'disconnected' });
+    const client2 = new MessageClient({ baseUrl: 'http://proxy.test', transport: 'sse', reconnect: false });
+    await expect(client2.publish('room.17', {})).rejects.toMatchObject({ code: 'not_connected' });
   });
 });

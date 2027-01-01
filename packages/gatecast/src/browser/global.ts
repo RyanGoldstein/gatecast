@@ -7,13 +7,14 @@
  *                            host, kept fresh, cleared on sign-out
  *   gatecast.diagnose()      what works between this page and its gateways
  *   gatecast.interceptFetch() matching fetch calls over the socket (createFetch)
+ *   gatecast.yjsAdapter()    a Yjs document for `client.collab(topic, adapter)`
  *   gatecast.served          the gateway that served this script
  *
  * Bundled as an IIFE by `browser-bundle.ts`. `window.MessageClient` stays as
  * an alias of `gatecast.MessageClient`. Apps that bundle their own code import
  * `gatecast/client` instead (index.ts), which installs nothing.
  */
-import { MessageClient, Message, Channel, type MessageClientOptions } from './client';
+import { MessageClient, Message, Channel, yjsAdapter, COLLAB_ORIGIN, type MessageClientOptions } from './client';
 import * as shared from './shared';
 const { SharedConnection } = shared;
 import { servedBase } from './served';
@@ -92,6 +93,9 @@ const gatecast = {
     }),
   createFetch,
   interceptFetch,
+  /** Collaborative editing (docs/LEADERSHIP.md): a Yjs document as `client.collab()`'s adapter, given the page's own Yjs. */
+  yjsAdapter,
+  COLLAB_ORIGIN,
   served,
 };
 

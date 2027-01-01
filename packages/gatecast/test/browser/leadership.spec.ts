@@ -21,7 +21,7 @@ declare global {
     demo: {
       client: { sharedMode: string; isLeader?: boolean; isConnected: boolean; connectionId: string | null; subscribe(topic: string): Promise<unknown>; publish(topic: string, data: unknown): Promise<unknown>; leadership(topic: string): Lead };
       got: string[];
-      errors: { message: string; status?: number; bytes: number }[];
+      errors: { message: string; status?: number; bytes: number; topic?: string }[];
     };
     lead: Lead;
     seen: Seen;
@@ -148,6 +148,8 @@ test.describe('byRef frames in the browser', () => {
       const errors = await failing.evaluate(() => window.demo.errors);
       expect(errors).toHaveLength(1);
       expect(errors[0].status).toBe(403);
+      // The frame names its topic.
+      expect(errors[0].topic).toBe(topic);
       expect(errors[0].bytes).toBeGreaterThan(10_000);
     });
   }

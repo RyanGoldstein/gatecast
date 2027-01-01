@@ -4,11 +4,12 @@
  * socket. The tab keeps what cannot travel — its session, its token, its
  * handlers — and answers the hub's session requests.
  */
-import { Message, createTopicMatcher, TopicLeadership, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
+import { Message, createTopicMatcher, TopicLeadership, Collab, collabHost, type MessageClientOptions, type ConnectInfo, type RpcRequestInit, type RpcResult, type SessionLike, type SubscribeOptions, type PublishOptions } from '../client';
 import type { HubLink, LockProvider } from './links';
 import { tabLiveness } from './links';
 import type { LeadershipOptions, TopicLeader, TopicState } from '../leadership';
-import { fromWireError, newTabId, toWireError, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent } from './protocol';
+import type { CollabAdapter, CollabOptions, CollabSiblings } from '../collab';
+import { fromWireError, newTabId, toWireError, type CollabEvent, type HubClientOptions, type HubMethod, type HubToTab, type HubMessage, type LeadershipEvent } from './protocol';
 
 type Callback = (...args: any[]) => void;
 interface TopicEntry { cb: (msg: Message) => void; match?: (topic: string) => boolean }
@@ -46,8 +47,13 @@ export class SharedClient {
   private _calls = new Map<number, { method: HubMethod; args: unknown[]; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** This tab's topics, made again on a new hub. */
   private _topics = new Set<string>();
-  /** This tab's open leaderships, opened again on a new hub. */
-  private _leads = new Map<string, { lead: TopicLeadership; options?: LeadershipOptions }>();
+  /**
+   * This tab's open leaderships, opened again on a new hub: per topic, its
+   * open handles and what the hub told of the topic (a later handle starts from it).
+   */
+  private _leads = new Map<string, { handles: Set<TopicLeadership>; options?: LeadershipOptions; known: { leader?: TopicLeader | null; state?: TopicState | null } }>();
+  /** This tab's open collabs, opened again on a new hub. */
+  private _collabs = new Map<string, Collab>();
   /** `connect()` was called (and not `disconnect()`). */
   private _wantsConnection = false;
   /** A hub has answered this tab (`state`). */
@@ -121,7 +127,10 @@ export class SharedClient {
     for (const topic of this._topics) {
       void this._call('subscribe', [topic]).catch((err) => _emit(this._onError, err));
     }
-    for (const [topic, { lead, options }] of this._leads) this._openLeadership(topic, lead, options);
+    for (const [topic, { options }] of this._leads) this._openLeadership(topic, options);
+    for (const [topic, collab] of this._collabs) {
+      this._call('collab', [topic]).then((answering) => collab.handleAnswering(answering === true), (err) => _emit(this._onError, err));
+    }
     for (const [id, call] of [...this._calls]) {
       if (call.method === 'publish' || call.method === 'send' || call.method === 'request') {
         this._calls.delete(id);
@@ -178,10 +187,12 @@ export class SharedClient {
   // ── Calls ─────────────────────────────────────────────────────────────
 
   subscribe(topic: string, options?: SubscribeOptions): Promise<unknown> {
+    if (options?.fresh) this._forgetState(topic);
     return this._call('subscribe', [topic, options]).then((ack) => { this._topics.add(topic); return ack; });
   }
   unsubscribe(topic: string): Promise<unknown> {
     this._topics.delete(topic);
+    this._forgetState(topic);
     return this._call('unsubscribe', [topic]);
   }
   publish(topic: string, data: unknown, options?: PublishOptions): Promise<unknown> { return this._call('publish', [topic, data, options]); }
@@ -194,29 +205,66 @@ export class SharedClient {
    * The topic's leadership, as `MessageClient.leadership()`: the connection's,
    * so this browser's — every tab that opens it sees the same leader (`you`
    * in each), the same states and each `stateWanted`; any of them may
-   * `setState`, through the shared socket.
+   * `setState`, through the shared socket. Each call returns a handle of its
+   * own; the tab gives the leadership back to the hub when its last closes.
    */
   leadership(topic: string, options?: LeadershipOptions): TopicLeadership {
-    const open = this._leads.get(topic);
-    if (open && !open.lead.closed) return open.lead;
+    let open = this._leads.get(topic);
     const lead = new TopicLeadership(topic, {
       setState: (t, data, covers) => this._call('setState', [t, data, covers]).then(() => undefined),
       release: (t, closed) => {
-        if (this._leads.get(t)?.lead !== closed) return;
+        const entry = this._leads.get(t);
+        if (!entry?.handles.delete(closed) || entry.handles.size > 0) return;
         this._leads.delete(t);
         void this._call('leadershipClose', [t]).catch(() => { /* the hub is gone or closing */ });
       },
-    }, {}, options);
-    this._leads.set(topic, { lead, options });
-    this._openLeadership(topic, lead, options);
+    }, open?.known ?? {}, options);
+    if (open) { open.handles.add(lead); return lead; }
+    open = { handles: new Set([lead]), options, known: {} };
+    this._leads.set(topic, open);
+    this._openLeadership(topic, options);
     return lead;
   }
 
+  /** The state kept for `topic` is an earlier subscription's: forget it, here and in its handles. */
+  private _forgetState(topic: string): void {
+    const open = this._leads.get(topic);
+    if (!open) return;
+    delete open.known.state;
+    for (const lead of open.handles) lead.forgetState();
+  }
+
+  /**
+   * Collaborative editing on `topic`, as `MessageClient.collab()`. Each tab
+   * keeps its own document: a tab's changes reach the other tabs through the
+   * hub, the first tab that opened the topic answers for the browser's
+   * leadership (the next one when it closes), and a tab that opens it later
+   * is sent a sibling's document.
+   */
+  collab(topic: string, adapter: CollabAdapter, options?: CollabOptions): Collab {
+    const open = this._collabs.get(topic);
+    if (open && !open.closed) throw new Error(`collab('${topic}') is already open: close() it first`);
+    const siblings: CollabSiblings = {
+      open: (t) => this._call('collab', [t]).then((answering) => answering === true),
+      sync: (t) => this._call('collabSync', [t]).then((asked) => (typeof asked === 'number' ? asked : 0)),
+      answer: (t, forTab, data, state) => { void this._call('collabSnapshot', [t, forTab, data, state]).catch(() => { /* the hub is gone */ }); },
+      close: (t) => { void this._call('collabClose', [t]).catch(() => { /* the hub is gone or closing */ }); },
+    };
+    const release = (t: string, closed: Collab) => { if (this._collabs.get(t) === closed) this._collabs.delete(t); };
+    const collab = new Collab(topic, adapter, collabHost(this, release, siblings), options);
+    this._collabs.set(topic, collab);
+    return collab;
+  }
+
   /** Ask the hub for the leadership: what the connection already knows comes back. */
-  private _openLeadership(topic: string, lead: TopicLeadership, options?: LeadershipOptions): void {
+  private _openLeadership(topic: string, options?: LeadershipOptions): void {
     this._call('leadership', options ? [topic, options] : [topic]).then((known) => {
+      const open = this._leads.get(topic);
+      if (!open) return;
       const k = (known ?? {}) as { leader?: TopicLeader | null; state?: TopicState | null };
-      lead.seed(k.leader ?? null, k.state);
+      open.known.leader = k.leader ?? null;
+      if (k.state !== undefined) open.known.state = k.state;
+      for (const lead of [...open.handles]) lead.seed(k.leader ?? null, k.state);
     }, (err) => _emit(this._onError, err));
   }
 
@@ -295,13 +343,26 @@ export class SharedClient {
       case 'revoked': this._topics.delete(payload as string); _emit(this._onRevoked, payload); return;
       case 'hub': if (!this.isLeader) this.rejoin(); return;
       case 'gap': _emit(this._onGap, payload); return;
+      case 'collab': {
+        const e = payload as CollabEvent;
+        const collab = this._collabs.get(e.topic);
+        if (!collab) return;
+        if (e.kind === 'answerer') collab.handleAnswering(e.answerer === this.tabId);
+        else if (e.kind === 'snapshotWanted') collab.handleSnapshotWanted(e.for);
+        else collab.handleSnapshot(e.data, e.state);
+        return;
+      }
       case 'leadership': {
         const { topic, kind, value } = payload as LeadershipEvent;
-        const lead = this._leads.get(topic)?.lead;
-        if (!lead) return;
-        if (kind === 'change') lead.handleLeader((value ?? null) as TopicLeader | null);
-        else if (kind === 'state') lead.handleState((value ?? null) as TopicState | null);
-        else lead.handleStateWanted();
+        const open = this._leads.get(topic);
+        if (!open) return;
+        if (kind === 'change') open.known.leader = (value ?? null) as TopicLeader | null;
+        else if (kind === 'state') open.known.state = (value ?? null) as TopicState | null;
+        for (const lead of [...open.handles]) {
+          if (kind === 'change') lead.handleLeader((value ?? null) as TopicLeader | null);
+          else if (kind === 'state') lead.handleState((value ?? null) as TopicState | null);
+          else lead.handleStateWanted();
+        }
         return;
       }
     }

@@ -106,10 +106,36 @@ because tabs now share one connection's state:
   `leadershipClose`, `setState`), and the hub's `leadership` event passes
   `change`, `state` and `stateWanted` to every tab that opened it, so
   `stateWanted` may fire in several tabs. A tab opening it later is given the
-  leader and the last state the connection was told.
+  leader and the last state the connection was told (forgotten when the
+  hub's connection unsubscribes the topic or joins it afresh). Each
+  `leadership()` call in a tab is a handle of its own; the tab gives the
+  hub's leadership back when its last handle closes.
+- **A tab's publish reaches the other tabs.** The gateway never sends a
+  connection its own publishes, so the hub hands a tab's publish to the other
+  tabs subscribed to the topic, with the replay id from the ack, as it would
+  have arrived from the gateway.
 - **Frames by reference are fetched in the hub** (docs/BY-REFERENCE.md, "The
   client"): the hub's client resolves them in order before passing anything
-  on; a failed fetch's `error` (with `byRef` and `status`) goes to every tab.
+  on; a failed fetch's `error` (with `byRef`, `topic` and `status`) goes to
+  every tab, and the hub's client joins that topic again.
+- **Collaborative editing** (docs/LEADERSHIP.md, "Collaborative editing").
+  Each tab's `collab(topic)` keeps its own document; the tabs share the
+  connection, its subscription and its leadership. The hub keeps, per topic,
+  the tabs that opened collab, in order (calls `collab`, `collabClose`):
+  - **The first tab answers** for the browser's leadership: it sets the state
+    (on `stateWanted`, on takeover, on its timer, on close). The others
+    ignore those. When it closes or its port goes, the next tab is told it
+    answers (event `collab`, `kind: 'answerer'`).
+  - **A tab opened later asks its siblings** for their document (call
+    `collabSync`): the connection is already subscribed, so the gateway sends
+    it no state. The hub asks the other tabs (`snapshotWanted`); each sends its
+    document once it is synced (`collabSnapshot`, passed on as `snapshot`),
+    and the new tab applies each as a state (applying one twice changes
+    nothing) and is synced with the first. With no sibling, it judges its join as a client
+    of its own would.
+  - A tab's updates reach the other tabs by the hub's local delivery, above;
+    `subscribe(topic, { since })` and `{ fresh: true }` from a tab re-subscribe
+    the hub's connection (once at a time, however many tabs ask).
 
 ## As an SDK
 
