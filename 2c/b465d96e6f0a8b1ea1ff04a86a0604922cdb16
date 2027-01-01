@@ -1,0 +1,165 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_d2ec173adcbf7c 7-42,67-74
+Cargo.lock
+  s_c839e404d51af9::t_f8c7c8b93edfeb 1635,1893-1894,1899-1905,2877-2915,3288-3298,3314-3326,3335,3347
+PARITY.md
+  s_c839e404d51af9::t_c2031f260f114a 145-148,151-164
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_d6da73b72bce90 161-168
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_439cef8ad99b7f 38
+crates/gatecast-core/src/module_host.rs
+  s_c839e404d51af9::t_32011021aab99b 1-154
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_58e8cf93ea7e6f 300-303,327
+crates/gatecast-core/src/telemetry.rs
+  s_c839e404d51af9::t_d56e2ce8a4bfe3 317-354,421
+crates/gatecast-core/tests/module_hosts.rs
+  s_c839e404d51af9::t_706b9b5b405379 1-64
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_4829318d9c70ad 111-114
+crates/gatecast-proxy/benches/pipeline.rs
+  s_c839e404d51af9::t_eaa5057d22c796 61-63
+crates/gatecast-proxy/benches/request_path.rs
+  s_c839e404d51af9::t_b7de1b916afd87 1-123
+crates/gatecast-proxy/src/compiled.rs
+  s_c839e404d51af9::t_0ae1f3278dd462 1-263
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_a769251b2c9a13 116-119,401,405-409,541,933,942,965,1779
+crates/gatecast-proxy/src/exchange.rs
+  s_c839e404d51af9::t_9039f0de8f873a 128-133,139-140,147-156,161-165,208,214-223
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_6c4c803d5692f6 70-102,442-497,725-727,736-762,827-830,838-856,860,864-949
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_ac08399164d109 33,55,243-247,502,1170-1181,1235-1237,1317,1395,1399,1401,1403,1588-1589,1597-1600,1607-1609,1629,1639-1651,1653-1657,3085-3087,3778-3780
+crates/gatecast-proxy/src/module.rs
+  s_c839e404d51af9::t_85b7412e0b3f03 35-64,87-89,203-210,258-271,273-278,372-378,417-433,437-442,446-447,449-490,492-493,495-497,509-513,522-527,541,543,559-568,589-591,614-667
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_2e4190244fc5e8 18-28,79,81-105,107-109,112-125,130-145,169,177,179-180,191,202-206,208-209,213-214,217-219,223-225,237-241,244-247,260-261,263-266,269,271-272,282,358-360,398-401,408-422,435-440,453,471-472,482-483,491,537,542,544-546,575-577,581,585-586,618,623,642-644,651-652,665-666,668,677,688,716-717,722,724-727
+crates/gatecast-proxy/src/stun.rs
+  s_c839e404d51af9::t_ef545bd49c71c5 1-71
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_6ce25b03df64a0 180-184,198-227
+crates/gatecast-proxy/src/tls.rs
+  s_c839e404d51af9::t_060bb10c82c6ba 134-148
+crates/gatecast-proxy/src/transcode.rs
+  s_c839e404d51af9::t_862e9178c58cba 145-148,151,155-174,228,233-235,342-343,349-350,395-398,405
+crates/gatecast-proxy/tests/compiled.rs
+  s_c839e404d51af9::t_98610d8544f6e1 1-106
+crates/gatecast-proxy/tests/control_hosts.rs
+  s_c839e404d51af9::t_839f530b1e5837 1-207
+crates/gatecast-proxy/tests/control_surface.rs
+  s_c839e404d51af9::t_cb85b9c54320d6 196-198,334-336,404-406
+crates/gatecast-proxy/tests/module.rs
+  s_c839e404d51af9::t_1ee795f664c703 589-636
+crates/gatecast-proxy/tests/pipeline_metrics.rs
+  s_c839e404d51af9::t_687021e622f145 1-178
+crates/gatecast-proxy/tests/route_options.rs
+  s_c839e404d51af9::t_f137fde3e2e4a2 219-221
+crates/gatecast-proxy/tests/rust_handlers.rs
+  s_c839e404d51af9::t_bb70038fad0c44 208-210,368-370
+crates/gatecast-proxy/tests/rust_pipeline.rs
+  s_c839e404d51af9::t_a82138bea8f847 179-181,298-300
+crates/gatecast-proxy/tests/start_server_listeners.rs
+  s_c839e404d51af9::t_3f551a439cf3a6 1-343
+crates/gatecast-proxy/tests/telemetry.rs
+  s_c839e404d51af9::t_fb61ea8e18adbe 233-266
+crates/gatecast-server/Cargo.toml
+  s_c839e404d51af9::t_077f11953b1888 34-45
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_9d413631156484 558-559,562-566
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_f0f3f85cb593ad 65-68,79-85,88,301-323,378-380,382-387,389,392,397-414,535-536,769-773,786-790,906,1320-1323,1350-1351,1353,1359,1518-1520
+crates/gatecast-server/src/telemetry.rs
+  s_c839e404d51af9::t_e22991fad5e341 1-234
+crates/gatecast-server/tests/config_tls.rs
+  s_c839e404d51af9::t_15b795b51775a4 151-177
+crates/gatecast-server/tests/node_modules.rs
+  s_c839e404d51af9::t_dd875bb1d59e95 1-88
+crates/gatecast-server/tests/otlp_export.rs
+  s_c839e404d51af9::t_333bd3e7d193df 1-144
+docs/CLUSTER.md
+  s_c839e404d51af9::t_573d9ce06c36a6 65
+docs/HTTP3.md
+  s_c839e404d51af9::t_1606ed06942cc5 5-20
+docs/MODULES.md
+  s_c839e404d51af9::t_5bda1e4fee1c79 1-105
+docs/NATIVE-LISTENER.md
+  s_c839e404d51af9::t_bae9bfbc8a99f0 55,69-70
+docs/PEER-MESH.md
+  s_c839e404d51af9::t_2cf078ae0c459d 116
+docs/PERFORMANCE.md
+  s_c839e404d51af9::t_a6f233adba90fb 72-99
+packages/gatecast/README.md
+  s_c839e404d51af9::t_6bae1a4ae2f196 678-686,798
+packages/gatecast/bench/request-path-loop.mjs
+  s_c839e404d51af9::t_60aa140947e96d 1-60
+packages/gatecast/bench/request-path.bench.ts
+  s_c839e404d51af9::t_5f14c8cb260848 1-80
+packages/gatecast/src/graphql/stage.ts
+  s_c839e404d51af9::t_a74d3d2ec260a7 7,28,40
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_3065651834f842 94-95,106,117-128,158,370-371
+packages/gatecast/src/module-host.ts
+  s_c839e404d51af9::t_bd2c74328b92b9 1-184
+packages/gatecast/src/module.ts
+  s_c839e404d51af9::t_05c5a6375e5624 36-59,62-63,68,83-100,135-181,187-188,244,269-282,291-300,335-359,397-412,414-416,418-419,423-430,441-446,451,454-478,489-494,503-504,514-521,556,574-637
+packages/gatecast/src/native-forwarder.ts
+  s_c839e404d51af9::t_c85348f2532023 28,30,101-107,109,147,150-151,156-157
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_0a7b16ae5b65fe 44,172-178,185
+packages/gatecast/src/pipeline-plan.ts
+  s_c839e404d51af9::t_86a17c3943a438 216-219,237-238,296-336,353-355,426-427,499,548-561,635,637,639-642,675,682-683,757,815-818,821-823,851,862-871
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_b7e1cb5e9688a0 4-9,17,101-102,104-108,110-156,169-341,344-348,351-352,366-368,370,372,417-419,421-425,437
+packages/gatecast/src/route-transcode.ts
+  s_c839e404d51af9::t_d0a59a9420c539 25,239,244,251,266-268,278-282,320-321,330,332,337,352-355,368-373
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_4531eb82250c69 178-186,190-196,199-213
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_4ba4a7b5573c28 30,63-64,70,183-188,391-395,397-398,400,935-943,1145-1153,1267-1271,1294,1368-1369,1395,1441-1462,1464-1470,1519-1520,1542-1550,1783-1784,1788,1820-1828,1850,2364-2391,2415-2419,2457,2471,2666-2667,2712-2720,3229-3230,3439,3512-3514
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_e7fd3d9b96aef3 28-39,49,58,81,123,127,129-131,172,176-177,179-182,184-193,198-199,216-217,221-222,224,234-236,241-243,245-246,250,274,278-279,284,293-295,297,301,305-308,354-358,360-367,383,393-408,411,413,420-422,465,488
+packages/gatecast/src/telemetry.ts
+  s_c839e404d51af9::t_a97b16c7e9bbd2 106-134,398-415,419-445
+packages/gatecast/test/alt-svc.test.ts
+  s_c839e404d51af9::t_70efb535278d2c 115-138
+packages/gatecast/test/compiled-pipelines.test.ts
+  s_c839e404d51af9::t_ff903e0dd25c80 1-68
+packages/gatecast/test/conformance/telemetry.conformance.test.ts
+  s_c839e404d51af9::t_da16a81d1b31cb 48
+packages/gatecast/test/control-hosts.test.ts
+  s_c839e404d51af9::t_330595e2a5d985 1-184
+packages/gatecast/test/fixtures/control-hosts.json
+  s_c839e404d51af9::t_6a5fecfb21c4ce 1-92
+packages/gatecast/test/fixtures/module-hosts.json
+  s_c839e404d51af9::t_3b352bead5012d 1-237
+packages/gatecast/test/graphql-require-auth.test.ts
+  s_c839e404d51af9::t_7c70c865e8f095 18-20,24
+packages/gatecast/test/module-hosts.test.ts
+  s_c839e404d51af9::t_8657f8ac725553 1-105
+packages/gatecast/test/modules-js.test.ts
+  s_c839e404d51af9::t_d7b52dfed577a5 1-196
+packages/gatecast/test/on-message.test.ts
+  s_c839e404d51af9::t_193e46c825ac5b 356-357,369-370,401-402,432-434,463-464,492
+packages/gatecast/test/pipeline-metrics.test.ts
+  s_c839e404d51af9::t_18ec3d43ddbf1d 1-171
+scripts/gen-control-hosts-fixture.mjs
+  s_c839e404d51af9::t_092af290a25238 1-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2cb465d96e6f0a8b1ea1ff04a86a0604922cdb16",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "unknown"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
