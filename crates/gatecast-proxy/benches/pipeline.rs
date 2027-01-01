@@ -58,6 +58,9 @@ fn ctx() -> Context {
 }
 
 fn main() {
+    // The controller's own cost, as with no meter: the untimed loop
+    // (`GATECAST_BENCH_TIMED=1` measures the timed one).
+    gatecast_proxy::telemetry::set_pipeline_metrics(std::env::var("GATECAST_BENCH_TIMED").as_deref() == Ok("1"));
     let iter = 1_000_000u32;
     let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
 

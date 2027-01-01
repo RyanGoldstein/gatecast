@@ -176,6 +176,9 @@ async fn start() -> Fixture {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     tokio::spawn(async move {
         let _ = start_server(options, std::future::pending::<()>()).await;
@@ -292,6 +295,9 @@ async fn start_with_rewrapping() -> SocketAddr {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     tokio::spawn(async move { let _ = start_server(options, std::future::pending::<()>()).await; });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;

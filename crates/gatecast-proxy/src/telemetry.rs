@@ -177,6 +177,11 @@ instruments! {
     forward_retries_skipped: counter = "forwardRetriesSkipped",
     bytes: counter = "bytes",
     stage_duration: histogram = "stageDuration",
+    module_duration: histogram = "moduleDuration",
+    pipeline_crossings: counter = "pipelineCrossings",
+    crossing_duration: histogram = "crossingDuration",
+    pipeline_compile_duration: histogram = "pipelineCompileDuration",
+    pipeline_modules: updown = "pipelineModules",
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
@@ -188,6 +193,36 @@ pub fn instruments() -> InstrumentsRef {
         Some(o) => InstrumentsRef::Override(o),
         None => InstrumentsRef::Global(INSTRUMENTS.get_or_init(|| create(&opentelemetry::global::meter_with_scope(scope())))),
     }
+}
+
+/// The instruments `o` records to — for work done outside a request (a
+/// compile at bind), where no override is in scope.
+pub fn instruments_for(o: Option<&std::sync::Arc<TelemetryOverride>>) -> InstrumentsRef {
+    match o {
+        Some(o) => InstrumentsRef::Override(std::sync::Arc::clone(o)),
+        None => instruments(),
+    }
+}
+
+static PIPELINE_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether compiled pipelines time their modules — TypeScript's
+/// `pipelineMetricsEnabled()`. Always with a listener's own override (the
+/// napi bridge to the host's meter); otherwise as [`set_pipeline_metrics`]
+/// left it, on by default.
+///
+/// ⚠ Where TypeScript can ask the OpenTelemetry API whether a provider is
+/// registered, the Rust API cannot say whether the global provider is the
+/// no-op one — so a host with no meter that wants the untimed loop says so.
+/// Read when a pipeline is COMPILED, never per request.
+pub fn pipeline_metrics_enabled(o: Option<&std::sync::Arc<TelemetryOverride>>) -> bool {
+    o.is_some() || PIPELINE_METRICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turn module timing off (or back on) for pipelines compiled from now on —
+/// for a host that installs no meter provider.
+pub fn set_pipeline_metrics(on: bool) {
+    PIPELINE_METRICS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Milliseconds since `start`, as TypeScript's `performance.now()` deltas.

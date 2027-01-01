@@ -193,6 +193,9 @@ async fn a_TRUSTED_surface_takes_publish_and_callback_and_the_main_listener_refu
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     let server = tokio::spawn(start_server(options, async {
         let _ = stopped.await;
@@ -328,6 +331,9 @@ async fn ANY_number_of_surfaces_each_with_its_own_port_prefix_trust_and_auth() {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     let server = tokio::spawn(start_server(options, async {
         let _ = stopped.await;
@@ -395,6 +401,9 @@ async fn a_configuration_that_cannot_mean_anything_REFUSES_to_start() {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     options.surfaces = vec![
         SurfaceConfig { name: "a".into(), proxy: true, ..SurfaceConfig::default() },

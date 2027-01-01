@@ -15,10 +15,13 @@ import { graphqlGuardPolicy } from '../src/graphql/guard.js';
 async function decide(query: string, principal?: { id: string }) {
   const body = Buffer.from(JSON.stringify({ query }));
   const req = Object.assign(Readable.from([body]), { headers: { 'content-length': String(body.length) } }) as unknown as IncomingMessage;
-  const stage = graphqlStage(req, graphqlGuardPolicy({ requireAuth: ['mutation'] }));
+  // The stage is compiled once, with no request; the request reaches it
+  // through the context's handle.
+  const stage = graphqlStage(graphqlGuardPolicy({ requireAuth: ['mutation'] }));
   const ctx = {
     method: 'POST', path: '/graphql', headers: { 'content-type': 'application/json' }, principal,
     setBody() {},
+    request: { incoming: req },
   };
   return stage.onRequest!(ctx as never) as Promise<unknown>;
 }

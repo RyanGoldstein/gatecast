@@ -22,7 +22,7 @@ import { nativeBindings } from './native.js';
 import { frameGrpcMessage, GrpcStatus, grpcToHttpStatus, httpToGrpcStatus, Transcoder, unframeGrpcMessage } from './schema/transcode.js';
 import { buildResponse, decodeText, encodeText, grpcWebContentType, parseGrpcWebContentType, type GrpcWebEncoding } from './schema/grpc-web.js';
 import type { HttpRule } from './schema/types.js';
-import { next, respond, type Module } from './module.js';
+import { incomingOf, localOf, next, respond, setLocal, type Module } from './module.js';
 import { recordRefusal } from './telemetry.js';
 
 /** How the call arrived: gRPC-Web (binary or text), or native gRPC. */
@@ -236,19 +236,19 @@ const json = (status: number, value: unknown) => respond(status, Buffer.from(JSO
  * is 404: a gRPC backend has no REST paths. The JavaScript codec, whatever
  * the route's `codec` engine. ⇄ Rust `RestExposeModule`.
  */
-function restExposeStage(req: IncomingMessage, transcode: RouteTranscode): Module {
-  let call: HttpRule | undefined;
+function restExposeStage(transcode: RouteTranscode, local?: number): Module {
   return {
     name: 'transcode',
     engine: 'js',
     hasResponsePhase: true,
+    local,
     async onRequest(ctx) {
       const matched = transcode.transcoder.match(ctx.method, ctx.path);
       if (!matched) return json(404, { error: 'Not found' });
       if (matched.rule.streaming !== 'none') return json(501, { error: 'streaming rpcs are not served to REST clients' });
       let body: unknown;
       if (ctx.method !== 'GET' && ctx.method !== 'HEAD' && ctx.method !== 'DELETE') {
-        const raw = await readBounded(req, transcode.maxBodyBytes);
+        const raw = await readBounded(incomingOf(ctx, 'transcode'), transcode.maxBodyBytes);
         if (raw === 'too-large') {
           recordRefusal('body_too_large');
           return json(413, { error: 'request too large' });
@@ -263,7 +263,9 @@ function restExposeStage(req: IncomingMessage, transcode: RouteTranscode): Modul
       } catch (err) {
         return json(400, { error: err instanceof Error ? err.message : 'invalid request' });
       }
-      call = matched.rule;
+      // What the response phase needs — which operation this was — kept for
+      // this request as the method and path it matched (the module is shared).
+      setLocal(ctx, local, `${ctx.method} ${ctx.path}`);
       ctx.method = 'POST';
       ctx.path = grpc.path;
       const headers = { ...ctx.headers };
@@ -273,7 +275,11 @@ function restExposeStage(req: IncomingMessage, transcode: RouteTranscode): Modul
       return next;
     },
     async onResponse(ctx) {
-      if (!call || ctx.respondedBy !== 'forward' || !ctx.response) return next;
+      const matchedBy = localOf(ctx, local);
+      if (matchedBy === undefined || ctx.respondedBy !== 'forward' || !ctx.response) return next;
+      const space = matchedBy.indexOf(' ');
+      const call = transcode.transcoder.match(matchedBy.slice(0, space), matchedBy.slice(space + 1))?.rule;
+      if (call === undefined) return next;
       const response = ctx.response;
       const body = response.body ?? Buffer.alloc(0);
       const trailers = response.trailers ?? {};
@@ -311,9 +317,8 @@ function restExposeStage(req: IncomingMessage, transcode: RouteTranscode): Modul
 }
 
 /** The pipeline stage: gRPC in → REST to the backend → gRPC out (or, `expose: 'rest'`, the other way). */
-export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode): Module {
-  if (transcode.expose === 'rest') return restExposeStage(req, transcode);
-  let call: { rule: HttpRule; wire: Wire } | undefined;
+export function transcodeStage(transcode: RouteTranscode, local?: number): Module {
+  if (transcode.expose === 'rest') return restExposeStage(transcode, local);
   const fail = (wire: Wire, status: GrpcStatus, message: string) => {
     const reply = answer(wire, undefined, status, message);
     return respond(200, reply.body, reply.headers);
@@ -322,13 +327,14 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
     name: 'transcode',
     engine: transcode.codec.engine,
     hasResponsePhase: true,
+    local,
     async onRequest(ctx) {
-      const wire = wireOf(req.headers['content-type']);
+      const wire = wireOf(ctx.request?.header('content-type'));
       if (!wire) return next;   // a REST client: untouched
       const rule = transcode.byPath.get(ctx.path.split('?')[0]);
       if (!rule) return fail(wire, GrpcStatus.UNIMPLEMENTED, `unknown method ${ctx.path}`);
       if (rule.streaming !== 'none') return fail(wire, GrpcStatus.UNIMPLEMENTED, 'streaming rpcs are not transcoded');
-      const raw = await readBounded(req, transcode.maxBodyBytes);
+      const raw = await readBounded(incomingOf(ctx, 'transcode'), transcode.maxBodyBytes);
       if (raw === 'too-large') {
         recordRefusal('body_too_large');
         return fail(wire, GrpcStatus.RESOURCE_EXHAUSTED, 'request too large');
@@ -343,7 +349,10 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
       } catch (err) {
         return fail(wire, GrpcStatus.INVALID_ARGUMENT, err instanceof Error ? err.message : 'invalid request');
       }
-      call = { rule, wire };
+      // What the response phase needs — which rpc this was — kept for this
+      // request (the module is shared); the wire is the client's own
+      // `content-type`, which the handle still reports.
+      setLocal(ctx, local, ctx.path.split('?')[0]);
       ctx.method = rest.method;
       ctx.path = rest.path;
       const headers = { ...ctx.headers };
@@ -356,7 +365,12 @@ export function transcodeStage(req: IncomingMessage, transcode: RouteTranscode):
     },
     async onResponse(ctx) {
       // Only over the backend's answer to a call this stage translated.
-      if (!call || ctx.respondedBy !== 'forward' || !ctx.response) return next;
+      const translated = localOf(ctx, local);
+      if (translated === undefined || ctx.respondedBy !== 'forward' || !ctx.response) return next;
+      const rule = transcode.byPath.get(translated);
+      const wire = wireOf(ctx.request?.header('content-type'));
+      if (rule === undefined || wire === undefined) return next;
+      const call = { rule, wire };
       const response = ctx.response;
       let body: Buffer;
       if (response.bodyStream) {

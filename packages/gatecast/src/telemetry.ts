@@ -103,6 +103,35 @@ export interface Instruments {
    */
   stageDuration: Histogram;
 
+  // ── The module pipeline (docs/MODULES.md §Metrics) ──────
+  //
+  // ⚠ Every attribute set below is built when a route is COMPILED, so its
+  // cardinality is fixed by configuration (routes × modules × engines) and no
+  // request can add a series.
+  /**
+   * Wall time inside one module of a route's pipeline, in milliseconds,
+   * including its awaits. Attributes: route, module, phase (request|response),
+   * engine (js|native|wasm). Supersedes `stageDuration` for everything after
+   * the router.
+   */
+  moduleDuration: Histogram;
+  /**
+   * Engine boundaries a request's context crossed. Attributes: route,
+   * from_engine, to_engine, direction (request|response).
+   */
+  pipelineCrossings: Counter;
+  /**
+   * The cost of a crossing itself — marshalling the context one way and
+   * unmarshalling it the other — apart from the work on the far side.
+   * Attributes: route, from_engine, to_engine, direction, step
+   * (marshal|unmarshal).
+   */
+  crossingDuration: Histogram;
+  /** Compiling every route's module array. Attributes: reason (startup|reconfigure). */
+  pipelineCompileDuration: Histogram;
+  /** Modules in the compiled route pipelines. Attributes: host (portable|node), engine (js|native: whose controller compiled them). */
+  pipelineModules: UpDownCounter;
+
   // ── Request/response over a connection ──────────────────
   rpcRequests: Counter;
   /** Refused at the per-connection cap. Distinct from an error: the proxy said no. */
@@ -366,7 +395,52 @@ function createInstruments(meter: Meter): Instruments {
       description: 'Wall time inside one pipeline stage, in milliseconds',
       unit: 'ms',
     }),
+    moduleDuration: meter.createHistogram('proxy.pipeline.module.duration', {
+      description: 'Wall time inside one module of a route pipeline, in milliseconds, by route, module, phase and engine',
+      unit: 'ms',
+    }),
+    pipelineCrossings: meter.createCounter('proxy.pipeline.crossings', {
+      description: 'Engine boundaries crossed by a request context, by route, from_engine, to_engine, direction and boundary (module, listener)',
+    }),
+    crossingDuration: meter.createHistogram('proxy.pipeline.crossing.duration', {
+      description: 'Time spent marshalling across an engine boundary, in milliseconds, by route, engines, direction, boundary and step',
+      unit: 'ms',
+    }),
+    pipelineCompileDuration: meter.createHistogram('proxy.pipeline.compile.duration', {
+      description: 'Time to compile every route pipeline, in milliseconds, by reason (startup, reconfigure)',
+      unit: 'ms',
+    }),
+    pipelineModules: meter.createUpDownCounter('proxy.pipeline.modules', {
+      description: 'Modules in the compiled route pipelines, by host (portable, node) and the engine whose controller compiled them (js, native)',
+    }),
   };
+}
+
+/**
+ * Whether the module pipeline should time anything.
+ *
+ * ⚠ Decided when a route is compiled, from whether a MeterProvider is
+ * registered. With none, every instrument is a no-op — but the
+ * `performance.now()` pair around each module is not, and a proxy nobody
+ * measures should not pay for it. A host that registers its provider after
+ * gatecast has started gets no module metrics until the next compile; the
+ * same holds for every instrument here (`getInstruments()` binds once).
+ */
+export function pipelineMetricsEnabled(): boolean {
+  return pipelineMetricsSetting ?? metrics.getMeterProvider().constructor.name !== 'NoopMeterProvider';
+}
+
+let pipelineMetricsSetting: boolean | undefined;
+
+/**
+ * Turn module timing off (or on) for pipelines compiled from now on,
+ * whatever the MeterProvider — `undefined` goes back to asking it. For a host
+ * that wants the other instruments without the per-module records (each
+ * costs the OpenTelemetry JS SDK roughly half a microsecond). ⇄ Rust
+ * `gatecast_proxy::telemetry::set_pipeline_metrics`.
+ */
+export function setPipelineMetrics(on: boolean | undefined): void {
+  pipelineMetricsSetting = on;
 }
 
 // ── Pipeline stage timing ───────────────────────────────────────────

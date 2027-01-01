@@ -33,12 +33,39 @@
  *
  * The last one is the important one. The old plan was computed alongside the
  * pipeline and could disagree with it. A count taken FROM the array cannot.
+ *
+ * ## Compiled once, run per request
+ *
+ * Since 0.6.0 each route's array is COMPILED — at startup, and again on
+ * reconfigure, which swaps the compiled table in one assignment — and a module
+ * is a request-independent value shared by every request on its route. What a
+ * request brings reaches a module through the {@link Context}, in two parts:
+ *
+ * - **data** — method, path, headers, backend, principal, response,
+ *   provenance and `locals` (a module's own per-request values). Plain values
+ *   that could be marshalled across an engine boundary as they are.
+ * - **host calls** — `body()`, `setBody()`, `deliver()` and the
+ *   {@link RequestHandle} at `ctx.request`: the engine-local handle to the
+ *   request (its URL and headers as the client sent them, the client
+ *   address, the body stream, the socket). A module calls through it; it
+ *   never captures the request. In a WASM component these are the imported
+ *   functions that take the request handle.
+ *
+ * ## Which host a module needs
+ *
+ * Every module declares {@link ModuleHost}: `portable` (only the Context and
+ * host calls — runs in either runtime, and later as a WASM component) or
+ * `node` (uses Node APIs — runs only when gatecast is hosted by Node). See
+ * `module-host.ts` for the rule and the messages.
  */
 
+import type { IncomingMessage } from 'node:http';
+import type { Attributes } from '@opentelemetry/api';
 import type { HttpHeaders } from './http.js';
 import type { BackendEntry } from './config.js';
 import type { Principal } from './auth/types.js';
 import { debug } from './debug.js';
+import { getInstruments, pipelineMetricsEnabled } from './telemetry.js';
 
 /**
  * Which implementation runs a module.
@@ -52,6 +79,24 @@ import { debug } from './debug.js';
 import type { EngineName as Engine } from './pipeline-plan.js';
 
 export type { Engine };
+
+/**
+ * What a module needs from the process hosting gatecast.
+ *
+ * - `portable` — reads and writes only the {@link Context} and calls the host
+ *   through its host calls. Either runtime has (or can load) an
+ *   implementation: the TypeScript pipeline, `gatecast-server`, the native
+ *   listener, and later a WASM component.
+ * - `node` — uses Node APIs (an `IncomingMessage`, a function only V8 can
+ *   call). Runs only when gatecast is hosted by Node: the TypeScript pipeline,
+ *   or the native listener inside Node reaching it through a crossing.
+ *   `gatecast-server` refuses a route that has one.
+ *
+ * ⚠ A property of the module AS CONFIGURED, not of the language it is written
+ * in: the TypeScript `cors` stage is portable with hostname lists (Rust runs
+ * the same policy) and node with an `origins` function.
+ */
+export type ModuleHost = 'portable' | 'node';
 
 /**
  * What a module decided.
@@ -88,11 +133,59 @@ export function reject(status: number, reason: string): Flow {
 export type { Principal } from './auth/types.js';
 
 /**
+ * The engine-local handle to one request — what a module CALLS instead of
+ * capturing the request (TypeScript's half; Rust's is `module::RequestHandle`).
+ *
+ * ⚠ Never marshalled. Each engine supplies its own: here the Node listener's
+ * (`NodeRequest` in `proxy.ts`), in Rust the hyper listener's, in a WASM
+ * component the host's imported functions over a handle id. The methods are
+ * the contract; `incoming` is the one thing that is not.
+ */
+export interface RequestHandle {
+  /** The request target as routing left it (a route's `stripPrefix` applied, the server's not). */
+  readonly url: string;
+  /** One header as the CLIENT sent it (the first value when repeated), whatever a module since did to `ctx.headers`. */
+  header(name: string): string | undefined;
+  /** The client's address — behind trusted proxies, the forwarded one (`docs/LIMITS.md` §1). */
+  clientAddress(): string | undefined;
+  /** Read the request body, buffering on first call — see {@link Context.body}. */
+  readBody(): Promise<Buffer>;
+  /** Whether the body has been read or replaced. */
+  bodyWasRead(): boolean;
+  /** Replace the body that will be sent onward. */
+  setBody(body: Buffer): void;
+  /** Deliver the final response to the client. */
+  deliver(response: ResponseParts): void | Promise<void>;
+  /**
+   * ⚠ Node only, and only for a module whose host is `node` — or a built-in
+   * TypeScript module handing the request to an API that takes one (an auth
+   * plugin, an `onAuthorize`, the streaming forwarder). A `portable` module
+   * that reaches for this is not portable.
+   */
+  readonly incoming?: IncomingMessage;
+}
+
+/** The response half of the {@link Context}. */
+export interface ResponseParts {
+  status: number;
+  headers: HttpHeaders;
+  body?: Buffer;
+  bodyStream?: NodeJS.ReadableStream;
+  /**
+   * Trailers sent after the body — native gRPC's `grpc-status`. Over HTTP/2
+   * a trailing HEADERS frame; over HTTP/1.1 a chunked trailer. (⇄ Rust
+   * `ResponseParts.trailers`.)
+   */
+  trailers?: Record<string, string>;
+}
+
+/**
  * Everything a module may read or change.
  *
  * ⚠ Deliberately small: every field must survive marshalling at every
  * boundary, so each one earns its place. Anything one module needs privately
- * stays inside that module.
+ * for the length of a request goes in `locals`, never in the module: a
+ * compiled module is shared by every request on its route.
  */
 export interface Context {
   method: string;
@@ -148,18 +241,7 @@ export interface Context {
    * ⚠ `body` XOR `bodyStream`: a buffered body or a stream to pipe, never both.
    * Both absent means an empty body.
    */
-  response?: {
-    status: number;
-    headers: HttpHeaders;
-    body?: Buffer;
-    bodyStream?: NodeJS.ReadableStream;
-    /**
-     * Trailers sent after the body — native gRPC's `grpc-status`. Over HTTP/2
-     * a trailing HEADERS frame; over HTTP/1.1 a chunked trailer. (⇄ Rust
-     * `ResponseParts.trailers`.)
-     */
-    trailers?: Record<string, string>;
-  };
+  response?: ResponseParts;
 
   /**
    * Which module produced `response` — `'forward'` for an upstream answer, the
@@ -184,6 +266,20 @@ export interface Context {
    * else crosses.
    */
   deliver?(response: NonNullable<Context['response']>): void | Promise<void>;
+
+  /**
+   * The engine-local handle to this request — see {@link RequestHandle}.
+   * Absent in a context built by hand (a test, a message handler), which is
+   * why a built-in module that needs one says so rather than guessing.
+   */
+  request?: RequestHandle;
+
+  /**
+   * A module's own per-request values, by the slot its route's compile gave it
+   * (`Pipeline` assigns slots to modules declaring `locals`). Created on first
+   * use. ⚠ Plain data only (a string): it crosses with the context.
+   */
+  locals?: (string | undefined)[];
 }
 
 /** One stage. */
@@ -192,6 +288,16 @@ export interface Module {
   readonly name: string;
   /** The controller compares adjacent values to decide where to marshal. */
   readonly engine: Engine;
+  /**
+   * What this module needs from the process hosting gatecast — see
+   * {@link ModuleHost}. Absent means `portable`.
+   */
+  readonly host?: ModuleHost;
+  /**
+   * The `ctx.locals` slot this module keeps its per-request value in, when it
+   * keeps one — assigned when the route is compiled (see `Pipeline`).
+   */
+  readonly local?: number;
   /** Whether this module does anything on the way out. */
   readonly hasResponsePhase?: boolean;
   onRequest(ctx: Context): Flow | Promise<Flow>;
@@ -224,6 +330,31 @@ export function lazyBody(read: () => Promise<Buffer>): Pick<Context, 'body' | 'b
       buffered = Promise.resolve(body);
     },
   };
+}
+
+/**
+ * The Node request behind this context, for a TypeScript module handing it
+ * to an API that takes one. ⚠ Throws rather than guessing: a context without
+ * a request handle was built by hand, and a module that needs the socket
+ * cannot answer for it.
+ */
+export function incomingOf(ctx: Context, module: string): IncomingMessage {
+  const req = ctx.request?.incoming;
+  if (req === undefined) {
+    throw new Error(`gatecast: the ${module} module needs the request handle (ctx.request); this context has none`);
+  }
+  return req;
+}
+
+/** This module's per-request value (`ctx.locals`), or undefined. */
+export function localOf(ctx: Context, slot: number | undefined): string | undefined {
+  return slot === undefined ? undefined : ctx.locals?.[slot];
+}
+
+/** Keep a per-request value in this module's `ctx.locals` slot. */
+export function setLocal(ctx: Context, slot: number | undefined, value: string | undefined): void {
+  if (slot === undefined) return;
+  (ctx.locals ??= [])[slot] = value;
 }
 
 /**
@@ -263,24 +394,40 @@ export function assertFlow(result: unknown, route: string): Flow {
   );
 }
 
+/** What {@link Pipeline} measures, and whether. */
+export interface PipelineOptions {
+  /**
+   * Record `proxy.pipeline.module.duration` and `proxy.pipeline.crossings`.
+   * Default: whether a MeterProvider is registered — with none, nothing is
+   * timed at all, so an unmeasured proxy pays nothing for the instruments.
+   */
+  metrics?: boolean;
+}
+
+/** The attribute sets one module records under, built once per compile. */
+interface ModuleAttributes {
+  request: Attributes;
+  response: Attributes;
+}
+
 /**
- * An ordered array of modules, for one route.
+ * An ordered array of modules, for one route — COMPILED: built once when the
+ * route is (at startup, and again on reconfigure), then run for every request
+ * on it.
  *
- * LIVE in both runtimes: `createProxyHandler` in `proxy.ts` builds one per
- * request from the stages in `stages.ts` and drives every HTTP request through
+ * LIVE in both runtimes: `createProxyHandler` in `proxy.ts` compiles one per
+ * route from the stages in `stages.ts` and drives every HTTP request through
  * {@link run}; `forward()` in `gatecast-proxy/src/lib.rs` does the same from
  * `gatecast-proxy/src/stages.rs` — the same array, order and provenance rule.
  *
- * ⚠ Built per REQUEST, by design — not a step on the way to per-RouteHandler.
- * The stages close over `req` the way `lazyBody` and `deliver` close over the
- * socket: the authorizer's plugins read cookies and the TLS peer from it, the
- * forwarder pipes from it. Moving those through the Context would mean
- * carrying an unmarshallable field for the sake of sharing five closures
- * that cost ~80ns to build, on a path whose loop costs ~70ns. What DID need
- * to exist once is the SHAPE — which engine runs which stage for which route
- * — and that lives in `pipeline-plan.ts`, whose `RoutePlan`s the handler
- * reads through `forwarderFor`. One plan, printed at startup and looked up
- * per request.
+ * ⚠ Compiled, not built per request. Until 0.6.0 the stages were closures
+ * over `req`, built for every request — ~80ns of allocation on a path whose
+ * loop costs ~70ns, accepted because the alternative was putting an
+ * unmarshallable request in the Context. The {@link RequestHandle} is what
+ * removed that trade: a module calls the request through `ctx.request`
+ * instead of capturing it, so modules are values, and everything computed
+ * from configuration — module order, engines, crossings, the metric
+ * attribute sets below — is computed once.
  */
 export class Pipeline {
   /**
@@ -291,12 +438,44 @@ export class Pipeline {
    * over the whole reached prefix to discover there is nothing to do.
    */
   private readonly anyResponsePhase: boolean;
+  /** Whether {@link run} records module durations and crossings. */
+  private readonly timed: boolean;
+  /** Per module, its `proxy.pipeline.module.duration` attributes — built here, never per request. */
+  private readonly attributes: readonly ModuleAttributes[];
+  /** Index `i` where `modules[i - 1]` and `modules[i]` differ in engine, with the crossing's attributes. */
+  private readonly crossingsAt: readonly { index: number; request: Attributes; response: Attributes }[];
 
   constructor(
     readonly name: string,
     readonly modules: readonly Module[],
+    options: PipelineOptions = {},
   ) {
     this.anyResponsePhase = modules.some((module) => module.hasResponsePhase === true);
+    this.timed = options.metrics ?? pipelineMetricsEnabled();
+    // ⚠ Frozen and shared: the attribute objects a record call is handed are
+    // the same objects on every request, so recording allocates nothing of
+    // ours, and their cardinality is fixed by configuration (routes × modules)
+    // — never by anything a request carries.
+    const moduleAttributes = (module: Module, phase: 'request' | 'response'): Attributes => Object.freeze({
+      route: name, module: module.name, phase, engine: module.engine,
+    });
+    this.attributes = modules.map((module) => ({
+      request: moduleAttributes(module, 'request'),
+      response: moduleAttributes(module, 'response'),
+    }));
+    const crossings: { index: number; request: Attributes; response: Attributes }[] = [];
+    for (let i = 1; i < modules.length; i += 1) {
+      const from = modules[i - 1].engine;
+      const to = modules[i].engine;
+      if (from === to) continue;
+      crossings.push({
+        index: i,
+        request: Object.freeze({ route: name, from_engine: from, to_engine: to, direction: 'request', boundary: 'module' }),
+        // On the way back the context travels the other way across the same boundary.
+        response: Object.freeze({ route: name, from_engine: to, to_engine: from, direction: 'response', boundary: 'module' }),
+      });
+    }
+    this.crossingsAt = crossings;
   }
 
   /**
@@ -307,11 +486,12 @@ export class Pipeline {
    * not three times — which is why this counts CHANGES and not engines.
    */
   crossings(): number {
-    let count = 0;
-    for (let i = 1; i < this.modules.length; i += 1) {
-      if (this.modules[i - 1].engine !== this.modules[i].engine) count += 1;
-    }
-    return count;
+    return this.crossingsAt.length;
+  }
+
+  /** The modules whose host is `node` — what `gatecast-server` would refuse. */
+  nodeModules(): readonly Module[] {
+    return this.modules.filter((module) => module.host === 'node');
   }
 
   /** Render for the startup summary, marking where the boundary is crossed. */
@@ -320,7 +500,8 @@ export class Pipeline {
     let previous: Engine | undefined;
     for (const module of this.modules) {
       const crosses = previous !== undefined && previous !== module.engine;
-      lines.push(`    ${crosses ? '→' : ' '} ${module.name.padEnd(16)} ${module.engine}`);
+      const host = module.host === 'node' ? ' (node)' : '';
+      lines.push(`    ${crosses ? '→' : ' '} ${module.name.padEnd(16)} ${module.engine}${host}`);
       previous = module.engine;
     }
     return lines;
@@ -330,7 +511,14 @@ export class Pipeline {
    * Run the pipeline: request modules in order, then response modules in
    * reverse over the modules that actually RAN.
    */
-  async run(ctx: Context): Promise<Flow> {
+  run(ctx: Context): Promise<Flow> {
+    // ⚠ Two loops, chosen once per compile rather than a branch per module:
+    // the untimed one is the pre-metrics loop exactly, so a proxy with no
+    // MeterProvider pays nothing for the instruments.
+    return this.timed ? this.runTimed(ctx) : this.runUntimed(ctx);
+  }
+
+  private async runUntimed(ctx: Context): Promise<Flow> {
     let reached = 0;
     let outcome: Flow = next;
 
@@ -365,7 +553,7 @@ export class Pipeline {
     // `anyResponsePhase`.
     if (this.anyResponsePhase) {
       for (let i = reached - 1; i >= 0; i -= 1) {
-        const module = this.modules[i];
+        const module = modules[i];
         if (module.hasResponsePhase !== true || module.onResponse === undefined) continue;
         const produced = module.onResponse(ctx);
         const flow = typeof (produced as Promise<Flow>)?.then === 'function' ? await produced : (produced as Flow);
@@ -378,6 +566,70 @@ export class Pipeline {
           outcome = flow;
           materialize(ctx, module, flow);
         }
+      }
+    }
+
+    return outcome;
+  }
+
+  /**
+   * {@link runUntimed}, recording each module's wall time (including its
+   * awaits: a module that does I/O is as slow as its I/O) and each crossing
+   * the request made. Same order, same short circuit, same unwind.
+   */
+  private async runTimed(ctx: Context): Promise<Flow> {
+    const instruments = getInstruments();
+    const duration = instruments.moduleDuration;
+    const attributes = this.attributes;
+    let reached = 0;
+    let outcome: Flow = next;
+
+    const modules = this.modules;
+    try {
+      for (let i = 0; i < modules.length; i += 1) {
+        const module = modules[i];
+        reached += 1;
+        const started = performance.now();
+        let flow: Flow;
+        try {
+          const produced = module.onRequest(ctx);
+          flow = typeof (produced as Promise<Flow>)?.then === 'function' ? await produced : (produced as Flow);
+        } finally {
+          duration.record(performance.now() - started, attributes[i].request);
+        }
+        if (flow.kind !== 'next') {
+          outcome = flow;
+          materialize(ctx, module, flow);
+          break;
+        }
+      }
+
+      if (this.anyResponsePhase) {
+        for (let i = reached - 1; i >= 0; i -= 1) {
+          const module = modules[i];
+          if (module.hasResponsePhase !== true || module.onResponse === undefined) continue;
+          const started = performance.now();
+          let flow: Flow;
+          try {
+            const produced = module.onResponse(ctx);
+            flow = typeof (produced as Promise<Flow>)?.then === 'function' ? await produced : (produced as Flow);
+          } finally {
+            duration.record(performance.now() - started, attributes[i].response);
+          }
+          if (flow.kind !== 'next') {
+            outcome = flow;
+            materialize(ctx, module, flow);
+          }
+        }
+      }
+    } finally {
+      // Only the boundaries the request actually REACHED: a crossing into a
+      // module that never ran was never made. The context comes back across
+      // each one it went out across.
+      const crossings = this.crossingsAt;
+      for (let c = 0; c < crossings.length && crossings[c].index < reached; c += 1) {
+        instruments.pipelineCrossings.add(1, crossings[c].request);
+        instruments.pipelineCrossings.add(1, crossings[c].response);
       }
     }
 

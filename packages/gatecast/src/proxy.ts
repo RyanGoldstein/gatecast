@@ -1,8 +1,12 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { BackendEntry, ProxyConfig } from './config.js';
-import { ProxyHooks, Context } from './hooks.js';
-import { lazyBody, Pipeline } from './module.js';
+import { defaultHooks, HookMask, ProxyHooks, Context } from './hooks.js';
+import { Pipeline, type Module, type RequestHandle, type ResponseParts } from './module.js';
+import type { Principal } from './auth/types.js';
+import type { HttpHeaders } from './http.js';
+import { declaredHost, type NodeModule } from './module-host.js';
+import { getInstruments } from './telemetry.js';
 import { applyForwardedHeaders, forwardedFacts } from './forwarded.js';
 import { applyForwardedClientCert } from './upstream-tls.js';
 import { debug } from './debug.js';
@@ -10,7 +14,7 @@ import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
 import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
-import { authorizeStage, corsStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage } from './stages.js';
+import { authorizeStage, corsStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage, type ResolvedBackend } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
 import { graphqlStage } from './graphql/stage.js';
@@ -94,14 +98,62 @@ export interface ResolvedRoute extends ProxyHooks {
 export type HooksInput = ResolvedRoute | ((req: IncomingMessage) => ResolvedRoute | Promise<ResolvedRoute>);
 
 /**
- * Write a response to the socket — the ONE place that does.
+ * The Node listener's handle to one request — `RequestHandle` over an
+ * `IncomingMessage` and its `ServerResponse`.
  *
- * ⚠ Handed to the pipeline as `ctx.deliver`, so the `respond` stage can send
- * without ever holding `res`. Buffer or stream, never both (see
- * `Context.response`); neither means an empty body.
+ * ⚠ The one per-request object the pipeline's modules reach the request
+ * through. It replaced the closures each stage used to build over `req`: a
+ * module is now compiled once and CALLS this instead. Everything here is
+ * engine-local — a Rust or WASM host supplies its own — which is what keeps
+ * the rest of the Context marshallable.
  */
-function deliverTo(res: ServerResponse): NonNullable<Context['deliver']> {
-  return async (response) => {
+class NodeRequest implements RequestHandle {
+  /** The body, once something asked for or replaced it — the lazy body. */
+  private buffered: Promise<Buffer> | undefined;
+
+  constructor(
+    readonly incoming: IncomingMessage,
+    private readonly res: ServerResponse,
+    private readonly config: ProxyConfig,
+    /** What routing chose, resolved before any module ran (`forward` starts from it). */
+    readonly backend: ResolvedBackend,
+  ) {}
+
+  get url(): string {
+    return this.incoming.url ?? '/';
+  }
+
+  header(name: string): string | undefined {
+    const value = this.incoming.headers[name];
+    return Array.isArray(value) ? value[0] : value;
+  }
+
+  clientAddress(): string | undefined {
+    return this.config.clientAddressOf?.(this.incoming) ?? this.incoming.socket?.remoteAddress;
+  }
+
+  readBody(): Promise<Buffer> {
+    // Cache the PROMISE, not the resolved value: two modules calling body()
+    // concurrently must not start two reads of a stream that can only be
+    // consumed once. (`createLazyBody` / `lazyBody`'s contract.)
+    this.buffered ??= collectBody(this.incoming);
+    return this.buffered;
+  }
+
+  bodyWasRead(): boolean {
+    return this.buffered !== undefined;
+  }
+
+  setBody(body: Buffer): void {
+    this.buffered = Promise.resolve(body);
+  }
+
+  /**
+   * Write a response to the socket — the ONE place that does. Buffer or
+   * stream, never both (see `Context.response`); neither means an empty body.
+   */
+  async deliver(response: ResponseParts): Promise<void> {
+    const res = this.res;
     res.writeHead(response.status, response.headers);
     if (response.trailers !== undefined) {
       if (response.body !== undefined) res.write(response.body);
@@ -114,12 +166,190 @@ function deliverTo(res: ServerResponse): NonNullable<Context['deliver']> {
     } else {
       res.end();
     }
-  };
+  }
 }
 
 /**
+ * The Context the Node listener builds: the data fields, and host calls that
+ * go through the request's handle.
+ *
+ * ⚠ The host calls are METHODS of this class, not closures made per request —
+ * a context is data plus one handle. (A hook that copies the context with a
+ * spread gets the data only; the host calls live on the class.)
+ */
+class RequestContext implements Context {
+  principal?: Principal;
+  response?: ResponseParts;
+  respondedBy?: string;
+  locals?: (string | undefined)[];
+
+  constructor(
+    public method: string,
+    public path: string,
+    public headers: HttpHeaders,
+    public backend: Context['backend'],
+    readonly request: NodeRequest,
+  ) {}
+
+  body(): Promise<Buffer> {
+    return this.request.readBody();
+  }
+
+  bodyWasRead(): boolean {
+    return this.request.bodyWasRead();
+  }
+
+  setBody(body: Buffer): void {
+    this.request.setBody(body);
+  }
+
+  deliver(response: ResponseParts): Promise<void> {
+    return this.request.deliver(response);
+  }
+}
+
+/** What compiling a route's pipeline needs besides the route. */
+export interface PipelineDeps {
+  config: ProxyConfig;
+  authorize: RequestAuthorizer;
+  pathFilter?: PathFilter;
+  forwarderFor: (route: ResolvedRoute) => NativeForwarder | undefined;
+  parsedBackends: Map<string, URL>;
+  /**
+   * Which of the route's modules need Node — `nodeModulesOf` over the raw
+   * handler, which the server has and a `ResolvedRoute` partly does not.
+   * Absent: read from the resolved route (its declared hooks and CORS check).
+   */
+  nodeModules?: (route: ResolvedRoute) => readonly NodeModule[];
+}
+
+/**
+ * The route's modules that need Node, read from a resolved route: its
+ * DECLARED hooks (the mask, when the router computed one) and a CORS check
+ * function. The server passes the full classification (`nodeModulesOf`,
+ * which also sees the router and auth plugins) through `PipelineDeps`.
+ */
+function nodeModulesOfRoute(route: ResolvedRoute): NodeModule[] {
+  const declared = (name: 'onAuthorize' | 'onRequest' | 'onResponse', bit: number) => route.hookMask !== undefined
+    ? (route.hookMask & bit) !== 0
+    : route[name] !== defaultHooks[name];
+  const found: NodeModule[] = [];
+  if (route.cors?.check !== undefined) found.push({ module: 'cors', host: 'node', why: 'origins' });
+  if (declared('onAuthorize', HookMask.AUTHORIZE)) found.push({ module: 'authorize', host: 'node', why: 'onAuthorize' });
+  const hooks = (['onRequest', 'onResponse'] as const).filter((hook) => declared(hook, hook === 'onRequest' ? HookMask.REQUEST : HookMask.RESPONSE)
+    && declaredHost(route[hook]) !== 'portable');
+  if (hooks.length > 0) found.push({ module: 'hooks', host: 'node', why: hooks.join(', ') });
+  return found;
+}
+
+/**
+ * Compile one route's module array. ⚠ The order is the contract — see
+ * `stages.ts` and `module.ts` — and `respond` is FIRST so its response phase
+ * runs LAST.
+ */
+export function compileRoutePipeline(route: ResolvedRoute, deps: PipelineDeps): Pipeline {
+  const { config, pathFilter } = deps;
+  const node = new Set((deps.nodeModules ?? nodeModulesOfRoute)(route).map((m) => m.module));
+  const host = (module: string) => (node.has(module) ? 'node' : 'portable');
+  // `ctx.locals` slots, one per module that keeps a value for a request.
+  let locals = 0;
+  const modules: Module[] = [
+    respondStage,
+    // IP lists before anything else on the route, authentication included.
+    ...(route.ipList ? [ipListStage(route)] : []),
+    // CORS before authentication: a preflight never carries credentials.
+    ...(route.cors ? [corsStage(route.cors, locals++)] : []),
+    authorizeStage(route, deps.authorize, host('authorize')),
+    // Scoped path rules only exist on some deployments; the stage is absent,
+    // not a no-op, when there are none.
+    ...(pathFilter?.hasScopedRules ? [pathFilterStage(route, pathFilter)] : []),
+    // Rate limits after authentication (a `user` key needs the caller),
+    // before anything that costs work.
+    ...(config.limiter?.counts('requests') ? [rateLimitStage(route, config)] : []),
+    // What the CLIENT sent is judged, after authentication and before
+    // hooks: a caller refused there costs no parse, and a hook's own
+    // rewrite is the application's decision.
+    ...(route.graphqlGuard ? [graphqlStage(route.graphqlGuard)] : []),
+    hookStage(route, host('hooks')),
+    // gRPC-Web ⇄ REST, last before the wire: hooks see what the client sent.
+    ...(route.transcode ? [transcodeStage(route.transcode, locals++)] : []),
+    forwardStage(route, config, deps.parsedBackends, deps.forwarderFor(route)),
+  ];
+  return new Pipeline(route.name ?? 'route', modules);
+}
+
+const COMPILE_REASON = {
+  startup: Object.freeze({ reason: 'startup' }),
+  reconfigure: Object.freeze({ reason: 'reconfigure' }),
+} as const;
+const HOST_PORTABLE = Object.freeze({ host: 'portable', engine: 'js' });
+const HOST_NODE = Object.freeze({ host: 'node', engine: 'js' });
+
+/**
+ * Every route's compiled pipeline, looked up per request.
+ *
+ * ⚠ Keyed by the RESOLVED ROUTE object, which the router hands out once per
+ * handler (`resolveRoute` memoizes), so the lookup is one WeakMap read. A
+ * route this table has not seen — a `hooks` function returning a fresh object
+ * per request — is compiled on first sight and kept while that object lives.
+ *
+ * ⚠ {@link compile} builds a whole new table and swaps it in ONE assignment:
+ * a request in flight keeps the pipeline it started with, and the next one
+ * sees only the new table — never half of each.
+ */
+export class PipelineTable {
+  private compiled = new WeakMap<ResolvedRoute, Pipeline>();
+  /** What `proxy.pipeline.modules` holds now, by host — so a swap adjusts it by the difference. */
+  private counted = { portable: 0, node: 0 };
+
+  constructor(private readonly deps: PipelineDeps) {}
+
+  /** The compiled pipeline for a route: the table's, or compiled now. */
+  for(route: ResolvedRoute): Pipeline {
+    let pipeline = this.compiled.get(route);
+    if (pipeline === undefined) {
+      pipeline = compileRoutePipeline(route, this.deps);
+      this.compiled.set(route, pipeline);
+    }
+    return pipeline;
+  }
+
+  /**
+   * Compile every route given, now, and swap the table in one assignment.
+   * Records `proxy.pipeline.compile.duration` and adjusts
+   * `proxy.pipeline.modules`. Returns the pipelines, in the routes' order.
+   */
+  compile(routes: readonly ResolvedRoute[], reason: 'startup' | 'reconfigure'): Pipeline[] {
+    const started = performance.now();
+    const table = new WeakMap<ResolvedRoute, Pipeline>();
+    const pipelines = routes.map((route) => {
+      const pipeline = table.get(route) ?? compileRoutePipeline(route, this.deps);
+      table.set(route, pipeline);
+      return pipeline;
+    });
+    this.compiled = table;
+    const instruments = getInstruments();
+    instruments.pipelineCompileDuration.record(performance.now() - started, COMPILE_REASON[reason]);
+    const counts = { portable: 0, node: 0 };
+    for (const pipeline of new Set(pipelines)) {
+      for (const module of pipeline.modules) counts[module.host === 'node' ? 'node' : 'portable'] += 1;
+    }
+    instruments.pipelineModules.add(counts.portable - this.counted.portable, HOST_PORTABLE);
+    instruments.pipelineModules.add(counts.node - this.counted.node, HOST_NODE);
+    this.counted = counts;
+    return pipelines;
+  }
+}
+
+/** The request handler, with the compiled table it serves from. */
+export type ProxyHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
+  readonly pipelines: PipelineTable;
+};
+
+/**
  * The HTTP request handler: resolve the route, build the context, run the
- * pipeline. The stages themselves are in `stages.ts`.
+ * route's COMPILED pipeline. The stages themselves are in `stages.ts`; the
+ * compiling is {@link compileRoutePipeline}.
  */
 export function createProxyHandler(
   config: ProxyConfig,
@@ -133,10 +363,13 @@ export function createProxyHandler(
    * construction. Absent, every route forwards from JavaScript.
    */
   forwarderFor: (route: ResolvedRoute) => NativeForwarder | undefined = () => undefined,
-) {
+  /** The server's classification of each route's modules — see `PipelineDeps.nodeModules`. */
+  nodeModules?: (route: ResolvedRoute) => readonly NodeModule[],
+): ProxyHandler {
   const parsedBackends = parseBackendUrls(config);
+  const pipelines = new PipelineTable({ config, authorize, pathFilter, forwarderFor, parsedBackends, nodeModules });
 
-  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
       // ⚠ Advertise HTTP/3 ONCE, here, rather than at delivery.
       //
@@ -181,40 +414,15 @@ export function createProxyHandler(
       const initialSpec = route.backend ?? 'default';
       const initialResolved = await resolveBackend(initialSpec, parsedBackends);
 
-      const ctx: Context = {
-        method: req.method ?? 'GET',
+      // `principal` is set by `authorize`, which is what establishes it.
+      const ctx = new RequestContext(
+        req.method ?? 'GET',
         path,
-        headers: { ...forwardHeaders, host: initialResolved?.url.host ?? req.headers.host ?? '' },
-        backend: initialSpec,
-        // `principal` is set by `authorize`, which is what establishes it.
-        ...lazyBody(() => collectBody(req)),
-        deliver: deliverTo(res),
-      };
-
-      // ⚠ `respond` FIRST, so its response phase runs LAST — see `stages.ts`.
-      // Scoped path rules only exist on some deployments; the stage is absent,
-      // not a no-op, when there are none.
-      const stages = [
-        respondStage,
-        // IP lists before anything else on the route, authentication included.
-        ...(route.ipList ? [ipListStage(req, route, config)] : []),
-        // CORS before authentication: a preflight never carries credentials.
-        ...(route.cors ? [corsStage(req, route.cors)] : []),
-        authorizeStage(req, route, authorize),
-        ...(pathFilter?.hasScopedRules ? [pathFilterStage(req, route, pathFilter)] : []),
-        // Rate limits after authentication (a `user` key needs the caller),
-        // before anything that costs work.
-        ...(config.limiter?.counts('requests') ? [rateLimitStage(req, route, config)] : []),
-        // What the CLIENT sent is judged, after authentication and before
-        // hooks: a caller refused there costs no parse, and a hook's own
-        // rewrite is the application's decision.
-        ...(route.graphqlGuard ? [graphqlStage(req, route.graphqlGuard)] : []),
-        hookStage(route),
-        // gRPC-Web ⇄ REST, last before the wire: hooks see what the client sent.
-        ...(route.transcode ? [transcodeStage(req, route.transcode)] : []),
-        forwardStage(req, route, config, { initialSpec, initialResolved, parsedBackends }, forwarderFor(route)),
-      ];
-      await new Pipeline(route.name ?? 'route', stages).run(ctx);
+        { ...forwardHeaders, host: initialResolved?.url.host ?? req.headers.host ?? '' },
+        initialSpec,
+        new NodeRequest(req, res, config, { spec: initialSpec, resolved: initialResolved }),
+      );
+      await pipelines.for(route).run(ctx);
     } catch (err) {
       // Last resort: something threw where no stage could answer for it — a
       // hook, a broken pipeline, the socket during delivery. Same classified
@@ -226,4 +434,5 @@ export function createProxyHandler(
       res.end(failure.body);
     }
   };
+  return Object.assign(handler, { pipelines });
 }

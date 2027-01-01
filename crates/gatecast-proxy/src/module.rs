@@ -32,9 +32,36 @@
 //! becomes an element sitting between `auth` and `forward`. "Does this route
 //! have hooks?" becomes "is there a hook module in its array?"
 //!
-//! LIVE: `forward()` in `lib.rs` builds `[respond, authorize, hooks, forward]`
-//! per request from `stages.rs` and drives it through [`Pipeline::run`] — the
-//! same array, order and provenance rule as `gatecast/src/stages.ts`.
+//! LIVE: `forward()` in `lib.rs` runs the route's COMPILED array (`compiled.rs`)
+//! through [`Pipeline::run`] — the same array, order and provenance rule as
+//! `gatecast/src/stages.ts`.
+//!
+//! ## Compiled once, run per request
+//!
+//! A route's array is built ONCE — when the listener binds, and again on a
+//! reconfigure, which swaps the whole table in one assignment — never per
+//! request. So a module is a request-independent value: it holds only what
+//! the configuration gave it, and everything about one request reaches it
+//! through the [`Context`]:
+//!
+//! - its marshallable DATA — method, path, headers, backend choice,
+//!   principal, response, provenance, and [`Context::locals`], the
+//!   per-request state a module keeps between its two phases (as strings, in
+//!   a slot the compiler assigned it);
+//! - an opaque, engine-local REQUEST HANDLE ([`Context::request`],
+//!   `stages::RequestHandle`) — the host calls: the request body stream, the
+//!   reply slot, the client path, the auth selector, the HTTP client. Never
+//!   marshalled: a module in another engine gets host calls, not the handle.
+//!
+//! Plain data plus explicit host calls, no closures — so the context can be
+//! described as a WIT record later.
+//!
+//! ## Which host a module needs
+//!
+//! Every module is `portable` (context and host calls only — any runtime) or
+//! `node` (it uses Node APIs, so it runs only when gatecast is hosted by Node).
+//! Every module here is Rust, so [`Module::host`] defaults to portable; the
+//! rule and its messages are `gatecast_core::module_host`.
 //!
 //! ## ⚠ No `next()` module
 //!
@@ -57,6 +84,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
+use opentelemetry::KeyValue;
+
+pub use gatecast_core::module_host::Host;
 
 /// Which implementation runs a module.
 ///
@@ -170,6 +200,14 @@ pub struct Context {
     /// set by `forward`, consumed by [`Context::response_body`]. The response
     /// side's `BodySource`, for the same reason the request side has one.
     pub response_source: Option<Arc<dyn BodySource>>,
+    /// The engine-local request handle: the host calls a module makes for
+    /// this request. `None` for a context built without a listener (tests, a
+    /// module driven directly). ⚠ Never marshalled — see the header.
+    pub request: Option<crate::stages::RequestHandle>,
+    /// Per-request module state, by the slot the compiler assigned each
+    /// module that keeps any. Strings, so it marshals. Empty until a module
+    /// sets one — a request no module keeps state for allocates nothing.
+    pub locals: Vec<Option<String>>,
 }
 
 /// The response half of the context.
@@ -217,7 +255,27 @@ impl Context {
             response: None,
             responded_by: None,
             response_source: None,
+            request: None,
+            locals: Vec::new(),
         }
+    }
+
+    /// The state module slot `slot` kept for this request, if any.
+    pub fn local(&self, slot: usize) -> Option<&str> {
+        self.locals.get(slot).and_then(|value| value.as_deref())
+    }
+
+    /// Keep `value` in slot `slot` for this request's response phase.
+    pub fn set_local(&mut self, slot: usize, value: String) {
+        if self.locals.len() <= slot {
+            self.locals.resize(slot + 1, None);
+        }
+        self.locals[slot] = Some(value);
+    }
+
+    /// Take what slot `slot` kept, leaving it empty.
+    pub fn take_local(&mut self, slot: usize) -> Option<String> {
+        self.locals.get_mut(slot).and_then(Option::take)
     }
 
     /// Attach a body that will be read only if a module asks for it.
@@ -311,6 +369,13 @@ pub trait Module: Send + Sync {
     /// decide where marshalling is needed.
     fn engine(&self) -> Engine;
 
+    /// What this module needs from the process hosting gatecast. A Rust
+    /// module reads the context and calls the host through the request
+    /// handle, so it is portable.
+    fn host(&self) -> Host {
+        Host::Portable
+    }
+
     /// Run on the way in WITHOUT allocating a future, when this module can.
     ///
     /// ⚠ `async_trait` desugars to `Box::pin(async move { .. })`, so every
@@ -349,17 +414,87 @@ pub trait Module: Send + Sync {
     }
 }
 
-/// An ordered array of modules, for one route.
+/// A module's `proxy.pipeline.module.duration` attributes, one set per
+/// phase — built when the pipeline is compiled, never per request.
+struct ModuleAttributes {
+    request: [KeyValue; 4],
+    response: [KeyValue; 4],
+}
+
+/// Where `modules[index - 1]` and `modules[index]` differ in engine, with the
+/// crossing's `proxy.pipeline.crossings` attributes.
+struct Crossing {
+    index: usize,
+    request: [KeyValue; 5],
+    response: [KeyValue; 5],
+}
+
+/// An ordered array of modules, for one route — compiled once, run per
+/// request.
 pub struct Pipeline {
     name: String,
     modules: Vec<Arc<dyn Module>>,
+    /// Does ANY module have a response phase? ⇄ TypeScript `anyResponsePhase`.
+    any_response_phase: bool,
+    /// Whether [`Pipeline::run`] records module durations and crossings.
+    timed: bool,
+    attributes: Vec<ModuleAttributes>,
+    crossings_at: Vec<Crossing>,
 }
 
 impl Pipeline {
+    /// Compile `modules` for the route `name`. Records metrics when
+    /// [`crate::telemetry::pipeline_metrics_enabled`] says a meter is there.
     pub fn new(name: impl Into<String>, modules: Vec<Arc<dyn Module>>) -> Self {
+        Self::with_metrics(name, modules, crate::telemetry::pipeline_metrics_enabled(None))
+    }
+
+    /// As [`Pipeline::new`], recording metrics or not as `timed` says.
+    pub fn with_metrics(name: impl Into<String>, modules: Vec<Arc<dyn Module>>, timed: bool) -> Self {
+        let name = name.into();
+        // ⚠ Built here and borrowed by every record call: recording allocates
+        // nothing of ours, and the cardinality is fixed by configuration
+        // (routes × modules) — never by anything a request carries.
+        let attrs = |module: &Arc<dyn Module>, phase: &'static str| {
+            [
+                KeyValue::new("route", name.clone()),
+                KeyValue::new("module", module.name().to_string()),
+                KeyValue::new("phase", phase),
+                KeyValue::new("engine", module.engine().as_str()),
+            ]
+        };
+        let attributes = modules
+            .iter()
+            .map(|module| ModuleAttributes { request: attrs(module, "request"), response: attrs(module, "response") })
+            .collect();
+        let crossing = |from: Engine, to: Engine, direction: &'static str| {
+            [
+                KeyValue::new("route", name.clone()),
+                KeyValue::new("from_engine", from.as_str()),
+                KeyValue::new("to_engine", to.as_str()),
+                KeyValue::new("direction", direction),
+                KeyValue::new("boundary", "module"),
+            ]
+        };
+        let crossings_at = (1..modules.len())
+            .filter(|&i| modules[i - 1].engine() != modules[i].engine())
+            .map(|index| {
+                let (from, to) = (modules[index - 1].engine(), modules[index].engine());
+                Crossing {
+                    index,
+                    request: crossing(from, to, "request"),
+                    // On the way back the context crosses the same boundary the other way.
+                    response: crossing(to, from, "response"),
+                }
+            })
+            .collect();
         Pipeline {
-            name: name.into(),
+            any_response_phase: modules.iter().any(|m| m.has_response_phase()),
+            name,
             modules,
+            timed,
+            attributes,
+            crossings_at,
         }
     }
 
@@ -371,6 +506,11 @@ impl Pipeline {
         &self.modules
     }
 
+    /// Whether [`Pipeline::run`] records metrics.
+    pub fn timed(&self) -> bool {
+        self.timed
+    }
+
     /// How many times a request changes engine.
     ///
     /// ⚠ The number that predicts cost, and the reason the array is the right
@@ -379,10 +519,12 @@ impl Pipeline {
     /// work per cheap module against 243ns (WASM) or 1249ns (napi) per
     /// crossing, this matters more than which engines appear.
     pub fn crossings(&self) -> usize {
-        self.modules
-            .windows(2)
-            .filter(|pair| pair[0].engine() != pair[1].engine())
-            .count()
+        self.crossings_at.len()
+    }
+
+    /// The modules whose host is `node` — what `gatecast-server` refuses.
+    pub fn node_modules(&self) -> Vec<&Arc<dyn Module>> {
+        self.modules.iter().filter(|m| m.host() == Host::Node).collect()
     }
 
     /// Render for the startup summary, marking where the boundary is crossed.
@@ -396,8 +538,9 @@ impl Pipeline {
         let mut previous: Option<Engine> = None;
         for module in &self.modules {
             let crosses = previous.is_some_and(|before| before != module.engine());
+            let host = if module.host() == Host::Node { " (node)" } else { "" };
             lines.push(format!(
-                "    {} {:<16} {}",
+                "    {} {:<16} {}{host}",
                 if crosses { "→" } else { " " },
                 module.name(),
                 module.engine().as_str()
@@ -413,6 +556,16 @@ impl Pipeline {
     /// reverse — but only over the modules that actually RAN, so a short-circuit
     /// does not trigger the cleanup of work that never happened.
     pub async fn run(&self, ctx: &mut Context) -> Flow {
+        // ⚠ Chosen once per compile, not a branch per module: the untimed
+        // loop is the pre-metrics loop exactly.
+        if self.timed {
+            self.run_timed(ctx).await
+        } else {
+            self.run_untimed(ctx).await
+        }
+    }
+
+    async fn run_untimed(&self, ctx: &mut Context) -> Flow {
         let mut reached = 0usize;
         let mut outcome = Flow::Next;
 
@@ -433,6 +586,9 @@ impl Pipeline {
             }
         }
 
+        if !self.any_response_phase {
+            return outcome;
+        }
         // ⚠ `reached`, not `len()`. A module that never ran must not be given a
         // response phase — it has nothing to undo, and calling it would run
         // cleanup for work that was never done.
@@ -451,6 +607,60 @@ impl Pipeline {
                 materialize(ctx, module.name(), &flow);
                 outcome = flow;
             }
+        }
+
+        outcome
+    }
+
+    /// [`Pipeline::run_untimed`], recording each module's wall time (its
+    /// awaits included: a module that does I/O is as slow as its I/O) and
+    /// each crossing the request made. Same order, short circuit and unwind.
+    async fn run_timed(&self, ctx: &mut Context) -> Flow {
+        let instruments = crate::telemetry::instruments();
+        let duration = &instruments.module_duration;
+        let mut reached = 0usize;
+        let mut outcome = Flow::Next;
+
+        for (i, module) in self.modules.iter().enumerate() {
+            reached += 1;
+            let started = std::time::Instant::now();
+            let flow = match module.on_request_sync(ctx) {
+                Some(flow) => flow,
+                None => module.on_request(ctx).await,
+            };
+            duration.record(crate::telemetry::ms_since(started), &self.attributes[i].request);
+            match flow {
+                Flow::Next => continue,
+                other => {
+                    materialize(ctx, module.name(), &other);
+                    outcome = other;
+                    break;
+                }
+            }
+        }
+
+        if self.any_response_phase {
+            for i in (0..reached).rev() {
+                let module = &self.modules[i];
+                if !module.has_response_phase() {
+                    continue;
+                }
+                let started = std::time::Instant::now();
+                let flow = module.on_response(ctx).await;
+                duration.record(crate::telemetry::ms_since(started), &self.attributes[i].response);
+                if !matches!(flow, Flow::Next) {
+                    materialize(ctx, module.name(), &flow);
+                    outcome = flow;
+                }
+            }
+        }
+
+        // Only the boundaries the request REACHED: a crossing into a module
+        // that never ran was never made. The context comes back across each
+        // one it went out across.
+        for crossing in self.crossings_at.iter().take_while(|c| c.index < reached) {
+            instruments.pipeline_crossings.add(1, &crossing.request);
+            instruments.pipeline_crossings.add(1, &crossing.response);
         }
 
         outcome

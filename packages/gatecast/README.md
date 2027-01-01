@@ -675,6 +675,15 @@ It is deliberately not called a *listener* or a *server*: two surfaces may share
 port and differ only by prefix, so neither name would be true. A surface names the
 way in, not the socket.
 
+**Asked for on the wrong port.** A control endpoint that another port's surface
+hosts answers **404** on this one (`POST /_/publish` on the public port, when the
+internal surface hosts `publish`), in both runtimes; it is not passed to the
+routes. A control path that no surface hosts at all is forwarded to the routes
+like any other path, and the startup warning says so. `publish` is derived whenever
+a pub-sub transport runs, including one chosen by automatic selection (a Redis URL
+and no transport named), so such a deployment has it on its trusted surface. Held to
+`test/fixtures/control-hosts.json`.
+
 ### Why not just frontend and backend
 
 The previous model had a fixed pair, and it welded `publish` to `callback`. That
@@ -786,7 +795,7 @@ startServer({
 
 `tls` falls back to `TLS_CERT` / `TLS_KEY` / `TLS_CLIENT_CA` from the environment, and the certificate files are re-read every five minutes, so a rotated Secret takes effect without a restart. With a client CA, the `mtls` auth method identifies callers by certificate (see [Authentication Plugins](#authentication-plugins)).
 
-HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it with `Alt-Svc` on its HTTP/1.1 and HTTP/2 responses, so a browser discovers and upgrades on its own; `listener.http3Port` sets the UDP port (default: the TCP port — same number, different protocol); `listener.http3BindPort` binds a different one when a load balancer maps ports. Requests over HTTP/3 go through the same routes, path policy and authentication as TCP ones, including WebSockets (RFC 9220). Upstream, the gateway also upgrades to HTTP/3 for backends that advertise it. A renewed certificate (the files changing, as cert-manager renews them) reaches the QUIC listener as it reaches TCP. Behind an AWS Network Load Balancer's QUIC or TCP_QUIC listener, see `docs/HTTP3.md`.
+HTTP/3 requires TLS — there is no plaintext QUIC. The gateway advertises it with `Alt-Svc` on its HTTP/1.1 and HTTP/2 responses, so a browser discovers and upgrades on its own; `listener.http3Port` is the UDP port advertised in `Alt-Svc` (default 443) and bound; `listener.http3BindPort` binds a different one when a load balancer maps ports (default: `http3Port`, else the TCP port). `docs/HTTP3.md` has the table. Requests over HTTP/3 go through the same routes, path policy and authentication as TCP ones, including WebSockets (RFC 9220). Upstream, the gateway also upgrades to HTTP/3 for backends that advertise it. A renewed certificate (the files changing, as cert-manager renews them) reaches the QUIC listener as it reaches TCP. Behind an AWS Network Load Balancer's QUIC or TCP_QUIC listener, see `docs/HTTP3.md`.
 
 ## Runtime Reconfiguration
 

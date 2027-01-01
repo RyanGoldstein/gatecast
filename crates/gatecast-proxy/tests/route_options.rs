@@ -216,6 +216,9 @@ async fn start() -> SocketAddr {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     tokio::spawn(async move {
         if let Err(err) = start_server(options, std::future::pending::<()>()).await {

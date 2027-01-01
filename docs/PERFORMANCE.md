@@ -69,6 +69,34 @@ In-flight latency in milliseconds, overhead over `direct` in brackets:
 - **A route served by the native listener costs what the Rust standalone costs**, within run-to-run noise, and is level with or slightly faster than all-JavaScript at the median. On an otherwise idle loopback the latency gain is small; what it buys is that those requests never enter the JavaScript event loop, which matters when that loop is also running hooks, messaging and telemetry.
 - **Handing a request over costs about 0.2–0.4 ms at the median** on top of all-JavaScript — the head and body crossing as data, and the response coming back. Routes with hooks pay it; plain routes do not. A deployment whose traffic is mostly hooked or messaging gains nothing from the native listener and should leave it off.
 
+## The module pipeline — 2026-12-31
+
+What one routed request costs in each runtime's own code when routes are compiled once (`docs/MODULES.md`), against the same code building the array per request (gatecast main `9442f74`). There is no network: a hook answers. Same machine, Node 22.23.4, release builds. Each figure is the median of five runs (TypeScript 200,000 requests per run, Rust 300,000).
+
+```bash
+npm run build -w gatecast
+node packages/gatecast/bench/request-path-loop.mjs
+GATECAST_BENCH_METRICS=1 node packages/gatecast/bench/request-path-loop.mjs
+GATECAST_BENCH_METRICS=1 GATECAST_BENCH_UNTIMED=1 node packages/gatecast/bench/request-path-loop.mjs
+cargo bench -p gatecast-proxy --bench request_path
+GATECAST_BENCH_UNTIMED=1 cargo bench -p gatecast-proxy --bench request_path
+GATECAST_BENCH_METRICS=1 cargo bench -p gatecast-proxy --bench request_path
+```
+
+ns per request:
+
+| Runtime · route | Per request (before) | Compiled, no meter | Compiled, meter, module timing off | Compiled, meter, module timing on |
+|---|---|---|---|---|
+| TypeScript · authorize·hooks·forward | 1,496 (2,422 with a meter) | 1,154–1,170 | 1,565–1,614 | 4,262–4,314 |
+| TypeScript · cors·authorize·hooks·forward | 2,208 (2,978 with a meter) | 1,582–1,616 | 2,084–2,102 | 5,840–5,920 |
+| Rust · hooks·forward | 2,698 (2,859 with a meter) | 2,367 (untimed), 2,501 (timed, no-op meter) | — | 2,985 |
+| Rust · cors·hooks·forward | 3,862 (4,100 with a meter) | 3,217 (untimed), 3,346 (timed, no-op meter) | — | 3,982 |
+
+- **Compiling once is faster in both runtimes.** With no meter, TypeScript is 22–28% faster and Rust 12–17% faster. Nothing regressed.
+- **Rust module timing is cheap.** The pair of `Instant::now()` calls and the precomputed records add about 130 ns against a no-op meter and about 600–750 ns against an SDK meter, for 4–6 records a request.
+- **TypeScript module timing costs what the OpenTelemetry JS SDK costs.** Each `record` takes about 460 ns in SDK 1.30 (attribute hashing and a timestamp); our part is a `performance.now()` pair, about 25 ns each. A request through five or six modules records five to seven points, about 2.7–3.8 µs. An operator who wants the other instruments without the per-module ones calls `setPipelineMetrics(false)`.
+- **The controller itself did not change** (`cargo bench --bench pipeline`, untimed): 5.4 ns per module on the sync path (5.9 before) and 24.7 ns on the async path (22.7 before). Timed against a no-op meter, it is about 33 and 48 ns per module.
+
 ## Limits
 
 One machine, everything colocated, loopback, no TLS, small responses, no hooks or authentication, two runs. It ranks the setups; it does not predict production latency, where the network and the backend dominate. Numbers from a dedicated load host, with TLS and realistic bodies, should replace these before anyone sizes capacity on them.

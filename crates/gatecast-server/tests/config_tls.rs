@@ -148,3 +148,30 @@ fn tcp_false_with_client_certificates_refuses_to_start() {
     let (path, _, _scratch) = config("mtls", free_port(), |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": h3, "tcp": false, "clientCa": [cert] }));
     exits_with_2(&path);
 }
+
+#[test]
+fn http3_bind_port_is_bound_while_http3_port_is_only_advertised() {
+    // TypeScript's `http3BindPort` / `http3Port`: behind a load balancer that
+    // maps 4433 to this pod's port, the pod binds its own and tells clients 4433.
+    let port = free_port();
+    let bind = free_udp_port();
+    // A backend that answers, so the reply is a proxied 200.
+    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    let backend_port = backend.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in backend.incoming().flatten() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+        }
+    });
+    let (path, _, _scratch) = config("bind-port", port, |cert, key| serde_json::json!({ "cert": cert, "key": key, "http3Port": 4433, "http3BindPort": bind, "tcp": false }));
+    let body = std::fs::read_to_string(&path).unwrap().replace("127.0.0.1:9", &format!("127.0.0.1:{backend_port}"));
+    std::fs::write(&path, body).unwrap();
+    let _server = spawn(&path);
+    wait_listening(port);
+    let reply = plain_get(port).to_ascii_lowercase();
+    assert!(reply.starts_with("http/1.1 200"), "{reply}");
+    assert!(reply.contains("alt-svc: h3=\":4433\""), "{reply}");
+    assert!(UdpSocket::bind(("::", bind)).is_err(), "udp/{bind} is bound by the QUIC listener");
+}

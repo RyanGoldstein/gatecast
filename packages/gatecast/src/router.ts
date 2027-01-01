@@ -175,11 +175,42 @@ function matchHeaders(matcher: HeaderMatcher, req: IncomingMessage): boolean {
   return true;
 }
 
+/** One handler's resolved route, with what it was built from that can change after startup. */
+interface Resolved {
+  route: ResolvedRoute;
+  transcode: ReturnType<typeof routeTranscode>;
+  graphql: ReturnType<typeof routeGraphql>;
+  options: ReturnType<typeof routeOptions>;
+}
+const resolvedRoutes = new WeakMap<RouteHandler, Resolved>();
+
 /**
  * Resolve a `RouteHandler` to a `ResolvedRoute`,
  * falling back to defaults for any omitted hooks and carrying the backend name.
+ *
+ * ⚠ ONE object per handler, not one per request. The compiled pipelines are
+ * keyed by this object (`PipelineTable` in `proxy.ts`), so a fresh one per
+ * request would recompile the route for every request. It is rebuilt only when
+ * something it carries was compiled again since (startup sets a route's
+ * transcoding engine after the router exists) — three WeakMap reads, the same
+ * ones building it costs.
  */
 export function resolveRoute(handler: RouteHandler): ResolvedRoute {
+  const known = resolvedRoutes.get(handler);
+  const transcode = routeTranscode(handler);
+  const graphql = routeGraphql(handler);
+  const options = routeOptions(handler);
+  if (known !== undefined && known.transcode === transcode && known.graphql === graphql && known.options === options) {
+    return known.route;
+  }
+  const route = buildResolvedRoute(handler);
+  // Keyed by what it was built FROM: `compiledOptions` may compile options on
+  // first sight, so read them again.
+  resolvedRoutes.set(handler, { route, transcode, graphql: routeGraphql(handler), options: routeOptions(handler) });
+  return route;
+}
+
+function buildResolvedRoute(handler: RouteHandler): ResolvedRoute {
   return {
     onAuthorize: handler.onAuthorize ?? defaultHooks.onAuthorize,
     onRequest: handler.onRequest ?? defaultHooks.onRequest,

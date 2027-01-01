@@ -62,7 +62,10 @@
 //! ⚠ Malformed policy configuration REFUSES TO START. A proxy that silently
 //! dropped an unparseable `DENY_PATHS` would come up green with the rule gone,
 //! and that rule is the kill switch.
-//!   H3_PORT          UDP listener port for HTTP/3. Requires TLS_CERT/TLS_KEY.
+//!   H3_PORT          UDP port for HTTP/3: advertised in Alt-Svc, and bound
+//!                    unless H3_BIND_PORT is set. Requires TLS_CERT/TLS_KEY.
+//!   H3_BIND_PORT     UDP port bound when a load balancer maps ports (H3_PORT
+//!                    is then only advertised) — TypeScript's `http3BindPort`.
 //!   QUIC_SERVER_ID   Behind an AWS NLB's QUIC listener: the target's server ID
 //!                    (base64 or 0x + 16 hex); AWS_LBC_QUIC_SERVER_ID (set by the
 //!                    AWS Load Balancer Controller) when this is unset.
@@ -73,8 +76,16 @@
 //!                    default — TCP usually sits behind a TLS-terminating load
 //!                    balancer. Without it they secure only QUIC.
 //!   ALT_SVC_MAX_AGE  seconds clients may cache the H3 advertisement (86400)
+//!   STUN_PORT        a STUN listener (RFC 5389 Binding) on this UDP port
+//!   STRIP_PREFIX     a path prefix removed before forwarding
+//!
+//! Telemetry, in both modes (`src/telemetry.rs`): OTLP/HTTP export when
+//! OTEL_EXPORTER_OTLP_ENDPOINT (or …_METRICS_ENDPOINT / …_TRACES_ENDPOINT) is
+//! set, with OTEL_EXPORTER_OTLP_HEADERS, OTEL_METRIC_EXPORT_INTERVAL and
+//! OTEL_SERVICE_NAME; off otherwise. Startup says which.
 
 mod config;
+mod telemetry;
 
 use std::sync::Arc;
 
@@ -287,6 +298,29 @@ fn control_plane(
     std::sync::Arc::new(plane)
 }
 
+/// The engine rule (`gatecast_core::module_host`): a route with a module that
+/// uses Node APIs runs only when gatecast runs under Node. This server has no
+/// Node to hand it to, so it REFUSES TO START, naming every such module and its
+/// route — rather than answering the route 501 per request, or serving it
+/// with the module skipped.
+fn refuse_node_modules(routes: &[gatecast_core::route::Route]) {
+    let refusals: Vec<String> = routes
+        .iter()
+        .flat_map(|route| {
+            gatecast_core::module_host::node_modules(route)
+                .into_iter()
+                .map(move |m| gatecast_core::module_host::node_module_refusal(&route.name, &m.module, &m.why))
+        })
+        .collect();
+    if refusals.is_empty() {
+        return;
+    }
+    for why in &refusals {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+    }
+    std::process::exit(2);
+}
+
 /// Webhook intake from either startup path (`WEBHOOKS` JSON, or the file's
 /// `webhooks`). Refuses to start on one that cannot work: gatecast-server has no
 /// app to hand a webhook to, so it needs a `topic`, and a control plane to
@@ -341,54 +375,46 @@ fn peer_mesh_config(
     }))
 }
 
-/// Serve STUN (RFC 5389 Binding) on UDP. Exits on a bind failure: the config
-/// ASKED for it, and clients given a dead `stun:` URL fail quietly.
+/// Serve STUN (RFC 5389 Binding) on UDP (`gatecast_proxy::stun`). Exits on a
+/// bind failure: the config ASKED for it, and clients given a dead `stun:` URL
+/// fail quietly. Serves for the life of the process.
 async fn start_stun(port: u16, host: &str) {
-    let addr = format!("{host}:{port}");
-    let socket = match tokio::net::UdpSocket::bind(&addr).await {
-        Ok(socket) => socket,
+    let options = gatecast_proxy::stun::StunOptions { port, host: Some(host.to_string()) };
+    match gatecast_proxy::stun::start(&options).await {
+        Ok(server) => {
+            gatecast_core::dp_info!("gatecast-server: STUN listening on udp/{}", server.port());
+            std::mem::forget(server);
+        }
         Err(err) => {
-            gatecast_core::dp_error!("gatecast-server: STUN failed to bind udp {addr}: {err}");
+            gatecast_core::dp_error!("gatecast-server: STUN failed to bind udp {host}:{port}: {err}");
             std::process::exit(2);
         }
-    };
-    let bound = socket.local_addr().map(|a| a.port()).unwrap_or(port);
-    gatecast_core::dp_info!("gatecast-server: STUN listening on udp/{bound}");
-    tokio::spawn(async move {
-        let mut buf = [0u8; 1500];
-        loop {
-            let (len, from) = match socket.recv_from(&mut buf).await {
-                Ok(received) => received,
-                // One datagram's trouble (an ICMP-driven error), not the socket's end.
-                Err(err) => {
-                    gatecast_core::dp_debug!("[stun] socket error: {err}");
-                    continue;
-                }
-            };
-            let outcome = match gatecast_core::stun::binding_response(&buf[..len], from.ip(), from.port()) {
-                Some(response) => {
-                    // One datagram's failure (an ICMP-driven error) concerns that
-                    // datagram only.
-                    if let Err(err) = socket.send_to(&response, from).await {
-                        gatecast_core::dp_debug!("[stun] send to {}:{} failed: {err}", from.ip(), from.port());
-                    }
-                    "answered"
-                }
-                None => "ignored",
-            };
-            gatecast_proxy::telemetry::instruments()
-                .stun_requests
-                .add(1, &[gatecast_proxy::telemetry::Attribute::new("outcome", outcome)]);
-        }
-    });
+    }
 }
 
 #[tokio::main]
 async fn main() {
+    // rustls 0.23 refuses to build a config until a provider is installed —
+    // before the OTLP client below builds one.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    // OTLP export from the standard OpenTelemetry variables (telemetry.rs),
+    // installed before anything records.
+    let telemetry = telemetry::setup(&env, env!("CARGO_PKG_VERSION"));
+    gatecast_core::dp_info!("{}", telemetry.summary());
+    // Modules are timed only when metrics are exported: with no MeterProvider
+    // the compiled pipelines take the untimed loop, since timing modules for a
+    // no-op meter would cost every request for nothing.
+    gatecast_proxy::telemetry::set_pipeline_metrics(telemetry.metrics.is_some());
+    run().await;
+    // Flushed AFTER the drain, so the last window is exported. Blocking, and
+    // its exports need this runtime — hence a blocking thread, awaited.
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+}
+
+async fn run() {
     // rustls 0.23 refuses to build a config until a provider is installed, and
     // the failure surfaces at first use rather than at startup.
     let _ = rustls::crypto::ring::default_provider().install_default();
-
     // The debug lines, by the same switch as TypeScript: `NODE_DEBUG=gatecast`
     // (a comma- or space-separated list; `*` is everything).
     gatecast_core::log::set_debug(env("NODE_DEBUG").is_some_and(|list| {
@@ -505,6 +531,8 @@ async fn main() {
                 }
             }
         }
+
+        refuse_node_modules(policy.router.routes());
 
         // Said out loud, because "no routes" and "routes I could not parse" look
         // identical from outside and only one of them started on purpose.
@@ -738,7 +766,11 @@ async fn main() {
                     None => (env("AWS_LBC_QUIC_SERVER_ID"), "AWS_LBC_QUIC_SERVER_ID"),
                 };
                 let rotation = env("QUIC_CONFIG_ROTATION").and_then(|v| v.trim().parse::<u8>().ok());
-                match Http3Server::bind_any_with(h3_port, certs, key, quic_options(id.as_deref(), rotation, source)) {
+                // H3_BIND_PORT: the port bound when a load balancer maps
+                // ports; H3_PORT is then only advertised (TypeScript's
+                // `http3BindPort` / `http3Port`).
+                let bind = env("H3_BIND_PORT").and_then(|v| v.trim().parse::<u16>().ok()).unwrap_or(h3_port);
+                match Http3Server::bind_any_with(bind, certs, key, quic_options(id.as_deref(), rotation, source)) {
                     Ok(server) => {
                         let bound = server.local_addr();
                         if let (Some(cert), Some(key)) = (env("TLS_CERT"), env("TLS_KEY")) {
@@ -751,8 +783,11 @@ async fn main() {
                         // Served once the TCP listener's configuration is
                         // final, and with THAT configuration (see below).
                         pending_h3 = Some(server);
-                        h3_started = Some(bound.port());
-                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}", bound.port());
+                        // Advertised: H3_PORT with a bind port of its own,
+                        // else what was bound (port 0 binds an ephemeral one).
+                        let advertised = if bind == h3_port { bound.port() } else { h3_port };
+                        h3_started = Some(advertised);
+                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}, advertised in Alt-Svc as :{advertised}", bound.port());
                     }
                     Err(err) => gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind: {err}"),
                 }
@@ -868,6 +903,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                 std::process::exit(2);
             }
         };
+        refuse_node_modules(&routes);
         // `transcode` on a route: compiled HERE, before anything listens — a
         // spec that does not compile refuses the start, naming the route.
         // `graphql` on a route: checked HERE too (`docs/GRAPHQL.md`).
@@ -1281,7 +1317,10 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         match parse_tls(&gatecast_proxy::tls::read_pem(&tls.cert).unwrap_or_default(), &gatecast_proxy::tls::read_pem(&tls.key).unwrap_or_default(), "tls.cert") {
             Some((certs, key)) => {
                 let h3_port = tls.http3_port.expect("filtered above");
-                match Http3Server::bind_any_with(h3_port, certs, key, quic_options(tls.quic_server_id.as_deref(), tls.quic_config_rotation, "tls.quicServerId")) {
+                // `http3BindPort`: bound when a load balancer maps ports;
+                // `http3Port` is then only advertised. ⇄ TypeScript.
+                let bind = tls.http3_bind_port.unwrap_or(h3_port);
+                match Http3Server::bind_any_with(bind, certs, key, quic_options(tls.quic_server_id.as_deref(), tls.quic_config_rotation, "tls.quicServerId")) {
                     Ok(h3) => {
                         let bound = h3.local_addr();
                         follow_renewals(proxy.tls_reload.as_ref(), &tls.cert, &tls.key, &h3);
@@ -1308,15 +1347,16 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                         // listener that is never advertised is a listener that
                         // is never found. The env path set both; the config
                         // path silently did not.
-                        proxy.advertise_h3_port = Some(bound.port());
+                        let advertised = if bind == h3_port { bound.port() } else { h3_port };
+                        proxy.advertise_h3_port = Some(advertised);
                         proxy.alt_svc_max_age = tls.alt_svc_max_age;
-                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}", bound.port());
+                        gatecast_core::dp_info!("gatecast-server: HTTP/3 listening on udp/{}, advertised in Alt-Svc as :{advertised}", bound.port());
                     }
                     Err(err) => {
                         // ⚠ Fatal, not a warning. The config ASKED for HTTP/3;
                         // carrying on would advertise Alt-Svc for a listener
                         // that is not there, sending clients somewhere dead.
-                        gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind udp/{h3_port}: {err}");
+                        gatecast_core::dp_error!("gatecast-server: HTTP/3 failed to bind udp/{bind}: {err}");
                         std::process::exit(2);
                     }
                 }
@@ -1475,11 +1515,9 @@ fn log_policy_summary(proxy: &gatecast_proxy::ProxyConfig, port: u16, pubsub: bo
     let runtime = vec![
         "  engine: native (gatecast-server)".to_string(),
         describe_tls(proxy),
-        // Honest about the binary: it installs no OpenTelemetry SDK, so the
-        // instruments record against the global no-op providers.
-        "  telemetry: NO SDK REGISTERED — every metric and span is a no-op and NOTHING is \
-         exported (gatecast-server installs no MeterProvider or TracerProvider)"
-            .to_string(),
+        // Honest about the binary: without the OTLP variables it installs no
+        // SDK, and the instruments record against the no-op providers.
+        telemetry::summary_line(),
     ];
     let mut data = SummaryData::from_policy(
         proxy.policy.as_deref(),

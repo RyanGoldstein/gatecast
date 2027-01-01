@@ -113,6 +113,10 @@ pub struct ControlPlane {
     leader_tx: tokio::sync::broadcast::Sender<crate::leadership::LeaderChange>,
     /// Presence (docs/PRESENCE.md), when a route asks for it.
     presence: std::sync::OnceLock<Arc<crate::presence::Presence>>,
+    /// This plane, weakly — what a hook's `ConnectionInfo::subscribe` reaches.
+    /// Set the first time the plane is used through its `Arc` (a connection
+    /// admitted or connected).
+    me: std::sync::OnceLock<std::sync::Weak<ControlPlane>>,
 }
 
 /// A server-side topic handler: called with the topic and the message as
@@ -394,7 +398,13 @@ impl ControlPlane {
             leadership: std::sync::OnceLock::new(),
             leader_tx: tokio::sync::broadcast::channel(256).0,
             presence: std::sync::OnceLock::new(),
+            me: std::sync::OnceLock::new(),
         }
+    }
+
+    /// This plane, weakly, for the `ConnectionInfo`s hooks receive.
+    fn weak_self(&self) -> std::sync::Weak<ControlPlane> {
+        self.me.get().cloned().unwrap_or_default()
     }
 
     // ── Presence (docs/PRESENCE.md) ──────────────────────────────────────
@@ -528,12 +538,7 @@ impl ControlPlane {
     fn connection_info(&self, id: &str) -> Option<ConnectionInfo> {
         let inner = self.inner.lock().expect("control plane lock");
         let meta = inner.meta.get(id)?;
-        Some(ConnectionInfo {
-            connection_id: id.to_string(),
-            callback_url: self.callback_url(&meta.callback_base, id),
-            principal: meta.principal.clone(),
-            headers: meta.headers.clone(),
-        })
+        Some(ConnectionInfo::new(id, self.callback_url(&meta.callback_base, id), meta.principal.clone(), meta.headers.clone()).with_plane(self.weak_self()))
     }
 
     /// Run a server hook off the request path.
@@ -925,6 +930,7 @@ impl ControlPlane {
         transport: Transport,
         admission: Admission,
     ) -> mpsc::UnboundedReceiver<Bytes> {
+        let _ = self.me.set(Arc::downgrade(self));
         let rx = self.open_with(id.clone(), transport, admission);
         self.arm_expiry(&id);
         rx
@@ -933,6 +939,7 @@ impl ControlPlane {
     /// `on_connected`, fire-and-forget — after the connection details are sent,
     /// as in TypeScript.
     pub fn connected(self: &Arc<Self>, id: &str) {
+        let _ = self.me.set(Arc::downgrade(self));
         let route = self.hook_info(id);
         let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
         if route.is_none() && server.is_none() {
@@ -955,12 +962,7 @@ impl ControlPlane {
         let handler = meta.handler.clone()?;
         Some((
             handler,
-            ConnectionInfo {
-                connection_id: id.to_string(),
-                callback_url: self.callback_url(&meta.callback_base, id),
-                principal: meta.principal.clone(),
-                headers: meta.headers.clone(),
-            },
+            ConnectionInfo::new(id, self.callback_url(&meta.callback_base, id), meta.principal.clone(), meta.headers.clone()).with_plane(self.weak_self()),
         ))
     }
 
@@ -1774,7 +1776,7 @@ impl ControlPlane {
         removed
     }
 
-    fn exists(&self, id: &str) -> bool {
+    pub(crate) fn exists(&self, id: &str) -> bool {
         self.inner.lock().expect("control plane lock").meta.contains_key(id)
     }
 

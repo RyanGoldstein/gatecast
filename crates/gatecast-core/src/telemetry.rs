@@ -314,6 +314,44 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         description: "Wall time inside one pipeline stage, in milliseconds",
         unit: Some("ms"),
     },
+    // The module pipeline (docs/MODULES.md §Metrics). Every attribute set is
+    // built when a route is compiled, so cardinality is bounded by
+    // configuration (routes × modules × engines), never by a request.
+    InstrumentSpec {
+        key: "moduleDuration",
+        name: "proxy.pipeline.module.duration",
+        kind: Kind::Histogram,
+        description: "Wall time inside one module of a route pipeline, in milliseconds, by route, module, phase and engine",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pipelineCrossings",
+        name: "proxy.pipeline.crossings",
+        kind: Kind::Counter,
+        description: "Engine boundaries crossed by a request context, by route, from_engine, to_engine, direction and boundary (module, listener)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "crossingDuration",
+        name: "proxy.pipeline.crossing.duration",
+        kind: Kind::Histogram,
+        description: "Time spent marshalling across an engine boundary, in milliseconds, by route, engines, direction, boundary and step",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pipelineCompileDuration",
+        name: "proxy.pipeline.compile.duration",
+        kind: Kind::Histogram,
+        description: "Time to compile every route pipeline, in milliseconds, by reason (startup, reconfigure)",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pipelineModules",
+        name: "proxy.pipeline.modules",
+        kind: Kind::UpDownCounter,
+        description: "Modules in the compiled route pipelines, by host (portable, node) and the engine whose controller compiled them (js, native)",
+        unit: None,
+    },
 ];
 
 /// The instrument with this TypeScript key.
@@ -380,7 +418,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 39);
+        assert_eq!(INSTRUMENTS.len(), 44);
     }
 
     #[test]

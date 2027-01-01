@@ -2,6 +2,22 @@
 
 How a gateway serves HTTP/3 is in the package README ("HTTP/3") and `docs/NATIVE-LISTENER.md`. This page covers running behind a load balancer that passes QUIC through.
 
+## The bound port and the advertised port
+
+Two numbers, which may differ when a load balancer maps ports:
+
+| | TypeScript `listener` | Rust `ServerOptions.http3` (`Http3Settings`) | `gatecast-server` config / env | Default |
+|---|---|---|---|---|
+| Advertised in `Alt-Svc` (`h3=":<port>"`) | `http3Port` | `port` | `tls.http3Port` / `H3_PORT` | 443 (a warning when the TCP port isn't 443) |
+| Bound for UDP | `http3BindPort` | `bind_port` | `tls.http3BindPort` / `H3_BIND_PORT` | the advertised port when it is set, else the TCP port |
+| `Alt-Svc` `ma=` | `altSvcMaxAge` | `alt_svc_max_age` | `tls.altSvcMaxAge` / `ALT_SVC_MAX_AGE` | 86400 |
+
+So `http3Port` alone is bound **and** advertised: the port clients are told is the one served. Set `http3BindPort` only when the load balancer listens on one port (the advertised one) and forwards to another. The startup line names both: `HTTP/3 listening on udp/<bound>, advertised in Alt-Svc as :<advertised>`.
+
+⚠ Before this release, TypeScript bound `http3BindPort`, else the TCP port, ignoring `http3Port`: a gateway given only `http3Port` advertised a port it did not listen on, and browsers' HTTP/3 attempts failed back to TCP. `gatecast-server` already bound `H3_PORT`.
+
+**Rust, embedded.** `gatecast_proxy::handler::start_server` serves HTTP/3 when `ServerOptions.http3` is set (the `http3` feature; TLS material is required, else it refuses to start). `Http3Settings { port, bind_port, alt_svc_max_age, quic_server_id, quic_config_rotation }` take the TypeScript meanings above and below; the QUIC listener follows certificate renewals as TCP does and drains with the rest of the server. Pinned by `crates/gatecast-proxy/tests/start_server_listeners.rs`, `crates/gatecast-server/tests/config_tls.rs` and `packages/gatecast/test/alt-svc.test.ts` ("the bound port").
+
 ## Behind an AWS NLB
 
 An AWS Network Load Balancer's `QUIC` or `TCP_QUIC` listener passes QUIC through to its targets without decrypting it. `TCP_QUIC` carries HTTPS on TCP 443 and QUIC on UDP 443 with one listener. So the gateway terminates TLS itself for both, on one port (`tls`, plus `listener.http3`, with UDP on the TCP port's number). It routes each QUIC packet by the **server ID** inside its destination connection ID. With `listener.quicServerId`, every connection ID the gateway issues carries that ID in the layout the NLB reads:

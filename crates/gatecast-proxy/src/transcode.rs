@@ -142,14 +142,36 @@ fn fail(wire: Wire, code: GrpcStatus, text: &str) -> Flow {
 }
 
 /// The pipeline stage: gRPC in → REST to the backend → gRPC out.
+///
+/// The call being transcoded is kept for the response phase in the context's
+/// `locals` — `"<wire> <path>"`, the rule found again by its path — in the
+/// slot the compiler gave this module. ⇄ TypeScript `transcodeStage`.
 pub struct TranscodeModule {
     transcode: std::sync::Arc<RouteTranscode>,
-    call: std::sync::Mutex<Option<(HttpRule, Wire)>>,
+    local: usize,
 }
 
 impl TranscodeModule {
-    pub fn new(transcode: std::sync::Arc<RouteTranscode>) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(TranscodeModule { transcode, call: std::sync::Mutex::new(None) })
+    pub fn new(transcode: std::sync::Arc<RouteTranscode>, local: usize) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(TranscodeModule { transcode, local })
+    }
+}
+
+/// `wire` as the word kept in `locals`, and back.
+fn wire_word(wire: Wire) -> &'static str {
+    match wire {
+        Wire::Native => "native",
+        Wire::Web(GrpcWebEncoding::Binary) => "web",
+        Wire::Web(GrpcWebEncoding::Text) => "web-text",
+    }
+}
+
+fn wire_from_word(word: &str) -> Option<Wire> {
+    match word {
+        "native" => Some(Wire::Native),
+        "web" => Some(Wire::Web(GrpcWebEncoding::Binary)),
+        "web-text" => Some(Wire::Web(GrpcWebEncoding::Text)),
+        _ => None,
     }
 }
 
@@ -203,14 +225,14 @@ impl Module for TranscodeModule {
         ctx.headers.insert(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         ctx.headers.insert(http::header::ACCEPT, HeaderValue::from_static("application/json"));
         ctx.set_body(body.map(|b| Bytes::from(b.to_string())).unwrap_or_default());
-        if let Ok(mut slot) = self.call.lock() {
-            *slot = Some((rule, wire));
-        }
+        ctx.set_local(self.local, format!("{} {path}", wire_word(wire)));
         Flow::Next
     }
 
     async fn on_response(&self, ctx: &mut Context) -> Flow {
-        let Some((rule, wire)) = self.call.lock().ok().and_then(|mut slot| slot.take()) else { return Flow::Next };
+        let Some(kept) = ctx.take_local(self.local) else { return Flow::Next };
+        let Some((wire, path)) = kept.split_once(' ') else { return Flow::Next };
+        let (Some(wire), Some(rule)) = (wire_from_word(wire), self.transcode.by_path.get(path).cloned()) else { return Flow::Next };
         if ctx.responded_by.as_deref() != Some("forward") || ctx.response.is_none() {
             return Flow::Next;
         }
@@ -317,21 +339,15 @@ fn json_answer(status: StatusCode, value: &serde_json::Value) -> Flow {
 /// `<Rpc>Response { result }` — with a non-OK `grpc-status` as its HTTP
 /// status. Anything matching no operation is 404: a gRPC backend has no REST
 /// paths. ⇄ TypeScript `restExposeStage` with the forwarder's `forwardGrpc`.
+///
+/// The backend and the configuration come from the request handle.
 pub struct RestExposeModule {
     transcode: std::sync::Arc<RouteTranscode>,
-    config: std::sync::Arc<crate::ProxyConfig>,
-    backend: crate::Backend,
-    chosen_name: Option<String>,
 }
 
 impl RestExposeModule {
-    pub fn new(
-        transcode: std::sync::Arc<RouteTranscode>,
-        config: std::sync::Arc<crate::ProxyConfig>,
-        backend: crate::Backend,
-        chosen_name: Option<String>,
-    ) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(RestExposeModule { transcode, config, backend, chosen_name })
+    pub fn new(transcode: std::sync::Arc<RouteTranscode>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(RestExposeModule { transcode })
     }
 }
 
@@ -376,19 +392,17 @@ impl Module for RestExposeModule {
             Err(e) => return error(StatusCode::BAD_REQUEST, &e),
         };
         // The route's backend — or the one a hook chose by assigning it.
-        let backend = match ctx.backend.as_deref() {
-            Some(picked) if Some(picked) != self.chosen_name.as_deref() => match self.config.backends.get(picked) {
-                Some(found) => found.clone(),
-                None => return error(StatusCode::BAD_GATEWAY, &format!("Unknown backend: {picked}")),
-            },
-            _ => self.backend.clone(),
+        let Some(handle) = ctx.request.as_ref() else { return error(StatusCode::INTERNAL_SERVER_ERROR, "no request to forward") };
+        let backend = match crate::stages::chosen_backend(ctx, handle) {
+            Ok((backend, _)) => backend,
+            Err(message) => return error(StatusCode::BAD_GATEWAY, &message),
         };
         let mut headers = ctx.headers.clone();
         for name in ["content-type", "content-length", "accept", "accept-encoding"] {
             headers.remove(name);
         }
         let rule = matched.rule;
-        let answer = match crate::grpc_upstream::call(&self.config, &backend, &path, &headers, ctx.principal.as_ref(), Bytes::from(frame)).await {
+        let answer = match crate::grpc_upstream::call(&handle.config, &backend, &path, &headers, ctx.principal.as_ref(), Bytes::from(frame)).await {
             Ok(answer) => answer,
             Err((status, why)) => return error(status, &why),
         };

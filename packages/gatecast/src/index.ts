@@ -91,6 +91,8 @@ export {
   assertStagesRunnable,
   assertStagesImplemented,
   toRuntimeEngine,
+  modulesForcedJs,
+  assertModulesJs,
   EngineConfigError,
   PIPELINE_STAGES,
   ROUTE_STAGES,
@@ -101,6 +103,7 @@ export {
 export type {
   EngineName,
   EngineConfig,
+  ServerEngineConfig,
   ListenerConfig,
   PipelineStage,
   RouteStage,
@@ -111,6 +114,18 @@ export type {
 // Hooks & types
 export { defaultHooks, HookMask, hookMaskOf, hasHook, describeHookMask } from './hooks.js';
 export { next, reject, respond, lazyBody, assertFlow } from './hooks.js';
+// Which host each module needs (the engine rule) — docs/MODULES.md.
+export {
+  portable,
+  declaredHost,
+  nodeModulesOf,
+  nodeModuleWarning,
+  nodeModuleRefusal,
+  createNodeModuleWarner,
+  NATIVE_PUBSUB_TRANSPORTS,
+} from './module-host.js';
+export type { NodeModule, ModuleHostOptions, ModuleHost } from './module-host.js';
+export type { RequestHandle, ResponseParts } from './module.js';
 export { DEFAULT_PRINCIPAL_HEADER, applyPrincipalHeader } from './principal-header.js';
 export { applyForwardedHeaders, forwardedFacts, forwardedNode, DEFAULT_FORWARDED_MODE } from './forwarded.js';
 export type { ForwardedMode } from './forwarded.js';
@@ -140,7 +155,7 @@ export type { ProxyConfig, BackendEntry, ConfigOverrides } from './config.js';
 
 // Proxy pipeline
 export { createProxyHandler, parseBackendUrls, collectBody, createLazyBody, forwardRequest } from './proxy.js';
-export type { ResolvedRoute, HooksInput } from './proxy.js';
+export type { ResolvedRoute, HooksInput, ProxyHandler, PipelineTable } from './proxy.js';
 
 // Router
 export { loadHandlers, createRouter, resolveRoute, matchRequest, globMatch, globToRegex } from './router.js';
@@ -352,6 +367,8 @@ export {
   injectTraceContext,
   restoreConsole,
   SpanStatusCode,
+  pipelineMetricsEnabled,
+  setPipelineMetrics,
 } from './telemetry.js';
 export type { TelemetryOptions, TelemetryClient, Instruments } from './telemetry.js';
 // WebSocket subprotocols (docs/TYPED-STREAMS.md).

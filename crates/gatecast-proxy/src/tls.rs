@@ -131,6 +131,21 @@ impl ClientCertVerifier for AcceptThenVerify {
     }
 }
 
+/// A certificate chain and its private key, from PEM text — what the QUIC
+/// listener takes (`handler::start_server`'s HTTP/3).
+pub fn parse_pem_pair(cert_pem: &str, key_pem: &str) -> Result<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>), String> {
+    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("TLS cert: {e}"))?;
+    if certs.is_empty() {
+        return Err("TLS cert contains no certificates".into());
+    }
+    let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
+        .map_err(|e| format!("TLS key: {e}"))?
+        .ok_or("TLS key contains no private key")?;
+    Ok((certs, key))
+}
+
 /// Build the server configuration — `resolveTls` + `createListener`.
 pub fn server_tls(options: &TlsOptions) -> Result<ServerTls, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());

@@ -1,0 +1,92 @@
+{
+  "about": "Control requests on host-matched routes (docs/CLUSTER.md \"Callback URLs\"). One route matching messages.example with messaging; a public surface (proxy: client, worker, message) and a trusted internal one on its own port (publish, callback); callbackBaseUrl an IP. Written by scripts/gen-control-hosts-fixture.mjs from the TypeScript server; read by packages/gatecast/test/control-hosts.test.ts and crates/gatecast-proxy/tests/control_hosts.rs.",
+  "callbackPort": "internal",
+  "cases": [
+    {
+      "name": "a callback sent to the URL as handed out (Host: the callback base IP:port)",
+      "port": "internal",
+      "host": "{authority}",
+      "path": "{callback}",
+      "body": "{\"n\":1}",
+      "delivered": true,
+      "status": 202,
+      "response": {
+        "ok": true
+      },
+      "pushed": {
+        "n": 1
+      }
+    },
+    {
+      "name": "a callback with a forged signature, same Host",
+      "port": "internal",
+      "host": "{authority}",
+      "path": "{forged}",
+      "body": "{\"n\":2}",
+      "status": 403,
+      "response": {
+        "error": "Invalid signature"
+      }
+    },
+    {
+      "name": "a callback sent with the route's own Host",
+      "port": "internal",
+      "host": "messages.example",
+      "path": "{callback}",
+      "body": "{\"n\":3}",
+      "delivered": true,
+      "status": 202,
+      "response": {
+        "ok": true
+      },
+      "pushed": {
+        "n": 3
+      }
+    },
+    {
+      "name": "the callback path on the public port (the internal surface hosts it)",
+      "port": "public",
+      "host": "messages.example",
+      "path": "{callback}",
+      "body": "{\"n\":4}",
+      "status": 404,
+      "response": {
+        "error": "Not found"
+      }
+    },
+    {
+      "name": "publish on the public port (the internal surface hosts it)",
+      "port": "public",
+      "host": "messages.example",
+      "path": "/_/publish/news",
+      "body": "{\"data\":{\"k\":1}}",
+      "status": 404,
+      "response": {
+        "error": "Not found"
+      }
+    },
+    {
+      "name": "publish on the public port, a Host no route matches",
+      "port": "public",
+      "host": "127.0.0.1",
+      "path": "/_/publish/news",
+      "body": "{\"data\":{\"k\":1}}",
+      "status": 404,
+      "response": {
+        "error": "Not found"
+      }
+    },
+    {
+      "name": "publish on the internal port",
+      "port": "internal",
+      "host": "{authority}",
+      "path": "/_/publish/news",
+      "body": "{\"data\":{\"k\":1}}",
+      "status": 202,
+      "response": {
+        "ok": true,
+        "recipients": 0
+      }
+    }
+  ]
+}

@@ -297,6 +297,10 @@ pub struct Route {
     pub cors: Option<crate::cors::CorsPolicy>,
     /// `logUpstream`: backend answers to log (`crate::upstream_log`).
     pub log_upstream: Option<std::sync::Arc<crate::upstream_log::UpstreamLog>>,
+    /// The route's modules as its configuration declares them — which host
+    /// each needs (`crate::module_host`). A route with a `node` module is
+    /// `js_only`: only Node can serve it.
+    pub modules: Vec<crate::module_host::ModuleDecl>,
 }
 
 impl Route {
@@ -320,6 +324,7 @@ impl Route {
             session: None,
             cors: None,
             log_upstream: None,
+            modules: Vec::new(),
         }
     }
 }

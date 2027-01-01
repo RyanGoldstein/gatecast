@@ -213,8 +213,10 @@ export interface ListenerConfig {
   http3?: boolean;
 
   /**
-   * UDP port the QUIC listener binds, and therefore the port advertised in
-   * `Alt-Svc`. Defaults to the TCP port.
+   * The port advertised in `Alt-Svc` — where a client connects — and, unless
+   * {@link ListenerConfig.http3BindPort} says otherwise, the UDP port the QUIC
+   * listener binds. Unset, `Alt-Svc` advertises 443 (warned about at startup
+   * when the TCP port is not 443) and the listener binds the TCP port's number.
    *
    * ⚠ Same port number on a DIFFERENT protocol is the normal arrangement —
    * `:443` over TCP and `:443` over UDP do not collide, and reusing the number
@@ -232,8 +234,8 @@ export interface ListenerConfig {
    * ListenerConfig.http3Port} is where a CLIENT should connect (the load
    * balancer's). They are equal only when nothing sits in front.
    *
-   * Defaults to the TCP listen port — same number, different protocol, which do
-   * not collide.
+   * Defaults to {@link ListenerConfig.http3Port}, else the TCP listen port —
+   * same number, different protocol, which do not collide.
    */
   http3BindPort?: number;
 
@@ -291,6 +293,47 @@ export interface ListenerConfig {
  */
 export type EngineConfig = Partial<Record<RouteStage, EngineName>>;
 
+/**
+ * The server-wide half: the per-stage settings, plus `modules`.
+ *
+ * `modules: 'js'` runs EVERY module in JavaScript — the router, the codec,
+ * topic matching, the pub-sub transport and the forwarder — whatever the
+ * native addon offers, while the listeners stay independently switchable: a
+ * native TCP listener hands every route to JavaScript, and the QUIC listener
+ * still serves HTTP/3. A module's engine comes from configuration, never from
+ * the addon merely being present. A stage set to anything but `js` beside it
+ * is refused as a contradiction. Unset: each stage as configured.
+ */
+export type ServerEngineConfig = EngineConfig & {
+  modules?: 'js';
+};
+
+/** Whether `engine.modules` forces every module to JavaScript. */
+export function modulesForcedJs(engine: ServerEngineConfig | undefined): boolean {
+  return engine?.modules === 'js';
+}
+
+/**
+ * Refuse a server-wide setting that contradicts `engine.modules: "js"`: a
+ * stage, or `listener.router`, set to anything but `js`. Per-route settings
+ * are refused by `planPipeline`, with the same words.
+ */
+export function assertModulesJs(listener: ListenerConfig | undefined, engine: ServerEngineConfig | undefined): void {
+  if (!modulesForcedJs(engine)) return;
+  const settings: [string, EngineName | undefined][] = [
+    ['router', listener?.router],
+    ...(Object.entries(engine ?? {}) as [string, EngineName | undefined][]).filter(([key]) => key !== 'modules'),
+  ];
+  for (const [stage, value] of settings) {
+    if (value !== undefined && value !== 'js') throw new EngineConfigError(modulesJsContradiction(stage, value));
+  }
+}
+
+function modulesJsContradiction(stage: string, value: string): string {
+  return `${stage}: "${value}" contradicts engine.modules: "js", which runs every module in ` +
+    'JavaScript — only the listener stays independently switchable. Remove one of the two.';
+}
+
 /** Why a stage ended up where it did. */
 export type StageReason =
   /** Inherited the previous stage's engine — no crossing. */
@@ -307,7 +350,9 @@ export type StageReason =
    * `pubsub`: one transport per PROCESS, so it never inherits and no route
    * chooses — the server-wide `engine.pubsub`, JavaScript when unset.
    */
-  | 'process-wide';
+  | 'process-wide'
+  /** `engine.modules: 'js'`: every module in JavaScript, whatever the addon offers. */
+  | 'modules';
 
 export interface StagePlan {
   stage: PipelineStage;
@@ -378,8 +423,8 @@ export function resolveListenerEngine(config: ListenerConfig = {}): {
 export interface PlanOptions {
   /** Server-wide listener settings. */
   listener?: ListenerConfig;
-  /** Server-wide per-stage settings. */
-  engine?: EngineConfig;
+  /** Server-wide per-stage settings (and `modules`). */
+  engine?: ServerEngineConfig;
   /** This route's overrides, applied over the server-wide ones. */
   route?: EngineConfig;
   /**
@@ -451,6 +496,7 @@ export function planPipeline(options: PlanOptions = {}): PipelinePlan {
   };
 
   const implemented = options.implemented ?? STAGE_ENGINES;
+  const modulesJs = modulesForcedJs(options.engine);
 
   // ⚠ HTTP/3 is checked SEPARATELY from the stage degrade below, because it is
   // no longer a property of any stage — it is a second listener on a UDP
@@ -498,6 +544,20 @@ export function planPipeline(options: PlanOptions = {}): PipelinePlan {
     const usable = implemented[stage].filter((name) => capable.includes(name));
     let engine: EngineName;
     let reason: StageReason;
+
+    if (modulesJs) {
+      // ⚠ Every module in JavaScript: the listener (above) is the only stage
+      // left to choose. A stage asking for another engine contradicts the
+      // setting, and silently overriding either would discard what was written.
+      if (explicit !== undefined && explicit !== 'js') {
+        throw new EngineConfigError(modulesJsContradiction(stage, explicit));
+      }
+      engine = 'js';
+      reason = 'modules';
+      stages.push({ stage, engine, reason, crosses: stage !== 'pubsub' && engine !== current });
+      if (stage !== 'pubsub') current = engine;
+      continue;
+    }
 
     if (stage === 'pubsub') {
       // ⚠ One transport per process (`pubsub/registry.ts`): a per-route engine
@@ -572,10 +632,14 @@ export function planPipeline(options: PlanOptions = {}): PipelinePlan {
  * Separate from planning so it runs against the configuration itself rather
  * than against one route's path through it.
  */
-export function assertStagesRunnable(config: EngineConfig | undefined): void {
+export function assertStagesRunnable(config: ServerEngineConfig | undefined): void {
   if (!config) return;
-  for (const [stage, engine] of Object.entries(config) as [RouteStage, EngineName][]) {
+  for (const [stage, engine] of Object.entries(config) as [RouteStage | 'modules', EngineName][]) {
     if (engine === undefined) continue;
+    if (stage === 'modules') {
+      if (engine !== 'js') throw new EngineConfigError(`engine.modules: "${engine}" — the only value is "js" (unset: each stage as configured).`);
+      continue;
+    }
     const capable = STAGE_ENGINES[stage];
     if (!capable.includes(engine)) {
       throw new EngineConfigError(
@@ -608,15 +672,15 @@ export function assertStagesRunnable(config: EngineConfig | undefined): void {
  * unimplemented must find out at boot, not by measuring no change and
  * concluding the native path is worthless.
  */
-export function assertStagesImplemented(config: EngineConfig | undefined): void {
+export function assertStagesImplemented(config: ServerEngineConfig | undefined): void {
   if (!config) return;
   const implemented = Object.entries(STAGE_IMPLEMENTED)
     .filter(([, engines]) => engines.length > 1)
     .map(([name]) => name)
     .join(', ');
 
-  for (const [stage, engine] of Object.entries(config) as [RouteStage, EngineName][]) {
-    if (engine === undefined) continue;
+  for (const [stage, engine] of Object.entries(config) as [RouteStage | 'modules', EngineName][]) {
+    if (engine === undefined || stage === 'modules') continue;
     const built = STAGE_IMPLEMENTED[stage];
     if (!built.includes(engine)) {
       throw new EngineConfigError(
@@ -690,7 +754,7 @@ export interface RoutePlan {
 
 export interface RoutePlanOptions {
   listener?: ListenerConfig;
-  engine?: EngineConfig;
+  engine?: ServerEngineConfig;
   available?: readonly EngineName[];
   implemented?: Readonly<Record<PipelineStage, readonly EngineName[]>>;
 }
@@ -748,9 +812,15 @@ export function describeRoutePipelines(
   const interesting = plans.some(
     ({ plan }) => plan.crossings > 0 || plan.stages.some((s) => s.engine !== 'js'),
   );
-  if (!interesting) return [];
+  // ...except under `engine.modules: "js"`, which is said even then: it is
+  // the one setting whose point is what does NOT run natively.
+  const modulesJs = modulesForcedJs(options.engine);
+  if (!interesting && !modulesJs) return [];
 
   const lines = ['  pipeline per route:'];
+  if (modulesJs) {
+    lines.push('    engine.modules: js — every module runs in JavaScript; the listener stays as configured');
+  }
   for (const { route, plan } of plans) {
     const engines = plan.stages
       .map((stage) => `${stage.stage}=${stage.engine}`)
@@ -778,7 +848,7 @@ export function describeRoutePipelines(
  */
 export function toRuntimeEngine(
   listener: ListenerConfig | undefined,
-  engine: EngineConfig | undefined,
+  engine: ServerEngineConfig | undefined,
 ): RuntimeEngineConfig {
   // ⚠ The ONLY narrowing left: `wasm` is a plannable engine but not a
   // dispatchable one, so it becomes `js` here. It was previously buried in a
@@ -789,6 +859,16 @@ export function toRuntimeEngine(
     name === undefined ? undefined : name === 'native' ? 'native' : 'js';
 
   const listenerEngine = resolveListenerEngine(listener).engine;
+  if (modulesForcedJs(engine)) {
+    // Every module in JavaScript; only the listener keeps its engine. Checked
+    // here too, not only in `planPipeline`, so a contradiction fails before
+    // anything binds.
+    assertModulesJs(listener, engine);
+    return {
+      default: 'js', listener: dispatchable(listenerEngine) ?? 'js', router: 'js', hooks: 'js',
+      topics: 'js', codec: 'js', connections: 'js', pubsub: 'js', forwarder: 'js',
+    };
+  }
   const routerEngine = listener?.router ?? listenerEngine;
   // Unset inherits, matching `planPipeline`.
   const topicsEngine = engine?.topics ?? routerEngine;

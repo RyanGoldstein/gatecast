@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { loadConfig, ConfigOverrides } from './config.js';
 import type { BackendEntry } from './config.js';
 import { createProxyHandler, HooksInput, ResolvedRoute, parseBackendUrls } from './proxy.js';
+import { createNodeModuleWarner, NATIVE_PUBSUB_TRANSPORTS, nodeModulesOf, type ModuleHostOptions, type NodeModule } from './module-host.js';
 import { defaultHooks, ProxyHooks, type RouteHandler, Context, ProxyResponseContext, ConnectionInfo } from './hooks.js';
 import { lazyBody, assertFlow } from './module.js';
 import type { ClientMessageContext } from './hooks.js';
@@ -59,12 +60,14 @@ import type { EngineResolution } from './engine.js';
 import {
   assertStagesImplemented,
   describeRoutePipelines,
+  EngineConfigError,
+  modulesForcedJs,
   toRuntimeEngine,
   STAGE_IMPLEMENTED,
 } from './pipeline-plan.js';
 import type {
   ListenerConfig,
-  EngineConfig,
+  ServerEngineConfig,
   EngineName as PipelineEngineName,
 } from './pipeline-plan.js';
 import { parseProxyPath, parsePublishPath, getConnection, verifySignature, formatResponseForPush, onConnectionClosed } from './connections.js';
@@ -176,6 +179,12 @@ const DEFAULT_ALT_SVC_MAX_AGE = 86_400;
  * whenever anything sits in front, which here is always.
  */
 const DEFAULT_HTTPS_PORT = 443;
+
+/**
+ * Why every route is handed to JavaScript under `engine.modules: "js"` — the
+ * native listener's `disabled` reason, and the startup line that says so.
+ */
+export const MODULES_JS_HANDOVER = 'engine.modules is "js": every module runs in JavaScript';
 
 
 // ── Options ──────────────────────────────────────────────────────────
@@ -379,10 +388,16 @@ export interface ServerOptions {
    * set to `rust` on a host without `@gatecast/native` degrades
    * to `js` with one startup warning rather than failing to boot.
    *
+   * `modules: 'js'` runs every module in JavaScript while the listeners stay
+   * as configured — the native TCP listener hands every route over, and the
+   * QUIC listener still serves HTTP/3. A stage set to anything but `js` beside
+   * it is refused; so is `http3Upstream`, whose QUIC client is native.
+   *
    * @example
-   *   engine: { default: 'js', topics: 'native', codec: 'native' }
+   *   engine: { topics: 'native', codec: 'native' }
+   *   engine: { modules: 'js' }  // listener: { engine: 'native', http3: true } stays native
    */
-  engine?: EngineConfig;
+  engine?: ServerEngineConfig;
 
   /**
    * What owns the socket, and what matches routes.
@@ -918,6 +933,15 @@ export interface RuntimeState {
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /**
+ * The UDP port the QUIC listener binds: `http3BindPort`, else `http3Port`
+ * (the port advertised — binding the number advertised is the normal
+ * arrangement), else the TCP port's number. ⇄ Rust `Http3Settings::bind_port`.
+ */
+function http3BindPort(listener: Pick<ListenerConfig, 'http3Port' | 'http3BindPort'>, tcpPort: number): number {
+  return listener.http3BindPort ?? listener.http3Port ?? tcpPort;
+}
+
+/**
  * Resolve hooks for an incoming request.
  * Returns the ResolvedRoute for use in SSE/WS connection establishment.
  */
@@ -1118,6 +1142,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // legacy shape's `default` filled every unset stage, which under the current
   // model would turn every boundary into a crossing. `toRuntimeEngine` applies
   // stickiness instead.
+  // `engine.modules: "js"`: every module in JavaScript, the listeners as
+  // configured (pipeline-plan.ts `ServerEngineConfig`).
+  const modulesJs = modulesForcedJs(options.engine);
+  if (modulesJs && options.http3Upstream !== undefined) {
+    throw new EngineConfigError(
+      'http3Upstream contradicts engine.modules: "js" — the upstream QUIC client is native and the '
+        + 'forwarder is a module. Remove one of the two.',
+    );
+  }
   const engine = resolveEngine(toRuntimeEngine(options.listener, options.engine), {
     nativeAvailable: nativeAvailable(),
   });
@@ -1231,9 +1264,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // straight to the first backend, bypassing all of them.
       http3Listener = bindings.Http3Listener.start(
         {
-          // The BIND port. Distinct from the advertised port below, which is what
-          // a client can reach — behind a load balancer they differ.
-          port: options.listener.http3BindPort ?? config.port,
+          // The BIND port: `http3BindPort` when a load balancer maps ports,
+          // else the advertised `http3Port` (the same number is the normal
+          // arrangement), else the TCP port's number. ⚠ It used to skip
+          // `http3Port`, so `http3Port` alone advertised a port nothing bound.
+          port: http3BindPort(options.listener, config.port),
           cert: readPem(tlsMaterial.cert),
           key: readPem(tlsMaterial.key),
           // Same schedule as the TCP drain: a grace period sized for the pod
@@ -1256,7 +1291,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           log: (message) => logInfo(`${logPrefix()}: ${message}`),
         });
       }
-      logInfo(`${logPrefix()}: HTTP/3 listening on udp/${quic.port}${options.listener.quicServerId !== undefined ? ' (QUIC-LB connection IDs)' : ''}`);
+      logInfo(`${logPrefix()}: HTTP/3 listening on udp/${quic.port}, advertised in Alt-Svc as :${options.listener.http3Port ?? DEFAULT_HTTPS_PORT}${options.listener.quicServerId !== undefined ? ' (QUIC-LB connection IDs)' : ''}`);
     }
   }
 
@@ -1330,6 +1365,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   let routeEntries: LoadedHandler[] = [];
   const routeCompiled: CompiledRouteOptions[] = [];
   let routePlans: readonly RoutePlan[] = [];
+  /** The route for a request nothing matched, when one is configured — compiled with the rest. */
+  let fallbackHandler: RouteHandler | undefined;
 
   if (options.hooks) {
     // Programmatic usage — caller provides hooks directly
@@ -1355,6 +1392,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   } else {
     // Standalone usage — load route handlers from directory
     const fallbackRoute = resolveFallback(options.fallback);
+    fallbackHandler = fallbackRoute;
     const handlersDir = resolveHandlersDir(options.handlersDir);
     routeEntries = handlersDir ? await loadHandlerEntries(handlersDir, pfx) : [];
     // `transcode` specs compile HERE, before anything listens: a spec that does
@@ -1400,29 +1438,36 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       || routeEntries.some((entry) => entry.handler.session !== undefined),
   };
 
-  const surfaces = resolveSurfaces({
-    capabilities,
-    surfaces: declaredSurfaces
-      ? Object.fromEntries(
-          Object.entries(declaredSurfaces).map(([name, surface]) => [
-            name,
-            // A legacy `controlPath` was desugared before the port was known.
-            surface.port === 0 ? { ...surface, port: undefined } : surface,
-          ]),
-        )
-      : undefined,
-    proxyPort: config.port,
-  });
-
-  // `publishAuth` was a special case for one endpoint; a surface says how it
-  // authenticates. Applied to whichever surface hosts `publish` so existing
-  // configuration keeps working while the option is deprecated.
-  if (options.publishAuth) {
-    const publishSurface = surfaceFor(surfaces, 'publish');
-    if (publishSurface && publishSurface.auth === undefined) {
-      publishSurface.auth = options.publishAuth;
+  const surfacesFor = (caps: typeof capabilities) => {
+    const resolved = resolveSurfaces({
+      capabilities: caps,
+      surfaces: declaredSurfaces
+        ? Object.fromEntries(
+            Object.entries(declaredSurfaces).map(([name, surface]) => [
+              name,
+              // A legacy `controlPath` was desugared before the port was known.
+              surface.port === 0 ? { ...surface, port: undefined } : surface,
+            ]),
+          )
+        : undefined,
+      proxyPort: config.port,
+    });
+    // `publishAuth` was a special case for one endpoint; a surface says how it
+    // authenticates. Applied to whichever surface hosts `publish` so existing
+    // configuration keeps working while the option is deprecated.
+    if (options.publishAuth) {
+      const publishSurface = surfaceFor(resolved, 'publish');
+      if (publishSurface && publishSurface.auth === undefined) {
+        publishSurface.auth = options.publishAuth;
+      }
     }
-  }
+    return resolved;
+  };
+  // ⚠ Provisional until the transport is selected (below): a route that names
+  // none, and no server-wide name, means AUTOMATIC selection, which may start
+  // one — and then `publish` must exist, as in Rust, where it follows from the
+  // transport itself.
+  let surfaces = surfacesFor(capabilities);
 
 
   // ── Path filtering ──────────────────────────────────────────────────
@@ -1471,7 +1516,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // The publish path is fixed by the control configuration, so it is known before
   // the server listens and a transport can be selected (and mis-selection can
   // fail) at startup rather than on the first message.
-  const publishPath = `${surfaceFor(surfaces, 'publish')?.prefix ?? DEFAULT_PREFIX}/publish`;
+  // Where `publish` is, or would be once a transport is selected.
+  const publishPath = `${surfaceFor(surfacesFor({ ...capabilities, pubsub: true }), 'publish')?.prefix ?? DEFAULT_PREFIX}/publish`;
 
   const pubsub = await createPubSubRuntime({
     config: options.pubsubConfig,
@@ -1493,6 +1539,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   });
   // Replay's pattern resumes: a directed transport's memory cannot vouch for new topics.
   setReplayDirected(pubsub.directed);
+  // A transport is running, whoever chose it (a route, the server, automatic
+  // selection): `publish` exists. It used to follow only from a transport
+  // NAMED somewhere, so a deployment whose route left it to automatic
+  // selection ran a transport with no `publish` endpoint — a backend's publish
+  // answered 404, where Rust served it.
+  if (!capabilities.pubsub && pubsub.active.length > 0) {
+    capabilities.pubsub = true;
+    surfaces = surfacesFor(capabilities);
+  }
 
   // The cluster (docs/CLUSTER.md): instances announce where they are reached,
   // and forward each other's pod-addressed URLs. Only when something needs it
@@ -1725,11 +1780,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // for it, and handed to the handler, which selects it PER ROUTE. One
   // instance: it owns a connection pool and its own HTTP/3 discovery state,
   // and both are things one wants exactly one of.
-  const wantsNativeForwarder = options.engine?.forwarder === 'native'
+  // ⚠ Never under `engine.modules: "js"`: the forwarder is a module.
+  const wantsNativeForwarder = !modulesJs && (options.engine?.forwarder === 'native'
     || routeEntries.some((entry) => entry.handler.engine?.forwarder === 'native')
     // Under a native listener an unset forwarder INHERITS native (the plan's
     // stickiness), and a delegated route may then forward natively from here.
-    || engine.engine.listener === 'native';
+    || engine.engine.listener === 'native');
   let nativeForwarder: NativeForwarder | undefined;
   if (wantsNativeForwarder) {
     const bindings = nativeBindings();
@@ -1761,7 +1817,15 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // until the listener is up, which is after that. The selector is a lookup
   // into the same plans the startup summary prints.
   let selectForwarder: (route: ResolvedRoute) => NativeForwarder | undefined = () => undefined;
-  const proxyHandler = createProxyHandler(config, hooksInput, authorize, pathFilter, (route) => selectForwarder(route));
+  // Which modules of each route need Node (module-host.ts), by route name —
+  // classified from the RAW handlers once the auth plugins are known, below.
+  const nodeModulesByRoute = new Map<string, readonly NodeModule[]>();
+  const proxyHandler = createProxyHandler(
+    config, hooksInput, authorize, pathFilter, (route) => selectForwarder(route),
+    (route) => nodeModulesByRoute.get(route.name ?? '') ?? [],
+  );
+  /** Compile every route's pipeline and swap the table — set once the plans exist. */
+  let compilePipelines: (reason: 'startup' | 'reconfigure') => void = () => {};
 
   const overrides = new Overrides();
   // Readiness (ready.ts): the echo backend starts before the listener does.
@@ -1783,6 +1847,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     originPolicy,
     ownTag: instanceTag(instanceId),
     cluster,
+    recompilePipelines: () => compilePipelines('reconfigure'),
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -2296,6 +2361,34 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       logInfo(line);
     }
 
+    // ── The engine rule (module-host.ts) ─────────────────────────────
+    //
+    // Every module is portable or node. Under Node a node module is allowed,
+    // and said so once per module per route, at the moment its pipeline is
+    // compiled — so an operator knows before a migration which routes
+    // gatecast-server (Rust) would refuse.
+    const hostOptions: ModuleHostOptions = {
+      isBuiltinAuth: (name) => auth.isBuiltin(name),
+      authPlugin: (name) => auth.discovered.find((loaded) => loaded.name === name)?.plugin,
+      defaultAuth: auth.defaultPlugin,
+      isNativePubsub: (name) => NATIVE_PUBSUB_TRANSPORTS.includes(name),
+      defaultPubsub: typeof options.pubsub === 'string' ? options.pubsub : undefined,
+    };
+    const compileTargets: { name: string; handler: Partial<RouteHandler>; route: ResolvedRoute }[] = [
+      ...routeEntries.map((entry) => ({ name: entry.handler.name ?? entry.file, handler: entry.handler, route: resolveRoute(entry.handler) })),
+      ...(fallbackHandler ? [{ name: fallbackHandler.name ?? 'fallback', handler: fallbackHandler, route: resolveRoute(fallbackHandler) }] : []),
+      ...(typeof hooksInput === 'object' && options.hooks ? [{ name: hooksInput.name ?? 'route', handler: options.hooks as Partial<RouteHandler>, route: hooksInput }] : []),
+    ];
+    for (const target of compileTargets) nodeModulesByRoute.set(target.name, nodeModulesOf(target.handler, hostOptions));
+    const warnNodeModules = createNodeModuleWarner((message) => logWarn(`${logPrefix()}: ${message}`));
+    compilePipelines = (reason) => {
+      // No debug line: the debug lines are pinned across runtimes, and the
+      // compile is measured (`proxy.pipeline.compile.duration`) instead.
+      proxyHandler.pipelines.compile(compileTargets.map((target) => target.route), reason);
+      for (const target of compileTargets) warnNodeModules(target.name, nodeModulesByRoute.get(target.name) ?? []);
+    };
+    compilePipelines('startup');
+
     for (const warning of engine.warnings) logWarn(`${logPrefix()}: ${warning}`);
     // The cost warning needs the loaded handlers, not just the config: a Rust
     // listener is only expensive in proportion to how many hooks the matched
@@ -2319,7 +2412,11 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
   if (nativeTcpBindings) {
     const prefixes = new Set(mainSurfaces.map((surface) => surface.prefix));
-    const blocker = prefixes.size > 1 ? 'more than one control prefix on this port' : undefined;
+    // ⚠ `engine.modules: "js"` hands EVERY route over: the listener stays
+    // native (TLS, HTTP/2, HTTP/3) and no module runs in Rust.
+    const blocker = modulesJs
+      ? MODULES_JS_HANDOVER
+      : prefixes.size > 1 ? 'more than one control prefix on this port' : undefined;
     // The proxied path authenticates as the untrusted `main` surface
     // (stages.ts), which is what Rust's listener does by default.
     const nativeAuth = nativeAuthFor(nativeTcpBindings, auth, authPaths.requireRules.length > 0);
@@ -2357,7 +2454,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       controlEndpoints: [...new Set(mainSurfaces.flatMap((surface) => [...surface.endpoints]))],
       responseHeaders: options.responseHeaders,
       forwarded: options.forwarded,
-      http3Port: options.listener?.http3 === true ? options.listener.http3BindPort ?? config.port : undefined,
+      http3Port: options.listener?.http3 === true ? http3BindPort(options.listener, config.port) : undefined,
       quicServerId: options.listener?.http3 === true ? options.listener.quicServerId : undefined,
       quicConfigRotation: options.listener?.http3 === true ? options.listener.quicConfigRotation : undefined,
       altSvc: options.listener?.http3 === true && nativeAvailable()
@@ -2371,7 +2468,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       + (plan.disabled ? `every request handed to JavaScript: ${plan.disabled}`
         : `served in Rust: ${plan.served.length > 0 ? plan.served.join(', ') : 'none'}; the rest handed to JavaScript`)
       + `; spans: ${nativeTcp.traces}`);
-    if (nativeTcp.http3Port !== undefined) logInfo(`${logPrefix()}: HTTP/3 listening on udp/${nativeTcp.http3Port} (native listener: served in Rust, or handed to JavaScript as data)`);
+    if (nativeTcp.http3Port !== undefined) logInfo(`${logPrefix()}: HTTP/3 listening on udp/${nativeTcp.http3Port}, advertised in Alt-Svc as :${options.listener?.http3Port ?? DEFAULT_HTTPS_PORT} (native listener: served in Rust, or handed to JavaScript as data)`);
     if (nativeTcp.traces === 'flattened') {
       logWarn(`${logPrefix()}: native listener: this OpenTelemetry SDK cannot take span ids, so a backend's spans are parented to the caller's span, not the proxy's (docs/NATIVE-LISTENER.md)`);
     }
@@ -2566,14 +2663,14 @@ async function controlBody(req: IncomingMessage, res: ServerResponse): Promise<B
 
 /**
  * Handle a backend callback POST to /_/callback/{connectionId}/{signature}.
- * Pipeline: onRequest → verify signature → onMessage → getConnection → onResponse → push.
+ * Pipeline: onRequest → verify signature → onMessage → getConnection → onResponse → push,
+ * with the hooks of the connection's own route (whatever the Host).
  */
 async function handleCallback(
   req: IncomingMessage,
   res: ServerResponse,
   connectionId: string,
   signature: string,
-  hooksInput: HooksInput,
   stripPrefix: string,
 ): Promise<void> {
   // Another instance answering this one's `state.request` (docs/LEADERSHIP.md):
@@ -2612,8 +2709,15 @@ async function handleCallback(
     return;
   }
 
-  // Resolve route hooks
-  const route = await resolveHooks(hooksInput, req);
+  // The hooks of the route the connection was opened on — never the route the
+  // Host header matches. ⚠ A callback URL as handed out carries
+  // `callbackBaseUrl`'s host (`<pod IP>:<port>`), which no host-matched route
+  // matches: resolved by Host, it reached the fallback route and was answered
+  // 404, so every cross-pod delivery of the directed transport, and every
+  // backend push to a stored callback URL, was lost. No live connection: no
+  // route's hooks (the signature, then 404). ⇄ Rust `serve_callback`
+  // (`message_route(id)`).
+  const route: ResolvedRoute = getConnection(connectionId)?.route ?? defaultHooks;
 
   // Build request context and call onRequest
   let path = req.url ?? '/';
@@ -3122,6 +3226,8 @@ interface ControlContext {
   ownTag: string;
   /** The cluster, when on (`cluster`): without it any other tag is unknown. */
   cluster?: Cluster;
+  /** Compile every route's pipeline again and swap the table (reconfigure). */
+  recompilePipelines?: () => void;
 }
 
 type PublishDecoder = (
@@ -3330,9 +3436,7 @@ async function tryControlSurface(
     if (!(await surfaceAllows('callback'))) return true;
     getInstruments().callbacksReceived.add(1);
     debug('[server] callback connectionId=%s surface=%s', proxyPath.connectionId, surface.name);
-    await handleCallback(
-      req, res, proxyPath.connectionId, proxyPath.signature, ctx.hooksInput, ctx.config.stripPrefix,
-    );
+    await handleCallback(req, res, proxyPath.connectionId, proxyPath.signature, ctx.config.stripPrefix);
     return true;
   }
 
@@ -3405,6 +3509,9 @@ async function tryControlSurface(
       return true;
     }
     getInstruments().reconfigurations.add(1);
+    // ⚠ Recompiled and swapped in one assignment: a request in flight keeps
+    // the pipeline it started with, the next one sees only the new table.
+    ctx.recompilePipelines?.();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(outcome));
     return true;

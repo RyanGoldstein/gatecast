@@ -52,7 +52,7 @@ So `internal` auth sees the real client address, `mtls` the real certificate, an
 
 ## HTTP/3
 
-With `listener: { engine: 'native', http3: true }`, the native listener serves QUIC as well (`http3BindPort`, default the TCP port, over UDP), using the same TLS material and the same pipeline as its TCP. A route Rust serves over TCP is served in Rust over HTTP/3, and everything else is handed over as data, as over TCP. Handed-over requests report HTTP version `3` and TLS 1.3 with ALPN `h3` to JavaScript; QUIC carries no client certificate. Without the native listener, HTTP/3 still reaches the JavaScript pipeline as HTTP/1.1 over an in-memory pipe (`h3-socket.ts`).
+With `listener: { engine: 'native', http3: true }`, the native listener serves QUIC as well (on `http3BindPort`, else `http3Port`, else the TCP port, over UDP; docs/HTTP3.md), using the same TLS material and the same pipeline as its TCP. A route Rust serves over TCP is served in Rust over HTTP/3, and everything else is handed over as data, as over TCP. Handed-over requests report HTTP version `3` and TLS 1.3 with ALPN `h3` to JavaScript; QUIC carries no client certificate. Without the native listener, HTTP/3 still reaches the JavaScript pipeline as HTTP/1.1 over an in-memory pipe (`h3-socket.ts`).
 
 On `stop()` both protocols drain on one schedule. Each QUIC connection is sent GOAWAY (RFC 9114 §5.2): requests already accepted finish, and the connection is then closed, so an idle connection no longer holds the drain for its whole timeout. `test/native-h3.test.ts` compares the two listeners over real HTTP/3 and pins the drain.
 
@@ -65,6 +65,8 @@ The backend's `traceparent` names Rust's client span, so the host's span must ca
 - `exact`: the OpenTelemetry JS SDK (1.x, 2.x). Spans take Rust's ids, and traces link exactly.
 - `flattened`: any other SDK, with a warning at start. The backend receives the caller's `traceparent` unchanged, so its spans hang off the caller's span. The proxy's spans keep their own nesting.
 - `off`: the host records no spans.
+
+The pipeline metrics (`docs/MODULES.md`) reach the host's meter the same way: each route's module durations, the compile, the module count, and every hand-over as an engine crossing (`proxy.pipeline.crossings`, `proxy.pipeline.crossing.duration`).
 
 `test/native-telemetry.test.ts` compares a native-listener server with a JavaScript one against a real SDK.
 

@@ -114,6 +114,30 @@ describe('the advertised port', () => {
   });
 });
 
+describe('the bound port', () => {
+  it.runIf(nativeAvailable())('⚠ `http3Port` alone is BOUND as well as advertised — the port clients are told is the one served', async () => {
+    // It used to bind the TCP port's number whatever `http3Port` said, so
+    // `http3Port` alone (PROXY_HTTP3_PORT) advertised a UDP port nothing bound.
+    const { startServer } = await import('../src/server.js');
+    const { createSocket } = await import('node:dgram');
+    const udp = createSocket('udp4');
+    const h3 = await new Promise<number>((resolve) => udp.bind(0, '127.0.0.1', () => resolve(udp.address().port)));
+    await new Promise<void>((resolve) => udp.close(() => resolve()));
+    const started = await startServer({
+      port: 0,
+      backends: { default: 'http://127.0.0.1:1' },
+      logPrefix: 'h3-bound-port',
+      handlersDir: false,
+      hooks: { onRequest: () => next },
+      listener: { http3: true, http3Port: h3 },
+      tls: selfSigned(),
+    });
+    servers.push(started.server);
+    expect(started.http3?.port).toBe(h3);
+    await started.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+});
+
 describe('Alt-Svc', () => {
   it('is ABSENT when HTTP/3 is not enabled', async () => {
     // The default. Advertising h3 with no QUIC listener costs every client a

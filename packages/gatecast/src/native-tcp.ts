@@ -41,6 +41,7 @@ import { readPem, requestsClientCert, requiresClientCert, tlsAlpn, type TlsOptio
 import type { ForwardedMode } from './forwarded.js';
 import type { UpstreamTlsOptions } from './upstream-tls.js';
 import { messagingEnabled } from './by-reference-rules.js';
+import { nodeModulesOf } from './module-host.js';
 
 /** What the native addon provides for this. */
 export interface NativeTcpBindings {
@@ -168,12 +169,20 @@ export function planNativeRoutes(
     // nothing after it may be decided there.
     if (!match) break;
     const reason = serverWide ?? handOverReason(entry.handler, backends, auth);
+    // Which of its modules need Node (module-host.ts) — carried to Rust so
+    // both runtimes name the same modules, and a configuration copied to
+    // gatecast-server is refused naming them.
+    const nodeModules = nodeModulesOf(entry.handler, {
+      isBuiltinAuth: (method) => (NATIVE_AUTH_METHODS as readonly string[]).includes(method),
+      defaultAuth: auth.defaultMethod,
+    });
     routes.push({
       name,
       ...match,
       // Distinct and descending: Rust sorts by priority, highest first; this
       // reproduces this router's order exactly.
       priority: entries.length - index,
+      ...(nodeModules.length > 0 ? { modules: nodeModules.map(({ module, host, why }) => ({ module, host, why })) } : {}),
       ...(reason ? { jsOnly: true } : {
         backend: (entry.handler.backend as string | undefined) ?? 'default',
         ...(entry.handler.auth !== undefined ? { auth: selectorJson(entry.handler.auth) } : {}),

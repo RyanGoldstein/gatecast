@@ -30,6 +30,7 @@ pub mod auth_config;
 pub mod chunks;
 pub mod client_message;
 pub mod cluster;
+pub mod compiled;
 pub mod leadership;
 pub mod presence;
 pub mod control;
@@ -51,6 +52,7 @@ pub mod ready;
 pub mod route_options;
 pub mod session;
 pub mod stages;
+pub mod stun;
 pub mod telemetry;
 pub mod tls;
 pub mod transcode;
@@ -238,6 +240,11 @@ pub struct ProxyConfig {
     /// Record to these instead of the global providers, for every request
     /// this listener serves (`telemetry::TelemetryOverride`).
     pub telemetry: Option<Arc<crate::telemetry::TelemetryOverride>>,
+    /// Every route's module array, COMPILED once — when the listener binds
+    /// (or on the first request), and again on a reconfigure, which swaps the
+    /// table whole. Never set by hand: a clone starts empty and compiles its
+    /// own, since a clone is usually about to be changed.
+    pub pipelines: crate::compiled::CompiledPipelines,
     /// How a credential is found and checked. `None` means a route requiring
     /// authentication is refused rather than served.
     pub oidc: Option<crate::auth::OidcSettings>,
@@ -492,6 +499,7 @@ impl ProxyConfig {
             delegate: None,
             delegate_exchange: None,
             telemetry: None,
+            pipelines: Default::default(),
             oidc: None,
             jwks: Arc::new(crate::jwks::JwksCache::new(
                 gatecast_core::jwks::CachePolicy::default(),
@@ -1159,6 +1167,18 @@ async fn serve_request(
     }
 }
 
+/// Serve one routed request without a socket — what `benches/request_path.rs`
+/// measures. Not API: hidden, and free to change.
+#[doc(hidden)]
+pub async fn serve_routed_for_bench(
+    req: Request<UpstreamBody>,
+    config: Arc<ProxyConfig>,
+    client: HttpClient,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    forward(req, config, client, peer).await
+}
+
 async fn forward(
     req: Request<UpstreamBody>,
     config: Arc<ProxyConfig>,
@@ -1212,10 +1232,9 @@ async fn forward(
     let mut backend: Backend = config.backend.clone();
     let mut chosen_name: Option<String> = None;
     let mut selector: Option<gatecast_core::auth::AuthSelector> = None;
-    let mut handler: Option<Arc<dyn crate::handler::RouteHandler>> = None;
-    let mut route_name = "route".to_string();
-    let mut route_cors: Option<gatecast_core::cors::CorsPolicy> = None;
-    let mut upstream_log: Option<Arc<gatecast_core::upstream_log::UpstreamLog>> = None;
+    // Which compiled array runs: the route's, or the unrouted one.
+    let mut route_index: Option<usize> = None;
+    let mut route_cors = false;
     if let Some(policy) = config.policy.as_ref() {
         let path = parts
             .uri
@@ -1295,7 +1314,7 @@ async fn forward(
             }
             if let Some(delegate) = config.delegate_exchange.as_ref() {
                 if config.session_handover_path.as_deref() == Some(parts.uri.path()) {
-                    return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+                    return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body, &config, None).await);
                 }
             }
         }
@@ -1373,15 +1392,15 @@ async fn forward(
             // receiving pipeline owns the connections (native listener).
             gatecast_core::pipeline::Decision::Control { .. } if config.delegate_exchange.is_some() && config.control.is_none() => {
                 let delegate = config.delegate_exchange.as_ref().expect("checked");
-                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body, &config, None).await);
             }
             gatecast_core::pipeline::Decision::NotFound if config.delegate_exchange.is_some() => {
                 let delegate = config.delegate_exchange.as_ref().expect("checked");
-                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body, &config, None).await);
             }
-            gatecast_core::pipeline::Decision::Delegate { .. } if config.delegate_exchange.is_some() => {
+            gatecast_core::pipeline::Decision::Delegate { route } if config.delegate_exchange.is_some() => {
                 let delegate = config.delegate_exchange.as_ref().expect("checked");
-                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body).await);
+                return Ok(exchange::hand_over(delegate, original_head.expect("captured"), parts, body, &config, Some(route)).await);
             }
             gatecast_core::pipeline::Decision::NotFound => match config.delegate.as_ref() {
                 // The JavaScript router may match what this one could not —
@@ -1566,9 +1585,8 @@ async fn forward(
                     selector = Some(chosen);
                 }
                 if let Some(found) = policy.route(route) {
-                    route_name = found.name.clone();
-                    route_cors = found.cors.clone();
-                    upstream_log = found.log_upstream.clone();
+                    route_index = Some(route);
+                    route_cors = found.cors.is_some();
                     if let Some(named) = found.backend.as_deref() {
                         if let Some(configured) = config.backends.get(named) {
                             backend = configured.clone();
@@ -1576,17 +1594,19 @@ async fn forward(
                         }
                     }
                 }
-                // ⚠ A Rust handler's hooks run IN the array, in-process, with
-                // no boundary crossing — which is the difference between a
-                // hooked route costing 11.5-26µs (increment 17) and nothing.
-                handler = config.handlers.get(route).cloned();
+                // ⚠ A Rust handler's hooks run IN the compiled array,
+                // in-process, with no boundary crossing — which is the
+                // difference between a hooked route costing 11.5-26µs
+                // (increment 17) and nothing.
             }
         }
     }
 
     // ── The per-route pipeline ────────────────────────────────────────
     //
-    // ⚠ `respond` FIRST, so its response phase runs LAST — see `stages.rs`.
+    // COMPILED once (`compiled.rs`); what differs per request goes in the
+    // request handle. ⚠ `respond` FIRST, so its response phase runs LAST —
+    // see `stages.rs`.
     //
     // What hooks and the backend see, as TypeScript's `proxy.ts` builds it:
     // the path without `strip_prefix`, and the caller's verified certificate
@@ -1606,7 +1626,7 @@ async fn forward(
         let url = parts.uri.path_and_query().map_or("/", |p| p.as_str()).to_string();
         // TypeScript's `authorize` stage runs on every proxied request, after
         // CORS — so a preflight CORS answers never reaches it.
-        let preflight = route_cors.is_some() && {
+        let preflight = route_cors && {
             let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
             gatecast_core::cors::is_preflight(parts.method.as_str(), header("origin"), header("access-control-request-method"))
         };
@@ -1616,71 +1636,25 @@ async fn forward(
         crate::stages::ForwardTrace::new(url)
     });
     let answered = traced.as_ref().map(|t| Arc::clone(&t.answered));
-    let shared = crate::stages::SharedBody::new(body);
-    let stream: Arc<std::sync::Mutex<Option<ProxyBody>>> = Arc::new(std::sync::Mutex::new(None));
-    let respond = crate::stages::RespondModule::new(Arc::clone(&stream));
-    let mut modules: Vec<Arc<dyn crate::module::Module>> = vec![respond.clone()];
-    // CORS before authentication: a preflight never carries credentials.
-    if let Some(policy) = route_cors {
-        modules.push(crate::stages::CorsModule::new(policy, handler.clone()));
-    }
-    if let Some(selector) = selector {
-        modules.push(crate::stages::AuthModule::for_route(
-            selector,
-            Arc::clone(&config),
-            route_name.clone(),
-            parts.uri.path().to_string(),
-        ));
-    }
-    // Rate limits on requests, after authentication (a `user` key needs the
-    // caller) and before anything that costs work.
-    if let Some(limiter) = config.limiter.as_ref().filter(|l| l.counts(gatecast_core::rate_limit::Counted::Requests)) {
-        modules.push(crate::stages::RateLimitModule::new(
-            Arc::clone(limiter),
-            Arc::clone(&config),
-            route_name.clone(),
-            parts.uri.path().to_string(),
-        ));
-    }
-    // What the CLIENT sent is judged, after authentication and before hooks,
-    // as TypeScript orders it.
-    if let Some(policy) = config.graphql.get(&route_name) {
-        modules.push(crate::graphql::GraphqlModule::new(Arc::clone(policy)));
-    }
-    if let Some(handler) = handler {
-        if handler.hook_mask() & (crate::handler::hook::REQUEST | crate::handler::hook::RESPONSE)
-            != 0
-        {
-            modules.push(crate::stages::HookModule::new(handler));
-        }
-    }
-    // gRPC ⇄ REST, last before the wire, as TypeScript: hooks see what the
-    // client sent.
-    if let Some(transcode) = config.transcodes.get(&route_name) {
-        if transcode.expose() == crate::transcode::Expose::Rest {
-            // A gRPC backend for REST clients: answered by the module itself.
-            modules.push(crate::transcode::RestExposeModule::new(Arc::clone(transcode), Arc::clone(&config), backend.clone(), chosen_name.clone()));
-        } else {
-            modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode)));
-        }
-    }
-    modules.push(crate::stages::ForwardModule::traced(
-        Arc::clone(&shared),
-        backend,
-        chosen_name,
-        Arc::clone(&config),
-        client,
-        stream,
-        upstream_log.map(|log| (route_name.clone(), log)),
-        traced,
-    ));
-
-    let mut ctx = crate::stages::context_for(parts.method, path, parts.headers, shared);
+    // The table this request runs under, held for its whole life: a
+    // reconfigure swaps the table, never the array under a request in flight.
+    let table = config.pipelines.table(&config);
+    let pipeline = match route_index {
+        Some(index) => table.route(index),
+        None => table.unrouted(),
+    };
+    let client_path = parts.uri.path().to_string();
+    let mut handle = crate::stages::RequestHandle::new(config, client, crate::stages::SharedBody::new(body), client_path, backend);
+    handle.selector = selector;
+    handle.backend_name = chosen_name;
+    handle.trace = traced;
+    let mut ctx = crate::stages::context_for(parts.method, path, parts.headers, handle);
     ctx.peer = peer;
-    crate::module::Pipeline::new(route_name, modules)
-        .run(&mut ctx)
-        .await;
-    let mut response = respond.take();
+    pipeline.run(&mut ctx).await;
+    let Some(mut handle) = ctx.request.take() else {
+        return Ok(error_response(StatusCode::INTERNAL_SERVER_ERROR, "pipeline finished without a response"));
+    };
+    let mut response = handle.take_reply();
     // The backend that answered, for the `completed` line (`serve_request`).
     if let Some(upstream) = answered.and_then(|a| a.lock().ok().and_then(|mut slot| slot.take())) {
         response.extensions_mut().insert(crate::stages::AnsweredBy(upstream));
@@ -3108,6 +3082,9 @@ async fn serve_config(
                 }
             }
             crate::telemetry::instruments().reconfigurations.add(1, &[]);
+            // Swap the compiled arrays whole, as TypeScript does after a
+            // reconfigure: a request in flight keeps the table it started with.
+            config.pipelines.compile(config, "reconfigure");
             json(StatusCode::OK, body)
         }
     }
@@ -3798,6 +3775,9 @@ impl HttpServer {
             });
             control.set_forwarder(crate::client_message::MessageForwarder::new(&config));
         }
+        // Every route's module array, compiled now rather than on the first
+        // request (`compiled.rs`).
+        config.pipelines.table(&config);
         Ok(HttpServer {
             listener,
             local_addr,

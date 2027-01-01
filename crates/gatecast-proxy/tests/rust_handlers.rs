@@ -205,6 +205,9 @@ async fn start_with(backend: SocketAddr, calls: Arc<AtomicUsize>, response_heade
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     tokio::spawn(async move {
         let _ = start_server(options, std::future::pending::<()>()).await;
@@ -362,6 +365,9 @@ async fn an_invalid_response_header_is_refused_at_start() {
         browser_tools: false,
         replay_redis: None,
         webhooks: None,
+        http3: None,
+        strip_prefix: None,
+        stun: None,
     };
     let err = start_server(options, std::future::pending::<()>()).await.expect_err("refused");
     assert!(err.to_string().contains("bad header"), "{err}");

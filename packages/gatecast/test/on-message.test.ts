@@ -353,11 +353,10 @@ describe('handleCallback pipeline', () => {
     backend.close();
   });
 
+  // A callback runs the hooks of the connection's OWN route (the one it was
+  // opened on), whatever the Host — so each connection here carries them.
   it('onRequest fires for callback POSTs', async () => {
     const pushed: string[] = [];
-    const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    const sig = generateSignature(entry.connectionId);
-
     const callOrder: string[] = [];
     const onRequest = vi.fn().mockImplementation(() => {
       callOrder.push('onRequest');
@@ -367,6 +366,8 @@ describe('handleCallback pipeline', () => {
       callOrder.push('onMessage');
       return undefined;
     });
+    const entry = createConnection({ ...mockRoute, onRequest, onMessage }, mockReqCtx, (data) => pushed.push(data), 'sse');
+    const sig = generateSignature(entry.connectionId);
 
     const { server } = await startServer({
       port: 0,
@@ -393,13 +394,12 @@ describe('handleCallback pipeline', () => {
 
   it('onMessage can modify callback body before push', async () => {
     const pushed: string[] = [];
-    const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    const sig = generateSignature(entry.connectionId);
-
     const modifiedBody = JSON.stringify({ modified: true, source: 'callback' });
     const onMessage = vi.fn().mockReturnValue({
       body: Buffer.from(modifiedBody),
     });
+    const entry = createConnection({ ...mockRoute, onMessage }, mockReqCtx, (data) => pushed.push(data), 'sse');
+    const sig = generateSignature(entry.connectionId);
 
     const { server } = await startServer({
       port: 0,
@@ -426,13 +426,12 @@ describe('handleCallback pipeline', () => {
   it('onMessage can remap connectionId for callback recipient', async () => {
     const pushed: string[] = [];
     const target = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    // Create a different connection whose ID is in the URL
-    const source = createConnection(mockRoute, mockReqCtx, () => {}, 'sse');
-    const sig = generateSignature(source.connectionId);
-
     const onMessage = vi.fn().mockReturnValue({
       connectionId: target.connectionId,
     });
+    // Create a different connection whose ID is in the URL; its route remaps.
+    const source = createConnection({ ...mockRoute, onMessage }, mockReqCtx, () => {}, 'sse');
+    const sig = generateSignature(source.connectionId);
 
     const { server } = await startServer({
       port: 0,
@@ -460,10 +459,9 @@ describe('handleCallback pipeline', () => {
 
   it('passes through unchanged when onMessage returns void', async () => {
     const pushed: string[] = [];
-    const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-    const sig = generateSignature(entry.connectionId);
-
     const onMessage = vi.fn(); // returns undefined
+    const entry = createConnection({ ...mockRoute, onMessage }, mockReqCtx, (data) => pushed.push(data), 'sse');
+    const sig = generateSignature(entry.connectionId);
 
     const { server } = await startServer({
       port: 0,
@@ -490,9 +488,8 @@ describe('handleCallback pipeline', () => {
 
   it('rejects invalid signature with 403', async () => {
     const pushed: string[] = [];
-    const entry = createConnection(mockRoute, mockReqCtx, (data) => pushed.push(data), 'sse');
-
     const onRequest = vi.fn().mockReturnValue(next);
+    const entry = createConnection({ ...mockRoute, onRequest }, mockReqCtx, (data) => pushed.push(data), 'sse');
 
     const { server } = await startServer({
       port: 0,

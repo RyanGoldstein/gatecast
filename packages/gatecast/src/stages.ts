@@ -25,12 +25,18 @@
  * from `authorize` or `pathFilter` never reaches it either, because `hooks`
  * never RAN for that request and the unwind covers only the modules that did.
  *
- * ⚠ These are constructed PER REQUEST, as closures over `req` and the resolved
- * route — the same shape as `lazyBody`, which closes over `req` so a module
- * never sees it. The cost is a handful of small allocations; the pipeline loop
- * itself measures ~70ns. What it buys is that no module holds `req` or `res`
- * in its contract: `respond` is a single shared instance that only knows
- * `ctx.deliver`, and the listener that owns the socket supplies that.
+ * ⚠ COMPILED, once per route — at startup and on reconfigure (`PipelineTable`
+ * in `proxy.ts`) — and shared by every request on it. A factory here takes only
+ * what configuration decides (the route, the policies, the forwarder); what a
+ * request brings arrives through the Context: its data, and the request handle
+ * at `ctx.request` that a module CALLS for the URL, the client's headers and
+ * address, the body and the socket. Until 0.6.0 these were closures over `req`,
+ * built per request; a value that differs per request has no business in a
+ * module now, and one that needs to outlive a phase (CORS's "this origin was
+ * allowed", transcoding's "this call was translated") goes in `ctx.locals`.
+ *
+ * `respond` is a single shared instance that only knows `ctx.deliver`, and the
+ * listener that owns the socket supplies that.
  */
 
 import { forwardGrpc } from './grpc-upstream.js';
@@ -39,9 +45,8 @@ import { SpanKind } from '@opentelemetry/api';
 import type { ProxyConfig } from './config.js';
 import type { HttpHeaders } from './http.js';
 import { debug } from './debug.js';
-import { activeEngine } from './engine.js';
 import { http3Ineligible } from './http3-eligible.js';
-import { assertFlow, next, reject, respond, type Context, type Flow, type Module } from './module.js';
+import { assertFlow, incomingOf, localOf, next, reject, respond, setLocal, type Context, type Flow, type Module, type ModuleHost } from './module.js';
 import type { ProxyResponseContext } from './hooks.js';
 import type { ResolvedRoute } from './proxy.js';
 import { getAuthFailure, getPrincipal } from './auth/principal.js';
@@ -50,7 +55,7 @@ import type { PathFilter } from './paths.js';
 import { applyPrincipalHeader } from './principal-header.js';
 import { upstreamSecureContext } from './upstream-tls.js';
 import { shouldRetry } from './retry.js';
-import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode, timeStageAsync } from './telemetry.js';
+import { getInstruments, getTracer, injectTraceContext, recordRefusal, SpanStatusCode } from './telemetry.js';
 import { refusalOf, rejectionOf } from './origins.js';
 import { logRejection } from './rejection-log.js';
 import { ipPermits } from './ip-list.js';
@@ -72,6 +77,7 @@ import { logPrefix, logWarn } from './log.js';
 
 /** The name `forward` reports itself under — what `hooks` gates on. */
 export const FORWARD = 'forward';
+
 
 const JSON_HEADERS: HttpHeaders = { 'Content-Type': 'application/json' };
 
@@ -114,11 +120,15 @@ export const respondStage: Module = {
  * principal-header note there for why the LAST module before the wire is the
  * one that stamps identity.
  */
-export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, authorize: RequestAuthorizer): Module {
+export function authorizeStage(route: ResolvedRoute, authorize: RequestAuthorizer, host: ModuleHost = 'portable'): Module {
   return {
     name: 'authorize',
     engine: 'js',
+    host,
     async onRequest(ctx) {
+      // The authorizer's plugins read cookies and the TLS peer from the
+      // request itself — the one built-in that hands the request on.
+      const req = incomingOf(ctx, 'authorize');
       debug('[proxy] authorize %s %s', req.method, req.url);
       const authorized = await authorize(req, route);
       if (!authorized) {
@@ -159,23 +169,34 @@ export function authorizeStage(req: IncomingMessage, route: ResolvedRoute, autho
  * them for any other) and never forwarded; an allowed origin's response —
  * a refusal included — gets the response headers. ⇄ Rust `CorsModule`.
  */
-export function corsStage(req: IncomingMessage, policy: CorsPolicy): Module {
-  const origin = headerValue(req.headers.origin);
-  let allowed = false;
+export function corsStage(policy: CorsPolicy, local?: number): Module {
   return {
     name: 'cors',
     engine: 'js',
+    // An `origins` function is handed the request.
+    host: policy.check !== undefined ? 'node' : 'portable',
     hasResponsePhase: true,
-    async onRequest() {
+    local,
+    async onRequest(ctx) {
+      const request = ctx.request;
+      const origin = request?.header('origin');
       if (origin === undefined) return next;
-      allowed = await corsAllows(policy, origin, req);
-      if (!isCorsPreflight(req.method ?? 'GET', origin, headerValue(req.headers['access-control-request-method']))) return next;
-      const headers = allowed ? Object.fromEntries(corsPreflightHeaders(policy, origin, headerValue(req.headers['access-control-request-headers']))) : {};
+      let allowed = policy.check === undefined
+        ? await corsAllows(policy, origin, undefined as unknown as IncomingMessage)
+        : await corsAllows(policy, origin, incomingOf(ctx, 'cors'));
+      if (!isCorsPreflight(ctx.method, origin, request?.header('access-control-request-method'))) {
+        // What the response phase needs: the origin it answers, kept for this
+        // request only.
+        if (allowed) setLocal(ctx, local, origin);
+        return next;
+      }
+      const headers = allowed ? Object.fromEntries(corsPreflightHeaders(policy, origin, request?.header('access-control-request-headers'))) : {};
       allowed = false; // the answer carries its own headers
       return respond(204, Buffer.alloc(0), headers);
     },
     onResponse(ctx) {
-      if (!allowed || !origin || !ctx.response) return next;
+      const origin = localOf(ctx, local);
+      if (origin === undefined || !ctx.response) return next;
       for (const [name, value] of corsResponseHeaders(policy, origin)) {
         if (name === 'vary') {
           const existing = ctx.response.headers.vary ?? ctx.response.headers.Vary;
@@ -192,14 +213,15 @@ export function corsStage(req: IncomingMessage, policy: CorsPolicy): Module {
  * A route's IP lists (`docs/LIMITS.md` §6), before authentication: 403 for an
  * address they refuse. ⇄ Rust's check in the routed request.
  */
-export function ipListStage(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Module {
+export function ipListStage(route: ResolvedRoute): Module {
+  const list = route.ipList!;
   return {
     name: 'ipList',
     engine: 'js',
-    onRequest() {
-      if (ipPermits(route.ipList!, config.clientAddressOf?.(req) ?? req.socket?.remoteAddress)) return next;
+    onRequest(ctx) {
+      if (ipPermits(list, ctx.request?.clientAddress())) return next;
       recordRefusal('ip_denied');
-      logRejection(req, 403, 'ip_denied', 'http', route.name);
+      logRejection(incomingOf(ctx, 'ipList'), 403, 'ip_denied', 'http', route.name);
       return respond(403, Buffer.from(JSON.stringify({ error: 'Forbidden' })), { 'content-type': 'application/json' });
     },
   };
@@ -209,31 +231,29 @@ export function ipListStage(req: IncomingMessage, route: ResolvedRoute, config: 
  * `limits.rate` with `count: 'requests'` (`docs/LIMITS.md` §2), after
  * authentication so a `user` key knows the caller. ⇄ Rust `RateLimitModule`.
  */
-export function rateLimitStage(req: IncomingMessage, route: ResolvedRoute, config: ProxyConfig): Module {
+export function rateLimitStage(route: ResolvedRoute, config: ProxyConfig): Module {
+  const limiter = config.limiter!;
+  const routeName = route.name ?? 'route';
   return {
     name: 'rateLimit',
     engine: 'js',
     async onRequest(ctx) {
-      const limited = await config.limiter!.check('requests', req.url ?? '/', {
-        address: config.clientAddressOf?.(req) ?? req.socket?.remoteAddress,
+      const request = ctx.request;
+      const limited = await limiter.check('requests', request?.url ?? ctx.path, {
+        address: request?.clientAddress(),
         user: ctx.principal?.id,
-        route: route.name ?? 'route',
-        header: (name) => headerValue(req.headers[name]),
+        route: routeName,
+        header: (name) => request?.header(name),
       });
       if (!limited) return next;
       recordRefusal('rate_limited');
-      logRejection(req, 429, 'rate_limited', 'http', route.name);
+      logRejection(incomingOf(ctx, 'rateLimit'), 429, 'rate_limited', 'http', route.name);
       return respond(429, Buffer.from(JSON.stringify({ error: 'Too many requests' })), {
         'content-type': 'application/json',
         'retry-after': String(limited.retryAfterSecs),
       });
     },
   };
-}
-
-/** One header's value: the first, when repeated. */
-function headerValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
 }
 
 /**
@@ -251,17 +271,17 @@ function headerValue(value: string | string[] | undefined): string | undefined {
  * (`pathFilter.status`, typically 404 so the path's existence is not
  * confirmed) and its body says "Not found" to match.
  */
-export function pathFilterStage(req: IncomingMessage, route: ResolvedRoute, pathFilter: PathFilter): Module {
+export function pathFilterStage(route: ResolvedRoute, pathFilter: PathFilter): Module {
   return {
     name: 'pathFilter',
     engine: 'js',
-    onRequest() {
-      const url = req.url ?? '/';
+    onRequest(ctx) {
+      const url = ctx.request?.url ?? ctx.path;
       if (pathFilter.allowsForRoute(url, route.name)) return next;
       debug('[proxy] path disabled for route %s: %s', route.name, url);
       recordRefusal('path_filtered');
       // No route in the line: the Rust pipeline refuses before naming one.
-      logRejection(req, pathFilter.status, 'path_denied', 'http');
+      logRejection(incomingOf(ctx, 'pathFilter'), pathFilter.status, 'path_denied', 'http');
       return jsonResponse(pathFilter.status, { error: 'Not found' });
     },
   };
@@ -270,21 +290,22 @@ export function pathFilterStage(req: IncomingMessage, route: ResolvedRoute, path
 /**
  * The consumer's hooks: `onRequest` on the way in, `onResponse` on the way out.
  *
- * Worth its own timer because it is the one stage whose cost is not ours — a
- * slow hook in the host application looks exactly like a slow proxy from the outside.
+ * Worth its own series because it is the one stage whose cost is not ours — a
+ * slow hook in the host application looks exactly like a slow proxy from the
+ * outside. `node` unless the hooks were declared `portable` (module-host.ts).
  */
-export function hookStage(route: ResolvedRoute): Module {
+export function hookStage(route: ResolvedRoute, host: ModuleHost = 'node'): Module {
   return {
     name: 'hooks',
     engine: 'js',
+    host,
     hasResponsePhase: true,
     async onRequest(ctx) {
       // The body stays lazy — see `lazyBody`: a hook that never calls
-      // `body()` leaves the request streamable.
-      return assertFlow(
-        await timeStageAsync('hooks', activeEngine().hooks, () => Promise.resolve(route.onRequest(ctx))),
-        route.name ?? ctx.path,
-      );
+      // `body()` leaves the request streamable. Timed as a module
+      // (`proxy.pipeline.module.duration`, module="hooks") — the one stage
+      // whose cost is not ours.
+      return assertFlow(await route.onRequest(ctx), route.name ?? ctx.path);
     },
     async onResponse(ctx) {
       // ⚠ Only over a response from LATER in the pipeline. A response this
@@ -330,13 +351,20 @@ export function hookStage(route: ResolvedRoute): Module {
   };
 }
 
-/** What `forwardStage` needs beyond the context: things resolved before the pipeline ran. */
-export interface ForwardTarget {
+/**
+ * The backend routing chose, resolved by the listener before the pipeline ran
+ * (it set the `Host` header from it) — carried on the Node request handle.
+ */
+export interface ResolvedBackend {
   /** The backend routing chose, before any hook could override it. */
-  initialSpec: NonNullable<Context['backend']>;
-  /** Its URL, if it resolved. `null` is not yet fatal — see `onRequest`. */
-  initialResolved: { url: URL; name: string } | null;
-  parsedBackends: Map<string, URL>;
+  spec: NonNullable<Context['backend']>;
+  /** Its URL, if it resolved. `null` is not yet fatal — see `forwardStage`. */
+  resolved: { url: URL; name: string } | null;
+}
+
+/** The handle's routing result, when the listener attached one. */
+function routedBackend(ctx: Context): ResolvedBackend | undefined {
+  return (ctx.request as { backend?: ResolvedBackend } | undefined)?.backend;
 }
 
 /**
@@ -350,10 +378,9 @@ export interface ForwardTarget {
  * should see it.
  */
 export function forwardStage(
-  req: IncomingMessage,
   route: ResolvedRoute,
   config: ProxyConfig,
-  target: ForwardTarget,
+  parsedBackends: Map<string, URL>,
   /**
    * The native forwarder, when this route's `forwarder` stage is `native` and
    * the addon provides one. ⚠ Its presence IS the engine: the module reports
@@ -363,17 +390,36 @@ export function forwardStage(
    */
   native?: NativeForwarder,
 ): Module {
+  const engine = native === undefined ? 'js' : 'native';
+  // ⚠ Built once: the backend instruments' attributes per backend, and the
+  // crossing's for a native forward (this route, js → native and back).
+  const crossing = native === undefined ? undefined : {
+    marshal: Object.freeze({ route: route.name ?? 'route', from_engine: 'js', to_engine: 'native', direction: 'request', boundary: 'module', step: 'marshal' }),
+    unmarshal: Object.freeze({ route: route.name ?? 'route', from_engine: 'native', to_engine: 'js', direction: 'response', boundary: 'module', step: 'unmarshal' }),
+  };
+  const attributesFor = new Map<string, { backend: string; engine: string }>();
+  const backendAttributes = (backend: string) => {
+    let attrs = attributesFor.get(backend);
+    if (attrs === undefined) {
+      attrs = Object.freeze({ backend, engine });
+      attributesFor.set(backend, attrs);
+    }
+    return attrs;
+  };
   return {
     name: FORWARD,
-    engine: native === undefined ? 'js' : 'native',
+    engine,
     async onRequest(ctx) {
+      const req = incomingOf(ctx, FORWARD);
       // The hook did not answer, so this request really is going upstream —
       // NOW an unresolvable backend is fatal. Not before: a route whose hook
       // answers every request never needed a backend, and the built-in 404
       // fallback is exactly that. 502-ing it earlier reported "Unknown
       // backend: default" for a request whose only problem was having no
       // route.
-      const { initialSpec, initialResolved, parsedBackends } = target;
+      const routed = routedBackend(ctx);
+      const initialSpec = routed?.spec ?? route.backend ?? 'default';
+      const initialResolved = routed !== undefined ? routed.resolved : await resolveBackend(initialSpec, parsedBackends);
       if (!initialResolved) return unknownBackend(initialSpec);
 
       // Resolve final backend. A hook overrides by ASSIGNING `ctx.backend`, so
@@ -416,7 +462,7 @@ export function forwardStage(
       // is otherwise unobservable from outside — the two forwarders are
       // indistinguishable to the backend by design — and an operator who set
       // `forwarder: 'native'` needs a number that moves, not a summary line.
-      const attrs = { backend: backendName, engine: native === undefined ? 'js' : 'native' };
+      const attrs = backendAttributes(backendName);
       // Paired with the release below. `backendName` is already resolved here,
       // so both sides carry the same attribute and the gauge nets to zero.
       getInstruments().backendInFlight.add(1, attrs);
@@ -439,7 +485,7 @@ export function forwardStage(
             backend: backendName,
             principal: ctx.principal,
             body: ctx.bodyWasRead() ? await ctx.body() : req,
-          });
+          }, crossing);
           const backendElapsed = performance.now() - backendStart;
           getInstruments().backendInFlight.add(-1, attrs);
           getInstruments().backendRequestDuration.record(backendElapsed, attrs);

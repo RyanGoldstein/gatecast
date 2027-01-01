@@ -230,6 +230,40 @@ async fn the_proxy_records_TypeScripts_instruments_and_one_connected_trace() {
         stages.contains(&attrs(&[("engine", "native"), ("stage", "router")])),
         "{stages:?}"
     );
+    // The hooks series is superseded by the module series.
+    assert!(!stages.iter().any(|a| a.get("stage").map(String::as_str) == Some("hooks")), "{stages:?}");
+
+    // ── the compiled pipelines ───────────────────────────────────────
+    // Every module the request reached, per phase, with the attributes
+    // TypeScript records; `respond` alone has a response phase here.
+    let mut modules = points(latest, "proxy.pipeline.module.duration");
+    modules.sort_by(|a, b| a.0.cmp(&b.0));
+    let module = |name: &str, phase: &str| (attrs(&[("engine", "native"), ("module", name), ("phase", phase), ("route", "api")]), 1.0);
+    assert_eq!(
+        modules,
+        {
+            let mut want = vec![
+                module("authorize", "request"),
+                module("forward", "request"),
+                module("respond", "request"),
+                module("respond", "response"),
+            ];
+            want.sort_by(|a, b| a.0.cmp(&b.0));
+            want
+        }
+    );
+    // All native: nothing crossed an engine boundary.
+    assert_eq!(points(latest, "proxy.pipeline.crossings"), vec![]);
+    // Compiled once, at bind — not per request.
+    assert_eq!(
+        points(latest, "proxy.pipeline.compile.duration"),
+        vec![(attrs(&[("reason", "startup")]), 1.0)]
+    );
+    // api and rooms: respond, authorize, forward; the unrouted array: respond, forward.
+    assert_eq!(
+        points(latest, "proxy.pipeline.modules"),
+        vec![(attrs(&[("engine", "native"), ("host", "portable")]), 8.0)]
+    );
 
     assert_eq!(
         points(latest, "proxy.connections.active"),

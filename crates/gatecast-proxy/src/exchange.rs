@@ -125,20 +125,42 @@ pub(crate) fn head_of(parts: &http::request::Parts, remote: Option<SocketAddr>) 
 pub(crate) struct Delegated;
 
 /// Hand a request to `delegate`, as the client sent it.
+///
+/// ⚠ An engine crossing, and measured as one (`proxy.pipeline.crossings`,
+/// `proxy.pipeline.crossing.duration`): `marshal` is the delegate's
+/// synchronous hand-off (building what the other engine receives and
+/// queueing it), `unmarshal` is [`reply`] turning its answer back into a
+/// response. What the other pipeline does in between is its own.
 pub(crate) async fn hand_over(
     delegate: &Arc<dyn Delegate>,
     head: RequestHead,
     mut parts: http::request::Parts,
     body: crate::UpstreamBody,
+    config: &crate::ProxyConfig,
+    route: Option<usize>,
 ) -> http::Response<ProxyBody> {
     let upgrade = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
     // The receiving pipeline counts it in flight from here.
     if let Some(in_flight) = parts.extensions.get::<crate::telemetry::InFlight>() {
         in_flight.release();
     }
-    let mut response = delegate.exchange(head, body, upgrade).await;
+    let timed = crate::telemetry::pipeline_metrics_enabled(config.telemetry.as_ref());
+    let attributes = timed.then(|| config.pipelines.table(config).handover(route));
+    let started = std::time::Instant::now();
+    let answer = delegate.exchange(head, body, upgrade);
+    if let Some(attributes) = attributes.as_ref() {
+        let instruments = crate::telemetry::instruments();
+        instruments.crossing_duration.record(crate::telemetry::ms_since(started), &attributes.marshal);
+        instruments.pipeline_crossings.add(1, &attributes.request);
+    }
+    let mut response = HANDOVER.scope(attributes, answer).await;
     response.extensions_mut().insert(Delegated);
     response
+}
+
+tokio::task_local! {
+    /// The attributes of the hand-over in progress, for [`reply`].
+    static HANDOVER: Option<Arc<crate::compiled::HandoverAttributes>>;
 }
 
 // ── The response, coming back ────────────────────────────────────────────
@@ -183,12 +205,22 @@ pub fn reply(
     trailers: Arc<std::sync::Mutex<Option<http::HeaderMap>>>,
 ) -> http::Response<ProxyBody> {
     use http_body_util::BodyExt;
+    let started = std::time::Instant::now();
     let mut builder = http::Response::builder().status(status);
     for (name, value) in headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
     let body = ReplyBody { source, trailers, done: false }.map_err(|never| match never {}).boxed();
-    builder.body(body).unwrap_or_else(|_| crate::error_response(http::StatusCode::BAD_GATEWAY, "invalid response from the delegate"))
+    let response = builder.body(body).unwrap_or_else(|_| crate::error_response(http::StatusCode::BAD_GATEWAY, "invalid response from the delegate"));
+    // Inside a hand-over (`hand_over`), the crossing back.
+    let _ = HANDOVER.try_with(|attributes| {
+        if let Some(attributes) = attributes {
+            let instruments = crate::telemetry::instruments();
+            instruments.crossing_duration.record(crate::telemetry::ms_since(started), &attributes.unmarshal);
+            instruments.pipeline_crossings.add(1, &attributes.response);
+        }
+    });
+    response
 }
 
 /// A `502` from the delegate side: it refused, failed, or never answered.

@@ -15,13 +15,17 @@
 //! response from LATER in the array (`responded_by == "forward"`), never over
 //! one its own `on_request` produced.
 //!
-//! ⚠ Constructed PER REQUEST, as the TypeScript stages are: the forwarder
-//! closes over the request body stream (which is not marshallable), and
-//! `respond` closes over the slot the service function reads the reply from.
-//! Where TypeScript's `respond` calls `ctx.deliver`, here delivery is hyper
-//! returning the response — so `respond` builds it and `RespondModule::take`
-//! hands it over. The `Module` trait is shared with every other module, which
-//! is what lets a Rust handler's hooks sit in the same array as these.
+//! ⚠ COMPILED once per route (`compiled.rs`), as the TypeScript stages are —
+//! never per request. A module holds only what the configuration gave it;
+//! everything about one request reaches it through the context: its data,
+//! [`Context::locals`] for state kept between the two phases, and the
+//! engine-local [`RequestHandle`] for the host calls — the request body
+//! stream (not marshallable), the reply slot, the client path, the auth
+//! selector, the HTTP client. Where TypeScript's `respond` calls
+//! `ctx.request.deliver`, here delivery is hyper returning the response — so
+//! `respond` builds it into the handle and [`RequestHandle::take_reply`] hands
+//! it over. The `Module` trait is shared with every other module, which is
+//! what lets a Rust handler's hooks sit in the same array as these.
 
 use std::sync::{Arc, Mutex};
 
@@ -72,36 +76,73 @@ impl BodySource for SharedBody {
     }
 }
 
-// ── respond ──────────────────────────────────────────────────────────────────
+// ── the request handle ───────────────────────────────────────────────────────
 
-/// Build the reply from `ctx.response` — the ONLY module that does.
-pub struct RespondModule {
-    reply: Mutex<Option<Response<ProxyBody>>>,
+/// One request's host calls — engine-local, never marshalled. ⇄ TypeScript
+/// `RequestHandle` (`NodeRequest` in `proxy.ts`).
+///
+/// ⚠ What a compiled module would otherwise have closed over per request:
+/// the body stream, the reply slot, the router's choices. It is DATA the
+/// listener fills in and host facilities the modules call — no closures — so
+/// a module in another engine can be given the same calls without it.
+pub struct RequestHandle {
+    /// The configuration this listener serves.
+    pub config: Arc<ProxyConfig>,
+    pub client: HttpClient,
+    /// The request body, shared with the context's lazy body: `forward`
+    /// streams it if no module read it.
+    pub body: Arc<SharedBody>,
+    /// The path the CLIENT sent, before `strip_prefix` — what rejection
+    /// lines name and rate-limit `paths` match.
+    pub client_path: String,
+    /// How the router said to authenticate this request; `None`: not at all.
+    pub selector: Option<gatecast_core::auth::AuthSelector>,
+    /// The backend the router chose, and its configured name when it has one
+    /// (discovery is keyed by it). A module overrides it through `ctx.backend`.
+    pub backend: Backend,
+    pub backend_name: Option<String>,
+    /// Set only while the debug lines are on.
+    pub(crate) trace: Option<ForwardTrace>,
     /// Where `forward` leaves an upstream body it is still streaming.
-    stream: Arc<Mutex<Option<ProxyBody>>>,
+    stream: Option<Arc<Mutex<Option<ProxyBody>>>>,
+    /// What `respond` built.
+    reply: Option<Response<ProxyBody>>,
 }
 
-impl RespondModule {
-    pub fn new(stream: Arc<Mutex<Option<ProxyBody>>>) -> Arc<Self> {
-        Arc::new(RespondModule {
-            reply: Mutex::new(None),
-            stream,
-        })
+impl RequestHandle {
+    pub fn new(config: Arc<ProxyConfig>, client: HttpClient, body: Arc<SharedBody>, client_path: String, backend: Backend) -> Self {
+        RequestHandle {
+            config,
+            client,
+            body,
+            client_path,
+            selector: None,
+            backend,
+            backend_name: None,
+            trace: None,
+            stream: None,
+            reply: None,
+        }
     }
 
     /// The reply, once the pipeline has run. A pipeline that produced no
     /// response is a broken pipeline, not a broken request — say so.
-    pub fn take(&self) -> Response<ProxyBody> {
-        self.reply
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-            .unwrap_or_else(|| {
-                crate::error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "pipeline finished without a response",
-                )
-            })
+    pub fn take_reply(&mut self) -> Response<ProxyBody> {
+        self.reply.take().unwrap_or_else(|| {
+            crate::error_response(StatusCode::INTERNAL_SERVER_ERROR, "pipeline finished without a response")
+        })
+    }
+}
+
+// ── respond ──────────────────────────────────────────────────────────────────
+
+/// Build the reply from `ctx.response` into the request handle — the ONLY
+/// module that does.
+pub struct RespondModule;
+
+impl RespondModule {
+    pub fn new() -> Arc<Self> {
+        Arc::new(RespondModule)
     }
 }
 
@@ -125,6 +166,7 @@ impl Module for RespondModule {
         };
         // ⚠ Buffer XOR stream, never both — see `ResponseParts.body`. A body a
         // module holds wins; otherwise the forwarder's stream, if there is one.
+        let Some(handle) = ctx.request.as_mut() else { return Flow::Next };
         let body: ProxyBody = match (parts.body, parts.trailers) {
             // A held body with trailers — native gRPC's message, then grpc-status.
             (Some(bytes), Some(trailers)) => Full::new(bytes)
@@ -132,11 +174,10 @@ impl Module for RespondModule {
                 .with_trailers(async move { Some(Ok(trailers)) })
                 .boxed(),
             (Some(bytes), None) => Full::new(bytes).map_err(|never| match never {}).boxed(),
-            (None, _) => self
+            (None, _) => handle
                 .stream
-                .lock()
-                .ok()
-                .and_then(|mut slot| slot.take())
+                .as_ref()
+                .and_then(|stream| stream.lock().ok().and_then(|mut slot| slot.take()))
                 .unwrap_or_else(|| {
                     Full::new(Bytes::new())
                         .map_err(|never| match never {})
@@ -147,9 +188,7 @@ impl Module for RespondModule {
         if let Some(map) = response.headers_mut() {
             *map = parts.headers;
         }
-        if let Ok(mut slot) = self.reply.lock() {
-            *slot = Some(response.body(body).expect("response builds"));
-        }
+        handle.reply = Some(response.body(body).expect("response builds"));
         Flow::Next
     }
 }
@@ -160,35 +199,30 @@ impl Module for RespondModule {
 ///
 /// Records the principal on the context and nothing else — asserting it
 /// upstream is `forward`'s job, in both runtimes.
+///
+/// The selector comes from the request handle — the router chooses it per
+/// request (a path's auth verdict can change it) — so the module is in every
+/// routed pipeline, as TypeScript's `authorize` is, and passes a request the
+/// router chose no authentication for.
 pub struct AuthModule {
-    selector: gatecast_core::auth::AuthSelector,
-    config: Arc<ProxyConfig>,
-    /// The route's name and the path the CLIENT sent, for the rejection line.
-    request: Option<(String, String)>,
+    /// The route's name, for the rejection line.
+    route: Option<String>,
 }
 
 impl AuthModule {
-    pub fn new(selector: gatecast_core::auth::AuthSelector, config: Arc<ProxyConfig>) -> Arc<Self> {
-        Arc::new(AuthModule { selector, config, request: None })
+    pub fn new() -> Arc<Self> {
+        Arc::new(AuthModule { route: None })
     }
 
-    /// As [`AuthModule::new`], naming the route and the path the client sent
-    /// (before `stripPrefix`) in the rejection line.
-    pub fn for_route(
-        selector: gatecast_core::auth::AuthSelector,
-        config: Arc<ProxyConfig>,
-        route: String,
-        path: String,
-    ) -> Arc<Self> {
-        Arc::new(AuthModule { selector, config, request: Some((route, path)) })
+    /// As [`AuthModule::new`], naming the route in the rejection line.
+    pub fn for_route(route: String) -> Arc<Self> {
+        Arc::new(AuthModule { route: Some(route) })
     }
 
     fn log_rejection(&self, ctx: &Context, status: StatusCode, refusal: gatecast_core::rejection_log::Refusal) {
-        let (route, path) = match &self.request {
-            Some((route, path)) => (Some(route.as_str()), path.as_str()),
-            None => (None, ctx.path.as_str()),
-        };
-        crate::log::rejected(status, refusal, gatecast_core::rejection_log::Kind::Http, &ctx.method, path, route);
+        // The path the client sent (before `stripPrefix`), when the listener said.
+        let path = ctx.request.as_ref().map_or(ctx.path.as_str(), |h| h.client_path.as_str());
+        crate::log::rejected(status, refusal, gatecast_core::rejection_log::Kind::Http, &ctx.method, path, self.route.as_deref());
     }
 }
 
@@ -200,8 +234,17 @@ impl Module for AuthModule {
     fn engine(&self) -> Engine {
         Engine::Native
     }
+    /// A request the router chose no authentication for passes without the
+    /// async path's allocation.
+    fn on_request_sync(&self, ctx: &mut Context) -> Option<Flow> {
+        ctx.request.as_ref().is_none_or(|h| h.selector.is_none()).then_some(Flow::Next)
+    }
     async fn on_request(&self, ctx: &mut Context) -> Flow {
         use crate::auth::Outcome;
+        let Some(handle) = ctx.request.as_ref() else { return Flow::Next };
+        let Some(selector) = handle.selector.as_ref() else { return Flow::Next };
+        let config = &handle.config;
+        let required = selector.required;
         let headers: Vec<(String, String)> = ctx
             .headers
             .iter()
@@ -214,19 +257,19 @@ impl Module for AuthModule {
             .collect();
         let remote = ctx.peer.map(|p| p.ip().to_string());
         let connection = crate::auth::Connection {
-            surface: &self.config.surface_name,
-            trusted: self.config.surface_trusted,
+            surface: &config.surface_name,
+            trusted: config.surface_trusted,
             remote_address: remote.as_deref(),
-            internal_cidrs: &self.config.internal_cidrs,
-            internal: &self.config.internal_auth,
-            mtls: &self.config.mtls,
-            signed: self.config.signed.as_ref(),
+            internal_cidrs: &config.internal_cidrs,
+            internal: &config.internal_auth,
+            mtls: &config.mtls,
+            signed: config.signed.as_ref(),
         };
         let outcome = crate::auth::authenticate_at(
-            &self.selector,
+            selector,
             &connection,
-            self.config.oidc.as_ref(),
-            &self.config.jwks,
+            config.oidc.as_ref(),
+            &config.jwks,
             &ctx.path,
             &headers,
             crate::auth::now_secs(),
@@ -236,7 +279,7 @@ impl Module for AuthModule {
         // Optional (`required: false`): nothing verified — rejected or
         // unavailable alike — admits the caller anonymously, as TypeScript's
         // registry does. Only a method this pipeline cannot run still answers.
-        if !self.selector.required
+        if !required
             && matches!(outcome, Outcome::Rejected(_) | Outcome::Unavailable(_))
         {
             return Flow::Next;
@@ -312,10 +355,9 @@ impl Module for HookModule {
         if self.handler.hook_mask() & hook::REQUEST == 0 {
             return Flow::Next;
         }
-        let started = std::time::Instant::now();
-        let flow = self.handler.on_request(ctx).await;
-        crate::telemetry::record_stage("hooks", started);
-        flow
+        // Timed by the pipeline (`proxy.pipeline.module.duration`,
+        // module="hooks"), which supersedes the stage series for hooks.
+        self.handler.on_request(ctx).await
     }
     async fn on_response(&self, ctx: &mut Context) -> Flow {
         // ⚠ Only over a response from LATER in the pipeline. A response this
@@ -353,57 +395,31 @@ impl ForwardTrace {
 ///
 /// Always produces a response — the backend's, or a classified failure from
 /// `forward_upstream` — and always with provenance `"forward"`, which is what
-/// the response hook keys on. The upstream body is left STREAMING in the slot
-/// `respond` reads, never held in the context.
+/// the response hook keys on. The upstream body is left STREAMING in the
+/// handle's slot `respond` reads, never held in the context. The backend, the
+/// body stream, the client and the configuration come from the request
+/// handle; the module holds only the route's `logUpstream`.
 pub struct ForwardModule {
-    body: Arc<SharedBody>,
-    backend: Backend,
-    /// The backend's configured NAME, when it has one — discovery is keyed by it.
-    name: Option<String>,
-    config: Arc<ProxyConfig>,
-    client: HttpClient,
-    stream: Arc<Mutex<Option<ProxyBody>>>,
     /// The route's name and its `logUpstream`, when it has one.
     upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
-    /// Set only while the debug lines are on.
-    trace: Option<ForwardTrace>,
 }
 
 impl ForwardModule {
-    pub fn new(
-        body: Arc<SharedBody>,
-        backend: Backend,
-        name: Option<String>,
-        config: Arc<ProxyConfig>,
-        client: HttpClient,
-        stream: Arc<Mutex<Option<ProxyBody>>>,
-        upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
-    ) -> Arc<Self> {
-        Self::traced(body, backend, name, config, client, stream, upstream_log, None)
+    pub fn new(upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>) -> Arc<Self> {
+        Arc::new(ForwardModule { upstream_log })
     }
+}
 
-    /// As [`ForwardModule::new`], writing the debug lines from `trace`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn traced(
-        body: Arc<SharedBody>,
-        backend: Backend,
-        name: Option<String>,
-        config: Arc<ProxyConfig>,
-        client: HttpClient,
-        stream: Arc<Mutex<Option<ProxyBody>>>,
-        upstream_log: Option<(String, Arc<gatecast_core::upstream_log::UpstreamLog>)>,
-        trace: Option<ForwardTrace>,
-    ) -> Arc<Self> {
-        Arc::new(ForwardModule {
-            body,
-            backend,
-            name,
-            config,
-            client,
-            stream,
-            upstream_log,
-            trace,
-        })
+/// The backend a request goes to: the router's choice, or the one a module
+/// picked by ASSIGNING `ctx.backend`. An unknown name is fatal here, not
+/// earlier — the hook may have answered without one.
+pub(crate) fn chosen_backend(ctx: &Context, handle: &RequestHandle) -> Result<(Backend, Option<String>), String> {
+    match ctx.backend.as_deref() {
+        Some(picked) if Some(picked) != handle.backend_name.as_deref() => match handle.config.backends.get(picked) {
+            Some(found) => Ok((found.clone(), Some(picked.to_string()))),
+            None => Err(format!("Unknown backend: {picked}")),
+        },
+        _ => Ok((handle.backend.clone(), handle.backend_name.clone())),
     }
 }
 
@@ -416,21 +432,12 @@ impl Module for ForwardModule {
         Engine::Native
     }
     async fn on_request(&self, ctx: &mut Context) -> Flow {
-        // A hook overrides by ASSIGNING `ctx.backend`; an unknown name is
-        // fatal here, not earlier — the hook may have answered without one.
-        let (backend, name) = match ctx.backend.as_deref() {
-            Some(picked) if Some(picked) != self.name.as_deref() => {
-                match self.config.backends.get(picked) {
-                    Some(found) => (found.clone(), Some(picked.to_string())),
-                    None => {
-                        return json_respond(
-                            StatusCode::BAD_GATEWAY,
-                            &format!("Unknown backend: {picked}"),
-                        )
-                    }
-                }
-            }
-            _ => (self.backend.clone(), self.name.clone()),
+        let Some(handle) = ctx.request.as_ref() else {
+            return json_respond(StatusCode::INTERNAL_SERVER_ERROR, "no request to forward");
+        };
+        let (backend, name) = match chosen_backend(ctx, handle) {
+            Ok(chosen) => chosen,
+            Err(message) => return json_respond(StatusCode::BAD_GATEWAY, &message),
         };
 
         // ⚠ ONE question: was the body read OR replaced? Either way the request
@@ -443,7 +450,7 @@ impl Module for ForwardModule {
             ctx.headers.remove(http::header::TRANSFER_ENCODING);
             crate::UpstreamRequestBody::Buffered(bytes)
         } else {
-            crate::UpstreamRequestBody::Streamed(self.body.take().unwrap_or_else(|| {
+            crate::UpstreamRequestBody::Streamed(handle.body.take().unwrap_or_else(|| {
                 Full::new(Bytes::new())
                     .map_err(|never| match never {})
                     .boxed()
@@ -461,7 +468,8 @@ impl Module for ForwardModule {
         };
         let (parts, ()) = request.into_parts();
 
-        let started = self.trace.as_ref().map(|trace| {
+        let Some(handle) = ctx.request.as_ref() else { return Flow::Next };
+        let started = handle.trace.as_ref().map(|trace| {
             gatecast_core::dp_debug!("[proxy] forwarding {} {} -> {}{}", ctx.method, trace.url, backend.origin(), ctx.path);
             std::time::Instant::now()
         });
@@ -471,8 +479,8 @@ impl Module for ForwardModule {
             &backend,
             name.as_deref(),
             ctx.principal.as_ref(),
-            &self.config,
-            &self.client,
+            &handle.config,
+            &handle.client,
         )
         .await;
         let (parts, mut body) = response.into_parts();
@@ -480,7 +488,7 @@ impl Module for ForwardModule {
         // connection's address) — not a failure the forwarder made up, nor an
         // HTTP/3 answer, which TypeScript does not report here either.
         if let (Some(trace), Some(started), Some(info)) = (
-            self.trace.as_ref(),
+            handle.trace.as_ref(),
             started,
             parts.extensions.get::<hyper_util::client::legacy::connect::HttpInfo>(),
         ) {
@@ -526,15 +534,16 @@ impl Module for ForwardModule {
             trailers: None,
         });
         ctx.responded_by = Some(FORWARD.to_string());
-        if let Ok(mut slot) = self.stream.lock() {
-            *slot = Some(body);
-        }
+        let stream = Arc::new(Mutex::new(Some(body)));
         // ⚠ A response-phase module may ASK for the body — the same lazy
         // contract as the request side: read on first ask, and once read the
         // stream is gone, so `respond` sends the buffer instead.
         ctx.response_source = Some(Arc::new(StreamSlot {
-            slot: Arc::clone(&self.stream),
+            slot: Arc::clone(&stream),
         }));
+        if let Some(handle) = ctx.request.as_mut() {
+            handle.stream = Some(stream);
+        }
         Flow::Next
     }
 }
@@ -563,15 +572,18 @@ impl BodySource for StreamSlot {
 /// is answered here (204; with the CORS headers for an allowed origin, without
 /// them for any other) and never forwarded; an allowed origin's response — a
 /// refusal included — gets the response headers. ⇄ TypeScript `corsStage`.
+///
+/// The allowed origin is kept for the response phase in the context's
+/// `locals`, in the slot the compiler gave this module.
 pub struct CorsModule {
     policy: gatecast_core::cors::CorsPolicy,
     handler: Option<Arc<dyn RouteHandler>>,
-    allowed: Mutex<Option<String>>,
+    local: usize,
 }
 
 impl CorsModule {
-    pub fn new(policy: gatecast_core::cors::CorsPolicy, handler: Option<Arc<dyn RouteHandler>>) -> Arc<Self> {
-        Arc::new(CorsModule { policy, handler, allowed: Mutex::new(None) })
+    pub fn new(policy: gatecast_core::cors::CorsPolicy, handler: Option<Arc<dyn RouteHandler>>, local: usize) -> Arc<Self> {
+        Arc::new(CorsModule { policy, handler, local })
     }
 }
 
@@ -603,12 +615,12 @@ impl Module for CorsModule {
             return Flow::Respond { status: StatusCode::NO_CONTENT, headers, body: Bytes::new() };
         }
         if allowed {
-            *self.allowed.lock().expect("cors") = Some(origin);
+            ctx.set_local(self.local, origin);
         }
         Flow::Next
     }
     async fn on_response(&self, ctx: &mut Context) -> Flow {
-        let Some(origin) = self.allowed.lock().expect("cors").take() else { return Flow::Next };
+        let Some(origin) = ctx.take_local(self.local) else { return Flow::Next };
         let Some(response) = ctx.response.as_mut() else { return Flow::Next };
         for (name, value) in gatecast_core::cors::response_headers(&self.policy, &origin) {
             let Ok(value) = http::HeaderValue::from_str(&value) else { continue };
@@ -627,17 +639,17 @@ impl Module for CorsModule {
 /// `limits.rate` with `count: "requests"` (`docs/LIMITS.md` §2), after
 /// authentication so a `user` key knows the caller. ⇄ TypeScript
 /// `rateLimitStage`.
+///
+/// `paths` match the path the CLIENT sent (before `stripPrefix`), from the
+/// request handle.
 pub struct RateLimitModule {
     limiter: Arc<crate::rate_store::RateLimiter>,
-    config: Arc<ProxyConfig>,
     route: String,
-    /// The path the CLIENT sent (before `stripPrefix`), which `paths` match.
-    path: String,
 }
 
 impl RateLimitModule {
-    pub fn new(limiter: Arc<crate::rate_store::RateLimiter>, config: Arc<ProxyConfig>, route: String, path: String) -> Arc<Self> {
-        Arc::new(RateLimitModule { limiter, config, route, path })
+    pub fn new(limiter: Arc<crate::rate_store::RateLimiter>, route: String) -> Arc<Self> {
+        Arc::new(RateLimitModule { limiter, route })
     }
 }
 
@@ -650,8 +662,10 @@ impl Module for RateLimitModule {
         Engine::Native
     }
     async fn on_request(&self, ctx: &mut Context) -> Flow {
+        let Some(handle) = ctx.request.as_ref() else { return Flow::Next };
+        let path = handle.client_path.as_str();
         let buckets = {
-            let address = self.config.client_address.of(ctx.peer.map(|p| p.ip().to_string()).as_deref(), &ctx.headers);
+            let address = handle.config.client_address.of(ctx.peer.map(|p| p.ip().to_string()).as_deref(), &ctx.headers);
             let headers = &ctx.headers;
             let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
             let caller = gatecast_core::rate_limit::Caller {
@@ -660,7 +674,7 @@ impl Module for RateLimitModule {
                 route: &self.route,
                 header: &header,
             };
-            self.limiter.limiter.buckets(gatecast_core::rate_limit::Counted::Requests, &self.path, &caller)
+            self.limiter.limiter.buckets(gatecast_core::rate_limit::Counted::Requests, path, &caller)
         };
         match self.limiter.check(buckets).await {
             None => Flow::Next,
@@ -671,7 +685,7 @@ impl Module for RateLimitModule {
                     gatecast_core::rejection_log::Refusal::new(gatecast_core::rejection_log::Reason::RateLimited),
                     gatecast_core::rejection_log::Kind::Http,
                     &ctx.method,
-                    &self.path,
+                    path,
                     Some(&self.route),
                 );
                 let mut flow = json_respond(StatusCode::TOO_MANY_REQUESTS, "Too many requests");
@@ -699,12 +713,16 @@ fn json_respond(status: StatusCode, message: &str) -> Flow {
 }
 
 /// A context for one routed request. `Method` and headers are moved in; the
-/// body is shared with the forwarder.
+/// body is shared between the context (a module may read it) and the handle
+/// (`forward` streams it if nobody did).
 pub fn context_for(
     method: Method,
     path: String,
     headers: HeaderMap,
-    body: Arc<SharedBody>,
+    handle: RequestHandle,
 ) -> Context {
-    Context::new(method, path, headers).with_body(body)
+    let body = Arc::clone(&handle.body);
+    let mut ctx = Context::new(method, path, headers).with_body(body);
+    ctx.request = Some(handle);
+    ctx
 }

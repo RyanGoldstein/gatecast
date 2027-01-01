@@ -586,3 +586,51 @@ async fn a_refusal_on_the_way_OUT_replaces_the_response_and_the_unwind_CONTINUES
     assert_eq!(ctx.responded_by.as_deref(), Some("audit"));
     assert!(seen.lock().unwrap().contains(&"deliver:response".to_string()));
 }
+
+/// The timed loop (metrics on) and the untimed one must be the same pipeline:
+/// same order, same short circuit, same unwind over what was reached.
+#[tokio::test]
+async fn the_timed_and_untimed_loops_run_the_same_pipeline() {
+    async fn run(timed: bool) -> (Vec<String>, u16, Option<String>) {
+        let seen = log();
+        let pipeline = Pipeline::with_metrics(
+            "route",
+            vec![
+                Recorder::new("outer", Engine::Native, seen.clone()).with_response().arc(),
+                Recorder::new("auth", Engine::Js, seen.clone())
+                    .returning(|| Flow::reject(StatusCode::FORBIDDEN, "no"))
+                    .with_response()
+                    .arc(),
+                Recorder::new("never", Engine::Native, seen.clone()).with_response().arc(),
+            ],
+            timed,
+        );
+        assert_eq!(pipeline.timed(), timed);
+        let mut ctx = ctx();
+        pipeline.run(&mut ctx).await;
+        let status = ctx.response.as_ref().map(|r| r.status.as_u16()).unwrap_or(0);
+        let log = seen.lock().unwrap().clone();
+        (log, status, ctx.responded_by)
+    }
+    let untimed = run(false).await;
+    assert_eq!(
+        untimed.0,
+        ["outer:request", "auth:request", "auth:response", "outer:response"]
+    );
+    assert_eq!(untimed.1, 403);
+    assert_eq!(untimed.2.as_deref(), Some("auth"));
+    assert_eq!(run(true).await, untimed);
+}
+
+/// Per-request module state lives in the context, by slot.
+#[test]
+fn locals_are_per_context_slots() {
+    let mut first = ctx();
+    let second = ctx();
+    assert_eq!(first.local(2), None);
+    first.set_local(2, "https://app.example.com".into());
+    assert_eq!(first.local(2), Some("https://app.example.com"));
+    assert_eq!(second.local(2), None);
+    assert_eq!(first.take_local(2).as_deref(), Some("https://app.example.com"));
+    assert_eq!(first.local(2), None);
+}

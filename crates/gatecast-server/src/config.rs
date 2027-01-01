@@ -555,9 +555,15 @@ pub struct TlsConfig {
     pub cert: String,
     /// PEM private key (PKCS#8).
     pub key: String,
-    /// UDP port for HTTP/3 over QUIC.
+    /// UDP port for HTTP/3 over QUIC: advertised in `Alt-Svc`, and bound
+    /// unless `http3BindPort` is set (TypeScript's `listener.http3Port`).
     #[serde(default)]
     pub http3_port: Option<u16>,
+    /// The UDP port bound when a load balancer maps ports; `http3Port` is
+    /// then only advertised (TypeScript's `listener.http3BindPort`).
+    #[serde(default)]
+    #[cfg_attr(not(feature = "http3"), allow(dead_code))]
+    pub http3_bind_port: Option<u16>,
     /// Behind an AWS NLB's QUIC listener: the target's server ID (base64, as
     /// the Load Balancer Controller injects it, or `0x` + 16 hex); every QUIC
     /// connection ID then carries it.

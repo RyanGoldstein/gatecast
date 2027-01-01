@@ -158,6 +158,14 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
         route.messaging = crate::by_reference::messaging_enabled(object.get("messaging"));
         route.by_reference = crate::by_reference::by_reference_rule(object.get("messaging")).map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         route.js_only = matches!(object.get("jsOnly"), Some(Value::Bool(true)));
+        // Which host each module needs (`crate::module_host`). ⚠ A route with
+        // a module that needs Node is served only by Node, whatever `jsOnly`
+        // says: serving it here would run it WITHOUT that module.
+        route.modules = crate::module_host::modules_from_json(object.get("modules"))
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
+        if route.modules.iter().any(|m| m.host == crate::module_host::Host::Node) {
+            route.js_only = true;
+        }
         route.replay = object.get("replay").cloned();
         route.leadership = object.get("leadership").cloned();
         crate::leadership::leadership_rules(route.leadership.as_ref()).map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;

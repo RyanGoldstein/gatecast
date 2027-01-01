@@ -1,0 +1,237 @@
+{
+  "_comment": [
+    "Which modules of a route need Node, and what each runtime says about them.",
+    "TypeScript (test/module-hosts.test.ts) builds each handler ('fn' is a function, 'portable-fn' one declared portable()), classifies it with nodeModulesOf under `options`, and checks the modules, the warning and the refusal text.",
+    "Rust (crates/gatecast-core/tests/module_hosts.rs) parses the manifest route TypeScript writes for the native listener (jsOnly + modules) and checks node_modules, node_module_warning and node_module_refusal.",
+    "`options`: builtinAuth names the package's own methods; plugins maps a plugin method to its declared host; defaultAuth and defaultPubsub as the server has them."
+  ],
+  "options": {
+    "builtinAuth": [
+      "oidc",
+      "internal",
+      "signed",
+      "mtls"
+    ],
+    "plugins": {
+      "apikey": "node",
+      "hmac": "portable",
+      "session": "node"
+    }
+  },
+  "cases": [
+    {
+      "name": "data only",
+      "route": "api",
+      "handler": {
+        "shouldHandle": "/api/**",
+        "auth": "oidc",
+        "cors": {
+          "origins": [
+            "app.example.com"
+          ]
+        },
+        "pubsub": "redis"
+      },
+      "modules": [],
+      "warnings": [],
+      "refusals": []
+    },
+    {
+      "name": "request hooks",
+      "route": "hooked",
+      "handler": {
+        "shouldHandle": "/h/**",
+        "onRequest": "fn",
+        "onResponse": "fn"
+      },
+      "modules": [
+        {
+          "module": "hooks",
+          "host": "node",
+          "why": "onRequest, onResponse"
+        }
+      ],
+      "warnings": [
+        "warning: hooks on route \"hooked\" uses Node APIs (onRequest, onResponse); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "hooks on route \"hooked\" uses Node APIs (onRequest, onResponse); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    },
+    {
+      "name": "a hook declared portable",
+      "route": "declared",
+      "handler": {
+        "shouldHandle": "/d/**",
+        "onRequest": "portable-fn"
+      },
+      "modules": [],
+      "warnings": [],
+      "refusals": []
+    },
+    {
+      "name": "function matcher and origins",
+      "route": "matched",
+      "handler": {
+        "shouldHandle": "fn",
+        "cors": {
+          "origins": "fn"
+        }
+      },
+      "modules": [
+        {
+          "module": "router",
+          "host": "node",
+          "why": "shouldHandle"
+        },
+        {
+          "module": "cors",
+          "host": "node",
+          "why": "origins"
+        }
+      ],
+      "warnings": [
+        "warning: router on route \"matched\" uses Node APIs (shouldHandle); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route",
+        "warning: cors on route \"matched\" uses Node APIs (origins); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "router on route \"matched\" uses Node APIs (shouldHandle); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route",
+        "cors on route \"matched\" uses Node APIs (origins); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    },
+    {
+      "name": "a portable matchPrincipal",
+      "route": "principal",
+      "handler": {
+        "shouldHandle": "/p/**",
+        "matchPrincipal": "portable-fn"
+      },
+      "modules": [],
+      "warnings": [],
+      "refusals": []
+    },
+    {
+      "name": "onAuthorize and a JavaScript auth plugin",
+      "route": "guarded",
+      "handler": {
+        "shouldHandle": "/g/**",
+        "auth": [
+          "oidc",
+          "apikey"
+        ],
+        "onAuthorize": "fn"
+      },
+      "modules": [
+        {
+          "module": "authorize",
+          "host": "node",
+          "why": "onAuthorize, auth plugin \"apikey\""
+        }
+      ],
+      "warnings": [
+        "warning: authorize on route \"guarded\" uses Node APIs (onAuthorize, auth plugin \"apikey\"); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "authorize on route \"guarded\" uses Node APIs (onAuthorize, auth plugin \"apikey\"); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    },
+    {
+      "name": "an auth plugin declared portable",
+      "route": "signed",
+      "handler": {
+        "shouldHandle": "/s/**",
+        "auth": "hmac"
+      },
+      "modules": [],
+      "warnings": [],
+      "refusals": []
+    },
+    {
+      "name": "the default auth method is a plugin",
+      "route": "defaulted",
+      "handler": {
+        "shouldHandle": "/x/**"
+      },
+      "options": {
+        "defaultAuth": "session"
+      },
+      "modules": [
+        {
+          "module": "authorize",
+          "host": "node",
+          "why": "auth plugin \"session\""
+        }
+      ],
+      "warnings": [
+        "warning: authorize on route \"defaulted\" uses Node APIs (auth plugin \"session\"); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "authorize on route \"defaulted\" uses Node APIs (auth plugin \"session\"); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    },
+    {
+      "name": "messaging hooks",
+      "route": "rooms",
+      "handler": {
+        "shouldHandle": "/rooms/**",
+        "onTopicAuth": "fn",
+        "onConnected": "portable-fn",
+        "onDisconnected": "fn"
+      },
+      "modules": [
+        {
+          "module": "messaging",
+          "host": "node",
+          "why": "onDisconnected, onTopicAuth"
+        }
+      ],
+      "warnings": [
+        "warning: messaging on route \"rooms\" uses Node APIs (onDisconnected, onTopicAuth); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "messaging on route \"rooms\" uses Node APIs (onDisconnected, onTopicAuth); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    },
+    {
+      "name": "a JavaScript pub-sub transport",
+      "route": "bus",
+      "handler": {
+        "shouldHandle": "/bus/**",
+        "pubsub": "my-bus"
+      },
+      "modules": [
+        {
+          "module": "pubsub",
+          "host": "node",
+          "why": "transport \"my-bus\""
+        }
+      ],
+      "warnings": [
+        "warning: pubsub on route \"bus\" uses Node APIs (transport \"my-bus\"); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse this route"
+      ],
+      "refusals": [
+        "pubsub on route \"bus\" uses Node APIs (transport \"my-bus\"); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    }
+  ],
+  "manifestOnly": [
+    {
+      "name": "a route marked jsOnly that names no module",
+      "route": {
+        "name": "legacy",
+        "path": "/legacy/**",
+        "jsOnly": true
+      },
+      "modules": [
+        {
+          "module": "jsOnly",
+          "host": "node",
+          "why": "the route is marked jsOnly"
+        }
+      ],
+      "refusals": [
+        "jsOnly on route \"legacy\" uses Node APIs (the route is marked jsOnly); it runs only when gatecast runs under Node, so gatecast-server (Rust) refuses this route"
+      ]
+    }
+  ]
+}

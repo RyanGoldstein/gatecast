@@ -113,7 +113,7 @@ Whether they then connect **directly** depends on what their browsers offer:
 
 ## Deploying STUN
 
-`all` needs a STUN server, and `private` across routed segments needs one inside the network. The gateway can be its own: `stun: { port: 3478 }` answers RFC 5389 Binding requests on UDP (no TURN, no authentication — a Binding response only tells callers their own address). Point members at it with `peerMesh.iceServers: [{ urls: 'stun:stun.example.com:3478' }]`. Any public STUN server works too.
+`all` needs a STUN server, and `private` across routed segments needs one inside the network. The gateway can be its own: `stun: { port: 3478 }` answers RFC 5389 Binding requests on UDP (no TURN, no authentication — a Binding response only tells callers their own address). Point members at it with `peerMesh.iceServers: [{ urls: 'stun:stun.example.com:3478' }]`. Any public STUN server works too. The same listener in Rust: `gatecast-server` `stun: { port, host }` / `STUN_PORT`, and embedded, `ServerOptions.stun` (`gatecast_proxy::stun`).
 
 What the deployment has to get right:
 

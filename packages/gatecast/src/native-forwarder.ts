@@ -25,7 +25,9 @@
 import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import type { HttpHeaders } from './http.js';
+import type { Attributes } from '@opentelemetry/api';
 import type { Context } from './module.js';
+import { getInstruments } from './telemetry.js';
 import type { NativeChunkSink, NativeForwarder, NativeHeaderPair } from './native.js';
 
 /** What the pipeline hands the native forwarder. */
@@ -96,7 +98,15 @@ function declaredLength(headers: HttpHeaders, body: Buffer | IncomingMessage): n
 export async function forwardNatively(
   forwarder: NativeForwarder,
   request: NativeForwardRequest,
+  /**
+   * The crossing's `proxy.pipeline.crossing.duration` attributes, built when
+   * the route was compiled. Given, the marshal (the request into the addon's
+   * shape, up to the call returning) and the unmarshal (the response head
+   * back) are timed apart from the backend's own time, which is the module's.
+   */
+  crossing?: { marshal: Attributes; unmarshal: Attributes },
 ): Promise<NonNullable<Context['response']>> {
+  const marshalStarted = crossing === undefined ? 0 : performance.now();
   const headers = { ...request.headers };
   const contentLength = declaredLength(headers, request.body);
   // A buffered body has a known length; the inbound framing — a stale
@@ -134,13 +144,17 @@ export async function forwardNatively(
     // mid-upload is an unhandled rejection for as long as the head takes.
     void pumpBody(call.sink(), request.body as IncomingMessage).catch(() => undefined);
   }
+  if (crossing !== undefined) getInstruments().crossingDuration.record(performance.now() - marshalStarted, crossing.marshal);
   const head = await call.response();
 
-  return {
+  const unmarshalStarted = crossing === undefined ? 0 : performance.now();
+  const response = {
     status: head.status,
     headers: fromHeaderPairs(head.headers),
     bodyStream: readableFrom(call.body()),
   };
+  if (crossing !== undefined) getInstruments().crossingDuration.record(performance.now() - unmarshalStarted, crossing.unmarshal);
+  return response;
 }
 
 /** Push the request stream into the pipe, chunk by chunk, awaiting each. */

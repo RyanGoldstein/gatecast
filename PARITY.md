@@ -142,7 +142,25 @@ worth knowing:
 | Rejection line `route` on a route-scoped path refusal and on an SSE client's message | left out | left out (`Decision::Refused` and the control plane do not carry the route's name) | kept identical rather than richer on one side |
 | Debug lines (`NODE_DEBUG=gatecast`) | 65 `debug(…)` lines | ✅ 59 as `gatecast_core::dp_debug!`, same text (`test/cross-runtime/debug-lines.parity.test.ts` compares a proxied request, a path refusal and a socket session line for line). Not in Rust, for want of the machinery: the native-forwarder line, the thrown-error catch-all, "http3 requested but … unavailable", "surface server listening", and the plugin-discovery lines. Text that differs by nature: `[ws] protocol error` (Rust's `ProtocolError`, not Node `ws` codes), STUN `io::Error` text, topic denials (Rust decisions carry no custom reason), the `[pipeline] … rejected` reason (Rust's refusal text). An SSE request's `completed` comes when the stream closes in Rust, when it opens in TypeScript | the machinery is one runtime's |
 | Startup policy summary (`effective policy:`) | `describePolicy` = `describePolicyData(summaryData(…))`; its runtime lines come from the engine resolution, `describeTls`, the OpenTelemetry probes and the native addon | `gatecast-server` prints it (`gatecast-server: <line>`) through the same renderer, `gatecast_core::policy_summary::describe_policy`, held to `test/fixtures/policy-summary.json`. Its runtime lines are its own: `engine: native (gatecast-server)`, a TLS line, and `telemetry: NO SDK REGISTERED` (the binary installs no SDK); no trace-headers line. A route's row shows its name; no programmatic hooks, transport hooks or `matchPrincipal` rows | the runtimes are built differently; the rendering is one function |
+| Whether compiled pipelines time their modules (`docs/MODULES.md`) | `pipelineMetricsEnabled()`: on when a MeterProvider is registered (the API says so), or as `setPipelineMetrics` says | `telemetry::pipeline_metrics_enabled`: on with the listener's own override (the napi bridge), else as `set_pipeline_metrics` says, ON by default; `gatecast-server` turns it off (it installs no SDK) | the Rust OpenTelemetry API cannot say whether the global provider is the no-op one |
+| Modules only one runtime has in the compiled array | `ipList` and `pathFilter` are modules; `hooks` always has a response phase | the IP lists and the path filter run in the shared prefix before the array; `hooks` has a response phase only when the handler's mask has `RESPONSE` | where each runtime already did the work; the order of what both run is the same |
+| `engine: { modules: 'js' }` | every module runs in JavaScript; the native listeners still listen, and the native TCP listener hands every route over | no such setting: `gatecast-server` has no JavaScript to run modules in; under it the native listener simply receives every route as `jsOnly` | a Node-host choice of where modules run; the Rust side needs nothing new to honour it |
+| The engine rule's refusal | the TypeScript server never refuses: it runs `node` modules and warns once per module per route | `gatecast-server` refuses to start on a `node` module (or a `jsOnly` route); the `gatecast-proxy` library keeps handing such a route over (native listener) or answering it 501 | only Node can run them; the text is one, held to `test/fixtures/module-hosts.json` |
 | `mtls` field split | `field()` splits an ESCAPED comma (`CN=Smith\, John` → `Smith\`) | the same | shared quirk, kept identical rather than fixed in one |
+
+**Closed 2026-12-31 (a Node-only and a Rust-only deployment of one gateway):**
+
+| Where | Before | Now |
+|---|---|---|
+| A callback posted with a Host no route matches (`callbackBaseUrl`'s `<pod IP>:<port>`) | TypeScript resolved the route by Host: 404 from the fallback route; Rust served it | both serve it with the connection's route (`control-hosts.json`) |
+| `publish` when a transport is chosen by automatic selection | TypeScript derived no `publish` | both derive it whenever a transport runs |
+| `POST /_/publish` on the public port, the internal surface hosting it | TypeScript 401 (passed to the routes), Rust 404 | 404 in both (`control-hosts.json`) |
+| HTTP/3 bind port | TypeScript bound `http3BindPort`, else the TCP port; `gatecast-server` bound `H3_PORT` | both bind `http3BindPort`, else `http3Port`, else the TCP port (`docs/HTTP3.md`) |
+| Embedded Rust `start_server` | no HTTP/3, `strip_prefix` or STUN | `ServerOptions.{http3, strip_prefix, stun}` |
+| Subscribing from a connection hook | TypeScript `info.subscribe(pattern)`; Rust had none | `ConnectionInfo::{subscribe, unsubscribe}` |
+| Metrics from the standalone Rust server | none exported (no MeterProvider) | `gatecast-server` exports OTLP/HTTP when `OTEL_EXPORTER_OTLP_*ENDPOINT` is set |
+
+**Still different:** a Rust upstream-error answer (502/503 for a dead backend) carries no `Alt-Svc`; TypeScript adds it to refused answers too. Not yet checked which is intended.
 
 **Exercised against real services (2026-11-24):** Kafka 3.9, RabbitMQ 3.13 and
 Postgres 16 — each runtime on its own (`tests/transports.rs` `*_LIVE_*`) and as a

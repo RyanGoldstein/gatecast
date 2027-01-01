@@ -3,9 +3,8 @@
  * authentication, before hooks and the backend. ⇄ Rust
  * `gatecast_proxy::graphql::GraphqlModule`.
  */
-import type { IncomingMessage } from 'node:http';
 import { trace } from '@opentelemetry/api';
-import { next, respond, type Module } from '../module.js';
+import { incomingOf, next, respond, type Module } from '../module.js';
 import { readBounded } from '../route-transcode.js';
 import { GraphqlRefusal, graphqlGuardPolicy, guardGraphql, needsAuth, type GraphqlGuardOption, type GraphqlGuardPolicy } from './guard.js';
 import { recordRefusal } from '../telemetry.js';
@@ -26,7 +25,7 @@ export function routeGraphql(handler: object): GraphqlGuardPolicy | undefined {
   return compiled.get(handler);
 }
 
-export function graphqlStage(req: IncomingMessage, policy: GraphqlGuardPolicy): Module {
+export function graphqlStage(policy: GraphqlGuardPolicy): Module {
   return {
     name: 'graphql',
     engine: 'js',
@@ -38,7 +37,7 @@ export function graphqlStage(req: IncomingMessage, policy: GraphqlGuardPolicy): 
       if (ctx.method !== 'GET' && ctx.method !== 'POST') return next;
       let body: Buffer = Buffer.alloc(0);
       if (ctx.method === 'POST') {
-        const raw = await readBounded(req, policy.maxBodyBytes);
+        const raw = await readBounded(incomingOf(ctx, 'graphql'), policy.maxBodyBytes);
         if (raw === 'too-large') return refuse(new GraphqlRefusal(413, 'GRAPHQL_BAD_REQUEST', `the request body exceeds ${policy.maxBodyBytes} bytes`));
         body = raw;
         // Read here, so the backend is sent these bytes (or their rewrite).

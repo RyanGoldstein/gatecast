@@ -31,6 +31,18 @@ http = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+# OTLP export (src/telemetry.rs): the binary is its own host, so it installs
+# the SDK the libraries record into. HTTP/protobuf over the same hyper +
+# rustls(ring) stack the proxy uses.
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "metrics", "trace"] }
+opentelemetry-http = { version = "0.33", default-features = false }
+async-trait = "0.1"
+bytes = "1"
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["tokio", "client", "client-legacy", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "tls12", "webpki-roots"] }
 
 [dev-dependencies]
 rcgen = "0.13"

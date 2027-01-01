@@ -67,6 +67,39 @@ pub struct ConnectionInfo {
     /// server's `connection_headers` ALLOWLIST names (TypeScript's
     /// `connectionMetadata.headers`). `None` when no allowlist is configured.
     pub headers: Option<Vec<(String, String)>>,
+    /// The control plane holding the connection, for `subscribe` — weak: the
+    /// plane holds the routes that receive this.
+    plane: std::sync::Weak<crate::control::ControlPlane>,
+}
+
+impl ConnectionInfo {
+    /// A connection's details with no control plane behind them:
+    /// [`subscribe`](Self::subscribe) and [`unsubscribe`](Self::unsubscribe)
+    /// do nothing (TypeScript's detached `ConnectionInfo`, whose are no-ops).
+    pub fn new(connection_id: impl Into<String>, callback_url: impl Into<String>, principal: Option<Principal>, headers: Option<Vec<(String, String)>>) -> Self {
+        ConnectionInfo { connection_id: connection_id.into(), callback_url: callback_url.into(), principal, headers, plane: std::sync::Weak::new() }
+    }
+
+    pub(crate) fn with_plane(mut self, plane: std::sync::Weak<crate::control::ControlPlane>) -> Self {
+        self.plane = plane;
+        self
+    }
+
+    /// Subscribe this connection to a topic pattern, WITHOUT authorization —
+    /// TypeScript's `info.subscribe(pattern)`, for a server-side subscription
+    /// in `on_connected` (a user's own topic, say). True when it was added;
+    /// false when already held, or the connection is gone (after close, in
+    /// `on_disconnected`, it does nothing, as TypeScript).
+    pub fn subscribe(&self, pattern: &str) -> bool {
+        self.plane.upgrade().is_some_and(|plane| plane.exists(&self.connection_id) && plane.subscribe(&self.connection_id, pattern))
+    }
+
+    /// Remove a subscription — TypeScript's `info.unsubscribe(pattern)`.
+    pub fn unsubscribe(&self, pattern: &str) {
+        if let Some(plane) = self.plane.upgrade() {
+            plane.unsubscribe(&self.connection_id, pattern);
+        }
+    }
 }
 
 /// A pub-sub action awaiting authorisation.
@@ -406,6 +439,62 @@ pub struct ServerOptions {
     /// Webhook intake — TypeScript's `webhooks` (`gatecast_core::webhooks`).
     /// Needs `control`; `None`: off.
     pub webhooks: Option<gatecast_core::webhooks::WebhookIntake>,
+    /// Serve HTTP/3 over QUIC beside TCP, advertised with `Alt-Svc` on the
+    /// TCP responses — TypeScript's `listener.http3` and its settings. Needs
+    /// `tls` (the same material secures QUIC; there is no plaintext QUIC) and
+    /// the `http3` feature; either missing refuses to start. `None`: off.
+    pub http3: Option<Http3Settings>,
+    /// A path prefix removed before forwarding, and from the path hooks see
+    /// — TypeScript's `stripPrefix`. `None` (or empty): nothing is stripped.
+    pub strip_prefix: Option<String>,
+    /// A STUN listener (RFC 5389 Binding) on UDP — TypeScript's `stun`, so
+    /// `peerMesh.iceServers` can name this deployment. Bound before serving
+    /// (a bind failure is an error), closed after the drain. `None`: off.
+    pub stun: Option<crate::stun::StunOptions>,
+}
+
+/// HTTP/3 over QUIC — TypeScript's `ListenerConfig` HTTP/3 fields
+/// (`http3Port`, `http3BindPort`, `altSvcMaxAge`, `quicServerId`,
+/// `quicConfigRotation`), with the same defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Http3Settings {
+    /// `http3Port`: the port advertised in `Alt-Svc` — where a client
+    /// connects — and, unless `bind_port` says otherwise, the UDP port bound.
+    /// Unset: 443 is advertised (warned about when the TCP port is not 443).
+    pub port: Option<u16>,
+    /// `http3BindPort`: the UDP port bound when a load balancer maps ports.
+    pub bind_port: Option<u16>,
+    /// `altSvcMaxAge`: how long a client may cache the advertisement (s). Default 86400.
+    pub alt_svc_max_age: Option<u32>,
+    /// `quicServerId`: behind an AWS NLB's QUIC listener, this target's server
+    /// ID (base64 of 8 bytes, or `0x` + 16 hex) — docs/HTTP3.md. A bad one
+    /// refuses to start.
+    pub quic_server_id: Option<String>,
+    /// `quicConfigRotation`: the QUIC-LB config rotation, 0–6. Default 0.
+    pub quic_config_rotation: Option<u8>,
+}
+
+/// TypeScript's `DEFAULT_HTTPS_PORT`: advertised when `Http3Settings::port` is unset.
+pub const DEFAULT_HTTP3_ADVERTISED_PORT: u16 = 443;
+/// TypeScript's `DEFAULT_ALT_SVC_MAX_AGE`.
+pub const DEFAULT_ALT_SVC_MAX_AGE: u32 = 86_400;
+
+impl Http3Settings {
+    /// The UDP port bound: `bind_port`, else `port`, else the TCP port's
+    /// number. ⇄ TypeScript `http3BindPort`.
+    pub fn bind_port(&self, tcp_port: u16) -> u16 {
+        self.bind_port.or(self.port).unwrap_or(tcp_port)
+    }
+
+    /// The port `Alt-Svc` advertises.
+    pub fn advertised_port(&self) -> u16 {
+        self.port.unwrap_or(DEFAULT_HTTP3_ADVERTISED_PORT)
+    }
+
+    /// The `Alt-Svc` cache lifetime.
+    pub fn alt_svc_max_age(&self) -> u32 {
+        self.alt_svc_max_age.unwrap_or(DEFAULT_ALT_SVC_MAX_AGE)
+    }
 }
 
 /// The path rules, typed — what the host application's `policy()` produces.
@@ -633,6 +722,9 @@ pub async fn start_server(
     }
     config.transcodes = transcodes;
     config.graphql = graphql;
+    // TypeScript's `stripPrefix`: removed before forwarding and from the path
+    // hooks see (`ProxyConfig::strip_prefix`).
+    config.strip_prefix = options.strip_prefix.clone().unwrap_or_default();
     if let Some(tls) = &options.tls {
         let reloading = crate::tls::ReloadingTls::new(tls.clone()).map_err(|e| invalid(e.to_string()))?;
         let built = reloading.current();
@@ -641,6 +733,33 @@ pub async fn start_server(
         reloading.watch(crate::tls::RELOAD_INTERVAL);
         config.tls_reload = Some(reloading);
     }
+    // HTTP/3: bound before anything serves (a clash is an error), advertised
+    // on every TCP response. ⇄ TypeScript `startServer`'s `listener.http3`.
+    let http3 = match &options.http3 {
+        None => None,
+        Some(settings) => Some(bind_http3(settings, options.port, options.tls.as_ref(), config.tls_reload.as_ref()).map_err(invalid)?),
+    };
+    if let (Some(settings), Some(_)) = (&options.http3, &http3) {
+        config.advertise_h3_port = Some(settings.advertised_port());
+        config.alt_svc_max_age = settings.alt_svc_max_age();
+        if settings.port.is_none() && options.port != DEFAULT_HTTP3_ADVERTISED_PORT {
+            gatecast_core::dp_warn!(
+                "gatecast-proxy: advertising HTTP/3 on :{DEFAULT_HTTP3_ADVERTISED_PORT} (the default) while listening on :{}. \
+                 Alt-Svc carries the port CLIENTS connect to, not the one this process binds, so this is right behind a \
+                 load balancer publishing 443 and WRONG otherwise — set Http3Settings::port to silence this.",
+                options.port
+            );
+        }
+    }
+    // STUN: bound before serving, closed after the drain.
+    let stun = match &options.stun {
+        None => None,
+        Some(stun) => {
+            let server = crate::stun::start(stun).await?;
+            gatecast_core::dp_info!("gatecast-proxy: STUN listening on udp/{}", server.port());
+            Some(server)
+        }
+    };
     // Connection URLs name the surface that serves them: its prefix, and its
     // port when it has one of its own (TypeScript's `deriveControlUrls`).
     let callback_surface = surfaces_mod::surface_for(&resolved, "callback");
@@ -705,7 +824,10 @@ pub async fn start_server(
         }
         dedicated.push(crate::HttpServer::bind_any(port, listener).await?);
     }
-    let server = crate::HttpServer::bind_any(options.port, config).await?;
+    // One configuration for TCP and QUIC, so HTTP/3 cannot serve something
+    // other than what TCP advertises it for.
+    let shared = Arc::new(config);
+    let server = crate::HttpServer::bind_any_shared(options.port, Arc::clone(&shared)).await?;
     // Started once listening, as TypeScript does. A transport that cannot
     // start leaves this pod serving its own subscribers — loud, not fatal.
     if let Some((transport, ctx)) = &transport {
@@ -713,31 +835,116 @@ pub async fn start_server(
             gatecast_core::dp_error!("gatecast-proxy: pub-sub transport {} failed to start: {why}", transport.name());
         }
     }
-    if dedicated.is_empty() {
-        server.serve_until(shutdown).await;
-    } else {
-        // One signal, every listener drains.
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let wait = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-            let _ = rx.wait_for(|stop| *stop).await;
-        };
-        let mut listeners = tokio::task::JoinSet::new();
-        for listener in dedicated {
-            listeners.spawn(listener.serve_until(wait(stopped.clone())));
-        }
-        tokio::join!(
-            async move {
-                shutdown.await;
-                let _ = stop.send(true);
-            },
-            server.serve_until(wait(stopped)),
-        );
-        while listeners.join_next().await.is_some() {}
+    // One signal, every listener drains — TCP, the dedicated ports and QUIC
+    // on one schedule.
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let wait = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|stop| *stop).await;
+    };
+    let mut listeners = tokio::task::JoinSet::new();
+    for listener in dedicated {
+        listeners.spawn(listener.serve_until(wait(stopped.clone())));
     }
+    serve_http3(http3, &shared, &mut listeners, wait(stopped.clone()));
+    tokio::join!(
+        async move {
+            shutdown.await;
+            let _ = stop.send(true);
+        },
+        server.serve_until(wait(stopped)),
+    );
+    while listeners.join_next().await.is_some() {}
     if let Some((transport, ctx)) = &transport {
         transport.stop(ctx).await;
     }
+    drop(stun);
     Ok(())
+}
+
+/// The QUIC listener `start_server` serves, bound.
+#[cfg(feature = "http3")]
+type BoundHttp3 = gatecast_http3::Http3Server;
+#[cfg(not(feature = "http3"))]
+type BoundHttp3 = std::convert::Infallible;
+
+/// Bind the QUIC listener: the TLS material `tls` names, QUIC-LB connection
+/// IDs when asked, renewals followed through the TCP listener's reload.
+#[cfg(feature = "http3")]
+fn bind_http3(
+    settings: &Http3Settings,
+    tcp_port: u16,
+    tls: Option<&crate::tls::TlsOptions>,
+    reload: Option<&Arc<crate::tls::ReloadingTls>>,
+) -> Result<BoundHttp3, String> {
+    // ⚠ Fatal: HTTP/3 MANDATES TLS — there is no plaintext QUIC — and starting
+    // without it would advertise a listener that is not there.
+    let Some(tls) = tls else {
+        return Err("http3 requires TLS material (tls: cert and key): HTTP/3 mandates TLS and there is no plaintext QUIC to fall back to.".into());
+    };
+    let pem = |value: &str| crate::tls::read_pem(value);
+    let (certs, key) = crate::tls::parse_pem_pair(&pem(&tls.cert)?, &pem(&tls.key)?)?;
+    let quic_lb = match settings.quic_server_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        None => None,
+        Some(id) => Some(
+            gatecast_http3::QuicLb::parse_server_id(id)
+                .and_then(|sid| gatecast_http3::QuicLb::new(sid, settings.quic_config_rotation.unwrap_or(0)))
+                .map_err(|why| format!("http3.quic_server_id: {why}"))?,
+        ),
+    };
+    let bind = settings.bind_port(tcp_port);
+    let h3 = gatecast_http3::Http3Server::bind_any_with(bind, certs, key, gatecast_http3::Http3Options { quic_lb })
+        .map_err(|why| format!("HTTP/3 failed to bind udp/{bind}: {why}"))?;
+    // A renewal reaches QUIC as it reaches TCP: the same files, polled.
+    if let Some(reload) = reload {
+        let certificates = h3.certificate_handle();
+        reload.follow(Box::new(move |cert, key| {
+            let (certs, key) = crate::tls::parse_pem_pair(cert, key)?;
+            certificates.set(certs, key).map_err(|e| e.to_string())
+        }));
+    }
+    gatecast_core::dp_info!(
+        "gatecast-proxy: HTTP/3 listening on udp/{}, advertised in Alt-Svc as :{}{}",
+        h3.local_addr().port(),
+        settings.advertised_port(),
+        if settings.quic_server_id.is_some() { " (QUIC-LB connection IDs)" } else { "" }
+    );
+    Ok(h3)
+}
+
+#[cfg(not(feature = "http3"))]
+fn bind_http3(
+    _settings: &Http3Settings,
+    _tcp_port: u16,
+    _tls: Option<&crate::tls::TlsOptions>,
+    _reload: Option<&Arc<crate::tls::ReloadingTls>>,
+) -> Result<BoundHttp3, String> {
+    Err("http3 is set but this build of gatecast-proxy has no `http3` feature".into())
+}
+
+/// Serve the bound QUIC listener until `stopped`, draining on TCP's schedule.
+#[cfg(feature = "http3")]
+fn serve_http3(
+    h3: Option<BoundHttp3>,
+    config: &Arc<crate::ProxyConfig>,
+    listeners: &mut tokio::task::JoinSet<()>,
+    stopped: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    if let Some(h3) = h3 {
+        let handler = Arc::new(crate::H3Proxy::shared(Arc::clone(config)));
+        listeners.spawn(h3.serve_with_shutdown(handler, stopped, gatecast_http3::DrainOptions::default()));
+    }
+}
+
+#[cfg(not(feature = "http3"))]
+fn serve_http3(
+    h3: Option<BoundHttp3>,
+    _config: &Arc<crate::ProxyConfig>,
+    _listeners: &mut tokio::task::JoinSet<()>,
+    _stopped: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    if let Some(never) = h3 {
+        match never {}
+    }
 }
 
 /// What `on_message` sees — TypeScript's `ClientMessageContext`.

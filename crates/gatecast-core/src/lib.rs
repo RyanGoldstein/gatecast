@@ -35,6 +35,7 @@ pub mod json;
 pub mod jwks;
 pub mod messaging;
 pub mod messaging_rules;
+pub mod module_host;
 pub mod mtls;
 pub mod net;
 /// JWT verification. ⚠ Excluded from the WASM build — `jsonwebtoken` depends on
