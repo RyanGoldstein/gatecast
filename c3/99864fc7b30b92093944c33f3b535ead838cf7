@@ -1,0 +1,69 @@
+packages/gatecast/test/shared-mesh-live.test.ts
+  s_c839e404d51af9::t_fed7478782a635 1-312
+packages/gatecast/src/browser/shared/shared-mesh.ts
+  s_c839e404d51af9::t_ea223fe305dd94 1-257
+  s_c839e404d51af9::t_008b2910473c5f 258-291
+packages/gatecast/test/browser/shared-mesh.spec.ts
+  s_c839e404d51af9::t_551fe147978ff6 1-161
+  s_c839e404d51af9::t_fb8dcafb8f1acc 162-201
+CHANGELOG.md
+  s_c839e404d51af9::t_e8d8b7e1ac8d41 26-27
+PARITY.md
+  s_c839e404d51af9::t_bf19e949b2df57 116
+docs/LEADERSHIP.md
+  s_c839e404d51af9::t_23e9da2dd9b227 343-344,366,383-384
+docs/PEER-MESH.md
+  s_c839e404d51af9::t_dd94b4ce0511d4 58,81-82,127
+docs/SHARED-CONNECTION.md
+  s_c839e404d51af9::t_d73519cd8b8649 164-221
+packages/gatecast/README.md
+  s_c839e404d51af9::t_eab9a79b0724de 1516-1529,2475-2477,2525-2526,2529
+packages/gatecast/src/browser/client.ts
+  s_c839e404d51af9::t_083ce7040585d8 20-22,25,386-388,390,904-905,926-930,944-955,1200-1201,1211-1214,1232-1233,1239-1274,1345,1354,1363-1364,1407,1412-1432,2075-2076,2518,2546
+packages/gatecast/src/browser/collab.ts
+  s_c839e404d51af9::t_73e429649029c7 45-52,143-144,202-203,234-235,301,358-359,390,400-404,406,408-410,420,580,611-637,767,816,819,829-845,862-863,866,910-926,938-940,980-982
+packages/gatecast/src/browser/covers.ts
+  s_c839e404d51af9::t_a6f0a95331f9a1 93-99
+packages/gatecast/src/browser/dedupe.ts
+  s_c839e404d51af9::t_c10ac02975e03e 113-163
+packages/gatecast/src/browser/peer-mesh.ts
+  s_c839e404d51af9::t_4b90268af628b1 138,142-145,164-165,167-177,185-186,198,300-302,567,598-606
+packages/gatecast/src/browser/shared/hub.ts
+  s_c839e404d51af9::t_9a9e23e68712b7 19-24,29-30,34,40,94-111,134-135,385-551,554,650,737-738
+packages/gatecast/src/browser/shared/index.ts
+  s_c839e404d51af9::t_b979d03f95a83c 14-15,19
+packages/gatecast/src/browser/shared/protocol.ts
+  s_c839e404d51af9::t_8b42866b3be6ef 10,44-53,79-105,122-124
+packages/gatecast/src/browser/shared/shared-client.ts
+  s_c839e404d51af9::t_152d17f8bd47dd 7,13-16,68-73,97-102,141-142,164,166-168,206-207,228-233,237-238,242-257,369-372,389-423,485-486,490,515-519
+packages/gatecast/src/react/types.ts
+  s_c839e404d51af9::t_e088216efdde31 229-230,305-307
+packages/gatecast/test/browser-peer-mesh.test.ts
+  s_c839e404d51af9::t_1485ee53c349b6 431-473
+packages/gatecast/test/browser/server.mjs
+  s_c839e404d51af9::t_0790efbad04b15 27-30,38-39,98,100-101,108-111
+packages/gatecast/test/client-collab-live.test.ts
+  s_c839e404d51af9::t_32634d680e7e67 312-358
+packages/gatecast/test/client-collab.test.ts
+  s_c839e404d51af9::t_e435f9913e6111 558-649
+packages/gatecast/test/client-fastest-route.test.ts
+  s_c839e404d51af9::t_be573fa82d9095 12,119-148
+packages/gatecast/test/client-leadership.test.ts
+  s_c839e404d51af9::t_7662a770b0ab43 467-533
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c399864fc7b30b92093944c33f3b535ead838cf7",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "unknown"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
