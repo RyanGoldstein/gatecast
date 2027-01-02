@@ -25,7 +25,9 @@ transport-multicast = ["gatecast-proxy/transport-multicast"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 gatecast-core = { path = "../gatecast-core", version = "0.1.0" }
-gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0", default-features = false }
+gatecast-proxy = { path = "../gatecast-proxy", version = "0.1.0", default-features = false, features = ["components"] }
+# WebAssembly component plugins (`pluginsDir`) — wasmtime. The napi addon never links it.
+gatecast-components = { path = "../gatecast-components", version = "0.1.0" }
 gatecast-http3 = { path = "../gatecast-http3", version = "0.1.0", optional = true }
 http = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

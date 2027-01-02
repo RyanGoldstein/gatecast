@@ -6,7 +6,9 @@ import { Pipeline, type Module, type RequestHandle, type ResponseParts } from '.
 import type { Principal } from './auth/types.js';
 import type { HttpHeaders } from './http.js';
 import { declaredHost, type NodeModule } from './module-host.js';
-import { getInstruments } from './telemetry.js';
+import { getInstruments, pipelineMetricsEnabled } from './telemetry.js';
+import { routePlugins, type HostedPlugin, type PluginSet } from './plugins/index.js';
+import { pluginAuthStage, pluginHookStage } from './plugins/stage.js';
 import { applyForwardedHeaders, forwardedFacts } from './forwarded.js';
 import { applyForwardedClientCert } from './upstream-tls.js';
 import { debug } from './debug.js';
@@ -47,6 +49,8 @@ export interface ResolvedRoute extends ProxyHooks {
   byReference?: import('./by-reference-rules.js').ByReferenceRule;
   /** Stable route identifier — see `RouteHandler.name`. */
   name?: string;
+  /** The plugins the route runs, by name — see `RouteHandler.plugins`. */
+  plugins?: readonly string[];
   /** The compiled `transcode` option, when the route has one. */
   transcode?: import('./route-transcode.js').RouteTranscode;
   /** The `graphql` guard option, as given. */
@@ -221,6 +225,13 @@ export interface PipelineDeps {
    * Absent: read from the resolved route (its declared hooks and CORS check).
    */
   nodeModules?: (route: ResolvedRoute) => readonly NodeModule[];
+  /**
+   * The plugins folder's plugins now (`pluginsDir`, docs/PLUGINS.md) — read
+   * at each compile, so a reconfigure that reloaded the folder compiles
+   * against the new set. Absent: no folder, and a route naming a plugin is
+   * refused.
+   */
+  plugins?: () => PluginSet | undefined;
 }
 
 /**
@@ -253,6 +264,19 @@ export function compileRoutePipeline(route: ResolvedRoute, deps: PipelineDeps): 
   const host = (module: string) => (node.has(module) ? 'node' : 'portable');
   // `ctx.locals` slots, one per module that keeps a value for a request.
   let locals = 0;
+  // The route's plugins (docs/PLUGINS.md): a name the folder does not have
+  // refuses the compile — never a route served without it.
+  const routeName = route.name ?? 'route';
+  let plugins: HostedPlugin[] = [];
+  if (route.plugins !== undefined && route.plugins.length > 0) {
+    const set = deps.plugins?.();
+    if (set === undefined) throw new Error(`gatecast: route "${routeName}" names plugins, but no plugins folder is configured (pluginsDir)`);
+    plugins = routePlugins(set, routeName, route.plugins);
+  }
+  const timed = pipelineMetricsEnabled();
+  const pluginAuth = plugins.flatMap((plugin) => pluginAuthStage(plugin, routeName, timed) ?? []);
+  const pluginHooks = plugins.flatMap((plugin) => (plugin.phases.some((phase) => phase !== 'authenticate')
+    ? pluginHookStage(plugin, routeName, locals++, timed) ?? [] : []));
   const modules: Module[] = [
     respondStage,
     // IP lists before anything else on the route, authentication included.
@@ -260,6 +284,8 @@ export function compileRoutePipeline(route: ResolvedRoute, deps: PipelineDeps): 
     // CORS before authentication: a preflight never carries credentials.
     ...(route.cors ? [corsStage(route.cors, locals++)] : []),
     authorizeStage(route, deps.authorize, host('authorize')),
+    // A plugin's `authenticate`, after the route's own authentication.
+    ...pluginAuth,
     // Scoped path rules only exist on some deployments; the stage is absent,
     // not a no-op, when there are none.
     ...(pathFilter?.hasScopedRules ? [pathFilterStage(route, pathFilter)] : []),
@@ -270,12 +296,14 @@ export function compileRoutePipeline(route: ResolvedRoute, deps: PipelineDeps): 
     // hooks: a caller refused there costs no parse, and a hook's own
     // rewrite is the application's decision.
     ...(route.graphqlGuard ? [graphqlStage(route.graphqlGuard)] : []),
+    // A plugin's request and response phases, where the route's hooks run.
+    ...pluginHooks,
     hookStage(route, host('hooks')),
     // gRPC-Web ⇄ REST, last before the wire: hooks see what the client sent.
     ...(route.transcode ? [transcodeStage(route.transcode, locals++)] : []),
     forwardStage(route, config, deps.parsedBackends, deps.forwarderFor(route)),
   ];
-  return new Pipeline(route.name ?? 'route', modules);
+  return new Pipeline(routeName, modules);
 }
 
 const COMPILE_REASON = {
@@ -365,9 +393,11 @@ export function createProxyHandler(
   forwarderFor: (route: ResolvedRoute) => NativeForwarder | undefined = () => undefined,
   /** The server's classification of each route's modules — see `PipelineDeps.nodeModules`. */
   nodeModules?: (route: ResolvedRoute) => readonly NodeModule[],
+  /** The plugins folder's plugins now — see `PipelineDeps.plugins`. */
+  plugins?: () => PluginSet | undefined,
 ): ProxyHandler {
   const parsedBackends = parseBackendUrls(config);
-  const pipelines = new PipelineTable({ config, authorize, pathFilter, forwarderFor, parsedBackends, nodeModules });
+  const pipelines = new PipelineTable({ config, authorize, pathFilter, forwarderFor, parsedBackends, nodeModules, plugins });
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {

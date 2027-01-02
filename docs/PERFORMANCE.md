@@ -97,6 +97,38 @@ ns per request:
 - **TypeScript module timing costs what the OpenTelemetry JS SDK costs.** Each `record` takes about 460 ns in SDK 1.30 (attribute hashing and a timestamp); our part is a `performance.now()` pair, about 25 ns each. A request through five or six modules records five to seven points, about 2.7–3.8 µs. An operator who wants the other instruments without the per-module ones calls `setPipelineMetrics(false)`.
 - **The controller itself did not change** (`cargo bench --bench pipeline`, untimed): 5.4 ns per module on the sync path (5.9 before) and 24.7 ns on the async path (22.7 before). Timed against a no-op meter, it is about 33 and 48 ns per module.
 
+## Plugins — 2027-01-01
+
+What a WebAssembly plugin costs (`docs/PLUGINS.md`), against a module doing nothing natively. Same machine (M4 Pro), Node 22.23.4, release build of the Rust host. Each plugin is called through the module a route compiles (`plugin:<name>`, marshal and unmarshal included) on a request with four headers; the plugin continues without changing anything. One run each: 20,000 calls after 1,000 to warm (JavaScript and native: 200,000 and 1,000,000).
+
+```bash
+gatecast compile packages/gatecast/test/fixtures/plugins/noop.ts -o /tmp/noop.wasm
+GATECAST_NOOP_WASM=/tmp/noop.wasm cargo test --release -p gatecast-proxy --features components --test plugin_cost -- --ignored --nocapture
+```
+
+The Node figures were taken with the same plugins through `pluginHookStage` over the built package.
+
+Per call:
+
+| What runs the hook | Rust host (gatecast-server) | Node host (startServer) |
+|---|---|---|
+| a module in the runtime's own language, doing nothing | 0.20 µs (a native module; includes building the context) | ≈0.003 µs (a JavaScript module) |
+| a JavaScript plugin in-process (`noop.mjs`) | — (refused) | 2.3 µs |
+| a Rust-authored component (`sandbox.wasm`, `/noop`) | **1.9 µs** | **15 µs** |
+| a TypeScript plugin compiled with ComponentizeJS (`noop.wasm`) | **58 µs** | **87 µs** |
+
+Load (once per plugin, at startup or a reconfigure that reloads the folder):
+
+| Component | Size | Rust: compile + link, first instance | Node: transpile + compile, first instance |
+|---|---|---|---|
+| Rust-authored (`sandbox.wasm`) | 110 KB | 13 ms, ≈1 ms | 164 ms, 30 ms |
+| ComponentizeJS (`noop.wasm`, the example is the same size) | 11.5 MB | 774 ms, ≈2 ms | 529 ms, 40 ms |
+
+- **The component boundary costs about 1.7 µs in Rust.** Lifting and lowering the context record and the handle resource, plus taking an instance from the pool. A Rust-authored plugin is within 10× of a native module and far below a network hop.
+- **A plugin written in TypeScript pays for its JavaScript engine.** ComponentizeJS embeds StarlingMonkey (SpiderMonkey, interpreted in WebAssembly), which makes the component 11.5 MB, its compile about 0.8 s, and each call about 58 µs in Rust. Write a plugin that is on every request in a language that compiles to WebAssembly directly (Rust, C, Go via TinyGo), or keep it as a JavaScript plugin under Node.
+- **Under Node a call crosses to a worker thread.** The worker is what lets a runaway loop be stopped (the worker is terminated) and lets a host call block without blocking the event loop. It costs about 12 µs per call: calling the same component on the main thread measured ≈3.4 µs in a spike, but then nothing could stop a loop.
+- **Memory:** each idle instance holds its linear memory. A ComponentizeJS instance starts at a few MB. `pluginLimits.instances` bounds how many exist per plugin.
+
 ## Limits
 
 One machine, everything colocated, loopback, no TLS, small responses, no hooks or authentication, two runs. It ranks the setups; it does not predict production latency, where the network and the backend dominate. Numbers from a dedicated load host, with TLS and realistic bodies, should replace these before anyone sizes capacity on them.

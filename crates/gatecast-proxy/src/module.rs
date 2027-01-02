@@ -231,6 +231,14 @@ pub trait BodySource: Send + Sync {
     async fn read(&self) -> std::io::Result<Bytes>;
 }
 
+/// What [`Context::body_peek`] sees.
+#[cfg_attr(not(feature = "components"), allow(dead_code))]
+pub(crate) enum BodyPeek {
+    Absent,
+    Unread(Arc<dyn BodySource>),
+    Buffered(Bytes),
+}
+
 /// The body's state. Private so the only way in is [`Context::body`], which
 /// cannot forget to record that a read happened.
 enum Body {
@@ -332,6 +340,18 @@ impl Context {
             response.body = Some(bytes.clone());
         }
         Ok(bytes)
+    }
+
+    /// The body as the context holds it, without reading it — for a module
+    /// in another engine that hands its guest a lazy read (`plugin.rs`) and
+    /// applies what the guest did afterwards with [`Context::set_body`].
+    #[cfg_attr(not(feature = "components"), allow(dead_code))]
+    pub(crate) fn body_peek(&self) -> BodyPeek {
+        match &self.body {
+            Body::Absent => BodyPeek::Absent,
+            Body::Unread(source) => BodyPeek::Unread(Arc::clone(source)),
+            Body::Buffered(bytes) => BodyPeek::Buffered(bytes.clone()),
+        }
     }
 
     /// Whether the body has been read OR replaced — either way the request can

@@ -235,6 +235,10 @@ pub fn compile_route(config: &ProxyConfig, index: usize, route: &gatecast_core::
         modules.push(crate::stages::CorsModule::new(policy, handler.clone(), slot()));
     }
     modules.push(crate::stages::AuthModule::for_route(route.name.clone()));
+    // A route's plugins (`plugin.rs`): each one's `authenticate` right after
+    // the route's own authentication…
+    let plugins = config.route_plugins.get(&route.name).map(Vec::as_slice).unwrap_or(&[]);
+    modules.extend(crate::plugin::auth_modules(plugins, &route.name, timed));
     // Rate limits on requests, after authentication (a `user` key needs the
     // caller) and before anything that costs work.
     if let Some(limiter) = config.limiter.as_ref().filter(|l| l.counts(gatecast_core::rate_limit::Counted::Requests)) {
@@ -243,6 +247,13 @@ pub fn compile_route(config: &ProxyConfig, index: usize, route: &gatecast_core::
     // What the CLIENT sent is judged, after authentication and before hooks.
     if let Some(policy) = config.graphql.get(&route.name) {
         modules.push(crate::graphql::GraphqlModule::new(Arc::clone(policy)));
+    }
+    // …and its request and response phases where the route's hooks run,
+    // before them, in the order the route names them.
+    for plugin in plugins.iter().filter(|plugin| plugin.has_hooks()) {
+        if let Some(module) = plugin.hook_module(&route.name, slot(), timed) {
+            modules.push(module);
+        }
     }
     if let Some(handler) = handler {
         if handler.hook_mask() & (crate::handler::hook::REQUEST | crate::handler::hook::RESPONSE) != 0 {

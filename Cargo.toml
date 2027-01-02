@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-napi-pubsub", "crates/gatecast-napi-kafka", "crates/gatecast-napi-sns", "crates/gatecast-napi-multicast", "crates/gatecast-napi-nats", "crates/gatecast-napi-mqtt", "crates/gatecast-napi-amqp", "crates/gatecast-napi-gcp-pubsub", "crates/gatecast-napi-kinesis", "crates/gatecast-napi-postgres", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm", "vendor/h3", "vendor/h3-quinn"]
+members = ["crates/gatecast-core", "crates/gatecast-napi", "crates/gatecast-napi-pubsub", "crates/gatecast-napi-kafka", "crates/gatecast-napi-sns", "crates/gatecast-napi-multicast", "crates/gatecast-napi-nats", "crates/gatecast-napi-mqtt", "crates/gatecast-napi-amqp", "crates/gatecast-napi-gcp-pubsub", "crates/gatecast-napi-kinesis", "crates/gatecast-napi-postgres", "crates/gatecast-http3", "crates/gatecast-proxy", "crates/gatecast-server", "crates/gatecast-codec", "crates/gatecast-wasm", "crates/gatecast-components", "vendor/h3", "vendor/h3-quinn"]
 resolver = "2"
 
 [workspace.package]
@@ -34,6 +34,31 @@ all = { level = "deny", priority = -1 }
 
 [profile.dev]
 split-debuginfo = "off"
+
+# Plugins: a debug gatecast-server compiles a component with cranelift, and an
+# unoptimized cranelift takes about ten seconds of every core for a 11.5 MB
+# ComponentizeJS component, which starves the rest of the test suite. Only the
+# compiler is optimized; gatecast's own crates stay debug builds.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+[profile.dev.package.cranelift-entity]
+opt-level = 3
+[profile.dev.package.cranelift-bforest]
+opt-level = 3
+[profile.dev.package.cranelift-bitset]
+opt-level = 3
+[profile.dev.package.cranelift-control]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
 
 [profile.release]
 lto = true

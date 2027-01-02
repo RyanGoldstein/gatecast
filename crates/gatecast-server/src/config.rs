@@ -147,6 +147,40 @@ pub struct ServerConfig {
     /// How the proxy presents itself to backends — TypeScript's `upstreamTls`.
     #[serde(default, rename = "upstreamTls")]
     pub upstream_tls: Option<UpstreamTlsFileConfig>,
+    /// The plugins folder (`docs/PLUGINS.md`): every `.wasm` in it is a
+    /// WebAssembly component plugin, loaded at startup, which routes name in
+    /// their `plugins` — TypeScript's `pluginsDir`.
+    #[serde(default, rename = "pluginsDir")]
+    pub plugins_dir: Option<String>,
+    /// The plugins' sandbox — TypeScript's `pluginLimits`.
+    #[serde(default, rename = "pluginLimits")]
+    pub plugin_limits: PluginLimitsConfig,
+}
+
+/// `pluginLimits` — the same names as TypeScript's `PluginLimits`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PluginLimitsConfig {
+    /// Largest linear memory, in bytes (default 128 MiB).
+    pub memory_bytes: Option<u64>,
+    /// Wall time for one phase call, in ms (default 100).
+    pub timeout_ms: Option<u64>,
+    /// Instances per plugin running at once (default 16).
+    pub instances: Option<u32>,
+    /// Authorities (`host` or `host:port`) outgoing HTTP may reach (default none).
+    pub allow_http: Option<Vec<String>>,
+}
+
+impl PluginLimitsConfig {
+    pub fn limits(&self) -> gatecast_components::Limits {
+        let defaults = gatecast_components::Limits::default();
+        gatecast_components::Limits {
+            memory_bytes: self.memory_bytes.unwrap_or(defaults.memory_bytes),
+            timeout_ms: self.timeout_ms.unwrap_or(defaults.timeout_ms),
+            instances: self.instances.unwrap_or(defaults.instances),
+            allow_http: self.allow_http.clone().unwrap_or(defaults.allow_http),
+        }
+    }
 }
 
 /// `clusterTiming`.
@@ -704,6 +738,22 @@ impl ServerConfig {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_limits_take_typescripts_names() {
+        let config: ServerConfig = serde_json::from_str(
+            r#"{"backend":"127.0.0.1:8080","pluginsDir":"/plugins","pluginLimits":{"memoryBytes":1048576,"timeoutMs":20,"instances":2,"allowHttp":["api.example.com"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.plugins_dir.as_deref(), Some("/plugins"));
+        let limits = config.plugin_limits.limits();
+        assert_eq!((limits.memory_bytes, limits.timeout_ms, limits.instances), (1 << 20, 20, 2));
+        assert_eq!(limits.allow_http, vec!["api.example.com".to_string()]);
+        let unknown = serde_json::from_str::<ServerConfig>(r#"{"backend":"x:1","pluginLimits":{"timeout":5}}"#);
+        assert!(unknown.is_err(), "a misspelled limit is an error");
+        let defaults: ServerConfig = serde_json::from_str(r#"{"backend":"x:1"}"#).unwrap();
+        assert_eq!(defaults.plugin_limits.limits(), gatecast_components::Limits::default());
+    }
 
     #[test]
     fn a_minimal_config_needs_only_a_backend() {

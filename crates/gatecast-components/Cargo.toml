@@ -1,0 +1,33 @@
+[package]
+name = "gatecast-components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = true
+homepage.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WebAssembly component plugins for the gatecast realtime edge gateway: the WIT contract, loaded and run with wasmtime."
+
+# ⚠ Never a dependency of the napi addon: wasmtime is tens of MB. Under Node,
+# plugins run through jco (packages/gatecast/src/plugins/wasm-host.ts);
+# gatecast-proxy reaches this crate only with its `components` feature, which
+# gatecast-server enables and the addon does not.
+[dependencies]
+bytes = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+wasmtime = { version = "52", default-features = false, features = ["async", "component-model", "cranelift", "pooling-allocator", "runtime", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "52", default-features = false, features = ["p2"] }
+wasmtime-wasi-http = { version = "52", default-features = false, features = ["p2", "default-send-request"] }
+http = "1"
+http-body-util = "0.1"
+# Only to install `ring` as the process's TLS provider before a plugin's
+# outgoing HTTPS call (see `ensure_crypto_provider` in src/lib.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+serde_json = "1"
+
+[lints]
+workspace = true

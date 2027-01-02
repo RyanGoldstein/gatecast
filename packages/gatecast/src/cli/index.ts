@@ -2,6 +2,7 @@
  * The `gatecast` command (docs/CLI.md). Each command is its own module, so
  * this file only dispatches and prints usage; `bin.ts` runs it.
  */
+import { compile, COMPILE_USAGE } from './compile.js';
 import { connect, CONNECT_USAGE } from './connect.js';
 import { diagnose, DIAGNOSE_USAGE } from './diagnose.js';
 import { proto, PROTO_USAGE } from './proto.js';
@@ -23,6 +24,10 @@ COMMANDS
                            [--wait <ms>] [--timeout <ms>]
   diagnose <url>         What works between here and a gateway: reach, HTTP/3 advertised, /ready, the
                            client script, a socket on each protocol [--prefix /_] [--timeout <ms>]
+  compile <plugin.ts>    A plugin written with gatecast/plugin as a WebAssembly component both runtimes
+                           load from their plugins folder: -o <plugin.wasm>. A plugin that uses Node APIs
+                           is not compiled (a warning; exit 1 with --strict). Needs esbuild and
+                           @bytecodealliance/componentize-js
   version                This package's version and what the native side can do here: the addon, each
                            pub-sub transport, HTTP/3
   help [<command>]       This help, or one command's usage
@@ -37,12 +42,13 @@ EXIT STATUS
   2 the command was called wrongly.
 `;
 
-const USAGE: Record<string, string> = { proto: PROTO_USAGE, connect: CONNECT_USAGE, diagnose: DIAGNOSE_USAGE, version: 'gatecast version' };
+const USAGE: Record<string, string> = { compile: COMPILE_USAGE, proto: PROTO_USAGE, connect: CONNECT_USAGE, diagnose: DIAGNOSE_USAGE, version: 'gatecast version' };
 
 export async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
     switch (command) {
+      case 'compile': return await compile(rest);
       case 'proto': return proto(rest);
       case 'connect': return await connect(rest);
       case 'diagnose': return await diagnose(rest);

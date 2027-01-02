@@ -1,6 +1,10 @@
 # Dynamic plugins in the Rust runtime — assessment (2026-10-05)
 
-**Decision: not now.** Recorded so the question does not have to be
+**Superseded 2026-12-31:** runtime plugins exist as WebAssembly components,
+the recommended option below, in both runtimes (`docs/PLUGINS.md`). Native
+dynamic libraries stay out for the reasons below.
+
+**Decision (2026-10-05): not now.** Recorded so the question does not have to be
 re-researched when it comes back.
 
 ## The question

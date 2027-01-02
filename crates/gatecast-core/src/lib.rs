@@ -51,6 +51,7 @@ pub mod rejection_log;
 pub mod replay;
 pub mod webhooks;
 pub mod pipeline;
+pub mod plugin_values;
 pub mod rate_limit;
 pub mod retry;
 pub mod route;

@@ -24,10 +24,12 @@ import { compileResponseHeaders, stampResponseHeaders } from './response-headers
 import type { TlsOptions } from './tls.js';
 import { HttpHeaders } from './http.js';
 import { existsSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadConfig, ConfigOverrides } from './config.js';
 import type { BackendEntry } from './config.js';
 import { createProxyHandler, HooksInput, ResolvedRoute, parseBackendUrls } from './proxy.js';
+import { loadPlugins, routePlugins, type PluginLimits, type PluginObserver, type PluginSet } from './plugins/index.js';
 import { createNodeModuleWarner, NATIVE_PUBSUB_TRANSPORTS, nodeModulesOf, type ModuleHostOptions, type NodeModule } from './module-host.js';
 import { defaultHooks, ProxyHooks, type RouteHandler, Context, ProxyResponseContext, ConnectionInfo } from './hooks.js';
 import { lazyBody, assertFlow } from './module.js';
@@ -233,6 +235,25 @@ export interface ServerOptions {
    * These hooks are merged with defaultHooks.
    */
   hooks?: Partial<ResolvedRoute>;
+
+  /**
+   * The plugins folder (docs/PLUGINS.md): WebAssembly components (`.wasm`),
+   * and under Node JavaScript plugins (`.js`, `.mjs`, `.cjs`), each exporting
+   * its name. A route runs the ones its `plugins` names. The same setting as
+   * gatecast-server's `pluginsDir` (env `PLUGINS_DIR`). Read at startup, and
+   * again on a reconfigure when its files changed. A file that is not a
+   * plugin, or a component built against another version of the module
+   * world, refuses the start.
+   */
+  pluginsDir?: string;
+
+  /**
+   * The sandbox's limits for every WebAssembly plugin — the same names as
+   * gatecast-server's `pluginLimits` (env `PLUGIN_MEMORY_BYTES`,
+   * `PLUGIN_TIMEOUT_MS`, `PLUGIN_INSTANCES`, `PLUGIN_ALLOW_HTTP`).
+   * JavaScript plugins run in-process and have none.
+   */
+  pluginLimits?: PluginLimits;
 
 
   /**
@@ -1885,9 +1906,54 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // Which modules of each route need Node (module-host.ts), by route name —
   // classified from the RAW handlers once the auth plugins are known, below.
   const nodeModulesByRoute = new Map<string, readonly NodeModule[]>();
+  // ── The plugins folder (docs/PLUGINS.md) ─────────────────────────
+  //
+  // Loaded before any route compiles: a route naming a plugin the folder
+  // does not have is refused at its compile.
+  let plugins: PluginSet | undefined;
+  let pluginsSignature = '';
+  if (options.pluginsDir !== undefined) {
+    const observer = pluginObserver();
+    pluginsSignature = await folderSignature(options.pluginsDir);
+    plugins = await loadPlugins(options.pluginsDir, options.pluginLimits, observer);
+    logInfo(`${logPrefix()}: plugins — ${plugins.size} from ${options.pluginsDir}${plugins.size > 0 ? `: ${plugins.names().join(', ')}` : ''}`);
+  }
+  // Every plugin a route names, checked now — the start fails, naming it,
+  // rather than a route compiled (and served) without it.
+  for (const handler of [...routeEntries.map((entry) => entry.handler), ...(fallbackHandler ? [fallbackHandler] : []), ...(options.hooks ? [options.hooks] : [])]) {
+    const names = (handler as { plugins?: readonly string[] }).plugins;
+    if (names === undefined || names.length === 0) continue;
+    const route = handler.name ?? 'route';
+    if (plugins === undefined) throw new Error(`gatecast: route "${route}" names plugins, but no plugins folder is configured (pluginsDir)`);
+    try {
+      routePlugins(plugins, route, names);
+    } catch (err) {
+      await plugins.close();
+      throw err;
+    }
+  }
+  /**
+   * On a reconfigure: read the folder again if its files changed. A folder
+   * that no longer loads keeps the set in force, and says why.
+   */
+  const reloadPlugins = async (): Promise<PluginSet | undefined> => {
+    if (options.pluginsDir === undefined) return undefined;
+    const signature = await folderSignature(options.pluginsDir);
+    if (signature === pluginsSignature) return undefined;
+    try {
+      const fresh = await loadPlugins(options.pluginsDir, options.pluginLimits, pluginObserver());
+      pluginsSignature = signature;
+      logInfo(`${logPrefix()}: plugins — reloaded ${fresh.size} from ${options.pluginsDir}${fresh.size > 0 ? `: ${fresh.names().join(', ')}` : ''}`);
+      return fresh;
+    } catch (err) {
+      logError(`${logPrefix()}: plugins — ${options.pluginsDir} did not reload, keeping the plugins in force: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  };
   const proxyHandler = createProxyHandler(
     config, hooksInput, authorize, pathFilter, (route) => selectForwarder(route),
     (route) => nodeModulesByRoute.get(route.name ?? '') ?? [],
+    () => plugins,
   );
   /** Compile every route's pipeline and swap the table — set once the plans exist. */
   let compilePipelines: (reason: 'startup' | 'reconfigure') => void = () => {};
@@ -1912,7 +1978,28 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     originPolicy,
     ownTag: instanceTag(instanceId),
     cluster,
-    recompilePipelines: () => compilePipelines('reconfigure'),
+    recompilePipelines: async () => {
+      const fresh = await reloadPlugins();
+      if (fresh === undefined) {
+        compilePipelines('reconfigure');
+        return;
+      }
+      const previous = plugins;
+      plugins = fresh;
+      try {
+        compilePipelines('reconfigure');
+      } catch (err) {
+        // The new folder does not fit the routes (a plugin a route names is
+        // gone): keep what is in force.
+        plugins = previous;
+        compilePipelines('reconfigure');
+        void fresh.close();
+        logError(`${logPrefix()}: plugins — ${options.pluginsDir} reloaded, but ${err instanceof Error ? err.message : String(err)}; keeping the plugins in force`);
+        return;
+      }
+      // Requests already in flight finish on the old instances; new ones are not kept.
+      void previous?.close();
+    },
   };
 
   /** Refuse a path that belongs to a surface bound to some other port. */
@@ -2447,6 +2534,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       defaultAuth: auth.defaultPlugin,
       isNativePubsub: (name) => NATIVE_PUBSUB_TRANSPORTS.includes(name),
       defaultPubsub: typeof options.pubsub === 'string' ? options.pubsub : undefined,
+      plugin: (name) => plugins?.get(name),
     };
     const compileTargets: { name: string; handler: Partial<RouteHandler>; route: ResolvedRoute }[] = [
       ...routeEntries.map((entry) => ({ name: entry.handler.name ?? entry.file, handler: entry.handler, route: resolveRoute(entry.handler) })),
@@ -2730,6 +2818,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         // process exiting right after is heard as leaving, not suspected.
         await cluster?.gossip?.stop().catch(() => {});
         await readyCheck.close();
+        // The plugins' instances (worker threads), once nothing can call them.
+        await plugins?.close();
         // Last, deliberately: the drain is the part worth having spans for, and
         // flushing first would lose exactly the window that explains a bad
         // rollout.
@@ -2740,6 +2830,29 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   };
 }
 
+
+/** The plugin hosts' measurements, recorded as `proxy.plugin.*`. */
+function pluginObserver(): PluginObserver {
+  return {
+    compiled: (plugin, ms) => getInstruments().pluginCompileDuration.record(ms, { plugin }),
+    instantiated: (plugin, ms) => getInstruments().pluginInstantiateDuration.record(ms, { plugin }),
+    instances: (plugin, state, delta) => getInstruments().pluginInstances.add(delta, { plugin, state }),
+  };
+}
+
+/** The plugins folder's files, sizes and times — what a reconfigure compares to decide whether to reload it. */
+async function folderSignature(dir: string): Promise<string> {
+  try {
+    const entries = (await readdir(dir)).sort();
+    const parts = await Promise.all(entries.map(async (entry) => {
+      const info = await stat(join(dir, entry));
+      return `${entry}\u0000${info.size}\u0000${info.mtimeMs}`;
+    }));
+    return parts.join('\n');
+  } catch {
+    return '';
+  }
+}
 
 /** Largest control-endpoint body held in memory. ⇄ Rust `MAX_CONTROL_BODY_BYTES`. */
 export const MAX_CONTROL_BODY_BYTES = 1024 * 1024;
@@ -3375,8 +3488,8 @@ interface ControlContext {
   ownTag: string;
   /** The cluster, when on (`cluster`): without it any other tag is unknown. */
   cluster?: Cluster;
-  /** Compile every route's pipeline again and swap the table (reconfigure). */
-  recompilePipelines?: () => void;
+  /** Reload the plugins folder if it changed, compile every route's pipeline again and swap the table (reconfigure). */
+  recompilePipelines?: () => Promise<void>;
 }
 
 type PublishDecoder = (
@@ -3678,7 +3791,7 @@ async function tryControlSurface(
     getInstruments().reconfigurations.add(1);
     // ⚠ Recompiled and swapped in one assignment: a request in flight keeps
     // the pipeline it started with, the next one sees only the new table.
-    ctx.recompilePipelines?.();
+    await ctx.recompilePipelines?.();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(outcome));
     return true;

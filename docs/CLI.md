@@ -8,6 +8,7 @@ gatecast connect <url> [--protocol json|binary] [--token-env <VAR>] [--cookie-en
                  [--subscribe <topic>]... [--publish <topic> <json>]...
                  [--request <METHOD> <path> [--body <json>] [--backend <name>]] [--stdin] [--wait <ms>] [--timeout <ms>]
 gatecast diagnose <url> [--prefix /_] [--token-env <VAR>] [--cookie-env <VAR>] [--timeout <ms>]
+gatecast compile <plugin.ts|plugin.js> -o|--out <plugin.wasm> [--strict]
 gatecast version
 gatecast help [<command>]
 ```
@@ -63,6 +64,16 @@ Prints a table of checks, ✓ passed, ✖ failed, ○ information. The exit stat
 | client script | `<prefix>/client.js` redirects to its versioned URL, which answers and is immutable. |
 | socket (gatecast.json.v1) | The handshake succeeds and the greeting arrives. A refusal shows the gateway's reason: the protocols the route serves, or that the credential was refused. |
 | socket (gatecast.binary.v1) | The same on the binary protocol. A route that serves only JSON is information, not a failure. |
+
+## `compile`: a plugin as a WebAssembly component
+
+Turns a plugin written with `gatecast/plugin` into a component of the world `gatecast:module/module@0.6.0`. Both runtimes load it from their plugins folder ([`PLUGINS.md`](PLUGINS.md)). The command bundles with esbuild and componentizes with ComponentizeJS (`@bytecodealliance/componentize-js`). Both are optional peer dependencies; if either is missing, the command names it and exits 1.
+
+```bash
+gatecast compile tenant.ts -o tenant.wasm
+```
+
+If the bundle imports a Node builtin or uses a Node global (`process`, `Buffer`, `require`, `__dirname`, …), the plugin is not compiled. The command prints `warning: tenant.ts uses Node APIs (<why>); it runs only when gatecast runs under Node — gatecast-server (Rust) will refuse it` and exits 0, since the file still runs as a JavaScript plugin under Node. With `--strict` it exits 1.
 
 ## `version`
 

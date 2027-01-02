@@ -1,0 +1,157 @@
+/// The gatecast module contract, as a WebAssembly component interface.
+///
+/// One `.wasm` built against this world runs in both runtimes: wasmtime in
+/// gatecast-server (Rust) and jco under Node (TypeScript). It is the same
+/// contract as a native module's (docs/MODULES.md): a phase reads the
+/// CONTEXT (plain data, marshalled in) and calls the host through the REQUEST
+/// HANDLE (a resource the host owns), and answers continue, reply or deny.
+///
+/// ⚠ A copy of this file ships in the npm package (packages/gatecast/wit);
+/// the two are kept byte-identical by packages/gatecast/test/plugins.test.ts.
+///
+/// Versioned: a release that changes a type publishes a new package version,
+/// and a component built against another version is refused at load. Later
+/// releases add the messaging phases (onMessage, onTopicAuth, …) as another
+/// exported interface and more `phase` cases; the HTTP phases keep this shape.
+package gatecast:module@0.6.0;
+
+interface types {
+  /// Header name/value pairs in order, names lower-case. A repeated header
+  /// appears once per value (`set-cookie`).
+  type headers = list<tuple<string, string>>;
+
+  /// Who the caller is, once something verified it.
+  record principal {
+    id: string,
+    /// The verified claims as a JSON object's text (`{}` when none).
+    claims: string,
+    /// Established by provenance (an internal network) rather than a credential.
+    internal: bool,
+  }
+
+  /// The response's head, in the response phase. Its body is a host call
+  /// (`request-handle.response-body`), so an untouched body keeps streaming.
+  record response-head {
+    status: u16,
+    headers: headers,
+  }
+
+  /// Everything a phase may read or change — the module contract's Context.
+  record context {
+    method: string,
+    /// The path the backend will be sent (after the route's `stripPrefix`).
+    path: string,
+    headers: headers,
+    /// The named backend the request goes to; `none`: the route's.
+    backend: option<string>,
+    principal: option<principal>,
+    /// The response, in the response phase.
+    response: option<response-head>,
+    /// Which module produced `response` (`forward` for the backend's answer).
+    responded-by: option<string>,
+    /// This plugin's own per-request value, kept from one phase to the next.
+    local: option<string>,
+  }
+
+  /// Answer here, with this response.
+  record reply {
+    status: u16,
+    headers: headers,
+    body: list<u8>,
+  }
+
+  /// Refuse. The client gets `status` and `{"error":"Forbidden"}`; `reason`
+  /// goes to the log only.
+  record denial {
+    status: u16,
+    reason: string,
+  }
+
+  /// What a phase decided — the native `Flow` (next / respond / reject).
+  variant flow {
+    %continue,
+    reply(reply),
+    deny(denial),
+  }
+
+  /// A phase's answer, and the context as the phase left it — `none` when it
+  /// changed nothing, so nothing is marshalled back.
+  record phase-result {
+    flow: flow,
+    context: option<context>,
+  }
+
+  /// What `authenticate` decided.
+  variant auth-result {
+    /// No opinion: the request carries on with the principal it has.
+    pass,
+    /// Authenticated: this is the caller.
+    allow(principal),
+    /// No valid credential: 401.
+    unauthenticated,
+    /// Refused: `status` (403 usually), the reason to the log.
+    deny(denial),
+  }
+
+  enum phase {
+    authenticate,
+    on-request,
+    on-response,
+  }
+
+  /// What a plugin says about itself at load.
+  record manifest {
+    /// The name routes reference it by.
+    name: string,
+    /// The phases it implements; the host calls no other.
+    phases: list<phase>,
+  }
+
+  /// The host calls for one request. Engine-local: never marshalled.
+  resource request-handle {
+    /// The request's path as routing left it, without the query: a
+    /// route's `stripPrefix` applied, the server's `stripPrefix` not.
+    url: func() -> string;
+    /// The client's address (behind trusted proxies, the forwarded one).
+    client-address: func() -> option<string>;
+    /// The request body, buffered on first call. Never called: the request
+    /// streams to the backend untouched.
+    body: func() -> result<list<u8>, string>;
+    /// Whether the body has been read or replaced.
+    body-was-read: func() -> bool;
+    /// Replace the body sent onward.
+    set-body: func(body: list<u8>);
+    /// The response body (response phase), buffered on first call.
+    response-body: func() -> result<list<u8>, string>;
+    /// Replace the response body.
+    set-response-body: func(body: list<u8>);
+  }
+}
+
+/// The plugin's self-description, read once at load.
+interface plugin {
+  use types.{manifest};
+
+  describe: func() -> manifest;
+}
+
+/// The HTTP phases. The host calls only those the manifest lists.
+interface http {
+  use types.{context, request-handle, phase-result, auth-result};
+
+  /// Runs after the route's own authentication, where `authorize` runs.
+  authenticate: func(ctx: context, request: borrow<request-handle>) -> auth-result;
+  /// Runs on the way in, where the route's hooks run.
+  on-request: func(ctx: context, request: borrow<request-handle>) -> phase-result;
+  /// Runs on the way out, over the backend's response only (`responded-by`
+  /// is `forward`), never over one a module produced.
+  on-response: func(ctx: context, request: borrow<request-handle>) -> phase-result;
+}
+
+/// A gatecast plugin. It may also import WASI: the host grants no files, no
+/// environment, and outgoing HTTP (wasi:http/outgoing-handler) only to the
+/// hosts its configuration allows.
+world module {
+  export plugin;
+  export http;
+}

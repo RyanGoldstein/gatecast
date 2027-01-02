@@ -167,6 +167,10 @@ worth knowing:
 | Peer transport TLS (an `https` peer base) | the certificate checked against Node's CAs (`NODE_EXTRA_CA_CERTS` adds more) | against the webpki roots | each runtime's usual client roots; peers normally connect over plain HTTP on the internal network |
 | Gossip's socket | Node `dgram` (`udp4`, unref'd) | tokio `UdpSocket`; a send the socket cannot take at once is sent when it drains | each runtime's own UDP socket; both bind `0.0.0.0:port` and fail startup when they cannot |
 | Peer transport in the TypeScript native engine | always the TypeScript transport (`engine: { pubsub: 'native' }` does not move it) | — | the napi addon has no peer listener; the transport is mostly I/O |
+| Plugins from the plugins folder (`docs/PLUGINS.md`) | WebAssembly components through jco (instances in worker threads), and JavaScript plugins (`.js`, in-process, no sandbox) | WebAssembly components through wasmtime; a JavaScript plugin refuses the start, naming `gatecast compile` | only Node can run JavaScript; the components, their results and the refusal text are one (`test/cross-runtime/plugins.parity.test.ts`, `plugin-values.json`, `plugin-http-allow.json`) |
+| A plugin's time limit | the worker running the instance is terminated at `timeoutMs` | epoch interruption (2 ms tick) and a wall timeout at `timeoutMs` | the same limit, each host's way of stopping a guest; both answer 500 and discard the instance |
+| Plugins folder on a reconfigure | read again when its files changed; a folder that does not load keeps the set in force | read at startup only (`gatecast-server` has no route reconfigure) | the Rust server reconfigures no routes |
+| A principal a plugin hands back changed | `via` is the plugin's name | Rust's `Principal` has no `via` | the field is TypeScript's; an unchanged principal is kept as it was in both, token included |
 | `mtls` field split | `field()` splits an ESCAPED comma (`CN=Smith\, John` → `Smith\`) | the same | shared quirk, kept identical rather than fixed in one |
 
 **Closed 2026-12-31 (a Node-only and a Rust-only deployment of one gateway):**

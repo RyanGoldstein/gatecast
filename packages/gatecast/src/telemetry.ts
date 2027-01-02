@@ -167,6 +167,12 @@ export interface Instruments {
   gossipRefutations: Counter;
   /** Full interest lists due to a peer, with gossip on. Attributes: outcome (sent|skipped — the peer's view matched). */
   gossipInterest: Counter;
+  /** Compiling and linking one WebAssembly component plugin at load. Attributes: plugin. */
+  pluginCompileDuration: Histogram;
+  /** Making one instance of a WebAssembly component plugin. Attributes: plugin. */
+  pluginInstantiateDuration: Histogram;
+  /** Instances of each WebAssembly component plugin. Attributes: plugin, state (busy|idle). */
+  pluginInstances: UpDownCounter;
 
   // ── Request/response over a connection ──────────────────
   rpcRequests: Counter;
@@ -502,6 +508,17 @@ function createInstruments(meter: Meter): Instruments {
     }),
     gossipInterest: meter.createCounter('proxy.cluster.gossip.interest', {
       description: 'Full interest lists due to a peer with gossip on (outcome: sent, skipped when its view matched)',
+    }),
+    pluginCompileDuration: meter.createHistogram('proxy.plugin.compile.duration', {
+      description: 'Time to compile and link one WebAssembly component plugin at load, in milliseconds, by plugin',
+      unit: 'ms',
+    }),
+    pluginInstantiateDuration: meter.createHistogram('proxy.plugin.instantiate.duration', {
+      description: 'Time to make one instance of a WebAssembly component plugin, in milliseconds, by plugin',
+      unit: 'ms',
+    }),
+    pluginInstances: meter.createUpDownCounter('proxy.plugin.instances', {
+      description: 'Instances of each WebAssembly component plugin, by plugin and state (busy, idle)',
     }),
   };
 }

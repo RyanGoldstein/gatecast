@@ -394,6 +394,17 @@ export interface RouteHandler {
    */
   name?: string;
 
+  /**
+   * Plugins from the plugins folder (`pluginsDir`) this route runs, by the
+   * name each exports — WebAssembly components, and under Node JavaScript
+   * plugins (docs/PLUGINS.md). A plugin's `authenticate` runs after the
+   * route's own authentication; its request and response phases run before
+   * the route's hooks (in the order named), its response phase only over the
+   * backend's response. A name the folder does not have refuses the start.
+   * The same field as a `gatecast-server` route's `plugins`.
+   */
+  plugins?: readonly string[];
+
 
 
   /**

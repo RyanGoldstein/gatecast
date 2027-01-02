@@ -46,6 +46,7 @@ pub mod log;
 pub mod handler;
 pub mod jwks;
 pub mod module;
+pub mod plugin;
 pub mod mtls;
 pub mod pubsub;
 pub mod rate_store;
@@ -349,6 +350,10 @@ pub struct ProxyConfig {
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
     pub graphql: std::collections::HashMap<String, Arc<gatecast_core::graphql::GuardPolicy>>,
+    /// Each route's plugins (`docs/PLUGINS.md`), in the order the route names
+    /// them — WebAssembly components the host loaded from its plugins folder.
+    /// Compiled into the route's array (`compiled.rs`).
+    pub route_plugins: std::collections::HashMap<String, Vec<Arc<dyn crate::plugin::RoutePlugin>>>,
     /// Reloadable TLS: when set, each new connection takes its material (and
     /// client-certificate check) from here, so rotated certificates are
     /// served without a restart. Overrides `tls` / `client_certs`.
@@ -492,6 +497,7 @@ impl ProxyConfig {
             route_sessions: std::collections::HashMap::new(),
             transcodes: std::collections::HashMap::new(),
             graphql: std::collections::HashMap::new(),
+            route_plugins: std::collections::HashMap::new(),
             overrides: Arc::default(),
             fallback_to_default: false,
             tls_reload: None,

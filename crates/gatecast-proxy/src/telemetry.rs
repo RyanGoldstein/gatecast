@@ -199,6 +199,9 @@ instruments! {
     gossip_deaths: counter = "gossipDeaths",
     gossip_refutations: counter = "gossipRefutations",
     gossip_interest: counter = "gossipInterest",
+    plugin_compile_duration: histogram = "pluginCompileDuration",
+    plugin_instantiate_duration: histogram = "pluginInstantiateDuration",
+    plugin_instances: updown = "pluginInstances",
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();

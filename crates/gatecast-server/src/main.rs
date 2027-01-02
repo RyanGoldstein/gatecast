@@ -29,6 +29,10 @@
 //!   SURFACE_TRUSTED      `true` if this listener is unreachable from the
 //!                        public internet. ⚠ A whole-surface statement — set it
 //!                        only for a listener the outside world cannot reach.
+//!   PLUGINS_DIR          the plugins folder: `.wasm` components routes name in
+//!                        `plugins` (docs/PLUGINS.md); `pluginsDir` in a file
+//!   PLUGIN_MEMORY_BYTES  PLUGIN_TIMEOUT_MS  PLUGIN_INSTANCES  PLUGIN_ALLOW_HTTP
+//!                        the sandbox — `pluginLimits` in a file
 //! Authentication (oidc). ⚠ Without JWKS_URI, a route declaring `auth` is
 //! REFUSED with 501 rather than served unchecked — the capability exists only
 //! when it is configured.
@@ -346,6 +350,64 @@ fn refuse_node_modules(routes: &[gatecast_core::route::Route]) {
         gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
     }
     std::process::exit(2);
+}
+
+/// Plugins (`docs/PLUGINS.md`): load the folder, then give each route the
+/// plugins its `plugins` names. REFUSES TO START on anything wrong — a
+/// folder that does not load, a JavaScript plugin (this server has no
+/// JavaScript), a route naming a plugin the folder lacks, or a route naming
+/// plugins with no folder configured — never serving a route without a
+/// plugin it names, which for an `authenticate` would be an open door.
+async fn attach_plugins(
+    proxy: &mut gatecast_proxy::ProxyConfig,
+    dir: Option<&str>,
+    limits: gatecast_components::Limits,
+    routes: &[serde_json::Value],
+) {
+    let refuse = |why: String| -> ! {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+        std::process::exit(2);
+    };
+    let mut named: Vec<(String, Vec<String>)> = Vec::new();
+    for route in routes {
+        let Some(list) = route.get("plugins") else { continue };
+        let name = route.get("name").and_then(|n| n.as_str()).unwrap_or("?").to_string();
+        let Some(items) = list.as_array() else { refuse(format!("route {name:?}: \"plugins\" must be a list of plugin names")) };
+        let mut names = Vec::with_capacity(items.len());
+        for item in items {
+            match item.as_str() {
+                Some(plugin) if !plugin.trim().is_empty() => names.push(plugin.to_string()),
+                _ => refuse(format!("route {name:?}: \"plugins\" must be a list of plugin names")),
+            }
+        }
+        if !names.is_empty() {
+            named.push((name, names));
+        }
+    }
+    let Some(dir) = dir else {
+        if let Some((route, _)) = named.first() {
+            refuse(format!("route {route:?} names plugins, but no plugins folder is configured (pluginsDir)"));
+        }
+        return;
+    };
+    let observer = std::sync::Arc::new(gatecast_proxy::plugin::MetricsObserver { telemetry: proxy.telemetry.clone() });
+    let set = match gatecast_components::load_dir(std::path::Path::new(dir), limits, observer).await {
+        Ok(set) => set,
+        Err(why) => refuse(why.to_string()),
+    };
+    gatecast_core::dp_info!(
+        "gatecast-server: plugins — {} from {dir}{}",
+        set.len(),
+        if set.is_empty() { String::new() } else { format!(": {}", set.names().join(", ")) }
+    );
+    for (route, names) in named {
+        match gatecast_proxy::plugin::route_plugins(&set, &route, &names) {
+            Ok(plugins) => {
+                proxy.route_plugins.insert(route, plugins);
+            }
+            Err(why) => refuse(why),
+        }
+    }
 }
 
 /// Webhook intake from either startup path (`WEBHOOKS` JSON, or the file's
@@ -863,6 +925,11 @@ async fn run() {
     enable_gossip(cluster.as_ref(), gossip).await;
     let leadership = enable_leadership(&config, cluster.as_ref(), cluster_redis.as_ref());
     let presence = enable_presence(&config, cluster.as_ref());
+    let env_routes: Vec<serde_json::Value> = env("ROUTES")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    attach_plugins(&mut config, env("PLUGINS_DIR").as_deref(), env_plugin_limits(), &env_routes).await;
     log_policy_summary(&config, port, transport.is_some());
     // ONE configuration for TCP and HTTP/3: the same routes, path policy and
     // auth on both — HTTP/3 used to forward everything to the default backend.
@@ -1448,6 +1515,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     enable_gossip(cluster.as_ref(), gossip).await;
     let leadership = enable_leadership(&proxy, cluster.as_ref(), Some(&pubsub.redis));
     let presence = enable_presence(&proxy, cluster.as_ref());
+    attach_plugins(&mut proxy, config.plugins_dir.as_deref(), config.plugin_limits.limits(), &config.routes).await;
     log_policy_summary(&proxy, config.port, transport.is_some());
     let shared = Arc::new(proxy);
     #[cfg(feature = "http3")]
@@ -1839,6 +1907,27 @@ async fn start_transport(started: &Started) {
 }
 
 /// The pub-sub section from the environment — the same names the host application reads.
+/// `pluginLimits` from the (deprecated) environment: `PLUGIN_MEMORY_BYTES`,
+/// `PLUGIN_TIMEOUT_MS`, `PLUGIN_INSTANCES`, `PLUGIN_ALLOW_HTTP` (a list).
+fn env_plugin_limits() -> gatecast_components::Limits {
+    let defaults = gatecast_components::Limits::default();
+    let number = |name: &str| {
+        env(name).map(|v| match v.trim().parse::<u64>() {
+            Ok(n) => n,
+            Err(_) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — {name} must be a whole number");
+                std::process::exit(2);
+            }
+        })
+    };
+    gatecast_components::Limits {
+        memory_bytes: number("PLUGIN_MEMORY_BYTES").unwrap_or(defaults.memory_bytes),
+        timeout_ms: number("PLUGIN_TIMEOUT_MS").unwrap_or(defaults.timeout_ms),
+        instances: number("PLUGIN_INSTANCES").map_or(defaults.instances, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+        allow_http: env("PLUGIN_ALLOW_HTTP").map_or(defaults.allow_http, |raw| gatecast_core::config::split_list(Some(&raw))),
+    }
+}
+
 fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
     use gatecast_proxy::pubsub::{
         AmqpConfig, GcpPubSubConfig, KafkaConfig, KinesisConfig, MqttConfig, MulticastConfig, NatsConfig, PostgresConfig,

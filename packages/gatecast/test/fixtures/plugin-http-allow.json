@@ -1,0 +1,18 @@
+[
+  { "allow": [], "authority": "api.example.com", "allowed": false },
+  { "allow": ["api.example.com"], "authority": "api.example.com", "allowed": true },
+  { "allow": ["api.example.com"], "authority": "api.example.com:8443", "allowed": true },
+  { "allow": ["API.Example.com"], "authority": "api.example.COM:443", "allowed": true },
+  { "allow": ["api.example.com:443"], "authority": "api.example.com:443", "allowed": true },
+  { "allow": ["api.example.com:443"], "authority": "api.example.com:8443", "allowed": false },
+  { "allow": ["api.example.com:443"], "authority": "api.example.com", "allowed": false },
+  { "allow": ["api.example.com"], "authority": "evil.api.example.com", "allowed": false },
+  { "allow": ["api.example.com"], "authority": "api.example.com.evil.net", "allowed": false },
+  { "allow": ["127.0.0.1:8080"], "authority": "127.0.0.1:8080", "allowed": true },
+  { "allow": ["127.0.0.1"], "authority": "127.0.0.1:9", "allowed": true },
+  { "allow": ["[::1]"], "authority": "[::1]:8080", "allowed": true },
+  { "allow": ["[::1]:8080"], "authority": "[::1]:8081", "allowed": false },
+  { "allow": ["[::1]:8080"], "authority": "[::1]:8080", "allowed": true },
+  { "allow": [" "], "authority": "", "allowed": false },
+  { "allow": ["*"], "authority": "api.example.com", "allowed": false }
+]

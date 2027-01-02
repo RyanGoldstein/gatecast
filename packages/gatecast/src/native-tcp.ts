@@ -137,6 +137,8 @@ function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Recor
   if (hookMaskOf(handler as RouteHandler) !== HookMask.NONE) return 'hooks';
   if (messagingEnabled(handler.messaging) || handler.pubsub || handler.rpc || handler.onTopicAuth) return 'messaging';
   if (handler.transcode) return 'transcoding';
+  // The addon carries no WebAssembly host (gatecast-server does).
+  if (handler.plugins !== undefined && handler.plugins.length > 0) return 'plugins';
   if (handler.matchPrincipal || handler.authConfig) return 'per-route auth settings';
   // Hostname lists are Rust's too; a RegExp or a custom check is not.
   if (handler.cors && (typeof handler.cors.origins === 'function' || handler.cors.origins.some((o) => typeof o !== 'string'))) return 'cors origins Rust does not read';

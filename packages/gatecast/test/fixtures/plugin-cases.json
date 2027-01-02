@@ -1,0 +1,85 @@
+[
+  {
+    "name": "changes the request's headers on the way in, and the response's on the way out",
+    "request": { "method": "GET", "path": "/things?a=1", "headers": { "x-remove-me": "1" } },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "GET", "x-plugin": null },
+      "body": "{\"backend\":\"echo\",\"method\":\"GET\",\"path\":\"/things?a=1\",\"xPlugin\":\"example\",\"xPluginUser\":null,\"xRemoveMe\":null,\"body\":\"\"}"
+    }
+  },
+  {
+    "name": "reads and replaces the request body",
+    "request": { "method": "POST", "path": "/things", "headers": { "x-upper": "1", "content-type": "text/plain" }, "body": "hello plugin" },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "POST" },
+      "body": "{\"backend\":\"echo\",\"method\":\"POST\",\"path\":\"/things\",\"xPlugin\":\"example\",\"xPluginUser\":null,\"xRemoveMe\":null,\"body\":\"HELLO PLUGIN\"}"
+    }
+  },
+  {
+    "name": "leaves an unread body to stream",
+    "request": { "method": "POST", "path": "/things", "headers": { "content-type": "text/plain" }, "body": "as sent" },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "POST" },
+      "body": "{\"backend\":\"echo\",\"method\":\"POST\",\"path\":\"/things\",\"xPlugin\":\"example\",\"xPluginUser\":null,\"xRemoveMe\":null,\"body\":\"as sent\"}"
+    }
+  },
+  {
+    "name": "chooses the backend",
+    "request": { "method": "GET", "path": "/things", "headers": { "x-backend": "alt" } },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "GET" },
+      "body": "{\"backend\":\"alt\",\"method\":\"GET\",\"path\":\"/things\",\"xPlugin\":\"example\",\"xPluginUser\":null,\"xRemoveMe\":null,\"body\":\"\"}"
+    }
+  },
+  {
+    "name": "replaces the response body",
+    "request": { "method": "GET", "path": "/things", "headers": { "x-append": "1" } },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "GET" },
+      "body": "{\"backend\":\"echo\",\"method\":\"GET\",\"path\":\"/things\",\"xPlugin\":\"example\",\"xPluginUser\":null,\"xRemoveMe\":null,\"body\":\"\"}+plugin"
+    }
+  },
+  {
+    "name": "answers without the backend, and its response phase does not run over its own answer",
+    "request": { "method": "GET", "path": "/reply", "headers": {} },
+    "expect": {
+      "status": 200,
+      "headers": { "content-type": "application/json", "x-plugin": "example", "x-plugin-response": null },
+      "body": "{\"replied\":true,\"method\":\"GET\",\"who\":\"anonymous\"}"
+    }
+  },
+  {
+    "name": "refuses, the reason in the log only",
+    "request": { "method": "GET", "path": "/things", "headers": { "x-deny": "tenant suspended" } },
+    "expect": { "status": 403, "headers": { "x-plugin-response": null }, "body": "{\"error\":\"Forbidden\"}" }
+  },
+  {
+    "name": "authenticates the caller, who the next phase sees",
+    "request": { "method": "GET", "path": "/reply", "headers": { "authorization": "Bearer good" } },
+    "expect": { "status": 200, "headers": { "x-plugin": "example" }, "body": "{\"replied\":true,\"method\":\"GET\",\"who\":\"u1\"}" }
+  },
+  {
+    "name": "an authenticated caller's request carries what the plugin added",
+    "request": { "method": "GET", "path": "/things", "headers": { "authorization": "Bearer good" } },
+    "expect": {
+      "status": 200,
+      "headers": { "x-plugin-response": "GET" },
+      "body": "{\"backend\":\"echo\",\"method\":\"GET\",\"path\":\"/things\",\"xPlugin\":\"example\",\"xPluginUser\":\"u1\",\"xRemoveMe\":null,\"body\":\"\"}"
+    }
+  },
+  {
+    "name": "refuses a credential it does not accept with 401",
+    "request": { "method": "GET", "path": "/things", "headers": { "authorization": "Bearer bad" } },
+    "expect": { "status": 401, "headers": {}, "body": "{\"error\":\"Forbidden\"}" }
+  },
+  {
+    "name": "denies a credential with its own status",
+    "request": { "method": "GET", "path": "/things", "headers": { "authorization": "Bearer banned" } },
+    "expect": { "status": 403, "headers": {}, "body": "{\"error\":\"Forbidden\"}" }
+  }
+]

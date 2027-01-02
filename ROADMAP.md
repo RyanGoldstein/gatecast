@@ -51,7 +51,7 @@ Kafka, AMQP and Postgres now run against real brokers in both runtimes and as a 
 
 ## Decisions
 
-- **Runtime (dynamic) plugins: deferred.** No need while every plugin is first-party (`docs/dynamic-plugins.md`). If it returns: WebAssembly components (wasmtime + WIT) for hooks and auth, cargo features for transports — never native dynamic libraries.
+- **Runtime plugins are WebAssembly components (0.6.0, `docs/PLUGINS.md`).** A plugins folder both runtimes load (`pluginsDir`): components built against `gatecast:module@0.6.0` run in `gatecast-server` (wasmtime) and under Node (jco), sandboxed, with the same results; under Node a folder may also hold JavaScript plugins. HTTP phases (authenticate, on-request, on-response) now; the messaging phases join the WIT when messaging becomes modules. Transports stay cargo features. Native dynamic libraries stay out (`docs/dynamic-plugins.md`).
 - **Parity:** one design, two implementations; a deliberate divergence is recorded in `PARITY.md`, an unrecorded one is a bug.
 - **No environment reads in the libraries.** Both take typed config; mapping environment to config is the host application's job (`gatecast-server` has its own mapping).
 - **HTTP/3 is optional** in the Rust crates (`http3` feature), so users who do not need QUIC do not link it.

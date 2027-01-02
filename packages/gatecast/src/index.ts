@@ -314,6 +314,16 @@ export { loadPluginDir, loadPluginDirs, resolveBuiltinPluginDir } from './plugin
 export type { LoadedPlugin, LoadPluginDirOptions } from './plugins/loader.js';
 export type { PluginLogger } from './plugins/types.js';
 
+// The plugins folder (`pluginsDir`, docs/PLUGINS.md): WebAssembly components
+// (both runtimes) and JavaScript plugins (Node). Authoring: `gatecast/plugin`.
+export {
+  loadPlugins, routePlugins, resolvePluginLimits, PluginSet, loadWasmPlugin, loadJsPlugin, capMemory,
+  PLUGIN_LIMIT_DEFAULTS, PluginCallError, PluginLoadError, WORLD as PLUGIN_WORLD, jsPluginRefusal, pluginHttpAllowed,
+} from './plugins/index.js';
+export type { CallIo, CallOutcome, HostedPlugin, PhaseName, PluginLimits, PluginObserver } from './plugins/index.js';
+export { pluginAuthStage, pluginHookStage, PLUGIN_FAILED_BODY } from './plugins/stage.js';
+export { compilePlugin, bundlePlugin, nodePluginWarning, NODE_GLOBALS } from './cli/compile.js';
+
 // Pub-sub transport plugins
 export { createPubSubRuntime } from './pubsub/registry.js';
 export type { PubSubRuntime, PubSubRuntimeOptions } from './pubsub/registry.js';

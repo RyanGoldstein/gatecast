@@ -86,6 +86,8 @@ export interface ModuleHostOptions {
   isNativePubsub?: (name: string) => boolean;
   /** The server-wide pub-sub transport, for a route that names none. */
   defaultPubsub?: string | false;
+  /** A plugin from the plugins folder, by name — its engine, host and phases (docs/PLUGINS.md). */
+  plugin?: (name: string) => { engine: string; host: ModuleHost; phases: readonly string[] } | undefined;
 }
 
 /**
@@ -133,6 +135,19 @@ export function nodeModulesOf(handler: Partial<RouteHandler>, options: ModuleHos
     ...(typeof handler.onAuthorize === 'function' ? ['onAuthorize'] : []),
     ...plugins.map((method) => `auth plugin "${method}"`),
   ]);
+
+  // Plugins from the plugins folder: a JavaScript one is node unless it
+  // declared `host: 'portable'` (a component is always portable). Named as
+  // the modules they become — `auth:<name>` and `plugin:<name>`.
+  const jsPlugins = (handler.plugins ?? [])
+    .map((name) => ({ name, plugin: options.plugin?.(name) }))
+    .filter(({ plugin }) => plugin !== undefined && plugin.host === 'node');
+  for (const { name, plugin } of jsPlugins) {
+    if (plugin!.phases.includes('authenticate')) add(`auth:${name}`, ['a JavaScript plugin not declared portable']);
+  }
+  for (const { name, plugin } of jsPlugins) {
+    if (plugin!.phases.some((phase) => phase !== 'authenticate')) add(`plugin:${name}`, ['a JavaScript plugin not declared portable']);
+  }
 
   // The request hooks.
   add('hooks', REQUEST_HOOKS.filter((hook) => nodeUnlessPortable(handler[hook])));

@@ -32,6 +32,7 @@ describe('planNativeRoutes', () => {
     ['a backend with a base path', { shouldHandle: '/x', backend: 'based' }],
     ['an unknown backend', { shouldHandle: '/x', backend: 'nope' }],
     ['an inline backend', { shouldHandle: '/x', backend: { url: 'http://x' } }],
+    ['plugins (the addon has no WebAssembly host)', { shouldHandle: '/x', plugins: ['tenant'] }],
   ])('a route with %s is handed over (jsOnly), keeping its place', (_label, handler) => {
     const plan = planNativeRoutes([entry('r', handler), entry('plain', { shouldHandle: '/p' })], backends);
     expect(plan.routes[0]).toMatchObject({ name: 'r', jsOnly: true });

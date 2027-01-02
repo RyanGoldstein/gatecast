@@ -421,7 +421,8 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         kind: Kind::Counter,
         description: "Resumes no instance could answer",
         unit: None,
-    },    InstrumentSpec {
+    },
+    InstrumentSpec {
         key: "gossipDatagrams",
         name: "proxy.cluster.gossip.datagrams",
         kind: Kind::Counter,
@@ -468,6 +469,27 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         name: "proxy.cluster.gossip.interest",
         kind: Kind::Counter,
         description: "Full interest lists due to a peer with gossip on (outcome: sent, skipped when its view matched)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "pluginCompileDuration",
+        name: "proxy.plugin.compile.duration",
+        kind: Kind::Histogram,
+        description: "Time to compile and link one WebAssembly component plugin at load, in milliseconds, by plugin",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pluginInstantiateDuration",
+        name: "proxy.plugin.instantiate.duration",
+        kind: Kind::Histogram,
+        description: "Time to make one instance of a WebAssembly component plugin, in milliseconds, by plugin",
+        unit: Some("ms"),
+    },
+    InstrumentSpec {
+        key: "pluginInstances",
+        name: "proxy.plugin.instances",
+        kind: Kind::UpDownCounter,
+        description: "Instances of each WebAssembly component plugin, by plugin and state (busy, idle)",
         unit: None,
     },
 ];
@@ -536,7 +558,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 61);
+        assert_eq!(INSTRUMENTS.len(), 64);
     }
 
     #[test]

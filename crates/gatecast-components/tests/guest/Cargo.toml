@@ -1,0 +1,27 @@
+# A Rust-authored gatecast plugin: the test fixture `tests/fixtures/sandbox.wasm`.
+#
+# Not a workspace member (it targets wasm32-wasip2). Rebuild it with
+# `node scripts/build-plugin-fixtures.mjs`, which runs
+# `cargo build --release --target wasm32-wasip2` here and copies the component.
+[package]
+name = "gatecast-plugin-sandbox"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc"] }
+wasip2 = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+debug = false
+panic = "abort"
+
+[workspace]

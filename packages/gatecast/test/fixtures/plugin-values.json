@@ -1,0 +1,8 @@
+{
+  "headerName": [["x-plugin", true], ["content-type", true], ["X-Mixed", true], ["", false], ["bad name", false], ["x:y", false], ["x\ny", false], ["é", false], ["a!#$%&'*+-.^_`|~9", true]],
+  "headerValue": [["plain", true], ["", true], ["with space\tand tab", true], ["line\nbreak", false], ["cr\r", false], ["nul\u0000", false], ["del\u007f", false], ["café", false]],
+  "method": [["GET", true], ["PATCH", true], ["m-search", true], ["", false], ["GE T", false], ["GET\n", false]],
+  "path": [["/", true], ["/a/b?c=d&e", true], ["*", true], ["", false], ["/a b", false], ["/a\nb", false], ["/é", false]],
+  "claims": [["{}", true], ["{\"role\":\"admin\"}", true], ["[]", false], ["null", false], ["\"x\"", false], ["{", false], ["", false]],
+  "status": [[99, false], [100, true], [200, true], [599, true], [600, false], [999, false]]
+}

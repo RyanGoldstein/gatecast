@@ -3,8 +3,10 @@
 Every proxied request runs a **pipeline**: the shared prefix (listener, router) chooses a route, and the route's **array of modules** does the rest. Both runtimes build the same array in the same order (`packages/gatecast/src/stages.ts` and `proxy.ts`; `crates/gatecast-proxy/src/stages.rs` and `compiled.rs`):
 
 ```text
-respond · ipList · cors · authorize · pathFilter · rateLimit · graphql · hooks · transcode · forward
+respond · ipList · cors · authorize · auth:<plugin>… · pathFilter · rateLimit · graphql · plugin:<plugin>… · hooks · transcode · forward
 ```
+
+`auth:<plugin>` and `plugin:<plugin>` are the route's plugins, from the plugins folder ([`PLUGINS.md`](PLUGINS.md)): WebAssembly components (`engine: wasm`, portable, in both runtimes) and, under Node, JavaScript plugins.
 
 A module is there only when the route needs it. `respond` is first so that its response phase runs last: the response phase runs in reverse over the modules the request reached, so every exit (a refusal, a hook's own answer, the backend's response) leaves through `respond`. In Rust the IP lists and the path filter run in the shared prefix before the array (`PARITY.md`).
 
@@ -15,7 +17,7 @@ A route's array is **compiled once**: when the server starts (the Rust listener 
 - **A module holds only what the configuration gave it.** Everything about one request reaches it through the context.
 - **A reconfigure compiles a new table and swaps it in one assignment.** A request in flight keeps the table it started with, so nothing changes under it.
 
-The context is plain data plus explicit host calls, with no closures, so that it can be described in WIT later:
+The context is plain data plus explicit host calls, with no closures, which is what lets it be described in WIT: `gatecast:module@0.6.0` (`wit/module.wit`, [`PLUGINS.md`](PLUGINS.md)) has the context as a record and the handle as a resource:
 
 | Part | What it holds | Marshalled across an engine boundary? |
 |---|---|---|
@@ -40,6 +42,7 @@ Every module is **portable** or **node**. The classification describes the modul
 | hooks | `onRequest` or `onResponse` is set and not declared portable |
 | messaging | `onMessage`, `onConnected`, `onDisconnected` or `onTopicAuth` is set and not declared portable |
 | pubsub | the transport has no native implementation (`NATIVE_PUBSUB_TRANSPORTS`) |
+| `auth:<plugin>`, `plugin:<plugin>` | a JavaScript plugin from the plugins folder not declared `host: 'portable'` (a WebAssembly component is always portable) |
 | every other module (`respond`, `ipList`, `pathFilter`, `rateLimit`, `graphql`, `transcode`, `forward`) | never: configuration data only |
 
 A hook whose arguments are data only (`onRequest`, `onResponse`, the messaging hooks, `matchPrincipal`) can declare itself portable with `portable(fn)`. A plugin declares itself portable with `host: 'portable'`. The declaration is not honoured for a hook that is handed Node objects.
@@ -88,8 +91,11 @@ Both runtimes record these, with the same names, units and attributes. The nativ
 |---|---|---|---|---|
 | `proxy.pipeline.module.duration` | histogram | ms | `route`, `module`, `phase` (`request`, `response`), `engine` (`js`, `native`, `wasm`) | Wall time inside one module, awaits included. One point per module and phase the request reached; a response phase only for a module that has one. |
 | `proxy.pipeline.crossings` | counter | — | `route`, `from_engine`, `to_engine`, `direction` (`request`, `response`), `boundary` (`module`, `listener`) | Engine boundaries a request crossed: `boundary="module"` between adjacent modules of different engines (only those the request reached, each way); `boundary="listener"` for a native-listener hand-over. |
-| `proxy.pipeline.crossing.duration` | histogram | ms | `route`, `from_engine`, `to_engine`, `direction`, `boundary`, `step` (`marshal`, `unmarshal`) | Time spent marshalling across a boundary. The native forwarder under TypeScript records `marshal` (JavaScript → Rust, up to the forward starting) and `unmarshal` (building the response head). A native-listener hand-over records `marshal` (the delegate's synchronous hand-off) and `unmarshal` (turning the answer back into a response); the hand-over's `route` is the matched route, or `(unrouted)`. |
+| `proxy.pipeline.crossing.duration` | histogram | ms | `route`, `from_engine`, `to_engine`, `direction`, `boundary`, `step` (`marshal`, `unmarshal`) | Time spent marshalling across a boundary. The native forwarder under TypeScript records `marshal` (JavaScript → Rust, up to the forward starting) and `unmarshal` (building the response head). A WebAssembly plugin's module records both for each call, in the phase's direction: `js`→`wasm` under Node, `native`→`wasm` in Rust. A native-listener hand-over records `marshal` (the delegate's synchronous hand-off) and `unmarshal` (turning the answer back into a response); the hand-over's `route` is the matched route, or `(unrouted)`. |
 | `proxy.pipeline.compile.duration` | histogram | ms | `reason` (`startup`, `reconfigure`) | Time to compile every route's array. |
+| `proxy.plugin.compile.duration` | histogram | ms | `plugin` | Compiling and linking one WebAssembly component at load (Node: transpiling with jco and compiling its core modules). |
+| `proxy.plugin.instantiate.duration` | histogram | ms | `plugin` | Making one instance of a component. |
+| `proxy.plugin.instances` | up-down counter | — | `plugin`, `state` (`busy`, `idle`) | Instances of each component, by state. |
 | `proxy.pipeline.modules` | up-down counter | — | `host` (`portable`, `node`), `engine` (`js`, `native`: whose controller compiled them) | Modules in the compiled arrays that can run. Under the native listener, each side counts the arrays it compiled; Rust does not count a route it hands over (`jsOnly`) or its unmatched-request array, since those never run in Rust. |
 
 The cardinality is fixed by the configuration (routes × modules × phases; routes × boundaries) and never by anything a request carries.

@@ -27,6 +27,10 @@ transport-gcp = ["dep:gcp_auth"]
 transport-kinesis = ["dep:aws-config", "dep:aws-sdk-kinesis"]
 transport-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 transports-all = ["transport-sns", "transport-multicast", "transport-nats", "transport-kafka", "transport-mqtt", "transport-amqp", "transport-gcp", "transport-kinesis", "transport-postgres"]
+# WebAssembly component plugins (`plugin.rs`, wasmtime through
+# gatecast-components). OFF by default: the napi addon never carries wasmtime.
+# gatecast-server enables it.
+components = ["dep:gatecast-components"]
 
 [dependencies]
 base64 = "0.22"
@@ -52,6 +56,7 @@ tokio-postgres = { version = "0.7", optional = true }
 tokio-postgres-rustls = { version = "0.13", optional = true }
 gatecast-core = { path = "../gatecast-core", version = "0.1.0" }
 gatecast-codec = { path = "../gatecast-codec", version = "0.1.0" }
+gatecast-components = { path = "../gatecast-components", version = "0.1.0", optional = true }
 gatecast-http3 = { path = "../gatecast-http3", version = "0.1.0", optional = true }
 async-trait = "0.1"
 bytes = "1"

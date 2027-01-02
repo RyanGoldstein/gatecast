@@ -227,6 +227,7 @@ function buildResolvedRoute(handler: RouteHandler): ResolvedRoute {
     auth: handler.auth,
     messaging: messagingEnabled(handler.messaging),
     name: handler.name,
+    plugins: handler.plugins,
     authConfig: handler.authConfig,
     engine: handler.engine,
     pubsub: handler.pubsub,
