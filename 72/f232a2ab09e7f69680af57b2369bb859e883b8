@@ -1,0 +1,165 @@
+CHANGELOG.md
+  s_c839e404d51af9::t_0fd2e53276f0e3 116-162
+Cargo.lock
+  s_c839e404d51af9::t_0b08640727dc9f 2114-2115
+PARITY.md
+  s_c839e404d51af9::t_802e32076df960 136-154,181-182
+crates/gatecast-core/Cargo.toml
+  s_c839e404d51af9::t_a5ab0f63a74ee4 29-31
+crates/gatecast-core/src/aws.rs
+  s_c839e404d51af9::t_5acbaee675aa3c 1-452
+crates/gatecast-core/src/config.rs
+  s_c839e404d51af9::t_de250783b20433 133-173,188,245-264
+crates/gatecast-core/src/lib.rs
+  s_c839e404d51af9::t_04d484805f5ed9 21-22,52,61
+crates/gatecast-core/src/paths.rs
+  s_c839e404d51af9::t_86897fe6d6107d 83-86,113,197-293
+crates/gatecast-core/src/registry.rs
+  s_c839e404d51af9::t_385af37b5e2bb2 1-73
+crates/gatecast-core/src/rejection_log.rs
+  s_c839e404d51af9::t_8d5735b8831b2c 60-61,72,94,123
+crates/gatecast-core/src/route.rs
+  s_c839e404d51af9::t_02365de0251895 304-338,363-365
+crates/gatecast-core/src/site.rs
+  s_c839e404d51af9::t_a681009b842c31 1-292
+crates/gatecast-core/tests/aws.rs
+  s_c839e404d51af9::t_71ff284cc9fad5 1-138
+crates/gatecast-core/tests/site.rs
+  s_c839e404d51af9::t_a0b4db0506046c 1-79
+crates/gatecast-proxy/Cargo.toml
+  s_c839e404d51af9::t_84b6145f79a7f5 29-36,99-103
+crates/gatecast-proxy/src/aws.rs
+  s_c839e404d51af9::t_9461349a819007 1-273
+crates/gatecast-proxy/src/compiled.rs
+  s_c839e404d51af9::t_354fbb2b182867 242-245,276-279,283-297
+crates/gatecast-proxy/src/control.rs
+  s_c839e404d51af9::t_ca51735b35b3bd 102-103,278-279,444,638-673,1100,1105,1151-1152,1156-1160,1192,1224,1235-1240
+crates/gatecast-proxy/src/lib.rs
+  s_c839e404d51af9::t_691c1d42b25b3a 29-30,46,54-55,60,357-360,509-510
+crates/gatecast-proxy/src/otel.rs
+  s_c839e404d51af9::t_2093356ce4ae37 1-311
+crates/gatecast-proxy/src/pubsub/redis.rs
+  s_c839e404d51af9::t_86644b29d5df84 396-419
+crates/gatecast-proxy/src/registry.rs
+  s_c839e404d51af9::t_8bad6a300d18d1 1-50
+crates/gatecast-proxy/src/route_options.rs
+  s_c839e404d51af9::t_dfa501390defa5 30-40,68
+crates/gatecast-proxy/src/served.rs
+  s_c839e404d51af9::t_05d1b25de10bc0 1-100
+crates/gatecast-proxy/src/session.rs
+  s_c839e404d51af9::t_bef5433b3ef3de 261-271,308-324,361
+crates/gatecast-proxy/src/stages.rs
+  s_c839e404d51af9::t_2d84ab31b29aa5 701-769
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_9e1c0c967988dc 6-8
+crates/gatecast-proxy/tests/aws_registry.rs
+  s_c839e404d51af9::t_88502b383dfb84 1-240
+crates/gatecast-proxy/tests/otel.rs
+  s_c839e404d51af9::t_915c31b2ecd4f5 1-157
+crates/gatecast-server/Cargo.toml
+  s_c839e404d51af9::t_c17463a632b86c 18,20-21,30-33
+crates/gatecast-server/src/config.rs
+  s_c839e404d51af9::t_83fb7e58eb88a1 139-153,201-207,495-501,527
+crates/gatecast-server/src/main.rs
+  s_c839e404d51af9::t_10e0d74d2c2172 86,249-250,284-306,311,354-448,608-610,618,798,1109,1112-1118,1120-1165,1271,1499,1507,1686-1711
+crates/gatecast-server/src/telemetry.rs
+  s_c839e404d51af9::t_275a602ee96926 1-2,6-9,11,31-39,45-50,52-54,56-57,59-60,63-67
+docs/AWS.md
+  s_c839e404d51af9::t_6256a9cf36a59f 1-133
+docs/CORS.md
+  s_c839e404d51af9::t_bb60d7f26cfeb3 39-49
+docs/MODULES.md
+  s_c839e404d51af9::t_fc5945d226896b 6,13-48
+docs/OTEL.md
+  s_c839e404d51af9::t_e783a5e24cb22d 1-147
+docs/REGISTRY.md
+  s_c839e404d51af9::t_fd54aa246a2062 1-65
+docs/REJECTIONS.md
+  s_c839e404d51af9::t_1e61fd9b01707b 72-73
+docs/SESSION.md
+  s_c839e404d51af9::t_4fb9a7d2f36cc2 112-115,122-216
+package-lock.json
+  s_c839e404d51af9::t_e38afd23319497 3793,3809,3880,8872-8877,8908-8925
+packages/gatecast/README.md
+  s_c839e404d51af9::t_47c1e4367f6f87 987-990
+packages/gatecast/package.json
+  s_c839e404d51af9::t_7a460319ed9b42 41-48,66-71,102-119
+packages/gatecast/src/aws/credentials.ts
+  s_c839e404d51af9::t_454c87708620c1 1-248
+packages/gatecast/src/aws/index.ts
+  s_c839e404d51af9::t_eb621251e14092 1-17
+packages/gatecast/src/aws/kms.ts
+  s_c839e404d51af9::t_5548ce394bd209 1-79
+packages/gatecast/src/aws/sigv4.ts
+  s_c839e404d51af9::t_ac35e2d0287389 1-210
+packages/gatecast/src/config.ts
+  s_c839e404d51af9::t_82abd40fa7f0f4 28-32
+packages/gatecast/src/hooks.ts
+  s_c839e404d51af9::t_2b2cecf6a948a3 500-552
+packages/gatecast/src/index.ts
+  s_c839e404d51af9::t_af0d71c064e2a7 251-254,362-365
+packages/gatecast/src/native-tcp.ts
+  s_c839e404d51af9::t_3e87af5817007b 142-145,200-202
+packages/gatecast/src/otel/index.ts
+  s_c839e404d51af9::t_a0cfcb99655789 1-194
+packages/gatecast/src/paths.ts
+  s_c839e404d51af9::t_758a18ff6c0be6 12,14,196-197,280-334
+packages/gatecast/src/proxy.ts
+  s_c839e404d51af9::t_4ed7f051f80493 19,70-75,295-297
+packages/gatecast/src/registry.ts
+  s_c839e404d51af9::t_d80ea9d1abc8dc 1-168
+packages/gatecast/src/rejection-log.ts
+  s_c839e404d51af9::t_0bcf3aed85274e 39
+packages/gatecast/src/route-options.ts
+  s_c839e404d51af9::t_3de406a51514f7 14-35,66-71,80,84-94,122,126-128
+packages/gatecast/src/router.ts
+  s_c839e404d51af9::t_9e2b8a7aacd9be 377-378,411,413
+packages/gatecast/src/server.ts
+  s_c839e404d51af9::t_b240cb2542f9a6 7-11,488-513,950-956,1030-1129,1135-1137,1291,1293,1298,1364,1579-1584,1697-1707,2222,2390,2532,2873,2944-2946
+packages/gatecast/src/session.ts
+  s_c839e404d51af9::t_3e41375ef33c65 221-228
+packages/gatecast/src/site.ts
+  s_c839e404d51af9::t_cf9edd579553ac 1-212
+packages/gatecast/src/stages.ts
+  s_c839e404d51af9::t_34d500d138ecb4 76-77,292-356,525-529
+packages/gatecast/test/aws.test.ts
+  s_c839e404d51af9::t_cfd2c3a9fdc0eb 1-242
+packages/gatecast/test/cross-runtime/site.parity.test.ts
+  s_c839e404d51af9::t_0507f2d933beb6 1-180
+packages/gatecast/test/fixtures/aws.json
+  s_c839e404d51af9::t_5ba59e06f5d15c 1-486
+packages/gatecast/test/fixtures/otel-env.json
+  s_c839e404d51af9::t_8a136e36007add 1-69
+packages/gatecast/test/fixtures/rejection-log.json
+  s_c839e404d51af9::t_b896f8ffa7f746 25
+packages/gatecast/test/fixtures/site.json
+  s_c839e404d51af9::t_874dcdeb5297ba 1-112
+packages/gatecast/test/otel.test.ts
+  s_c839e404d51af9::t_2588800454da55 1-89
+packages/gatecast/test/registry.test.ts
+  s_c839e404d51af9::t_0532cfe67193bb 1-84
+packages/gatecast/test/route-allow.test.ts
+  s_c839e404d51af9::t_2b12b38d341d57 1-111
+packages/gatecast/test/session.test.ts
+  s_c839e404d51af9::t_2b7cb88471c532 214-236
+packages/gatecast/test/site.test.ts
+  s_c839e404d51af9::t_79e5f951cd72e5 1-167
+scripts/gen-aws-fixture.mjs
+  s_c839e404d51af9::t_bd6feccbc98be0 1-140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "72f232a2ab09e7f69680af57b2369bb859e883b8",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
