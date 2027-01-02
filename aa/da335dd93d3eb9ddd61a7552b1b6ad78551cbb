@@ -1,0 +1,23 @@
+packages/gatecast/test/peer.test.ts
+  s_c839e404d51af9::t_a9ad1bb6e84f9a 37-43
+packages/gatecast/test/client-collab-live.test.ts
+  s_c839e404d51af9::t_f3ce2b8c925813 356-360
+packages/gatecast/test/cross-runtime/peer.parity.test.ts
+  s_c839e404d51af9::t_687a15aa054eb9 159-173,175-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aada335dd93d3eb9ddd61a7552b1b6ad78551cbb",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
