@@ -34,7 +34,13 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 function listen(server: Server | NetServer, port = 0): Promise<number> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
+    // ⚠ A port chosen again (an instance restarted at the same address) is
+    // bound on every address, not 127.0.0.1 alone: meanwhile another test's
+    // server may have been given it, and on macOS a 127.0.0.1 bind would
+    // silently take that server's traffic (this listener answers 404), where
+    // a bind on every address is refused, as everywhere.
+    if (port === 0) server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
+    else server.listen(port, () => resolve((server.address() as { port: number }).port));
   });
 }
 

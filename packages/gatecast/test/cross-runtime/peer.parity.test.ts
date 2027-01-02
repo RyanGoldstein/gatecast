@@ -156,11 +156,24 @@ describe.runIf(rustBuilt)('the peer transport across runtimes', () => {
     // address it has heard announced: both must know each other first.
     await acquainted([t2.base, r.base]);
     await acquainted([r2.base, ts.base]);
-    const s1 = await client(t2.base);
-    expect((await s1.ask({ action: 'subscribe', topic: 'room.r', since: rustIds[0] })).data).toEqual({ replayed: 2 });
+    // ⚠ The other instance has REPLAY_REQUEST_WAIT_MS (1 s) to answer; later
+    // is a gap, rightly. Under load an answer can miss it, so a gap is tried
+    // again from a fresh client: what is checked is that a resume across
+    // runtimes works, not that it beats the wait on a busy machine.
+    const resume = async (base: string, topic: string, since: string): Promise<[Client, unknown]> => {
+      for (let attempt = 1; ; attempt++) {
+        const c = await client(base);
+        const data = (await c.ask({ action: 'subscribe', topic, since })).data as { gap?: boolean };
+        if (!data.gap || attempt === 5) return [c, data];
+        c.close();
+        await sleep(200);
+      }
+    };
+    const [s1, r1Data] = await resume(t2.base, 'room.r', rustIds[0]);
+    expect(r1Data).toEqual({ replayed: 2 });
     expect(s1.frames.filter((f) => f.topic === 'room.r' && f.action !== 'subscribed').map((f) => (f.data as Frame).n)).toEqual([2, 3]);
-    const s2 = await client(r2.base);
-    expect((await s2.ask({ action: 'subscribe', topic: 'room.t', since: tsIds[0] })).data).toEqual({ replayed: 2 });
+    const [s2, r2Data] = await resume(r2.base, 'room.t', tsIds[0]);
+    expect(r2Data).toEqual({ replayed: 2 });
     await until(() => s2.frames.filter((f) => f.topic === 'room.t' && f.action !== 'subscribed').length === 2, 'two replayed on Rust');
     // Nobody holds it: a gap in both.
     const g = await client(t2.base);

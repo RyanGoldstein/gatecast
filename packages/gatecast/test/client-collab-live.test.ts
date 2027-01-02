@@ -353,7 +353,10 @@ describe('client.collab() against a gateway', () => {
     }
     await until(() => ids.length === 3, 'the watcher has the three');
     // The interval set the state within the lag of the last change; after it, the newest id settles and the state names it.
-    await sleep(1200);
-    expect((await server.topicState('co.covers'))?.covers).toBe(ids[2]);
+    // Polled, not one fixed wait: on a loaded machine the follow-up state lands later than the lag.
+    const end = Date.now() + 8000;
+    let covers: string | undefined;
+    while ((covers = (await server.topicState('co.covers'))?.covers) !== ids[2] && Date.now() < end) await sleep(50);
+    expect(covers).toBe(ids[2]);
   }, 20_000);
 });
