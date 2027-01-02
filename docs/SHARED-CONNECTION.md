@@ -98,7 +98,10 @@ because tabs now share one connection's state:
   and each tab passes it to its own handlers. Presence counts one browser,
   not one tab per user.
 - **Reconnect is the hub's job.** It resubscribes the counted topics itself,
-  and tabs see `disconnect` / `connect` as they do now.
+  and tabs see `disconnect` / `connect` as they do now. Between the two a
+  tab has no `connectionId` (`null`, as `MessageClient`). That includes a
+  leader handover, even when the leader tab was killed without a word: a
+  tab that moves to a new hub is disconnected until that hub connects it.
 - **Closed tabs are noticed.** A tab that closes without saying so (crash,
   discard) is found by a port that throws, or by the leader's heartbeat for
   the BroadcastChannel. Its subscriptions are released.

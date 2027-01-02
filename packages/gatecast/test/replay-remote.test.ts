@@ -33,6 +33,8 @@ describe('replay memory is answered only while whole', () => {
       expect(await replaySince('room.a', first)).toEqual({ frames: [expect.stringContaining('"n":2')] });
       expect(replayMemorySince('room.a', first)).toHaveLength(1);
       // A pattern resume whose subscription began now: memory vouches for new topics since.
+      // ⚠ After the clock moved past the records: the cutoff is inclusive, so in the same millisecond they count.
+      await sleep(2);
       const at = Date.now() + PATTERN_CLOCK_MARGIN_MS;
       expect(await replayPatternSince('room.*', { topics: {}, at })).toEqual({ frames: [] });
 

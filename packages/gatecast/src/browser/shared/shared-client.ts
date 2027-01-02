@@ -127,7 +127,7 @@ export class SharedClient {
     this._bye();
     if (typeof removeEventListener !== 'undefined') removeEventListener('pagehide', this._pagehide);
     const wasConnected = this._connected;
-    this._connected = false;
+    this._disconnected_();
     if (wasConnected) _emit(this._onDisconnect);
     this._options.onClose?.();
     for (const cb of this._closeCbs.splice(0)) { try { cb(); } catch { /* clean-up */ } }
@@ -143,6 +143,13 @@ export class SharedClient {
    */
   rejoin(link: HubLink = this._link): void {
     if (this._closed) return;
+    // A new hub has a socket of its own: the old hub's connection is not this
+    // tab's any more, even when that hub went without saying so (a leader tab
+    // killed). Until the new one connects, no id — as when a hub closes cleanly.
+    if (this._connected) {
+      this._disconnected_();
+      _emit(this._onDisconnect);
+    }
     if (link !== this._link) {
       this._offLink();
       this._link = link;
@@ -467,6 +474,17 @@ export class SharedClient {
     _emit(this._onConnect, info);
   }
 
+  /**
+   * Not connected: no connection id or callback URL until the next connect,
+   * as `MessageClient`. ⚠ In a leader handover the old id must not outlive
+   * the old leader's socket: the next tab's connection has a new one.
+   */
+  private _disconnected_(): void {
+    this._connected = false;
+    this._connectionId = null;
+    this._callbackUrl = null;
+  }
+
   private _event(name: string, payload: unknown): void {
     switch (name) {
       case 'connect': {
@@ -476,7 +494,7 @@ export class SharedClient {
       }
       case 'disconnect':
         if (!this._connected) return;
-        this._connected = false;
+        this._disconnected_();
         _emit(this._onDisconnect);
         return;
       case 'error': _emit(this._onError, fromWireError(payload as never)); return;

@@ -156,9 +156,15 @@ describe('the leader tab, against a real gateway', () => {
     const got: string[] = [];
     b.on('topic', (m: { topic: string }) => got.push(m.topic));
     await b.subscribe('doc.handover');
+    // ⚠ Between the old socket and the new one there is no connection id: not the old one.
+    const idAtDisconnect: (string | null)[] = [];
+    b.onDisconnect(() => idAtDisconnect.push(b.connectionId));
 
     a.disconnect();
-    await until(() => b.isLeader && b.isConnected && b.connectionId !== first);
+    expect(a.connectionId).toBeNull();
+    expect(a.callbackUrl).toBeNull();
+    await until(() => b.isLeader && b.isConnected && b.connectionId !== null && b.connectionId !== first);
+    expect(idAtDisconnect).toEqual([null]);
 
     const p = new MessageClient({ baseUrl: base, reconnect: false });
     open.push(p);
@@ -166,6 +172,28 @@ describe('the leader tab, against a real gateway', () => {
     await until(() => p.isConnected);
     await p.publish('doc.handover', {});
     await until(() => got.includes('doc.handover'));
+  });
+
+  it('⚠ a new hub without a word from the old one (a leader tab killed): disconnected, no id, until the hub connects it', async () => {
+    installLocks(memoryLocks());
+    const a = tab();
+    await until(() => a.isConnected && a.isLeader);
+    const b = tab();
+    await until(() => b.isConnected);
+    const idAtDisconnect: (string | null)[] = [];
+    b.onDisconnect(() => idAtDisconnect.push(b.connectionId));
+    let connects = 0;
+    b.onConnect(() => { connects++; });
+
+    // What a follower does when a new leader announces its hub: the old hub said nothing.
+    b.rejoin();
+    expect(b.isConnected).toBe(false);
+    expect(b.connectionId).toBeNull();
+    expect(b.callbackUrl).toBeNull();
+    expect(idAtDisconnect).toEqual([null]);
+    // The hub that answers (here the same one, still up) connects it again.
+    await until(() => b.isConnected && connects === 1);
+    expect(b.connectionId).toBe(a.connectionId);
   });
 });
 
