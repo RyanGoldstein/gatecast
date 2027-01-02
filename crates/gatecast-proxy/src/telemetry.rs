@@ -558,33 +558,6 @@ impl gatecast_codec::transcode::TranscodeObserver for TranscodeTelemetry {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn traceparent_round_trips_and_garbage_starts_a_new_trace() {
-        let cx = extract(
-            Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
-            Some("k=v"),
-        );
-        let (tp, ts) = inject(&cx).unwrap();
-        assert_eq!(
-            tp,
-            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
-        );
-        assert_eq!(ts.as_deref(), Some("k=v"));
-        for bad in [
-            "",
-            "00-xyz",
-            "ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-            "00-00000000000000000000000000000000-b7ad6b7169203331-01",
-        ] {
-            assert!(inject(&extract(Some(bad), None)).is_none(), "{bad}");
-        }
-    }
-}
-
 /// Why something was refused — `proxy.refusals`' `reason` (`docs/LIMITS.md` §7).
 /// ⇄ TypeScript `RefusalReason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,5 +688,32 @@ pub fn record_gossip_refutation() {
 pub fn record_gossip_interest(outcome: &'static str, count: u64) {
     if count > 0 {
         instruments().gossip_interest.add(count, &[KeyValue::new("outcome", outcome)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traceparent_round_trips_and_garbage_starts_a_new_trace() {
+        let cx = extract(
+            Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+            Some("k=v"),
+        );
+        let (tp, ts) = inject(&cx).unwrap();
+        assert_eq!(
+            tp,
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+        );
+        assert_eq!(ts.as_deref(), Some("k=v"));
+        for bad in [
+            "",
+            "00-xyz",
+            "ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            "00-00000000000000000000000000000000-b7ad6b7169203331-01",
+        ] {
+            assert!(inject(&extract(Some(bad), None)).is_none(), "{bad}");
+        }
     }
 }

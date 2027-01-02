@@ -737,7 +737,9 @@ pub async fn start_server(
     // on every TCP response. ⇄ TypeScript `startServer`'s `listener.http3`.
     let http3 = match &options.http3 {
         None => None,
-        Some(settings) => Some(bind_http3(settings, options.port, options.tls.as_ref(), config.tls_reload.as_ref()).map_err(invalid)?),
+        // `.map(Some)`, not `Some(…?)`: without the `http3` feature the bound
+        // listener is `Infallible`, and wrapping it by hand is unreachable code.
+        Some(settings) => bind_http3(settings, options.port, options.tls.as_ref(), config.tls_reload.as_ref()).map(Some).map_err(invalid)?,
     };
     if let (Some(settings), Some(_)) = (&options.http3, &http3) {
         config.advertise_h3_port = Some(settings.advertised_port());
