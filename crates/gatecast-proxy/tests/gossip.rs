@@ -61,21 +61,26 @@ async fn a_fleet_joins_from_one_seed_finds_a_crash_dead_and_hears_a_stop_as_leav
         fleet.iter().all(|m| tags.iter().all(|t| *t == m.tag || state_of(m, t) == Some(MemberState::Alive)))
     })
     .await;
-    for m in &fleet {
+    // The registry follows each state change just after it (outside the state
+    // machine's lock), so it is waited for too, not read the same instant.
+    let registry_of = |m: &Member| {
         let mut others = m.registry.lock().unwrap().others(now_ms());
         others.sort();
+        others
+    };
+    let want_of = |m: &Member| {
         let mut want: Vec<String> = tags.iter().filter(|t| **t != m.tag).cloned().collect();
         want.sort();
-        assert_eq!(others, want);
-    }
+        want
+    };
+    until("every other in every registry", 3_000, || fleet.iter().all(|m| registry_of(m) == want_of(m))).await;
 
     // A crash: no leave.
     let crashed = fleet.remove(3);
     crashed.gossip.stop(false).await;
     until("the crash found dead by all", 15_000, || fleet.iter().all(|m| state_of(m, &crashed.tag) == Some(MemberState::Dead))).await;
     assert!(fleet.iter().map(|m| m.gossip.stats().suspicions).sum::<u64>() > 0);
-    // The registry follows the state change just after it (outside the state
-    // machine's lock), so it is waited for too, not read the same instant.
+    // The registry again: waited for.
     until("the crash out of every registry", 3_000, || {
         fleet.iter().all(|m| !m.registry.lock().unwrap().others(now_ms()).contains(&crashed.tag))
     })
