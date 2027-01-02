@@ -6,12 +6,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connect, type ClientHttp2Session, type ClientHttp2Stream } from 'node:http2';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from './support/gatecast-server.js';
 
 /** One client frame: text, masked as RFC 6455 requires of a client. */
 function clientText(text: string): Buffer {
@@ -50,8 +51,6 @@ function frames(stream: ClientHttp2Stream): () => Promise<string> {
     });
   };
 }
-
-const RUST_BIN = new URL('../../../target/debug/gatecast-server', import.meta.url).pathname;
 
 let server: StartServerResult;
 let session: ClientHttp2Session;
@@ -131,24 +130,18 @@ describe.skipIf(!existsSync(RUST_BIN))('WebSockets over HTTP/2 — gatecast-serv
   let rust: ClientHttp2Session;
 
   beforeAll(async () => {
-    const port = await new Promise<number>((resolve) => {
-      const probe = createNetServer();
-      probe.listen(0, '127.0.0.1', () => { const p = (probe.address() as AddressInfo).port; probe.close(() => resolve(p)); });
-    });
     dir = mkdtempSync(join(tmpdir(), 'gc-h2ws-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port, backend: '127.0.0.1:9', h2c: true,
-      routes: [{ name: 'chat', path: '/chat', messaging: true, auth: false }, { name: 'echo', path: '/echo', auth: false }],
-      control: { prefix: '/_', endpoints: ['callback', 'message'] },
-    }));
-    child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DENY_PATHS: '/blocked' } });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port, backend: '127.0.0.1:9', h2c: true,
+        routes: [{ name: 'chat', path: '/chat', messaging: true, auth: false }, { name: 'echo', path: '/echo', auth: false }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+      }),
+      env: { ...process.env, DENY_PATHS: '/blocked' },
     });
-    rust = connect(`http://127.0.0.1:${port}`);
+    child = server.child;
+    rust = connect(server.base);
     await new Promise<void>((resolve) => rust.once('remoteSettings', () => resolve()));
   }, 20_000);
 

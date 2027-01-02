@@ -22,7 +22,7 @@
  * Needs the Rust binary (`cargo build -p gatecast-server`); skipped without it.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer } from 'node:net';
@@ -35,8 +35,8 @@ import { startServer, type StartServerResult } from '../../src/server.js';
 import * as Y from 'yjs';
 import { MessageClient, yjsAdapter, type Collab } from '../../src/browser/index';
 import type { TopicState } from '../../src/browser/leadership';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 type Frame = Record<string, unknown>;
@@ -143,7 +143,7 @@ describe.runIf(rustBuilt)('topic leadership across runtimes (transport-only)', (
   const es = fakeElasticsearch();
   let ts: StartServerResult;
   let rust: ChildProcess;
-  let rustLog = '';
+  let rustLog = (): string => '';
   let tsPort: number;
   let rustPort: number;
   const changes: LeaderChange[] = [];
@@ -164,26 +164,22 @@ describe.runIf(rustBuilt)('topic leadership across runtimes (transport-only)', (
     });
     ts.on('leader', (change) => changes.push(change));
 
-    rustPort = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-leadership-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true, leadership: LEADERSHIP }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
-      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
-      clusterTiming: TIMING,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
-      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true, leadership: LEADERSHIP }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
+        callbackBaseUrl: `http://127.0.0.1:${port}`,
+        clusterTiming: TIMING,
+      }),
     });
+    rust = server.child;
+    rustPort = server.port;
+    rustLog = server.output;
   }, 20_000);
 
   afterAll(async () => {
@@ -193,7 +189,7 @@ describe.runIf(rustBuilt)('topic leadership across runtimes (transport-only)', (
   });
 
   it('⚠ agree on the leader, hand over on an orderly leave, and hand over after the other pod is killed', async () => {
-    expect(rustLog).toContain('kept by the transport');
+    expect(rustLog()).toContain('kept by the transport');
     // Both pods' cluster subscriptions are in the registry before anyone joins.
     await until(() => [...es.docs.values()].filter((d) => d.topic === '$gatecast.cluster').length === 2, 'both cluster subscriptions');
 
@@ -247,7 +243,6 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
   const STATE_LEADERSHIP = { topics: { 'doc.*': { state: { maxBytes: 64 } }, 'co.*': { state: true } } };
   let ts: StartServerResult;
   let rust: ChildProcess;
-  let rustLog = '';
   let tsPort: number;
   let rustPort: number;
 
@@ -265,26 +260,21 @@ describe.runIf(rustBuilt && REDIS_URL)('topic state across runtimes (Redis)', ()
       clusterTiming: TIMING,
     });
 
-    rustPort = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-leadership-state-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true, replay: true, leadership: STATE_LEADERSHIP }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      pubsub: { redis: { url: REDIS_URL, keyPrefix } },
-      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
-      clusterTiming: TIMING,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
-      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true, replay: true, leadership: STATE_LEADERSHIP }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        pubsub: { redis: { url: REDIS_URL, keyPrefix } },
+        callbackBaseUrl: `http://127.0.0.1:${port}`,
+        clusterTiming: TIMING,
+      }),
     });
+    rust = server.child;
+    rustPort = server.port;
     // Both pods' cluster subscriptions are up before anyone joins.
     await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
   }, 20_000);
@@ -397,7 +387,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
   const BY_REFERENCE = { minBytes: 400, ttlMs: 1500 };
   let ts: StartServerResult;
   let rust: ChildProcess;
-  let rustLog = '';
+  let rustLog = (): string => '';
   let tsPort: number;
   let rustPort: number;
 
@@ -415,26 +405,22 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
       callbackBaseUrl: `http://127.0.0.1:${tsPort}`,
       clusterTiming: TIMING,
     });
-    rustPort = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-transfer-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: { byReference: BY_REFERENCE }, leadership: STATE }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
-      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
-      clusterTiming: TIMING,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
-      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: { byReference: BY_REFERENCE }, leadership: STATE }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
+        callbackBaseUrl: `http://127.0.0.1:${port}`,
+        clusterTiming: TIMING,
+      }),
     });
+    rust = server.child;
+    rustPort = server.port;
+    rustLog = server.output;
     await until(() => [...es.docs.values()].filter((d) => d.topic === '$gatecast.cluster').length === 2, 'both cluster subscriptions');
     // Each pod has heard the other's hello (its base) before anyone joins.
     await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
@@ -442,7 +428,7 @@ describe.runIf(rustBuilt)('the topic state moved between runtimes, and large fra
 
   afterAll(async () => {
     rust?.kill('SIGKILL');
-    if (process.env.XRT_RUST_LOG) writeFileSync(process.env.XRT_RUST_LOG, rustLog);
+    if (process.env.XRT_RUST_LOG) writeFileSync(process.env.XRT_RUST_LOG, rustLog());
     await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
     es.server.close();
   });
@@ -607,7 +593,6 @@ describe.runIf(rustBuilt)('a joiner whose state is followed by a gap waits for t
   const REPLAY = { maxMessages: 3 };
   let ts: StartServerResult;
   let rust: ChildProcess;
-  let rustLog = '';
   let tsPort: number;
   let rustPort: number;
   let gate: { topic: string; reached: () => void; open: Promise<void> } | undefined;
@@ -645,26 +630,21 @@ describe.runIf(rustBuilt)('a joiner whose state is followed by a gap waits for t
       if (g && g.topic === topic) { g.reached(); await g.open; }
       return joinTopic(entry, topic, eligible);
     };
-    rustPort = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-gap-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
-      callbackBaseUrl: `http://127.0.0.1:${rustPort}`,
-      clusterTiming: TIMING,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
-      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        pubsub: { plugin: 'elasticsearch', elasticsearch: { url, index: 'subs' } },
+        callbackBaseUrl: `http://127.0.0.1:${port}`,
+        clusterTiming: TIMING,
+      }),
     });
+    rust = server.child;
+    rustPort = server.port;
     await until(() => [...es.docs.values()].filter((d) => d.topic === '$gatecast.cluster').length === 2, 'both cluster subscriptions');
     await new Promise((r) => setTimeout(r, 3 * TIMING.intervalMs));
   }, 20_000);
@@ -717,7 +697,6 @@ describe.runIf(rustBuilt)('a state whose covers is empty (one instance of each r
   const REPLAY = { maxMessages: 3 };
   let ts: StartServerResult;
   let rust: ChildProcess;
-  let rustLog = '';
   let tsPort: number;
   let rustPort: number;
 
@@ -730,23 +709,18 @@ describe.runIf(rustBuilt)('a state whose covers is empty (one instance of each r
       hooks: { messaging: true, replay: REPLAY, leadership: STATE },
       backends: { default: 'http://127.0.0.1:9' },
     });
-    rustPort = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-empty-covers-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
-      control: { prefix: '/_', endpoints: ['callback', 'message'] },
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
-      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+      }),
     });
+    rust = server.child;
+    rustPort = server.port;
   }, 20_000);
 
   afterAll(async () => {

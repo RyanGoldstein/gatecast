@@ -12,15 +12,15 @@
  * Skipped when it is absent, so this suite never fails for want of a build.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 type Frame = Record<string, unknown>;
@@ -153,26 +153,21 @@ async function session(base: string): Promise<unknown[]> {
 }
 
 async function startRust(routes: unknown[], extra: Record<string, unknown> = {}): Promise<{ base: string; child: ChildProcess; dir: string }> {
-  const port = (extra.port as number | undefined) ?? await freePort();
   const dir = mkdtempSync(join(tmpdir(), 'gc-presence-parity-'));
-  const config = join(dir, 'proxy.json');
-  writeFileSync(config, JSON.stringify({
-    port,
-    backend: '127.0.0.1:9',
-    routes,
-    control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-    provenance: { surfaceTrusted: true },
-    ...extra,
-  }));
-  const child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-    child.stdout!.on('data', (chunk: Buffer) => {
-      if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-    });
-    child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+  const server = await startGatecastServer({
+    // A port the caller chose (its `callbackBaseUrl` names it): started once, no retry.
+    port: extra.port as number | undefined,
+    configPath: join(dir, 'proxy.json'),
+    config: (port) => ({
+      port,
+      backend: '127.0.0.1:9',
+      routes,
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      provenance: { surfaceTrusted: true },
+      ...extra,
+    }),
   });
-  return { base: `http://127.0.0.1:${port}`, child, dir };
+  return { base: server.base, child: server.child, dir };
 }
 
 async function startTs(dir: string, extra: Record<string, unknown> = {}): Promise<StartServerResult> {

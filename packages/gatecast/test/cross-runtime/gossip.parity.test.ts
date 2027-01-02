@@ -9,15 +9,15 @@
  *
  * Needs the Rust binary (`cargo build -p gatecast-server`); skipped without it.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'vitest';
 
 import { SECRET, cleanup, client, freePort, instance, until, type Client } from '../peer-fleet/harness.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 const url = (p: number): string => `http://127.0.0.1:${p}`;
 
@@ -39,37 +39,26 @@ interface Rust {
 /** A Rust gateway on the peer transport, finding the others by gossip only. */
 async function rust(port: number, gossip: { port: number; seeds: string }): Promise<Rust> {
   const dir = mkdtempSync(join(tmpdir(), 'gc-gossip-'));
-  const config = join(dir, 'proxy.json');
-  writeFileSync(config, JSON.stringify({
+  // The seeds and the other instances already name these ports: started once, no retry.
+  const server = await startGatecastServer({
     port,
-    backend: '127.0.0.1:9',
-    routes: [{ name: 'all', path: '/', messaging: true }],
-    control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-    provenance: { internalCidrs: ['127.0.0.0/8', '::1'] },
-    pubsub: { plugin: 'peer', peer: { secret: SECRET } },
-    callbackBaseUrl: url(port),
-    clusterTiming: { intervalMs: 100, leaseMs: 1000 },
-    gossip: { ...gossip, intervalMs: 100 },
-    drain: { preStopMs: 0, timeoutMs: 100 },
-  }));
-  const child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  rusts.push(child);
-  let log = '';
-  child.stderr!.on('data', (c: Buffer) => { log += c.toString(); });
-  child.stdout!.on('data', (c: Buffer) => { log += c.toString(); });
-  const exited = new Promise<void>((r) => child.once('exit', () => r()));
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${log}`)), 15_000);
-    child.stdout!.on('data', () => { if (log.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    child.once('exit', (code) => { clearTimeout(t); reject(new Error(`gatecast-server exited ${code}: ${log}`)); });
+    configPath: join(dir, 'proxy.json'),
+    config: () => ({
+      port,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: true }],
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      provenance: { internalCidrs: ['127.0.0.0/8', '::1'] },
+      pubsub: { plugin: 'peer', peer: { secret: SECRET } },
+      callbackBaseUrl: url(port),
+      clusterTiming: { intervalMs: 100, leaseMs: 1000 },
+      gossip: { ...gossip, intervalMs: 100 },
+      drain: { preStopMs: 0, timeoutMs: 100 },
+    }),
+    timeoutMs: 15_000,
   });
-  return {
-    base: url(port),
-    child,
-    log: () => log,
-    stop: async () => { if (child.exitCode === null) child.kill('SIGTERM'); await exited; },
-    kill: async () => { if (child.exitCode === null) child.kill('SIGKILL'); await exited; },
-  };
+  rusts.push(server.child);
+  return { base: server.base, child: server.child, log: server.output, stop: server.stop, kill: server.kill };
 }
 
 /** The tag an instance's log says joined from `base`. */

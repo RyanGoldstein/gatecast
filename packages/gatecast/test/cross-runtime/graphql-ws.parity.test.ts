@@ -9,26 +9,19 @@
  * TypeScript server alone.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { createServer as createHttpServer, type Server } from 'node:http';
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const GRAPHQL = { subscriptions: { messages: { topic: 'room.{room}' } }, maxDepth: 4 };
 
 let dir: string;
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createNetServer();
-    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)); });
-  });
-}
 
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'gatecast-graphql-ws-')); });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -103,20 +96,16 @@ describe('graphql-transport-ws — the same session on both runtimes', () => {
       onTopicAuth: (ctx) => ctx.topic !== 'room.secret' };`);
     ts = await startServer({ port: 0, logPrefix: 'graphql-ws-ts', handlersDir: routes, backends: { default: 'http://127.0.0.1:9' } });
     if (existsSync(RUST_BIN)) {
-      const port = await freePort();
-      const config = join(dir, 'gatecast-server.json');
-      writeFileSync(config, JSON.stringify({
-        port, backend: '127.0.0.1:9',
-        routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GRAPHQL }],
-        control: { prefix: '/_', endpoints: ['callback', 'message'] },
-      }));
-      rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-      await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-        rust!.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-        rust!.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      const server = await startGatecastServer({
+        configPath: join(dir, 'gatecast-server.json'),
+        config: (port) => ({
+          port, backend: '127.0.0.1:9',
+          routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GRAPHQL }],
+          control: { prefix: '/_', endpoints: ['callback', 'message'] },
+        }),
       });
-      rustBase = `http://127.0.0.1:${port}`;
+      rust = server.child;
+      rustBase = server.base;
     }
   }, 20_000);
 
@@ -168,20 +157,16 @@ describe('graphql-transport-ws — requireAuth on both runtimes', () => {
     writeFileSync(join(routes, 'live.js'), `export default { name: 'live', shouldHandle: '/', messaging: true, auth: false, graphql: ${JSON.stringify(GATED)} };`);
     ts = await startServer({ port: 0, logPrefix: 'graphql-ws-gated', handlersDir: routes, backends: { default: 'http://127.0.0.1:9' } });
     if (existsSync(RUST_BIN)) {
-      const port = await freePort();
-      const config = join(dir, 'gatecast-server-gated.json');
-      writeFileSync(config, JSON.stringify({
-        port, backend: '127.0.0.1:9',
-        routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GATED }],
-        control: { prefix: '/_', endpoints: ['callback', 'message'] },
-      }));
-      rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-      await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-        rust!.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-        rust!.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      const server = await startGatecastServer({
+        configPath: join(dir, 'gatecast-server-gated.json'),
+        config: (port) => ({
+          port, backend: '127.0.0.1:9',
+          routes: [{ name: 'live', path: '/', messaging: true, auth: false, graphql: GATED }],
+          control: { prefix: '/_', endpoints: ['callback', 'message'] },
+        }),
       });
-      rustBase = `http://127.0.0.1:${port}`;
+      rust = server.child;
+      rustBase = server.base;
     }
   }, 20_000);
 
@@ -234,20 +219,16 @@ describe('graphql-transport-ws — queries and mutations on the backend, both ru
     writeFileSync(join(routes, 'api.js'), `export default { name: 'api', shouldHandle: '/', messaging: true, auth: false, backend: 'web', graphql: ${JSON.stringify(OPS)} };`);
     ts = await startServer({ port: 0, logPrefix: 'graphql-ws-ops', handlersDir: routes, backends: { web: `http://${web}` } });
     if (existsSync(RUST_BIN)) {
-      const port = await freePort();
-      const config = join(dir, 'gatecast-server-ops.json');
-      writeFileSync(config, JSON.stringify({
-        port, backend: web, backends: { web },
-        routes: [{ name: 'api', path: '/', messaging: true, auth: false, backend: 'web', graphql: OPS }],
-        control: { prefix: '/_', endpoints: ['callback', 'message'] },
-      }));
-      rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-      await new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-        rust!.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-        rust!.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+      const server = await startGatecastServer({
+        configPath: join(dir, 'gatecast-server-ops.json'),
+        config: (port) => ({
+          port, backend: web, backends: { web },
+          routes: [{ name: 'api', path: '/', messaging: true, auth: false, backend: 'web', graphql: OPS }],
+          control: { prefix: '/_', endpoints: ['callback', 'message'] },
+        }),
       });
-      rustBase = `http://127.0.0.1:${port}`;
+      rust = server.child;
+      rustBase = server.base;
     }
   }, 20_000);
 

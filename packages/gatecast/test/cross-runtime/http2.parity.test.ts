@@ -7,27 +7,16 @@
  * Needs the Rust binary: `cargo build -p gatecast-server` at the repository root.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { connect, type IncomingHttpHeaders } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 interface Answer { status: number; contentType: string; connection: unknown; body: string }
 
@@ -89,19 +78,13 @@ describe.skipIf(!rustBuilt)('HTTP/2 prior knowledge — the same calls against T
     });
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
 
-    const port = await freePort();
     dir = mkdtempSync(join(tmpdir(), 'gatecast-h2-parity-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({ port, backend: `127.0.0.1:${echoPort}`, h2c: true }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({ port, backend: `127.0.0.1:${echoPort}`, h2c: true }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    rust = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(async () => {

@@ -7,15 +7,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, request as httpRequest, type Server } from 'node:http';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
-
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
 const key = generateKeyPairSync('ed25519');
 const pem = key.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
@@ -26,13 +24,6 @@ const INTAKE = { allowPaths: ['=/intake/v2/events', '/intake/config'], allowMeth
 let dir: string;
 let backend: Server;
 const seen = new Map<string, string>();
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createNetServer();
-    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)); });
-  });
-}
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gatecast-site-parity-'));
@@ -73,31 +64,24 @@ async function typescript(): Promise<Target> {
 }
 
 async function rust(): Promise<Target> {
-  const port = await freePort();
-  const config = join(dir, 'gatecast-server.json');
   const web = `127.0.0.1:${(backend.address() as AddressInfo).port}`;
-  writeFileSync(config, JSON.stringify({
-    port, backend: web, backends: { web },
-    site: SITE, version: '1.2.3', versionHeader: 'x-build-version',
-    session: {
-      mint: { auth: false, audience: 'apm', privateKeyFile: join(dir, 'session.pem') },
-      accept: { audience: 'apm', keys: [spki] },
-    },
-    routes: [
-      { name: 'apm', host: 'apm.test', backend: 'web', browser: true, mount: '/_/apm' },
-      { name: 'intake', path: '/intake', backend: 'web', auth: false, ...INTAKE },
-      { name: 'mint', sessionMint: true },
-    ],
-  }));
-  const child: ChildProcess = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let err = '';
-  child.stderr!.on('data', (c: Buffer) => { err += c.toString(); });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${err}`)), 10_000);
-    child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${err}`)));
+  const server = await startGatecastServer({
+    configPath: join(dir, 'gatecast-server.json'),
+    config: (port) => ({
+      port, backend: web, backends: { web },
+      site: SITE, version: '1.2.3', versionHeader: 'x-build-version',
+      session: {
+        mint: { auth: false, audience: 'apm', privateKeyFile: join(dir, 'session.pem') },
+        accept: { audience: 'apm', keys: [spki] },
+      },
+      routes: [
+        { name: 'apm', host: 'apm.test', backend: 'web', browser: true, mount: '/_/apm' },
+        { name: 'intake', path: '/intake', backend: 'web', auth: false, ...INTAKE },
+        { name: 'mint', sessionMint: true },
+      ],
+    }),
   });
-  return { port, stop: async () => { child.kill(); } };
+  return { port: server.port, stop: async () => { server.child.kill(); } };
 }
 
 function send(port: number, id: string, method: string, host: string, path: string, headers: Record<string, string> = {}, body?: string) {

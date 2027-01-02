@@ -9,31 +9,20 @@
  * Skipped when it is absent, so this suite never fails for want of a build.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 const WEBHOOKS = { path: '/hooks', topic: 'hooks.{1}', maxBodyBytes: 64 };
 
 type Frame = Record<string, unknown>;
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 /** A WebSocket client that queues every frame it receives. */
 async function socket(url: string): Promise<{ send(f: Frame): void; next(): Promise<Frame>; close(): void }> {
@@ -114,25 +103,19 @@ describe.skipIf(!rustBuilt)('webhooks — the same requests against TypeScript a
       hooks: { messaging: true, replay: true },
       webhooks: WEBHOOKS,
     });
-    const port = await freePort();
     dir = mkdtempSync(join(tmpdir(), 'gc-webhooks-parity-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port,
-      backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true, replay: true }],
-      control: { prefix: '/_', endpoints: ['callback', 'message'] },
-      webhooks: WEBHOOKS,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true, replay: true }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+        webhooks: WEBHOOKS,
+      }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    rust = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(async () => {

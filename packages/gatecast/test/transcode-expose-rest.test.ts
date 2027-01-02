@@ -11,13 +11,14 @@ import { createServer as createHttp2Server, type Http2Server } from 'node:http2'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { startServer, type StartServerResult } from '../src/server.js';
 import { compileOpenApi } from '../src/schema/openapi.js';
 import { DescriptorCodec } from '../src/schema/codec.js';
 import { frameGrpcMessage, unframeGrpcMessage } from '../src/schema/transcode.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from './support/gatecast-server.js';
 
 const SPEC = new URL('./fixtures/openapi/petstore.json', import.meta.url).pathname;
 const compiled = compileOpenApi(JSON.parse(readFileSync(SPEC, 'utf8')) as Record<string, unknown>, { packageName: 'petstore', serviceName: 'PetStore' });
@@ -111,33 +112,24 @@ describe("transcode expose: 'rest' — a gRPC backend for REST clients", () => {
   });
 });
 
-const RUST_BIN = new URL('../../../target/debug/gatecast-server', import.meta.url).pathname;
-
 describe.skipIf(!existsSync(RUST_BIN))("transcode expose: 'rest' — gatecast-server (Rust) answers the same", () => {
   let child: ChildProcess;
   let rustBase = '';
   let rustDir = '';
 
   beforeAll(async () => {
-    const port = await new Promise<number>((resolve) => {
-      const probe = createNetServer();
-      probe.listen(0, '127.0.0.1', () => { const p = (probe.address() as AddressInfo).port; probe.close(() => resolve(p)); });
-    });
     rustDir = mkdtempSync(join(tmpdir(), 'gc-expose-rest-rs-'));
-    const config = join(rustDir, 'proxy.json');
     const pets = `127.0.0.1:${(grpc.address() as AddressInfo).port}`;
-    writeFileSync(config, JSON.stringify({
-      port, backend: pets, backends: { pets },
-      routes: [{ name: 'petstore', path: '/', auth: false, backend: 'pets',
-        transcode: { spec: SPEC, expose: 'rest', packageName: 'petstore', serviceName: 'PetStore' } }],
-    }));
-    child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(rustDir, 'proxy.json'),
+      config: (port) => ({
+        port, backend: pets, backends: { pets },
+        routes: [{ name: 'petstore', path: '/', auth: false, backend: 'pets',
+          transcode: { spec: SPEC, expose: 'rest', packageName: 'petstore', serviceName: 'PetStore' } }],
+      }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    child = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(() => {

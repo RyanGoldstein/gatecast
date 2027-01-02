@@ -7,9 +7,8 @@
  * Needs the Rust binary: `cargo build -p gatecast-server` at the repository root.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { connect, type IncomingHttpHeaders } from 'node:http2';
 import { tmpdir } from 'node:os';
@@ -19,24 +18,14 @@ import { startServer, type StartServerResult } from '../../src/server.js';
 import { compileOpenApi } from '../../src/schema/openapi.js';
 import { DescriptorCodec } from '../../src/schema/codec.js';
 import { frameGrpcMessage } from '../../src/schema/transcode.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 const SPEC = new URL('../fixtures/openapi/petstore.json', import.meta.url).pathname;
 const OPTIONS = { packageName: 'petstore', serviceName: 'PetStore' };
 const codec = DescriptorCodec.fromDescriptorSet(
   compileOpenApi(JSON.parse(readFileSync(SPEC, 'utf8')) as Record<string, unknown>, OPTIONS).descriptorSet,
 );
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 /** What a client can observe, minus what differs by nature (date, ports). */
 interface Observed { status: unknown; contentType: unknown; grpcStatus: unknown; grpcMessage: unknown; trailers: Record<string, unknown>; body: string }
@@ -98,24 +87,18 @@ describe.skipIf(!rustBuilt)('route transcoding — the same calls against TypeSc
     ts = await startServer({ h2c: true, port: 0, logPrefix: 'transcode-parity-ts', handlersDir: dir, builtinPlugins: false, backends: { pets: `http://127.0.0.1:${backendPort}` } });
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
 
-    const port = await freePort();
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port,
-      h2c: true,
-      backend: `127.0.0.1:${backendPort}`,
-      backends: { pets: `127.0.0.1:${backendPort}` },
-      routes: [{ name: 'petstore', path: '/', backend: 'pets', transcode: { spec: SPEC, expose: 'grpc', packageName: 'petstore', serviceName: 'PetStore' } }],
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        h2c: true,
+        backend: `127.0.0.1:${backendPort}`,
+        backends: { pets: `127.0.0.1:${backendPort}` },
+        routes: [{ name: 'petstore', path: '/', backend: 'pets', transcode: { spec: SPEC, expose: 'grpc', packageName: 'petstore', serviceName: 'PetStore' } }],
+      }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    rust = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(async () => {
@@ -187,21 +170,15 @@ describe.skipIf(!rustBuilt)('route transcoding — what the backend receives, bo
     writeFileSync(join(dir, 'golden.js'), `export default { shouldHandle: '/', backend: 'items', auth: false, transcode: ${JSON.stringify(transcode)} };`);
     ts = await startServer({ h2c: true, port: 0, logPrefix: 'transcode-backend-ts', handlersDir: dir, builtinPlugins: false, backends: { items: `http://127.0.0.1:${backendPort}` } });
     tsBase = `http://127.0.0.1:${(ts.server.address() as { port: number }).port}`;
-    const port = await freePort();
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port, h2c: true, backend: `127.0.0.1:${backendPort}`, backends: { items: `127.0.0.1:${backendPort}` },
-      routes: [{ name: 'golden', path: '/', backend: 'items', transcode }],
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port, h2c: true, backend: `127.0.0.1:${backendPort}`, backends: { items: `127.0.0.1:${backendPort}` },
+        routes: [{ name: 'golden', path: '/', backend: 'items', transcode }],
+      }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    rust = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(async () => {

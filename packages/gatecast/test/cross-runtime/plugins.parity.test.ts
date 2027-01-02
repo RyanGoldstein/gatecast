@@ -15,16 +15,15 @@
  * Needs the Rust binary: `cargo build -p gatecast-server` at the repository root.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest, type Server as HttpServer } from 'node:http';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { compilePlugin } from '../../src/cli/compile.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 // The default time limit (100 ms) is far above a call's cost, but not above a
 // worker thread's scheduling delay while the whole suite runs in parallel.
@@ -39,16 +38,6 @@ interface Case {
   expect: { status: number; headers: Record<string, string | null>; body: string };
 }
 const CASES = JSON.parse(readFileSync(new URL('../fixtures/plugin-cases.json', import.meta.url), 'utf8')) as Case[];
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 interface Observed { status: number; headers: Record<string, string | null>; body: string }
 
@@ -101,30 +90,20 @@ async function echoBackends(): Promise<{ servers: HttpServer[]; ports: Record<st
 }
 
 async function startRust(folder: string, plugin: string, ports: Record<string, number>, dir: string): Promise<{ child: ChildProcess; base: string }> {
-  const port = await freePort();
-  const config = join(dir, `rust-${plugin}.json`);
-  writeFileSync(config, JSON.stringify({
-    port,
-    backend: `127.0.0.1:${ports.echo}`,
-    backends: { echo: `127.0.0.1:${ports.echo}`, alt: `127.0.0.1:${ports.alt}` },
-    pluginsDir: folder,
-    pluginLimits: { timeoutMs: PARITY_TIMEOUT_MS },
-    routes: [{ name: 'api', path: '/', backend: 'echo', plugins: [plugin] }],
-  }));
-  const child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  await new Promise<void>((resolve, reject) => {
+  const server = await startGatecastServer({
+    configPath: join(dir, `rust-${plugin}.json`),
+    config: (port) => ({
+      port,
+      backend: `127.0.0.1:${ports.echo}`,
+      backends: { echo: `127.0.0.1:${ports.echo}`, alt: `127.0.0.1:${ports.alt}` },
+      pluginsDir: folder,
+      pluginLimits: { timeoutMs: PARITY_TIMEOUT_MS },
+      routes: [{ name: 'api', path: '/', backend: 'echo', plugins: [plugin] }],
+    }),
     // A debug build compiles an 11 MB component slowly.
-    const t = setTimeout(() => reject(new Error(`gatecast-server did not start:\n${output}`)), 90_000);
-    const seen = (chunk: Buffer) => {
-      output += chunk.toString();
-      if (output.includes('listening on tcp')) { clearTimeout(t); resolve(); }
-    };
-    child.stdout!.on('data', seen);
-    child.stderr!.on('data', seen);
-    child.on('exit', (code) => { clearTimeout(t); reject(new Error(`gatecast-server exited ${code}:\n${output}`)); });
+    timeoutMs: 90_000,
   });
-  return { child, base: `http://127.0.0.1:${port}` };
+  return { child: server.child, base: server.base };
 }
 
 async function startTs(folder: string, plugin: string, ports: Record<string, number>, dir: string): Promise<{ server: StartServerResult; base: string }> {

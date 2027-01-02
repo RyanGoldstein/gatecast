@@ -9,14 +9,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { createServer, type Server } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../src/server.js';
 import { MessageClient } from '../src/browser/index';
 import { decodeBinaryFrame, encodeBinaryFrame, GATECAST_BINARY, GATECAST_JSON } from '../src/browser/protocols.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from './support/gatecast-server.js';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 255]);
 const seen: { url: string; type: string; body: Buffer }[] = [];
@@ -153,33 +154,24 @@ describe('a route serving only JSON', () => {
 
 // ── both runtimes ─────────────────────────────────────────────────────
 
-const RUST_BIN = new URL('../../../target/debug/gatecast-server', import.meta.url).pathname;
-
 describe.skipIf(!existsSync(RUST_BIN))('gatecast.binary.v1 — the same session on gatecast-server (Rust)', () => {
   let child: ChildProcess;
   let dir = '';
   let rustBase = '';
 
   beforeAll(async () => {
-    const port = await new Promise<number>((resolve) => {
-      const probe = createNetServer();
-      probe.listen(0, '127.0.0.1', () => { const p = (probe.address() as AddressInfo).port; probe.close(() => resolve(p)); });
-    });
     dir = mkdtempSync(join(tmpdir(), 'gc-binary-'));
-    const config = join(dir, 'proxy.json');
     const web = `127.0.0.1:${(backend.address() as AddressInfo).port}`;
-    writeFileSync(config, JSON.stringify({
-      port, backend: web,
-      routes: [{ name: 'files', path: '/', messaging: true, auth: false, protocols: ['json', 'binary'] }],
-      control: { prefix: '/_', endpoints: ['callback', 'message'] },
-    }));
-    child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port, backend: web,
+        routes: [{ name: 'files', path: '/', messaging: true, auth: false, protocols: ['json', 'binary'] }],
+        control: { prefix: '/_', endpoints: ['callback', 'message'] },
+      }),
     });
-    rustBase = `ws://127.0.0.1:${port}/`;
+    child = server.child;
+    rustBase = `ws://127.0.0.1:${server.port}/`;
   }, 20_000);
 
   afterAll(() => {

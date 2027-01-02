@@ -118,7 +118,7 @@ describe('client.leadership() against a gateway', () => {
     await a.unsubscribe('doc.1');
     expect(lead.isLeader).toBe(false);
     await until(() => seenB.changes.at(-1)?.you === true, 'handover');
-  });
+  }, 20_000); // ~4 s under load: the 5 s default left no room (CI)
 
   it('a binary socket carries the state as the frame\'s payload; an empty state goes by POST', async () => {
     const a = await client({ protocol: 'binary' });

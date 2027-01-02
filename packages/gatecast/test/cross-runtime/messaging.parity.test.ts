@@ -13,29 +13,18 @@
  * Skipped when it is absent, so this suite never fails for want of a build.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 type Frame = Record<string, unknown>;
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 /** A WebSocket client that queues every frame it receives. */
 async function socket(url: string): Promise<{ send(f: Frame): void; next(): Promise<Frame>; close(): void }> {
@@ -228,28 +217,22 @@ describe.skipIf(!rustBuilt)('realtime messaging — the same session against Typ
       surfaces: { main: { proxy: true, endpoints: ['publish', 'callback', 'message', 'client', 'worker', 'config'] } },
     });
 
-    const port = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'dp-parity-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port,
-      backend: `127.0.0.1:${echoPort}`,
-      routes: [{ name: 'all', path: '/', messaging: true }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message', 'config'] },
-      peerMesh: { iceServers: [], candidates: 'lan' },
-      // Rust refuses a connectionless publish without provenance (TypeScript
-      // serves it and warns); this listener says it is internal.
-      provenance: { surfaceTrusted: true },
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => {
-        if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: `127.0.0.1:${echoPort}`,
+        routes: [{ name: 'all', path: '/', messaging: true }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message', 'config'] },
+        peerMesh: { iceServers: [], candidates: 'lan' },
+        // Rust refuses a connectionless publish without provenance (TypeScript
+        // serves it and warns); this listener says it is internal.
+        provenance: { surfaceTrusted: true },
+      }),
     });
-    rustBase = `http://127.0.0.1:${port}`;
+    rust = server.child;
+    rustBase = server.base;
   }, 20_000);
 
   afterAll(async () => {

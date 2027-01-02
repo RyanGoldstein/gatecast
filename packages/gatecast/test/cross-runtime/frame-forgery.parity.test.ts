@@ -17,7 +17,7 @@
  * Needs the Rust binary: `cargo build -p gatecast-server` at the repository root.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer } from 'node:net';
@@ -27,8 +27,8 @@ import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { MessageClient } from '../../src/browser/index';
 import { GATECAST_FRAME } from '../../src/browser/frames';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 type Frame = Record<string, unknown>;
@@ -306,24 +306,19 @@ describe.skipIf(!rustBuilt)('gatecast\'s own frames cannot be forged by a publis
       callbackBaseUrl: `http://127.0.0.1:${tsPort}`,
       surfaces: { main: { proxy: true, endpoints: ['publish', 'callback', 'message'] } },
     });
-    const port = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-forgery-rs-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port,
-      backend: `127.0.0.1:${backend.port}`,
-      routes: [{ name: 'all', path: '/', ...ROUTE }],
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      provenance: { surfaceTrusted: true },
-      callbackBaseUrl: `http://127.0.0.1:${port}`,
-    }));
-    const child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: `127.0.0.1:${backend.port}`,
+        routes: [{ name: 'all', path: '/', ...ROUTE }],
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        provenance: { surfaceTrusted: true },
+        callbackBaseUrl: `http://127.0.0.1:${port}`,
+      }),
     });
-    rust = { base: `http://127.0.0.1:${port}`, child, dir };
+    rust = { base: server.base, child: server.child, dir };
   }, 20_000);
 
   afterAll(async () => {

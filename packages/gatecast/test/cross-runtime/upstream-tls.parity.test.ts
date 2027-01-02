@@ -17,15 +17,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer as createHttpsServer, request as httpsRequest, type Server } from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerOptions, type StartServerResult } from '../../src/server.js';
 import { nativeAvailable } from '../../src/native.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 let dir: string;
@@ -34,16 +34,6 @@ let backendPort: number;
 const read = (name: string) => readFileSync(join(dir, name), 'utf8');
 
 const FORWARD = { subjectHeader: 'x-client-subject', issuerHeader: 'x-client-issuer', fingerprintHeader: 'x-client-fingerprint' };
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createNetServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as AddressInfo).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gatecast-upstream-tls-'));
@@ -120,24 +110,19 @@ async function typescript(engine: 'js' | 'native'): Promise<Target & { served: s
 }
 
 async function rust(): Promise<Target> {
-  const port = await freePort();
-  const config = join(dir, 'gatecast-server.json');
-  writeFileSync(config, JSON.stringify({
-    port,
-    backend: `https://127.0.0.1:${backendPort}`,
-    backends: { web: `https://127.0.0.1:${backendPort}` },
-    routes: [{ name: 'api', path: '/', backend: 'web', auth: false }],
-    stripPrefix: '/api',
-    upstreamTls: { clientCert: { cert: join(dir, 'proxy-client.pem'), key: join(dir, 'proxy-client.key'), ca: join(dir, 'backend-ca.pem') }, forward: FORWARD },
-    tls: { cert: join(dir, 'proxy-server.pem'), key: join(dir, 'proxy-server.key'), clientCa: [join(dir, 'client-ca.pem')], clientCert: 'optional' },
-  }));
-  const child: ChildProcess = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-    child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+  const server = await startGatecastServer({
+    configPath: join(dir, 'gatecast-server.json'),
+    config: (port) => ({
+      port,
+      backend: `https://127.0.0.1:${backendPort}`,
+      backends: { web: `https://127.0.0.1:${backendPort}` },
+      routes: [{ name: 'api', path: '/', backend: 'web', auth: false }],
+      stripPrefix: '/api',
+      upstreamTls: { clientCert: { cert: join(dir, 'proxy-client.pem'), key: join(dir, 'proxy-client.key'), ca: join(dir, 'backend-ca.pem') }, forward: FORWARD },
+      tls: { cert: join(dir, 'proxy-server.pem'), key: join(dir, 'proxy-server.key'), clientCa: [join(dir, 'client-ca.pem')], clientCert: 'optional' },
+    }),
   });
-  return { port, stop: async () => { child.kill(); } };
+  return { port: server.port, stop: async () => { server.child.kill(); } };
 }
 
 /** One request over TLS, as `who` (a caller certificate, or none). */

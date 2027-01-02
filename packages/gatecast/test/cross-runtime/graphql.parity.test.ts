@@ -8,16 +8,14 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { nativeAvailable } from '../../src/native.js';
-
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
 const ME = 'query Me { me { id name } }';
 const ME_HASH = createHash('sha256').update(ME).digest('hex');
@@ -28,13 +26,6 @@ const GATED = { path: '/gated', requireAuth: ['mutation'] };
 let dir: string;
 let backend: Server;
 const seen = new Map<string, { method: string; url: string; body: string }>();
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createNetServer();
-    s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => resolve(p)); });
-  });
-}
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gatecast-graphql-'));
@@ -78,23 +69,18 @@ async function typescript(engine: 'js' | 'native'): Promise<Target & { served: s
 }
 
 async function rust(): Promise<Target> {
-  const port = await freePort();
-  const config = join(dir, 'gatecast-server.json');
   const web = `127.0.0.1:${(backend.address() as AddressInfo).port}`;
-  writeFileSync(config, JSON.stringify({
-    port, backend: web, backends: { web },
-    routes: [
-      { name: 'gated', path: '/gated', backend: 'web', auth: false, graphql: GATED },
-      { name: 'api', path: '/', backend: 'web', auth: false, graphql: GUARD },
-    ],
-  }));
-  const child: ChildProcess = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-    child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+  const server = await startGatecastServer({
+    configPath: join(dir, 'gatecast-server.json'),
+    config: (port) => ({
+      port, backend: web, backends: { web },
+      routes: [
+        { name: 'gated', path: '/gated', backend: 'web', auth: false, graphql: GATED },
+        { name: 'api', path: '/', backend: 'web', auth: false, graphql: GUARD },
+      ],
+    }),
   });
-  return { base: `http://127.0.0.1:${port}`, stop: async () => { child.kill(); } };
+  return { base: server.base, stop: async () => { server.child.kill(); } };
 }
 
 const json = (body: unknown) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

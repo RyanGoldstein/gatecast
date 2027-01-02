@@ -10,12 +10,12 @@
  * Skipped when it is absent, so this suite never fails for want of a build.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer } from 'node:net';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
 // `NODE_DEBUG` is read when the process starts; capture the TypeScript lines instead.
 const tsLines = vi.hoisted(() => [] as string[]);
@@ -31,18 +31,7 @@ vi.mock('node:util', async (original) => {
 const { startServer } = await import('../../src/server.js');
 type StartServerResult = Awaited<ReturnType<typeof startServer>>;
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createNetServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 /** Strip what differs by nature: pids, ports, ids, timings. */
 function normalize(line: string, ports: number[]): string {
@@ -98,22 +87,25 @@ describe.runIf(rustBuilt)('debug lines: the same requests, the same lines, in bo
       surfaces: { main: { proxy: true, endpoints: ['publish', 'callback', 'message'] } },
     });
 
-    const port = await freePort();
     const dir = mkdtempSync(join(tmpdir(), 'gc-debug-parity-rust-'));
     dirs.push(dir);
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port,
-      backend: `127.0.0.1:${backendPort}`,
-      routes: [
-        { name: 'app', path: '/app' },
-        { name: 'chat', path: '/chat', messaging: true },
-      ],
-      paths: { deny: ['/blocked/**'] },
-      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-      provenance: { surfaceTrusted: true },
-    }));
-    const child = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_DEBUG: 'gatecast' } });
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port,
+        backend: `127.0.0.1:${backendPort}`,
+        routes: [
+          { name: 'app', path: '/app' },
+          { name: 'chat', path: '/chat', messaging: true },
+        ],
+        paths: { deny: ['/blocked/**'] },
+        control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+        provenance: { surfaceTrusted: true },
+      }),
+      env: { ...process.env, NODE_DEBUG: 'gatecast' },
+    });
+    const { child, port } = server;
+    // From here on: the test clears what startup wrote before its session.
     const lines: string[] = [];
     let buffered = '';
     child.stderr!.on('data', (chunk: Buffer) => {
@@ -121,11 +113,6 @@ describe.runIf(rustBuilt)('debug lines: the same requests, the same lines, in bo
       const parts = buffered.split('\n');
       buffered = parts.pop() ?? '';
       for (const line of parts) if (line.startsWith('GATECAST ')) lines.push(line);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      child.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
     });
     rust = { child, port, lines };
   });

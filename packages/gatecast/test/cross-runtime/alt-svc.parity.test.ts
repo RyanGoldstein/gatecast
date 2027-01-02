@@ -15,34 +15,24 @@
  * addon (the QUIC listener); skipped without either.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { createServer, type AddressInfo } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { createSocket } from 'node:dgram';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { nativeAvailable } from '../../src/native.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const SANDBOX = new URL('../../../../crates/gatecast-components/tests/fixtures/sandbox.wasm', import.meta.url).pathname;
 const ready = existsSync(RUST_BIN) && existsSync(SANDBOX) && nativeAvailable();
 /** The port both advertise; each binds its own (`http3BindPort`). */
 const ADVERTISED = 4433;
 const OURS = `h3=":${ADVERTISED}"; ma=86400`;
 const BACKENDS = 'h3=":8443"; ma=5';
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const port = (s.address() as AddressInfo).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 async function freeUdpPort(): Promise<number> {
   const udp = createSocket('udp4');
@@ -122,33 +112,26 @@ describe.runIf(ready)('Alt-Svc with HTTP/3 on — TypeScript and Rust', () => {
     });
     tsPort = (ts.server.address() as AddressInfo).port;
 
-    rustPort = await freePort();
-    const config = join(dir, 'rust.json');
-    writeFileSync(config, JSON.stringify({
-      port: rustPort,
-      backend: `127.0.0.1:${backendPort}`,
-      backends: { echo: `127.0.0.1:${backendPort}` },
-      pluginsDir: plugins,
-      pluginLimits: { timeoutMs: 5000 },
-      tls: { cert: tls.cert, key: tls.key, http3Port: ADVERTISED, http3BindPort: await freeUdpPort() },
-      routes: [
-        { name: 'plug', path: '/reply', backend: 'echo', plugins: ['sandbox'] },
-        { name: 'api', path: '/api', backend: 'echo', allowPaths: ['/api/ok', '/api/own'] },
-      ],
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    await new Promise<void>((resolve, reject) => {
+    const http3BindPort = await freeUdpPort();
+    const server = await startGatecastServer({
+      configPath: join(dir, 'rust.json'),
+      config: (port) => ({
+        port,
+        backend: `127.0.0.1:${backendPort}`,
+        backends: { echo: `127.0.0.1:${backendPort}` },
+        pluginsDir: plugins,
+        pluginLimits: { timeoutMs: 5000 },
+        tls: { cert: tls.cert, key: tls.key, http3Port: ADVERTISED, http3BindPort },
+        routes: [
+          { name: 'plug', path: '/reply', backend: 'echo', plugins: ['sandbox'] },
+          { name: 'api', path: '/api', backend: 'echo', allowPaths: ['/api/ok', '/api/own'] },
+        ],
+      }),
       // A debug build compiles the component slowly.
-      const t = setTimeout(() => reject(new Error(`gatecast-server did not start:\n${output}`)), 90_000);
-      const seen = (chunk: Buffer) => {
-        output += chunk.toString();
-        if (output.includes('listening on tcp')) { clearTimeout(t); resolve(); }
-      };
-      rust.stdout!.on('data', seen);
-      rust.stderr!.on('data', seen);
-      rust.on('exit', (code) => { clearTimeout(t); reject(new Error(`gatecast-server exited ${code}:\n${output}`)); });
+      timeoutMs: 90_000,
     });
+    rust = server.child;
+    rustPort = server.port;
   }, 120_000);
 
   afterAll(async () => {

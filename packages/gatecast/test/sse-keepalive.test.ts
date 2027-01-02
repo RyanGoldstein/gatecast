@@ -6,14 +6,14 @@
  */
 import { afterAll, describe, expect, it } from 'vitest';
 import { request } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SSE_KEEPALIVE_MS, startServer } from '../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from './support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../target/debug/gatecast-server', import.meta.url).pathname;
 const cleanups: (() => Promise<void> | void)[] = [];
 afterAll(async () => { for (const c of cleanups) await c(); });
 
@@ -42,25 +42,19 @@ async function typescript(sseKeepAliveMs: number): Promise<number> {
 }
 
 async function rust(sseKeepAliveMs: number): Promise<number> {
-  const port = await new Promise<number>((resolve) => {
-    const probe = createNetServer();
-    probe.listen(0, '127.0.0.1', () => { const p = (probe.address() as AddressInfo).port; probe.close(() => resolve(p)); });
-  });
   const dir = mkdtempSync(join(tmpdir(), 'gc-sse-'));
-  const config = join(dir, 'proxy.json');
-  writeFileSync(config, JSON.stringify({
-    port, backend: '127.0.0.1:9', timeouts: { sseKeepAliveMs },
-    routes: [{ name: 'chat', path: '/', messaging: true, auth: false }],
-    control: { prefix: '/_', endpoints: ['callback', 'message'] },
-  }));
-  const child: ChildProcess = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  cleanups.push(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-    child.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    child.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}`)));
+  let child: ChildProcess | undefined;
+  cleanups.push(() => { child?.kill(); rmSync(dir, { recursive: true, force: true }); });
+  const server = await startGatecastServer({
+    configPath: join(dir, 'proxy.json'),
+    config: (port) => ({
+      port, backend: '127.0.0.1:9', timeouts: { sseKeepAliveMs },
+      routes: [{ name: 'chat', path: '/', messaging: true, auth: false }],
+      control: { prefix: '/_', endpoints: ['callback', 'message'] },
+    }),
   });
-  return port;
+  child = server.child;
+  return server.port;
 }
 
 describe('SSE keep-alive', () => {

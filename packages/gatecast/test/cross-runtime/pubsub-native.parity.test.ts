@@ -13,16 +13,16 @@
  * Needs the Rust binary; skipped otherwise.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, type StartServerResult } from '../../src/server.js';
 import { createRequire } from 'node:module';
 import { nativeBindings } from '../../src/native.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const run = Date.now().toString(36);
 const requireHere = createRequire(import.meta.url);
 const optional = (id: string): { NativePubSub?: { prototype: unknown } } | undefined => {
@@ -224,25 +224,19 @@ describe.each(TRANSPORTS)('pubsub $name — a native transport in a mixed fleet 
       js = await ts('js');
       bases.js = `ws://127.0.0.1:${(js.server.address() as { port: number }).port}`;
     }
-    const port = await freePort();
     dir = mkdtempSync(join(tmpdir(), 'gc-pubsub-native-'));
-    const config = join(dir, 'proxy.json');
-    writeFileSync(config, JSON.stringify({
-      port, backend: '127.0.0.1:9',
-      routes: [{ name: 'all', path: '/', messaging: true }],
-      control: { endpoints: (transport as Extra).endpoints ?? ['callback', 'message'] },
-      pubsub: configFor(port),
-      ...(transport as Extra).rustExtra,
-    }));
-    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-    await new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('gatecast-server did not start')), 10_000);
-      rust.stdout!.on('data', (chunk: Buffer) => { if (chunk.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-      let errors = '';
-      rust.stderr!.on('data', (chunk: Buffer) => { errors += chunk.toString(); });
-      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${errors.trim().split('\n').slice(-3).join(' | ')}`)));
+    const server = await startGatecastServer({
+      configPath: join(dir, 'proxy.json'),
+      config: (port) => ({
+        port, backend: '127.0.0.1:9',
+        routes: [{ name: 'all', path: '/', messaging: true }],
+        control: { endpoints: (transport as Extra).endpoints ?? ['callback', 'message'] },
+        pubsub: configFor(port),
+        ...(transport as Extra).rustExtra,
+      }),
     });
-    bases.rust = `ws://127.0.0.1:${port}`;
+    rust = server.child;
+    bases.rust = `ws://127.0.0.1:${server.port}`;
     await new Promise((r) => setTimeout(r, 300)); // transports connect after listening
   }, 20_000);
 

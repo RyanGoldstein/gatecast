@@ -14,16 +14,16 @@
  * when it is absent.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startServer, type StartServerResult } from '../../src/server.js';
+import { GATECAST_SERVER_BIN as RUST_BIN, startGatecastServer } from '../support/gatecast-server.js';
 
-const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
 
 type Frame = Record<string, unknown>;
@@ -191,25 +191,18 @@ const take = (frames: Frame[], action: string): Frame | undefined => {
 };
 
 async function rustPod(pubsub: object): Promise<{ proc: ChildProcess; base: string }> {
-  const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), 'dp-pubsub-'));
-  const config = join(dir, 'proxy.json');
-  writeFileSync(config, JSON.stringify({
-    port,
-    backend: '127.0.0.1:9',
-    routes: [{ name: 'all', path: '/', messaging: true }],
-    control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
-    pubsub,
-  }));
-  const proc = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = '';
-  proc.stderr!.on('data', (c: Buffer) => { log += c.toString(); });
-  await new Promise<void>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${log}`)), 10_000);
-    proc.stdout!.on('data', (c: Buffer) => { if (c.toString().includes('listening on tcp')) { clearTimeout(t); resolve(); } });
-    proc.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${log}`)));
+  const server = await startGatecastServer({
+    configPath: join(dir, 'proxy.json'),
+    config: (port) => ({
+      port,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: true }],
+      control: { prefix: '/_', endpoints: ['callback', 'publish', 'message'] },
+      pubsub,
+    }),
   });
-  return { proc, base: `ws://127.0.0.1:${port}` };
+  return { proc: server.child, base: `ws://127.0.0.1:${server.port}` };
 }
 
 async function tsPod(pubsub: string, config: Record<string, object>): Promise<{ server: StartServerResult; base: string }> {
