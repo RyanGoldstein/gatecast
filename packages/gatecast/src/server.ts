@@ -4,7 +4,11 @@ import type { Duplex } from 'node:stream';
 import { closeGrpcSessions } from './grpc-upstream.js';
 import { compileTranscode, routeTranscode, setRouteTranscode, withCodecEngine } from './route-transcode.js';
 import { compileRouteGraphql, routeGraphql } from './graphql/stage.js';
-import { handleSession, resolveSession } from './session.js';
+import { handleSession, resolveSession, type ResolvedSession, type SessionOptions } from './session.js';
+import { expandRoutePresets, siteOrigins, type PresetContext } from './site.js';
+import { ConnectionRegistry, withRegistry } from './registry.js';
+import { sessionPublicKey } from './session.js';
+import { DEFAULT_SESSION_COOKIE, DEFAULT_SESSION_TTL_SECONDS } from './session-core.js';
 import { readBounded } from './route-transcode.js';
 import { checkTrustedProxies, clientAddress, type ClientHeader } from './client-address.js';
 import { ConnectionCaps, Limiter, resolveRateLimit } from './rate-limit-core.js';
@@ -481,6 +485,32 @@ export interface ServerOptions {
    */
   responseHeaders?: Readonly<Record<string, string>>;
 
+  /**
+   * This deployment's version (`'1.4.2'`, a build id): the OpenTelemetry
+   * `service.version` unless `telemetry.serviceVersion` is given, the start-up
+   * log, and — with `versionHeader` — a header on every response. gatecast
+   * does not look for one itself: how a build learns its version is the
+   * deployment's business.
+   */
+  version?: string;
+
+  /** The response header carrying `version` (e.g. `'x-build-version'`). Default: none. */
+  versionHeader?: string;
+
+  /**
+   * The web origins the deployment's browsers load from (`docs/SESSION.md`,
+   * "Presets"): `{ origins: ['https://app.example.com'] }`, checked strictly.
+   * What a route's `browser`, `sessionMint` and `mount` build on.
+   */
+  site?: import('./site.js').SiteOptions;
+
+  /**
+   * AWS credentials for routes with `signAws` (`docs/AWS.md`): a credential
+   * set, or a provider such as `awsCredentials({ env: process.env })` from
+   * `gatecast/aws`.
+   */
+  awsCredentials?: import('./aws/sigv4.js').AwsCredentialSource;
+
   /** Default connection path baked into the browser client bundle (e.g. '/events'). Default: '/'. */
   connectionPath?: string;
 
@@ -918,6 +948,13 @@ export interface StartServerResult {
   /** Drop cached `onTopicAuth` decisions — all, or one principal's. */
   forgetTopicDecisions(principalId?: string): number;
   /**
+   * The callback URLs of a principal's live connections, from the
+   * connection registry (`connectionRegistry` on a route, `docs/REGISTRY.md`)
+   * — the named route's, or that of the first by name that keeps one. Empty
+   * when no route keeps one; an error for a named route that keeps none.
+   */
+  connectionsOf(principalId: string, route?: string): Promise<string[]>;
+  /**
    * Shut down without severing anything, then flush this server's telemetry.
    *
    * ⚠ Here rather than in the consumer because everything it needs to know is
@@ -991,11 +1028,113 @@ async function resolveHooks(
 }
 
 /**
+ * The options as the rest of start-up reads them: `versionHeader` as a
+ * response header; the `signed` method derived from `session.accept` when
+ * not given (its keys, audience, cookie and lifetime: one session, accepted
+ * everywhere it is named); `session.accept.origins` defaulting to the
+ * `site`'s.
+ */
+function withDerivedOptions(options: ServerOptions): ServerOptions {
+  let out = options;
+  if (options.versionHeader !== undefined) {
+    if (typeof options.version !== 'string' || options.version === '') throw new Error('versionHeader: needs version');
+    out = { ...out, responseHeaders: { ...options.responseHeaders, [options.versionHeader]: options.version } };
+  }
+  const site = options.site === undefined ? undefined : siteOrigins(options.site.origins);
+  let accept = options.session?.accept;
+  if (accept && site && accept.origins === undefined) {
+    accept = { ...accept, origins: site.origins };
+    out = { ...out, session: { ...out.session, accept } };
+  }
+  const authConfig = options.authConfig ?? {};
+  if (accept && authConfig.signed === undefined && accept.keys?.length && accept.audience) {
+    const signed: import('./auth/plugins/signed.js').SignedConfig = {
+      keys: accept.keys.map(sessionPublicKey),
+      audience: accept.audience,
+      userClaim: 'uid',
+      cookieName: accept.cookieName ?? DEFAULT_SESSION_COOKIE,
+      maxLifetimeSec: accept.maxLifetimeSec ?? DEFAULT_SESSION_TTL_SECONDS,
+      ...(accept.leewaySec !== undefined ? { leewaySec: accept.leewaySec } : {}),
+    };
+    out = { ...out, authConfig: { ...authConfig, signed } };
+  }
+  return out;
+}
+
+/** What route presets expand against (`site.ts`). */
+function presetContext(options: ServerOptions): PresetContext {
+  const oidc = options.authConfig?.oidc as { jwksUri?: string } | undefined;
+  return {
+    site: options.site === undefined ? undefined : siteOrigins(options.site.origins),
+    session: options.session,
+    signed: options.authConfig?.signed !== undefined && (options.authConfig.signed as { keys?: unknown[] }).keys !== undefined,
+    oidc: typeof oidc?.jwksUri === 'string' && oidc.jwksUri !== '',
+  };
+}
+
+/**
+ * The server-wide session endpoint: the sides with `hosts`. A side without
+ * is shared only — routes name it (`session: 'accept'`, `browser`,
+ * `sessionMint`) — and is still checked here.
+ */
+function serverSession(options: SessionOptions | undefined): ResolvedSession | undefined {
+  if (!options) return undefined;
+  resolveSession(options, true);
+  const hosted: SessionOptions = {
+    ...(options.mint?.hosts?.length ? { mint: options.mint } : {}),
+    ...(options.accept?.hosts?.length ? { accept: options.accept } : {}),
+  };
+  return hosted.mint || hosted.accept ? resolveSession(hosted) : undefined;
+}
+
+/** The routes' connection registries, one per Redis, key prefix and TTL. */
+class Registries {
+  private readonly made = new Map<string, ConnectionRegistry>();
+  private readonly byRoute = new Map<string, ConnectionRegistry>();
+
+  constructor(routes: readonly { name: string; rule: import('./registry.js').RegistryRule }[], private readonly redis: { url?: string; keyPrefix?: string } | undefined) {
+    for (const { name, rule } of routes) this.byRoute.set(name, this.make(rule, name));
+  }
+
+  private make(rule: import('./registry.js').RegistryRule, name: string): ConnectionRegistry {
+    const url = rule.url ?? this.redis?.url;
+    if (!url) throw new Error(`route ${JSON.stringify(name)}: connectionRegistry needs a Redis: its url, or pubsubConfig.redis.url`);
+    const full = { ...rule, url, keyPrefix: rule.keyPrefix ?? this.redis?.keyPrefix };
+    const key = JSON.stringify([full.url, full.keyPrefix ?? null, full.ttlSeconds]);
+    let registry = this.made.get(key);
+    if (!registry) {
+      registry = new ConnectionRegistry(full);
+      this.made.set(key, registry);
+    }
+    return registry;
+  }
+
+  of(route: ResolvedRoute): ConnectionRegistry | undefined {
+    if (!route.registry) return undefined;
+    return (route.name !== undefined ? this.byRoute.get(route.name) : undefined) ?? this.make(route.registry, route.name ?? 'route');
+  }
+
+  async lookup(principalId: string, route?: string): Promise<string[]> {
+    // No route named: the first by name, as Rust picks it. ⇄ Rust `connections_of`.
+    const first = [...this.byRoute.keys()].sort()[0];
+    const registry = route === undefined ? (first !== undefined ? this.byRoute.get(first) : undefined) : this.byRoute.get(route);
+    if (route !== undefined && !registry) throw new Error(`connectionsOf: route ${JSON.stringify(route)} keeps no connection registry`);
+    return registry ? registry.lookup(principalId) : [];
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.made.values()].map((r) => r.close()));
+  }
+}
+
+/**
  * A connection's route, with the server-wide `onClientConnect` /
  * `onClientDisconnect` run after the route's own lifecycle hooks — so they
  * hold for every route, loaded or programmatic, on both transports.
  */
-function withClientLifecycle(route: ResolvedRoute, options: Pick<ServerOptions, 'onClientConnect' | 'onClientDisconnect'>): ResolvedRoute {
+function withClientLifecycle(route: ResolvedRoute, options: Pick<ServerOptions, 'onClientConnect' | 'onClientDisconnect'>, registries?: Registries): ResolvedRoute {
+  const registry = route.registry ? registries?.of(route) : undefined;
+  if (registry) route = withRegistry(route as never, registry, route.name ?? 'route') as ResolvedRoute;
   const { onClientConnect, onClientDisconnect } = options;
   if (!onClientConnect && !onClientDisconnect) return route;
   const after = (own: ((info: ConnectionInfo, ctx: Context) => void | Promise<void>) | undefined, server: ((info: ConnectionInfo) => void | Promise<void>) | undefined) =>
@@ -1149,11 +1288,14 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   setLogPrefix(pfx);
   setLogger(options.logger);
   setLogTimestamps(options.logTimestamps === true);
+  options = withDerivedOptions(options);
   const responseHeaders = compileResponseHeaders(options.responseHeaders);
+  if (options.version !== undefined) logInfo(`${pfx}: version ${options.version}`);
 
   // Initialize telemetry
   const telemetryOptions: TelemetryOptions = {
     serviceName: pfx,
+    ...(options.version !== undefined ? { serviceVersion: options.version } : {}),
     ...options.telemetry,
   };
   const { client: telemetryClient } = initTelemetry(telemetryOptions);
@@ -1219,6 +1361,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     config.functions = new Map(Object.entries(options.functions));
   }
   if (options.principalHeader !== undefined) config.principalHeader = options.principalHeader;
+  if (options.awsCredentials !== undefined) config.awsCredentials = options.awsCredentials;
   configureConnectionInfo({ headers: options.connectionMetadata?.headers });
   if (options.upstreamTls !== undefined) config.upstreamTls = options.upstreamTls;
   if (options.forwarded !== undefined) config.forwarded = options.forwarded;
@@ -1433,6 +1576,12 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
     fallbackHandler = fallbackRoute;
     const handlersDir = resolveHandlersDir(options.handlersDir);
     routeEntries = handlersDir ? await loadHandlerEntries(handlersDir, pfx) : [];
+    // Presets (`browser`, `sessionMint`, `mount`, a shared `session`) become
+    // the plain options they stand for, before anything compiles.
+    {
+      const context = presetContext(options);
+      routeEntries = routeEntries.map((entry) => ({ ...entry, handler: expandRoutePresets(entry.handler, context, entry.file) }));
+    }
     // `transcode` specs compile HERE, before anything listens: a spec that does
     // not compile fails startServer, naming the route.
     for (const entry of routeEntries) {
@@ -1544,6 +1693,17 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       redis: redisConfig?.url ? { url: redisConfig.url, keyBase: redisKeyBase(redisConfig.keyPrefix) } : undefined,
     });
   }
+
+  // Connection registries: checked now (a route keeping one needs a Redis).
+  const registries = new Registries(
+    [
+      ...routeEntries.flatMap((entry, i) => {
+        const rule = routeCompiled[i]?.registry;
+        return rule ? [{ name: entry.handler.name ?? entry.file, rule }] : [];
+      }),
+    ],
+    options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined,
+  );
 
   // Set before the server accepts an upgrade: the WebSocket handshake reads this
   // to decide which offered subprotocol to echo, and getting no echo makes a
@@ -2059,7 +2219,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   // Session handoff: one path, on the main port. ⚠ Never on a trusted surface:
   // a trusted surface takes provenance as identity, and a session endpoint
   // there would mint for whoever reached it.
-  const session = options.session ? resolveSession(options.session) : undefined;
+  const session = serverSession(options.session);
   const routeSessions = routeCompiled.some((c) => c.session !== undefined);
   if ((session || routeSessions) && mainSurfaces.some((surface) => surface.trusted)) {
     throw new Error('session: the main port is a trusted surface; the session endpoint is refused there (docs/SESSION.md)');
@@ -2227,7 +2387,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
           // 5. SSE
           if (isSSE) {
-            const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
+            const route = withClientLifecycle(await resolveHooks(hooksInput, req), options, registries);
             const surfaceName = proxySurface.name;
 
             // Same gate as the WebSocket upgrade, and for the same reason: SSE
@@ -2369,7 +2529,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         return;
       }
 
-      const route = withClientLifecycle(await resolveHooks(hooksInput, req), options);
+      const route = withClientLifecycle(await resolveHooks(hooksInput, req), options, registries);
 
       // Default-deny, and checked BEFORE authentication: a route that may not
       // broker has no business authenticating a would-be subscriber. 404 rather
@@ -2710,6 +2870,7 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
 
     stopWatchingConnections();
     stopWatchingRevocations();
+    void registries.close().catch(() => {});
     (leadership ? leadership.stop().catch(() => {}) : Promise.resolve())
       .then(() => cluster?.stop().catch(() => {}))
       .then(() => pubsub.stop()).catch((err) => {
@@ -2779,6 +2940,9 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         http3OptedOut: Object.keys(config.backends)
           .filter((name) => upstreamAltSvc?.isOptedOut(name) === true),
       };
+    },
+    connectionsOf(principalId: string, route?: string): Promise<string[]> {
+      return registries.lookup(principalId, route);
     },
     stop(stopOptions: Partial<DrainOptions> = {}): Promise<void> {
       // ⚠ Latched, not re-entrant. Kubernetes can send a second SIGTERM, and

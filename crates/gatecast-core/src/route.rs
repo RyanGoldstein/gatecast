@@ -301,6 +301,41 @@ pub struct Route {
     /// each needs (`crate::module_host`). A route with a `node` module is
     /// `js_only`: only Node can serve it.
     pub modules: Vec<crate::module_host::ModuleDecl>,
+    /// `allowPaths` / `allowMethods`: the route's own inventory
+    /// ([`crate::paths::RouteAllow`]), checked after authentication.
+    pub allow: Option<crate::paths::RouteAllow>,
+    /// `signAws`: sign what is forwarded with AWS SigV4 (`docs/AWS.md`).
+    pub sign_aws: Option<SignAws>,
+    /// `connectionRegistry`: keep each principal's live callback URLs in
+    /// Redis ([`crate::registry`]).
+    pub registry: Option<crate::registry::RegistryRule>,
+}
+
+/// A route's `signAws`: the service and region forwarded requests are
+/// signed for (`docs/AWS.md`). `region: None` is the backend host's
+/// ([`crate::aws::region_of_host`] with the `aws` feature).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignAws {
+    pub service: String,
+    pub region: Option<String>,
+}
+
+impl SignAws {
+    /// `{ "service": "execute-api", "region"?: "us-west-2" }`.
+    pub fn from_json(value: &serde_json::Value) -> Result<Self, String> {
+        let object = value.as_object().ok_or("signAws must be an object { service, region? }")?;
+        if let Some(unknown) = object.keys().find(|k| !["service", "region"].contains(&k.as_str())) {
+            return Err(format!("signAws: unknown field {unknown:?}"));
+        }
+        let token = |name: &str| -> Result<Option<String>, String> {
+            match object.get(name) {
+                None => Ok(None),
+                Some(serde_json::Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => Ok(Some(s.clone())),
+                Some(_) => Err(format!("signAws.{name} must be lowercase letters, digits and hyphens")),
+            }
+        };
+        Ok(SignAws { service: token("service")?.ok_or("signAws.service is required (e.g. execute-api, lambda)")?, region: token("region")? })
+    }
 }
 
 impl Route {
@@ -325,6 +360,9 @@ impl Route {
             cors: None,
             log_upstream: None,
             modules: Vec::new(),
+            allow: None,
+            sign_aws: None,
+            registry: None,
         }
     }
 }

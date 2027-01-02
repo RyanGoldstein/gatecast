@@ -130,7 +130,47 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
             None => None,
         };
         let path = string_field(object, "path");
-        let should_handle = match (hosts, path) {
+        // `match`: a list of ways in, each `{ host?, path?, stripPrefix? }` —
+        // TypeScript's `RouteMatch[]` (a route's `mount` expands to one).
+        let should_handle = if let Some(entries) = object.get("match") {
+            if hosts.is_some() || path.is_some() {
+                return err(format!("ROUTES[{i}] ({name}) sets \"match\" beside \"host\" or \"path\""));
+            }
+            let Value::Array(entries) = entries else { return err(format!("ROUTES[{i}] ({name}) \"match\" must be a list")) };
+            if entries.is_empty() {
+                return err(format!("ROUTES[{i}] ({name}) has an empty \"match\""));
+            }
+            let mut any = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let Value::Object(entry) = entry else { return err(format!("ROUTES[{i}] ({name}) \"match\" entries must be objects")) };
+                if let Some(unknown) = entry.keys().find(|k| !["host", "path", "stripPrefix"].contains(&k.as_str())) {
+                    return err(format!("ROUTES[{i}] ({name}) \"match\": unknown field {unknown:?}"));
+                }
+                let hosts: Vec<String> = match entry.get("host") {
+                    None => Vec::new(),
+                    Some(Value::String(one)) if !one.trim().is_empty() => vec![one.clone()],
+                    Some(Value::Array(many)) if !many.is_empty() && many.iter().all(|h| matches!(h, Value::String(h) if !h.trim().is_empty())) => {
+                        many.iter().filter_map(|h| if let Value::String(h) = h { Some(h.clone()) } else { None }).collect()
+                    }
+                    Some(_) => return err(format!("ROUTES[{i}] ({name}) \"match\".host must be a non-empty string or list of them")),
+                };
+                let path = string_field(entry, "path");
+                if hosts.is_empty() && path.is_none() {
+                    return err(format!("ROUTES[{i}] ({name}) a \"match\" entry needs \"host\" or \"path\""));
+                }
+                let refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
+                let mut m = if refs.is_empty() { crate::route::RouteMatch::default() } else { crate::route::RouteMatch::host(&refs) };
+                if let Some(path) = &path {
+                    m = m.with_path(path);
+                }
+                if let Some(strip) = string_field(entry, "stripPrefix") {
+                    m = m.stripping(&strip);
+                }
+                any.push(m);
+            }
+            ShouldHandle::AnyOf(any)
+        } else {
+            match (hosts, path) {
             (Some(hosts), None) => {
                 let refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
                 ShouldHandle::host_any(&refs)
@@ -144,6 +184,7 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
                     "ROUTES[{i}] ({name}) needs \"host\" or \"path\" — a route matching on \
                      neither would match every request"
                 ))
+            }
             }
         };
 
@@ -201,6 +242,26 @@ pub fn parse_routes(raw: &str) -> Result<Vec<Route>, ConfigError> {
             .transpose()
             .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?
             .map(std::sync::Arc::new);
+        let strings = |field: &str| -> Result<Option<Vec<String>>, ConfigError> {
+            match as_serde.get(field) {
+                None => Ok(None),
+                Some(serde_json::Value::Array(list)) => list
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string).ok_or_else(|| ConfigError(format!("ROUTES[{i}] ({name}): {field} lists strings"))))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Some),
+                Some(_) => Err(ConfigError(format!("ROUTES[{i}] ({name}): {field} must be a list"))),
+            }
+        };
+        route.allow = crate::paths::RouteAllow::new(strings("allowPaths")?.as_deref(), strings("allowMethods")?.as_deref())
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
+        route.sign_aws = as_serde
+            .get("signAws")
+            .map(crate::route::SignAws::from_json)
+            .transpose()
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
+        route.registry = crate::registry::RegistryRule::from_json(as_serde.get("connectionRegistry"))
+            .map_err(|why| ConfigError(format!("ROUTES[{i}] ({name}): {why}")))?;
         route.priority = match object.get("priority") {
             None => 0,
             Some(Value::Number(n)) => match n.parse::<f64>() {

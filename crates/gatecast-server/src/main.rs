@@ -83,7 +83,7 @@
 //!   STUN_PORT        a STUN listener (RFC 5389 Binding) on this UDP port
 //!   STRIP_PREFIX     a path prefix removed before forwarding
 //!
-//! Telemetry, in both modes (`src/telemetry.rs`): OTLP/HTTP export when
+//! Telemetry, in both modes (`gatecast_proxy::otel`, docs/OTEL.md): OTLP/HTTP export when
 //! OTEL_EXPORTER_OTLP_ENDPOINT (or …_METRICS_ENDPOINT / …_TRACES_ENDPOINT) is
 //! set, with OTEL_EXPORTER_OTLP_HEADERS, OTEL_METRIC_EXPORT_INTERVAL and
 //! OTEL_SERVICE_NAME; off otherwise. Startup says which.
@@ -246,6 +246,8 @@ struct Served {
     types: Option<String>,
     /// The embedded Yjs (`dist/served/yjs.js`), served at `{prefix}/yjs.js`.
     yjs: Option<String>,
+    /// `control.served`: a directory of `dist/served` files, or `"auto"`.
+    dir: Option<String>,
     connection_path: String,
 }
 
@@ -279,14 +281,34 @@ fn control_plane(
     // without its worker fails in the browser in a way that looks unrelated.
     // They are gatecast's prebuilt `dist/served` files: wrapped here with this
     // listener's prefix and connection path, as TypeScript serves them.
+    // `control.served`: a directory of them (or `auto`: found as Node would).
+    // The explicit files below win over it.
+    if let Some(dir) = served.dir.as_deref() {
+        let found = if dir == "auto" {
+            std::env::current_dir().ok().and_then(|here| gatecast_proxy::served::find(&here))
+        } else {
+            Some(std::path::PathBuf::from(dir))
+        };
+        let Some(found) = found else {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — control.served is auto and no served/ or node_modules/gatecast/dist/served was found");
+            std::process::exit(2);
+        };
+        match gatecast_proxy::served::load(&found, prefix, &served.connection_path) {
+            Ok(bundles) => {
+                gatecast_core::dp_info!("gatecast-server:   browser bundles: {}", found.display());
+                plane = gatecast_proxy::served::attach(plane, bundles);
+            }
+            Err(err) => {
+                gatecast_core::dp_error!("gatecast-server: invalid configuration — control.served: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
     match (served.client, served.worker) {
         (Some(client), Some(worker)) => match (std::fs::read_to_string(&client), std::fs::read_to_string(&worker)) {
             (Ok(client_js), Ok(worker_js)) => {
                 gatecast_core::dp_info!("gatecast-server:   browser bundles: {client}, {worker}");
-                // The worker first: the client names it by its hash (`workerHash`).
-                let worker = gatecast_core::surfaces::wrap_served(&worker_js, prefix, &served.connection_path);
-                let worker_hash = gatecast_core::surfaces::bundle_hash(worker.as_bytes());
-                let client = gatecast_core::surfaces::wrap_served_client(&client_js, prefix, &served.connection_path, Some(&worker_hash));
+                let (client, worker) = gatecast_proxy::served::wrap(&client_js, &worker_js, prefix, &served.connection_path);
                 plane = plane.with_browser_bundles(client, worker);
             }
             (Err(err), _) | (_, Err(err)) => {
@@ -327,6 +349,101 @@ fn control_plane(
         }
     }
     std::sync::Arc::new(plane)
+}
+
+/// The configuration as the rest of start-up reads it (⇄ TypeScript
+/// `withDerivedOptions` + `expandRoutePresets`): `session.accept.origins`
+/// defaulting to the `site`'s; the `signed` method derived from
+/// `session.accept` when not given; each route's presets expanded.
+fn prepare_config(config: &mut config::ServerConfig) -> Result<(), String> {
+    let site = config.site.as_ref().map(|s| gatecast_core::site::site_origins(&s.origins, "site.origins")).transpose()?;
+    if let (Some(site), Some(accept)) = (&site, config.session.as_mut().and_then(|s| s.get_mut("accept")).and_then(|a| a.as_object_mut())) {
+        accept.entry("origins").or_insert_with(|| serde_json::json!(site.origins));
+    }
+    if config.signed.is_none() {
+        if let Some(accept) = config.session.as_ref().and_then(|s| s.get("accept")) {
+            let audience = accept.get("audience").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let keys = accept
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .map(|keys| {
+                    keys.iter()
+                        .map(|k| match k {
+                            serde_json::Value::String(spki) => gatecast_proxy::session::spki_to_jwk(spki).map_err(|e| format!("session.accept.keys: {e}")),
+                            other => Ok(other.clone()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
+            if !keys.is_empty() && !audience.is_empty() {
+                config.signed = Some(config::SignedFileConfig {
+                    keys,
+                    audience,
+                    max_lifetime_sec: Some(accept.get("maxLifetimeSec").and_then(|v| v.as_u64()).unwrap_or(gatecast_core::session::DEFAULT_TTL_SECONDS)),
+                    leeway_sec: accept.get("leewaySec").and_then(|v| v.as_u64()),
+                    user_claim: Some("uid".into()),
+                    cookie_name: Some(accept.get("cookieName").and_then(|v| v.as_str()).unwrap_or(gatecast_core::session::DEFAULT_COOKIE).to_string()),
+                });
+            }
+        }
+    }
+    let context = gatecast_core::site::PresetContext {
+        site: site.as_ref(),
+        session: config.session.as_ref(),
+        signed: config.signed.is_some(),
+        oidc: config.oidc.is_some(),
+    };
+    config.routes = config.routes.iter().map(|r| gatecast_core::site::expand_route_presets(r, &context)).collect::<Result<_, _>>()?;
+    Ok(())
+}
+
+/// The server-wide session endpoint: the sides with `hosts`. A side without
+/// is shared only (routes name it) — still checked here.
+fn hosted_session(session: &serde_json::Value) -> Option<serde_json::Value> {
+    let object = session.as_object()?;
+    let mut hosted = serde_json::Map::new();
+    let mut shared = serde_json::Map::new();
+    for (side, value) in object {
+        let has_hosts = value.get("hosts").is_some_and(|h| h.as_array().is_some_and(|a| !a.is_empty()) || h.is_string());
+        if has_hosts { hosted.insert(side.clone(), value.clone()) } else { shared.insert(side.clone(), value.clone()) };
+    }
+    if hosted.is_empty() && shared.is_empty() {
+        // Nothing at all: from_json says what is missing.
+        return Some(session.clone());
+    }
+    // An unknown side is neither: keep it where from_json refuses it.
+    if hosted.is_empty() {
+        return None;
+    }
+    Some(serde_json::Value::Object(hosted))
+}
+
+/// `responseHeaders`, with `versionHeader: version`.
+fn response_headers(config: &config::ServerConfig) -> Result<Vec<(http::HeaderName, http::HeaderValue)>, String> {
+    let mut all: Vec<(String, String)> = config.response_headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Some(name) = &config.version_header {
+        let version = config.version.as_deref().filter(|v| !v.is_empty()).ok_or("versionHeader: needs version")?;
+        all.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        all.push((name.clone(), version.to_string()));
+    }
+    all.into_iter()
+        .map(|(name, value)| {
+            let header = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("responseHeaders: {name:?} is not a header name"))?;
+            let value = http::HeaderValue::from_str(&value).map_err(|_| format!("responseHeaders: the value of {name:?} is not a header value"))?;
+            Ok((header, value))
+        })
+        .collect()
+}
+
+/// `version` from the `--config` file, for OpenTelemetry's `service.version`
+/// (telemetry starts before the configuration is loaded in full).
+fn config_version() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let index = args.iter().position(|arg| arg == "--config" || arg == "-c")?;
+    let text = std::fs::read_to_string(args.get(index + 1)?).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("version").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
 /// The engine rule (`gatecast_core::module_host`): a route with a module that
@@ -488,8 +605,9 @@ async fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     // OTLP export from the standard OpenTelemetry variables (telemetry.rs),
     // installed before anything records.
-    let telemetry = telemetry::setup(&env, env!("CARGO_PKG_VERSION"));
-    gatecast_core::dp_info!("{}", telemetry.summary());
+    let version = config_version();
+    let telemetry = telemetry::setup(&env, version.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")));
+    gatecast_core::dp_info!("{}", telemetry::summary(&telemetry));
     // Modules are timed only when metrics are exported: with no MeterProvider
     // the compiled pipelines take the untimed loop, since timing modules for a
     // no-op meter would cost every request for nothing.
@@ -497,7 +615,7 @@ async fn main() {
     run().await;
     // Flushed AFTER the drain, so the last window is exported. Blocking, and
     // its exports need this runtime — hence a blocking thread, awaited.
-    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    let _ = tokio::task::spawn_blocking(move || telemetry::shutdown(telemetry)).await;
 }
 
 async fn run() {
@@ -677,6 +795,7 @@ async fn run() {
                     worker: env("WORKER_BUNDLE"),
                     types: env("CLIENT_TYPES"),
                     yjs: env("YJS_BUNDLE"),
+                    dir: None,
                     connection_path: env("CONNECTION_PATH").unwrap_or_else(|| "/".into()),
                 },
             ));
@@ -987,10 +1106,63 @@ async fn run() {
 /// important as what it does — there is no fallback, no "if unset then look at
 /// $FOO", and no default invented on the spot. The defaults live in
 /// `config.rs`, once, where they are tested.
-async fn serve_from_config(config: config::ServerConfig) -> () {
+async fn serve_from_config(mut config: config::ServerConfig) -> () {
     use std::sync::Arc;
 
+    // Presets, the derived `signed` method and the shared session, as the
+    // plain configuration they stand for — before anything reads it.
+    if let Err(why) = prepare_config(&mut config) {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+        std::process::exit(2);
+    }
+
     let mut proxy = gatecast_proxy::ProxyConfig::new(gatecast_proxy::Backend::parse(&config.backend.clone()));
+    match response_headers(&config) {
+        Ok(headers) => proxy.response_headers = headers,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    }
+    if let Some(version) = &config.version {
+        gatecast_core::dp_info!("gatecast-server: version {version}");
+    }
+    // AWS credentials, from this process's environment (the SDK's chain), when
+    // a route signs (`signAws`) or the session mints with KMS.
+    #[cfg(feature = "aws")]
+    let aws_credentials: Option<Arc<gatecast_proxy::aws::CredentialProvider>> = {
+        let wanted = config.routes.iter().any(|r| r.get("signAws").is_some())
+            || config.session.as_ref().and_then(|s| s.get("mint")).and_then(|m| m.get("kms")).is_some();
+        wanted.then(|| {
+            let provider = gatecast_proxy::aws::CredentialProvider::from_env(&env, None);
+            gatecast_core::dp_info!("gatecast-server: AWS credentials: {}", provider.describe());
+            Arc::new(provider)
+        })
+    };
+    #[cfg(feature = "aws")]
+    {
+        proxy.aws_credentials = aws_credentials.clone();
+    }
+    #[cfg(feature = "aws")]
+    let kms_factory = aws_credentials.clone().map(|credentials| -> Box<gatecast_proxy::session::SignerFactory> {
+        Box::new(move |kms: &serde_json::Value| {
+            let key_id = kms.get("keyId").and_then(|v| v.as_str()).unwrap_or_default();
+            let region = kms
+                .get("region")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| gatecast_core::aws::region_from_env(&env))
+                .ok_or("no region: set kms.region or AWS_REGION")?;
+            let endpoint = kms
+                .get("endpoint")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| gatecast_core::aws::service_endpoint(&env, "kms", &region));
+            Ok(Arc::new(gatecast_proxy::aws::KmsEd25519Signer::new(key_id, region, Some(endpoint), Arc::clone(&credentials))) as Arc<dyn gatecast_proxy::session::SessionSigner>)
+        })
+    });
+    #[cfg(not(feature = "aws"))]
+    let kms_factory: Option<Box<gatecast_proxy::session::SignerFactory>> = None;
     // `backend` is TypeScript's `backends.default`; an explicit `default` wins.
     proxy.backends.insert("default".into(), gatecast_proxy::Backend::parse(&config.backend.clone()));
     for (name, authority) in &config.backends {
@@ -1096,6 +1268,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
                 worker: config.control.worker_bundle.clone(),
                 types: config.control.client_types.clone(),
                 yjs: config.control.yjs_bundle.clone(),
+                dir: config.control.served.clone(),
                 connection_path: config.control.connection_path.clone(),
             },
         ));
@@ -1323,7 +1496,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     // (by route), compiled with their limits (`route_options`).
     {
         let session_path = format!("{}/session", config.control.prefix);
-        let server_session = match config.session.as_ref().map(|s| gatecast_proxy::session::from_json(s, &session_path, false)).transpose() {
+        let server_session = match config.session.as_ref().and_then(hosted_session).map(|s| gatecast_proxy::session::from_json_with(&s, &session_path, false, kms_factory.as_deref())).transpose() {
             Ok(s) => s,
             Err(why) => {
                 gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
@@ -1331,7 +1504,7 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
             }
         };
         let routes = proxy.policy.as_ref().map(|p| p.router.routes().to_vec()).unwrap_or_default();
-        let compiled = gatecast_proxy::route_options::compile(&routes, &session_path, |_| None).and_then(|options| {
+        let compiled = gatecast_proxy::route_options::compile_with(&routes, &session_path, |_| None, kms_factory.as_deref()).and_then(|options| {
             let cookie = gatecast_proxy::route_options::session_cookie(server_session.as_ref(), &options)?;
             Ok((options, cookie))
         });
@@ -1510,6 +1683,32 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
         }
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
+    // Connection registries (`connectionRegistry` on a route, docs/REGISTRY.md):
+    // the pub-sub Redis unless the route names its own.
+    {
+        let mut registries = std::collections::HashMap::new();
+        for route in policy_routes(&proxy) {
+            let Some(rule) = &route.registry else { continue };
+            match gatecast_proxy::registry::ConnectionRegistry::new(rule, pubsub.redis.url.as_deref(), pubsub.redis.key_prefix.as_deref()) {
+                Ok(registry) => {
+                    registries.insert(route.name.clone(), Arc::new(registry));
+                }
+                Err(why) => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — route {:?}: {why}", route.name);
+                    std::process::exit(2);
+                }
+            }
+        }
+        if !registries.is_empty() {
+            match proxy.control.as_ref() {
+                Some(plane) => plane.set_registries(registries),
+                None => {
+                    gatecast_core::dp_error!("gatecast-server: invalid configuration — connectionRegistry needs control endpoints (the connections it registers)");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
     let cluster = enable_cluster(&proxy, config.cluster, transport.as_ref().map(|(t, _)| t.name()), config.cluster_timing.as_ref(), Some(&pubsub.redis), gossip.is_some());
     enable_gossip(cluster.as_ref(), gossip).await;

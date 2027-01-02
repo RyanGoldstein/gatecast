@@ -26,6 +26,14 @@ transport-amqp = ["dep:lapin", "dep:tokio-executor-trait", "dep:tokio-reactor-tr
 transport-gcp = ["dep:gcp_auth"]
 transport-kinesis = ["dep:aws-config", "dep:aws-sdk-kinesis"]
 transport-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls"]
+# AWS (docs/AWS.md): the credential chain, `signAws` and the KMS session
+# signer. No new crates: SigV4 is gatecast-core's, over this crate's client.
+aws = ["gatecast-core/aws"]
+# OpenTelemetry SDK setup (`gatecast_proxy::otel`, docs/OTEL.md): OTLP/HTTP
+# exporters from the standard variables, for a Rust host. OFF by default: the
+# library itself records through the API only, and the napi addon (whose host
+# is Node) never links an SDK. No new crates: gatecast-server's set.
+otel = ["dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http"]
 transports-all = ["transport-sns", "transport-multicast", "transport-nats", "transport-kafka", "transport-mqtt", "transport-amqp", "transport-gcp", "transport-kinesis", "transport-postgres"]
 # WebAssembly component plugins (`plugin.rs`, wasmtime through
 # gatecast-components). OFF by default: the napi addon never carries wasmtime.
@@ -88,6 +96,11 @@ h3 = { package = "gatecast-h3", version = "0.0.8", path = "../../vendor/h3", opt
 rustls-pemfile = "2"
 ring = "0.17"
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace", "logs"] }
+# ── feature `otel` (src/otel.rs): the SDK and the OTLP/HTTP exporters, over
+# the hyper + rustls(ring) client above ──
+opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["metrics", "trace"] }
+opentelemetry-otlp = { version = "0.33", optional = true, default-features = false, features = ["http-proto", "metrics", "trace"] }
+opentelemetry-http = { version = "0.33", optional = true, default-features = false }
 
 [dev-dependencies]
 # Mints `signed` tokens at test time (the fixtures are pinned to a fixed instant).

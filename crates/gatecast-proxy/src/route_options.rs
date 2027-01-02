@@ -28,6 +28,17 @@ pub fn compile(
     session_path: &str,
     handler_session: impl Fn(&str) -> Option<SessionConfig>,
 ) -> Result<RouteOptions, String> {
+    compile_with(routes, session_path, handler_session, None)
+}
+
+/// [`compile`], with the factory for a session's `mint.kms`
+/// ([`crate::session::from_json_with`]).
+pub fn compile_with(
+    routes: &[Route],
+    session_path: &str,
+    handler_session: impl Fn(&str) -> Option<SessionConfig>,
+    signers: Option<&crate::session::SignerFactory>,
+) -> Result<RouteOptions, String> {
     let mut out = RouteOptions::default();
     for route in routes {
         let name = &route.name;
@@ -54,7 +65,7 @@ pub fn compile(
             }
         }
         let session = match (&route.session, handler_session(name)) {
-            (Some(json), _) => Some(crate::session::from_json(json, session_path, true).map_err(fail)?),
+            (Some(json), _) => Some(crate::session::from_json_with(json, session_path, true, signers).map_err(fail)?),
             (None, Some(mut session)) => {
                 if session.mint.as_ref().is_some_and(|m| !m.hosts.is_empty()) || session.accept.as_ref().is_some_and(|a| !a.hosts.is_empty()) {
                     return Err(fail("session: a route's session takes no hosts (the route's matching decides)".into()));

@@ -73,6 +73,8 @@ import {
   upstreamOf,
 } from './upstream.js';
 import { tapUpstreamBody, upstreamLogLine } from './upstream-log.js';
+import { routeAllowRefusal, type RouteAllow } from './paths.js';
+import { awsRegionOfHost, resolveAwsCredentials, signAwsRequest } from './aws/sigv4.js';
 import { logPrefix, logWarn } from './log.js';
 
 /** The name `forward` reports itself under — what `hooks` gates on. */
@@ -288,6 +290,71 @@ export function pathFilterStage(route: ResolvedRoute, pathFilter: PathFilter): M
 }
 
 /**
+ * A route's own allow lists (`allowPaths`, `allowMethods`): anything else is
+ * refused 404 — the path's existence not confirmed — and never forwarded.
+ * After `authorize`, so only a caller the route admits learns even that.
+ * ⇄ Rust `AllowModule`.
+ */
+export function allowStage(route: ResolvedRoute, allow: RouteAllow): Module {
+  return {
+    name: 'allow',
+    engine: 'js',
+    onRequest(ctx) {
+      const refusal = routeAllowRefusal(allow, ctx.method, ctx.path);
+      if (refusal === undefined) return next;
+      debug('[proxy] %s not allowed on route %s: %s %s', refusal, route.name, ctx.method, ctx.path);
+      recordRefusal('path_filtered');
+      logRejection(incomingOf(ctx, 'allow'), 404, refusal === 'path' ? 'path_denied' : 'method_denied', 'http', route.name);
+      return jsonResponse(404, { error: 'Not found' });
+    },
+  };
+}
+
+/**
+ * Sign the forwarded request with AWS SigV4 (`signAws`, `docs/AWS.md`): the
+ * caller's `Authorization` and any `x-amz-*` replaced, `Host` the backend's.
+ * Signs `host`, `content-type` and the `x-amz-*` headers only, so nothing a
+ * hop adds or drops later breaks the signature. ⇄ Rust `SignAwsModule`.
+ */
+async function signForAws(
+  rule: NonNullable<ResolvedRoute['signAws']>,
+  config: ProxyConfig,
+  method: string,
+  backendUrl: URL,
+  path: string,
+  headers: HttpHeaders,
+  body: Buffer,
+): Promise<Flow | undefined> {
+  const region = rule.region ?? awsRegionOfHost(backendUrl.host);
+  if (config.awsCredentials === undefined || region === undefined) {
+    logWarn(`${logPrefix()}: signAws: ${region === undefined ? `no region for ${backendUrl.host} (set signAws.region)` : 'no awsCredentials configured'}`);
+    return jsonResponse(502, { error: 'Bad gateway' });
+  }
+  let credentials;
+  try {
+    credentials = await resolveAwsCredentials(config.awsCredentials);
+  } catch (err) {
+    logWarn(`${logPrefix()}: signAws: no AWS credentials: ${err instanceof Error ? err.message : String(err)}`);
+    return jsonResponse(502, { error: 'Bad gateway' });
+  }
+  for (const name of Object.keys(headers)) {
+    const lower = name.toLowerCase();
+    if (lower === 'authorization' || lower === 'host' || lower.startsWith('x-amz-')) delete headers[name];
+  }
+  const contentType = headers['content-type'];
+  const signed = signAwsRequest({
+    method,
+    url: `${backendUrl.origin}${path}`,
+    headers: typeof contentType === 'string' ? { 'content-type': contentType } : {},
+    body,
+    region,
+    service: rule.service,
+  }, credentials);
+  Object.assign(headers, signed);
+  return undefined;
+}
+
+/**
  * The consumer's hooks: `onRequest` on the way in, `onResponse` on the way out.
  *
  * Worth its own series because it is the one stage whose cost is not ours — a
@@ -455,6 +522,11 @@ export function forwardStage(
       // and no route that skips authentication — can leave a forged header
       // in place. Same place, same rule, as the Rust forwarder.
       applyPrincipalHeader(outgoingHeaders, ctx.principal, config.principalHeader);
+      // Last, over the final headers: a signature covers what is sent.
+      if (route.signAws) {
+        const refused = await signForAws(route.signAws, config, ctx.method, backendUrl, ctx.path, outgoingHeaders, await ctx.body());
+        if (refused !== undefined) return refused;
+      }
 
       debug('[proxy] forwarding %s %s -> %s%s', method, req.url, backendUrl.origin, path);
       const backendStart = performance.now();

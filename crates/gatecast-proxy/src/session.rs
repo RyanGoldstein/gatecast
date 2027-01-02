@@ -258,6 +258,17 @@ pub(crate) async fn serve(
 /// `resolveSession` / `resolveRouteSession`; a KMS signer is a library
 /// caller's `SessionSigner` instead of `privateKeyFile`.
 pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<SessionConfig, String> {
+    from_json_with(value, path, routed, None)
+}
+
+/// Makes the signer `session.mint.kms` names (`{ keyId, region?, endpoint? }`):
+/// the host's, which knows where AWS credentials come from
+/// (`gatecast_proxy::aws::KmsEd25519Signer`). A library reads no environment.
+pub type SignerFactory = dyn Fn(&serde_json::Value) -> Result<Arc<dyn SessionSigner>, String> + Send + Sync;
+
+/// [`from_json`], with the factory for `session.mint.kms`. Without one, a
+/// `kms` mint is refused.
+pub fn from_json_with(value: &serde_json::Value, path: &str, routed: bool, signers: Option<&SignerFactory>) -> Result<SessionConfig, String> {
     fn object<'a>(value: &'a serde_json::Value, what: &str, fields: &[&str]) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
         let object = value.as_object().ok_or_else(|| format!("{what} must be an object"))?;
         if let Some(unknown) = object.keys().find(|k| !fields.contains(&k.as_str())) {
@@ -294,10 +305,23 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
     let mint = match top.get("mint") {
         None => None,
         Some(m) => {
-            let m = object(m, "session.mint", &["hosts", "auth", "audience", "ttlSeconds", "keyId", "privateKeyFile", "claims"])?;
-            let file = m.get("privateKeyFile").and_then(|v| v.as_str()).ok_or("session.mint.privateKeyFile is required")?;
-            let pem = std::fs::read_to_string(file).map_err(|e| format!("session.mint.privateKeyFile {file:?}: {e}"))?;
-            let signer = LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("session.mint.privateKeyFile: {e}"))?;
+            let m = object(m, "session.mint", &["hosts", "auth", "audience", "ttlSeconds", "keyId", "privateKeyFile", "kms", "claims"])?;
+            let signer: Arc<dyn SessionSigner> = match (m.get("privateKeyFile"), m.get("kms")) {
+                (Some(_), Some(_)) => return Err("session.mint: privateKeyFile or kms, not both".into()),
+                (None, Some(kms)) => {
+                    let kms_object = object(kms, "session.mint.kms", &["keyId", "region", "endpoint"])?;
+                    if kms_object.get("keyId").and_then(|v| v.as_str()).is_none_or(str::is_empty) {
+                        return Err("session.mint.kms.keyId is required".into());
+                    }
+                    let factory = signers.ok_or("session.mint.kms: this build signs with local keys only (the `aws` feature)")?;
+                    factory(kms).map_err(|e| format!("session.mint.kms: {e}"))?
+                }
+                (file, None) => {
+                    let file = file.and_then(|v| v.as_str()).ok_or("session.mint.privateKeyFile is required (or kms)")?;
+                    let pem = std::fs::read_to_string(file).map_err(|e| format!("session.mint.privateKeyFile {file:?}: {e}"))?;
+                    Arc::new(LocalEd25519Signer::from_pem(&pem).map_err(|e| format!("session.mint.privateKeyFile: {e}"))?)
+                }
+            };
             // Stated, never defaulted: `false` (every token anonymous) or an
             // optional selector are choices made on purpose.
             let auth = match m.get("auth") {
@@ -334,7 +358,7 @@ pub fn from_json(value: &serde_json::Value, path: &str, routed: bool) -> Result<
                 audience,
                 ttl_seconds: m.get("ttlSeconds").and_then(|v| v.as_u64()).unwrap_or(core::DEFAULT_TTL_SECONDS),
                 key_id: m.get("keyId").and_then(|v| v.as_str()).map(str::to_string),
-                signer: Arc::new(signer),
+                signer,
                 claims,
             })
         }

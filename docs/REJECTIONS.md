@@ -69,7 +69,8 @@ Policy and limits:
 | Code | Status | Why |
 |---|---|---|
 | `origin_denied` | 403 | The `Origin` is not on `allowedOrigins` (connections and SSE client messages). |
-| `path_denied` | the configured status (404 by default) | `ALLOW_PATHS` / `DENY_PATHS`, server-wide or scoped to a route. |
+| `path_denied` | the configured status (404 by default) | `ALLOW_PATHS` / `DENY_PATHS`, server-wide or scoped to a route, or a route's own `allowPaths`. |
+| `method_denied` | the configured status (404 by default) | A route's own `allowMethods` does not list the method. |
 | `ip_denied` | 403 | A server or route IP list refused the client's address. |
 | `rate_limited` | 429 | A request or connection rate limit (`docs/LIMITS.md`). |
 | `connection_cap` | 429, or 503 for the server's total | A cap on open connections. |

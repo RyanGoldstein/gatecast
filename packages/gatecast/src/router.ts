@@ -374,7 +374,8 @@ export async function loadHandlerEntries(dir: string, prefix?: string): Promise<
     const modulePath = join(dir, file);
     const mod = await import(modulePath);
     const handler: RouteHandler = mod.default;
-    if (!handler || handler.shouldHandle === undefined) {
+    // `sessionMint` supplies its own (the site's hosts) when none is given.
+    if (!handler || (handler.shouldHandle === undefined && handler.sessionMint === undefined)) {
       logWarn(`${pfx}: skipping ${file} — no default export with shouldHandle`);
       continue;
     }
@@ -407,7 +408,7 @@ export async function loadHandlers(dir: string, prefix?: string): Promise<RouteH
 }
 
 /** A handler's IP lists, caps and session, as the resolved route carries them. */
-function compiledOptions(handler: RouteHandler): { ipList?: import('./ip-list.js').IpList; connectionCaps?: import('./rate-limit-core.js').ConnectionCaps; handoff?: import('./session.js').ResolvedSession; cors?: import('./cors-core.js').CorsPolicy; upstreamLog?: import('./upstream-log.js').UpstreamLog; byReference?: import('./by-reference-rules.js').ByReferenceRule } {
+function compiledOptions(handler: RouteHandler): Pick<ResolvedRoute, 'ipList' | 'connectionCaps' | 'handoff' | 'cors' | 'upstreamLog' | 'byReference' | 'allow' | 'signAws' | 'registry'> {
   const options = routeOptions(handler) ?? compileRouteOptions(handler.name ?? '?', handler);
-  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors, upstreamLog: options.upstreamLog, byReference: options.byReference };
+  return { ipList: options.ipList, connectionCaps: options.caps, handoff: options.session, cors: options.cors, upstreamLog: options.upstreamLog, byReference: options.byReference, allow: options.allow, signAws: options.signAws, registry: options.registry };
 }

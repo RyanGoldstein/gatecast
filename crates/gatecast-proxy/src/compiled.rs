@@ -239,6 +239,10 @@ pub fn compile_route(config: &ProxyConfig, index: usize, route: &gatecast_core::
     // the route's own authentication…
     let plugins = config.route_plugins.get(&route.name).map(Vec::as_slice).unwrap_or(&[]);
     modules.extend(crate::plugin::auth_modules(plugins, &route.name, timed));
+    // The route's own allow lists, after authentication.
+    if let Some(allow) = route.allow.clone() {
+        modules.push(crate::stages::AllowModule::new(allow, route.name.clone()));
+    }
     // Rate limits on requests, after authentication (a `user` key needs the
     // caller) and before anything that costs work.
     if let Some(limiter) = config.limiter.as_ref().filter(|l| l.counts(gatecast_core::rate_limit::Counted::Requests)) {
@@ -269,6 +273,25 @@ pub fn compile_route(config: &ProxyConfig, index: usize, route: &gatecast_core::
             modules.push(crate::transcode::TranscodeModule::new(Arc::clone(transcode), slot()));
         }
     }
+    // SigV4 over the final request, last before the wire.
+    if let Some(rule) = route.sign_aws.clone() {
+        modules.push(sign_aws_module(config, rule, &route.name));
+    }
     modules.push(crate::stages::ForwardModule::new(route.log_upstream.clone().map(|log| (route.name.clone(), log))));
     Pipeline::with_metrics(route.name.clone(), modules, timed)
+}
+
+#[cfg(feature = "aws")]
+fn sign_aws_module(config: &ProxyConfig, rule: gatecast_core::route::SignAws, route: &str) -> Arc<dyn Module> {
+    match config.aws_credentials.clone() {
+        Some(credentials) => crate::aws::SignAwsModule::new(rule, credentials, route.to_string()),
+        None => crate::stages::Refuse502::new(format!("signAws on route {route:?}: no AWS credentials configured")),
+    }
+}
+
+/// Built without the `aws` feature: a route asking to be signed is never
+/// forwarded unsigned.
+#[cfg(not(feature = "aws"))]
+fn sign_aws_module(_config: &ProxyConfig, _rule: gatecast_core::route::SignAws, route: &str) -> Arc<dyn Module> {
+    crate::stages::Refuse502::new(format!("signAws on route {route:?}: built without the `aws` feature"))
 }

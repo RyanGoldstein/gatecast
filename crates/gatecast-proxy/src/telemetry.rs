@@ -3,8 +3,9 @@
 //! The instruments are `gatecast_core::telemetry::INSTRUMENTS`, created from the
 //! GLOBAL meter on first use. ⚠ The host installs its meter and tracer
 //! providers BEFORE serving: an instrument created from the no-op provider
-//! stays a no-op. Nothing here exports anything — the host application's binary owns the
-//! SDK, as `the host application/src/telemetry.ts` does for TypeScript.
+//! stays a no-op. Nothing here exports anything — the host owns the SDK:
+//! `crate::otel::setup` (feature `otel`) installs one, as `gatecast/otel`'s
+//! `setupTelemetry` does for TypeScript.
 //!
 //! Attribute names and values follow the TypeScript call sites exactly; the
 //! `engine` attribute is `native` wherever TypeScript would say which engine

@@ -36,6 +36,17 @@ export default {
 
 The route's IP lists are checked first.
 
+**For the site's own pages:** `browser: true` on a route (`docs/SESSION.md`,
+"One session for the whole site") sets `cors` to the `site`'s hostnames, with
+`credentials: true` and `maxAge: 600`. `browser: { origins: [...] }` adds more
+hostnames. A route `mount`ed on the site's hosts is same-origin and needs
+none.
+
+**A preflight on a route with `allowMethods`:** `cors` runs before the allow
+lists, so a preflight from an allowed origin is answered 204 even when
+`OPTIONS` is not listed. Without `cors`, an `OPTIONS` that is not listed is
+404 like any other method.
+
 **Runtimes:**
 - Hostname lists run natively in both runtimes:
   - Rust `RouteHandler::cors()` returns a `gatecast_core::cors::CorsPolicy`;

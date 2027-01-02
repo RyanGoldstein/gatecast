@@ -80,6 +80,10 @@ impl PathRule {
 
     /// Does the rule's pattern cover this path?
     pub fn matches(&self, path: &str) -> bool {
+        // `=/path`: exactly that path, nothing beneath it or beside it.
+        if let Some(exact) = self.pattern.strip_prefix('=') {
+            return path == exact;
+        }
         if self.pattern == "*" || self.pattern == "/**" {
             return true;
         }
@@ -106,7 +110,7 @@ impl PathRule {
 }
 
 fn compile(pattern: &str) -> Option<Pattern> {
-    if pattern.contains('*') {
+    if pattern.contains('*') && !pattern.starts_with('=') {
         Some(Pattern::compile(pattern))
     } else {
         None
@@ -187,6 +191,103 @@ impl PathFilter {
             return self.allow.iter().any(|r| r.applies_to(route) && r.matches(path));
         }
         true
+    }
+}
+
+/// Why a route's own inventory refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteRefusal {
+    /// The path is not on the route's `allowPaths`.
+    Path,
+    /// The method is not on the route's `allowMethods`.
+    Method,
+}
+
+/// A route's own inventory: `allowPaths` and `allowMethods` on a route
+/// (`docs/MODULES.md`, the `allow` module). The same rule language as the
+/// server-wide `allowPaths` (a boundary-aware prefix, a `*`/`**` glob, or
+/// `=/path` for exactly that path), checked against the path the route sees
+/// (its `stripPrefix` applied, the query ignored), after authentication.
+/// Anything not listed is refused with the path filter's status and never
+/// forwarded. ⇄ TypeScript `routeAllow` / `routeAllowRefusal`.
+#[derive(Debug, Clone, Default)]
+pub struct RouteAllow {
+    paths: Option<Vec<PathRule>>,
+    methods: Option<Vec<String>>,
+}
+
+impl RouteAllow {
+    /// `None` when neither list is given. An empty list allows nothing.
+    /// A rule scoped to a route (`apm:/x`) is refused: a route's own list
+    /// is that route's already.
+    pub fn new(paths: Option<&[String]>, methods: Option<&[String]>) -> Result<Option<Self>, String> {
+        if paths.is_none() && methods.is_none() {
+            return Ok(None);
+        }
+        let paths = match paths {
+            None => None,
+            Some(list) => {
+                let mut rules = Vec::with_capacity(list.len());
+                for raw in list {
+                    let rule = raw.trim();
+                    if rule.is_empty() {
+                        return Err("allowPaths: an empty rule".into());
+                    }
+                    let parsed = PathRule::parse(rule);
+                    if parsed.route.is_some() {
+                        return Err(format!("allowPaths: {rule:?} is scoped to a route; a route's own list takes no scope"));
+                    }
+                    rules.push(parsed);
+                }
+                Some(rules)
+            }
+        };
+        let methods = match methods {
+            None => None,
+            Some(list) => {
+                let mut out = Vec::with_capacity(list.len());
+                for raw in list {
+                    let method = raw.trim().to_ascii_uppercase();
+                    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_alphabetic()) {
+                        return Err(format!("allowMethods: {raw:?} is not an HTTP method"));
+                    }
+                    if !out.contains(&method) {
+                        out.push(method);
+                    }
+                }
+                Some(out)
+            }
+        };
+        Ok(Some(RouteAllow { paths, methods }))
+    }
+
+    /// `None` when the request is on the inventory; otherwise which list
+    /// refused it (the path is checked first).
+    pub fn check(&self, method: &str, url: &str) -> Option<RouteRefusal> {
+        let path = path_of(url);
+        if let Some(rules) = &self.paths {
+            if !rules.iter().any(|rule| rule.matches(path)) {
+                return Some(RouteRefusal::Path);
+            }
+        }
+        if let Some(methods) = &self.methods {
+            if !methods.iter().any(|m| m.eq_ignore_ascii_case(method)) {
+                return Some(RouteRefusal::Method);
+            }
+        }
+        None
+    }
+
+    /// For the startup summary: `paths=[…] methods=[…]`.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(rules) = &self.paths {
+            parts.push(format!("paths=[{}]", sources(rules)));
+        }
+        if let Some(methods) = &self.methods {
+            parts.push(format!("methods=[{}]", methods.join(", ")));
+        }
+        parts.join(" ")
     }
 }
 

@@ -9,8 +9,9 @@ import { logPrefix, logWarn } from './log.js';
  * route is known-broken or known-risky and the fix is not ready: turning it off is
  * a config edit, not a release.
  *
- * Patterns accept three shapes:
+ * Patterns accept four shapes:
  *   - `/api`        — prefix. Matches `/api`, `/api/v1`, but not `/apiary`.
+ *   - `=/api`       — exactly `/api`, nothing beneath or beside it.
  *   - `/api/*.json` — glob. `*` matches within a segment, `**` across segments.
  *   - `/_/**`  — glob covering everything beneath a prefix.
  *
@@ -192,6 +193,8 @@ export function pathOf(url: string): string {
  * A rule containing `*` is a glob; anything else is a segment-aware prefix.
  */
 export function matchesPathRule(rule: string, path: string): boolean {
+  // `=/path`: exactly that path, nothing beneath it or beside it.
+  if (rule.startsWith('=')) return path === rule.slice(1);
   if (rule === '*' || rule === '/**') return true;
   if (rule.includes('*')) return globMatch(rule, path);
   if (path === rule) return true;
@@ -273,6 +276,61 @@ export function createPathFilter(options: PathFilterOptions = {}): PathFilter {
   };
 }
 
+
+/** Why a route's own inventory refused a request. ⇄ Rust `RouteRefusal`. */
+export type RouteRefusal = 'path' | 'method';
+
+/**
+ * A route's own inventory: `allowPaths` and `allowMethods` on a route (the
+ * `allow` module, `docs/MODULES.md`). The same rule language as the
+ * server-wide `allowPaths` (a boundary-aware prefix, a `*`/`**` glob, or
+ * `=/path` for exactly that path), checked against the path the route sees
+ * (its `stripPrefix` applied, the query ignored), after authentication.
+ * Anything not listed is refused with the path filter's status and never
+ * forwarded. ⇄ Rust `gatecast_core::paths::RouteAllow`.
+ */
+export interface RouteAllow {
+  readonly paths?: readonly string[];
+  readonly methods?: readonly string[];
+}
+
+/**
+ * Check a route's `allowPaths` / `allowMethods`: undefined when neither is
+ * given. An empty list allows nothing. Throws on a scoped rule (`apm:/x`) or
+ * a method that is not a token of letters.
+ */
+export function routeAllow(paths: readonly string[] | undefined, methods: readonly string[] | undefined): RouteAllow | undefined {
+  if (paths === undefined && methods === undefined) return undefined;
+  const out: { paths?: string[]; methods?: string[] } = {};
+  if (paths !== undefined) {
+    if (!Array.isArray(paths)) throw new Error('allowPaths must be a list');
+    out.paths = paths.map((raw) => {
+      const rule = String(raw).trim();
+      if (rule === '') throw new Error('allowPaths: an empty rule');
+      if (parsePathRule(rule).route !== undefined) throw new Error(`allowPaths: ${JSON.stringify(rule)} is scoped to a route; a route's own list takes no scope`);
+      return rule;
+    });
+  }
+  if (methods !== undefined) {
+    if (!Array.isArray(methods)) throw new Error('allowMethods must be a list');
+    const seen: string[] = [];
+    for (const raw of methods) {
+      const method = String(raw).trim().toUpperCase();
+      if (!/^[A-Z]+$/.test(method)) throw new Error(`allowMethods: ${JSON.stringify(raw)} is not an HTTP method`);
+      if (!seen.includes(method)) seen.push(method);
+    }
+    out.methods = seen;
+  }
+  return out;
+}
+
+/** Undefined when the request is on the inventory; otherwise which list refused it (the path first). */
+export function routeAllowRefusal(allow: RouteAllow, method: string, url: string): RouteRefusal | undefined {
+  const path = pathOf(url);
+  if (allow.paths !== undefined && !allow.paths.some((rule) => matchesPathRule(rule, path))) return 'path';
+  if (allow.methods !== undefined && !allow.methods.includes(method.toUpperCase())) return 'method';
+  return undefined;
+}
 
 /**
  * Warn when an allow list would lock out the proxy's own control endpoints.

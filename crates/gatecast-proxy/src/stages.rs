@@ -698,6 +698,75 @@ impl Module for RateLimitModule {
     }
 }
 
+/// A route's own allow lists (`allowPaths`, `allowMethods`): anything else is
+/// refused 404 — the path's existence not confirmed — and never forwarded.
+/// After authentication, so only a caller the route admits learns even that.
+/// ⇄ TypeScript `allowStage`.
+pub struct AllowModule {
+    allow: gatecast_core::paths::RouteAllow,
+    route: String,
+}
+
+impl AllowModule {
+    pub fn new(allow: gatecast_core::paths::RouteAllow, route: String) -> Arc<Self> {
+        Arc::new(AllowModule { allow, route })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for AllowModule {
+    fn name(&self) -> &str {
+        "allow"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    async fn on_request(&self, ctx: &mut Context) -> Flow {
+        let Some(refusal) = self.allow.check(ctx.method.as_str(), &ctx.path) else { return Flow::Next };
+        crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);
+        let reason = match refusal {
+            gatecast_core::paths::RouteRefusal::Path => gatecast_core::rejection_log::Reason::PathDenied,
+            gatecast_core::paths::RouteRefusal::Method => gatecast_core::rejection_log::Reason::MethodDenied,
+        };
+        crate::log::rejected(
+            StatusCode::NOT_FOUND,
+            gatecast_core::rejection_log::Refusal::new(reason),
+            gatecast_core::rejection_log::Kind::Http,
+            &ctx.method,
+            &ctx.path,
+            Some(&self.route),
+        );
+        json_respond(StatusCode::NOT_FOUND, "Not found")
+    }
+}
+
+/// Refuses every request 502, logging why once per request: a route whose
+/// configuration cannot be served (`signAws` without credentials) is never
+/// forwarded as if it could.
+pub struct Refuse502 {
+    why: String,
+}
+
+impl Refuse502 {
+    pub fn new(why: String) -> Arc<Self> {
+        Arc::new(Refuse502 { why })
+    }
+}
+
+#[async_trait::async_trait]
+impl Module for Refuse502 {
+    fn name(&self) -> &str {
+        "refuse"
+    }
+    fn engine(&self) -> Engine {
+        Engine::Native
+    }
+    async fn on_request(&self, _ctx: &mut Context) -> Flow {
+        gatecast_core::dp_warn!("gatecast-proxy: {}", self.why);
+        json_respond(StatusCode::BAD_GATEWAY, "Bad gateway")
+    }
+}
+
 /// A direct JSON answer — the shape `error_response` produces, as a `Flow`.
 fn json_respond(status: StatusCode, message: &str) -> Flow {
     let mut headers = HeaderMap::new();

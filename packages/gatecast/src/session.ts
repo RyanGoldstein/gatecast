@@ -218,7 +218,14 @@ export async function handleSession(
       const iat = Math.floor(Date.now() / 1000);
       const exp = iat + mint.ttlSeconds;
       const input = sessionSigningInput(mint.keyId, mint.audience, uid, iat, exp, claims);
-      const signature = Buffer.from(await mint.sign(Buffer.from(input)));
+      let signature: Buffer;
+      try {
+        signature = Buffer.from(await mint.sign(Buffer.from(input)));
+      } catch (err) {
+        // A signer that could not sign (a KMS call, say): never a short token. ⇄ Rust.
+        logError(`session: signing failed: ${err instanceof Error ? err.message : String(err)}`);
+        return send(res, 503, { 'content-type': 'application/json' }, json('Service unavailable'));
+      }
       const token = sessionAssemble(input, signature);
       if (token.length > MAX_SESSION_TOKEN_BYTES) {
         logError(`session: a ${token.length}-byte token would exceed the cookie limit (${MAX_SESSION_TOKEN_BYTES}); copy fewer claims (session.mint.claims)`);

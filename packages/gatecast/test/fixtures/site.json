@@ -1,0 +1,112 @@
+{
+  "about": "The site and the route presets (docs/SESSION.md, 'Presets'): TypeScript src/site.ts and Rust gatecast_core::site, held to the same cases. Routes are in gatecast-server's JSON form (host / path / match); the TypeScript test maps them to shouldHandle and back.",
+  "siteOrigins": {
+    "ok": [
+      { "origins": ["https://www.example.com", "https://app.example.com:8443", "https://www.example.com:8443"], "hostnames": ["www.example.com", "app.example.com"] },
+      { "origins": ["https://10.0.0.1:8080"], "hostnames": ["10.0.0.1"] }
+    ],
+    "bad": ["http://a.com", "https://a.com/", "https://A.com", "https://a.com:443", "https://a.com:0", "https://a.com:08080", "https://a.com:65536", "https://u@a.com", "https://", "https://*.a.com", "https://a.com/x", "https://-a.com", "https://a..com", "https://a.com?x"]
+  },
+  "checkMount": {
+    "ok": ["/_/apm", "/x", "/_/a-b/c"],
+    "bad": ["/", "", "_/apm", "/_/apm/", "/_/*", "/a//b", "/a b", "/a#b", "/a?b"]
+  },
+  "context": {
+    "site": ["https://app.example.com", "https://www.example.com"],
+    "session": {
+      "mint": { "auth": "oidc", "audience": "apm", "privateKeyFile": "/dev/null", "claims": "all" },
+      "accept": { "audience": "apm", "keys": ["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="], "origins": ["https://app.example.com"] }
+    }
+  },
+  "expand": [
+    {
+      "name": "no preset: unchanged",
+      "signed": true, "oidc": false,
+      "route": { "name": "api", "path": "/api", "auth": "oidc" },
+      "expect": { "name": "api", "path": "/api", "auth": "oidc" }
+    },
+    {
+      "name": "browser: signed and oidc required, CORS for the site, the session accepted",
+      "signed": true, "oidc": true,
+      "route": { "name": "apm", "host": "apm.example.com", "browser": true },
+      "expect": {
+        "name": "apm", "host": "apm.example.com",
+        "auth": { "methods": ["signed", "oidc"], "required": true },
+        "cors": { "origins": ["app.example.com", "www.example.com"], "credentials": true, "maxAge": 600 },
+        "session": { "accept": { "audience": "apm", "keys": ["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="], "origins": ["https://app.example.com"] } }
+      }
+    },
+    {
+      "name": "browser with more CORS hostnames, oidc only",
+      "signed": false, "oidc": true,
+      "route": { "name": "m", "host": "m.example.com", "browser": { "origins": ["tools.example.com", "app.example.com"] } },
+      "expect": {
+        "name": "m", "host": "m.example.com",
+        "auth": { "methods": ["oidc"], "required": true },
+        "cors": { "origins": ["app.example.com", "www.example.com", "tools.example.com"], "credentials": true, "maxAge": 600 },
+        "session": { "accept": { "audience": "apm", "keys": ["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="], "origins": ["https://app.example.com"] } }
+      }
+    },
+    {
+      "name": "browser with no method configured: the fallback",
+      "signed": false, "oidc": false,
+      "route": { "name": "m", "host": "m.example.com", "browser": { "fallbackAuth": "internal" } },
+      "expect": {
+        "name": "m", "host": "m.example.com", "auth": "internal",
+        "cors": { "origins": ["app.example.com", "www.example.com"], "credentials": true, "maxAge": 600 },
+        "session": { "accept": { "audience": "apm", "keys": ["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="], "origins": ["https://app.example.com"] } }
+      }
+    },
+    {
+      "name": "sessionMint: only <prefix>/session on the site's hosts, rate limited per IP",
+      "signed": true, "oidc": true,
+      "route": { "name": "mint", "sessionMint": true },
+      "expect": {
+        "name": "mint", "host": ["app.example.com", "www.example.com"],
+        "auth": false, "messaging": false, "allowPaths": [],
+        "session": { "mint": { "auth": "oidc", "audience": "apm", "privateKeyFile": "/dev/null", "claims": "all" } },
+        "limits": { "rate": [{ "name": "mint", "count": "requests", "key": "ip", "rate": "30/min", "burst": 10 }] }
+      }
+    },
+    {
+      "name": "sessionMint with its own rate, beside a route limit",
+      "signed": true, "oidc": true,
+      "route": { "name": "mint", "host": "login.example.com", "sessionMint": { "rate": "5/min", "burst": 2 }, "limits": { "rate": [{ "name": "all", "count": "requests", "key": "global", "rate": "100/s" }] } },
+      "expect": {
+        "name": "mint", "host": "login.example.com",
+        "auth": false, "messaging": false, "allowPaths": [],
+        "session": { "mint": { "auth": "oidc", "audience": "apm", "privateKeyFile": "/dev/null", "claims": "all" } },
+        "limits": { "rate": [{ "name": "all", "count": "requests", "key": "global", "rate": "100/s" }, { "name": "mint", "count": "requests", "key": "ip", "rate": "5/min", "burst": 2 }] }
+      }
+    },
+    {
+      "name": "mount: its own host, and the path on the site's hosts, stripped",
+      "signed": true, "oidc": false,
+      "route": { "name": "apm", "host": "apm.example.com", "mount": "/_/apm", "auth": false },
+      "expect": {
+        "name": "apm", "auth": false,
+        "match": [{ "host": "apm.example.com" }, { "host": ["app.example.com", "www.example.com"], "path": "/_/apm", "stripPrefix": "/_/apm" }]
+      }
+    },
+    {
+      "name": "a shared session by name",
+      "signed": true, "oidc": false,
+      "route": { "name": "both", "host": "b.example.com", "session": "both", "auth": false },
+      "expect": {
+        "name": "both", "host": "b.example.com", "auth": false,
+        "session": {
+          "accept": { "audience": "apm", "keys": ["MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE="], "origins": ["https://app.example.com"] },
+          "mint": { "auth": "oidc", "audience": "apm", "privateKeyFile": "/dev/null", "claims": "all" }
+        }
+      }
+    }
+  ],
+  "refused": [
+    { "name": "browser beside auth", "signed": true, "oidc": true, "route": { "name": "x", "host": "x.example.com", "browser": true, "auth": "oidc" }, "error": "route \"x\": browser sets auth, cors and session; set none of them beside it" },
+    { "name": "browser with nothing configured", "signed": false, "oidc": false, "route": { "name": "x", "host": "x.example.com", "browser": true }, "error": "route \"x\": browser: no credential method is configured (session.accept or oidc), and no fallbackAuth" },
+    { "name": "sessionMint beside allowPaths", "signed": true, "oidc": true, "route": { "name": "x", "sessionMint": true, "allowPaths": ["/"] }, "error": "route \"x\": sessionMint sets allowPaths; do not set it beside it" },
+    { "name": "a bad mount", "signed": true, "oidc": true, "route": { "name": "x", "host": "x.example.com", "mount": "/_/apm/" }, "error": "route \"x\": mount: \"/_/apm/\" must be a path like /_/apm (no trailing /, no glob)" },
+    { "name": "an unknown session name", "signed": true, "oidc": true, "route": { "name": "x", "host": "x.example.com", "session": "all" }, "error": "route \"x\": session \"all\": 'accept', 'mint', 'both' or an object" }
+  ],
+  "noSite": { "route": { "name": "x", "host": "x.example.com", "browser": true }, "error": "route \"x\": browser needs the server's site (its origins)" }
+}

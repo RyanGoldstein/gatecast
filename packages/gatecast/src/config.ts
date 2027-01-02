@@ -26,6 +26,11 @@ export interface ProxyConfig {
   /** Optional path prefix to strip before forwarding. e.g. "/proxy" */
   stripPrefix: string;
   /**
+   * The AWS credentials a route's `signAws` signs with (`ServerOptions.
+   * awsCredentials`). Absent: such a route answers 502.
+   */
+  awsCredentials?: import('./aws/sigv4.js').AwsCredentialSource;
+  /**
    * The `Alt-Svc` value advertising an HTTP/3 listener, or absent.
    *
    * ⚠ A ready-made header value rather than the parts, because the decision of

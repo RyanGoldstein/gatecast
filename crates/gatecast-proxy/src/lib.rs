@@ -26,6 +26,8 @@ pub fn ensure_crypto_provider() {
 }
 
 pub mod auth;
+#[cfg(feature = "aws")]
+pub mod aws;
 pub mod auth_config;
 pub mod chunks;
 pub mod client_message;
@@ -41,6 +43,7 @@ pub mod functions;
 pub mod gossip;
 pub mod graphql;
 pub(crate) mod grpc_upstream;
+pub mod registry;
 pub mod replay;
 pub mod log;
 pub mod handler;
@@ -48,10 +51,13 @@ pub mod jwks;
 pub mod module;
 pub mod plugin;
 pub mod mtls;
+#[cfg(feature = "otel")]
+pub mod otel;
 pub mod pubsub;
 pub mod rate_store;
 pub mod ready;
 pub mod route_options;
+pub mod served;
 pub mod session;
 pub mod stages;
 pub mod stun;
@@ -348,6 +354,10 @@ pub struct ProxyConfig {
     pub route_sessions: std::collections::HashMap<String, Arc<crate::session::SessionConfig>>,
     /// Compiled `transcode` options, by route name — see [`transcode`].
     pub transcodes: std::collections::HashMap<String, Arc<crate::transcode::RouteTranscode>>,
+    /// The AWS credentials a route's `signAws` signs with (`docs/AWS.md`).
+    /// `None`: such a route answers 502.
+    #[cfg(feature = "aws")]
+    pub aws_credentials: Option<Arc<crate::aws::CredentialProvider>>,
     /// Routes' `graphql` guards, by route name (`docs/GRAPHQL.md`).
     pub graphql: std::collections::HashMap<String, Arc<gatecast_core::graphql::GuardPolicy>>,
     /// Each route's plugins (`docs/PLUGINS.md`), in the order the route names
@@ -496,6 +506,8 @@ impl ProxyConfig {
             route_caps: std::collections::HashMap::new(),
             route_sessions: std::collections::HashMap::new(),
             transcodes: std::collections::HashMap::new(),
+            #[cfg(feature = "aws")]
+            aws_credentials: None,
             graphql: std::collections::HashMap::new(),
             route_plugins: std::collections::HashMap::new(),
             overrides: Arc::default(),

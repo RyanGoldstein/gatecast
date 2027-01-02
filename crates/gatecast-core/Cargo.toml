@@ -26,6 +26,9 @@ crate-type = ["lib"]
 # Default-on, so nothing that exists today changes. `gatecast-wasm` opts out.
 default = ["oidc"]
 oidc = ["dep:jsonwebtoken"]
+# AWS request signing (SigV4) and the credential chain's decisions — pure,
+# no new crates (`hmac`, `sha2`). The I/O is `gatecast-proxy`'s `aws`.
+aws = []
 
 [dependencies]
 base64 = "0.22"

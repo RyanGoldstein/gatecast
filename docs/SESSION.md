@@ -109,13 +109,110 @@ session: {
 ```
 
 `gatecast-server`, the config file's `session` block: the same fields, with
-`mint.privateKeyFile` (a PKCS#8 PEM) in place of `sign`; a KMS signer is a
-library caller's `SessionSigner`. Rust library callers set
+`mint.privateKeyFile` (a PKCS#8 PEM) or `mint.kms: { keyId, region?, endpoint? }`
+(an AWS KMS Ed25519 key, `docs/AWS.md`) in place of `sign`. TypeScript's KMS
+signer is `kmsEd25519Signer` from `gatecast/aws`. A signer that fails answers
+the mint 503, never a token. Rust library callers set
 `ProxyConfig.session` (`gatecast_proxy::session::SessionConfig`) and
 `ProxyConfig.session_cookie`.
 
 The native listener serves `signed` routes, the cookie and its stripping in
 Rust, and hands the session path itself to JavaScript, whose signer it is.
+
+## One session for the whole site: `site` and the route presets
+
+Most deployments have the same shape. Browsers load pages from a few origins
+(the **site**). One route mints sessions there. Other hosts and mounted paths
+accept them, with CORS for the site's origins. The presets below configure
+that shape with a few words per route. Each preset expands into the plain
+options above when the server starts, and a route can still set everything
+by hand.
+
+```ts
+startServer({
+  site: { origins: ['https://app.example.com'] },
+  session: {
+    mint: { auth: 'oidc', audience: 'apm', keyId: 'k1', sign: localEd25519Signer(pem) },
+    accept: { audience: 'apm', keys: [spki] },                  // no hosts: shared, named by routes
+  },
+});
+// routes/apm.js
+export default { name: 'apm', shouldHandle: { host: 'apm.example.com' }, backend: 'apm', browser: true, mount: '/_/apm' };
+// routes/z-mint.js — last: it claims every other path on the site's hosts
+export default { name: 'mint', sessionMint: true };
+```
+
+```json
+{
+  "site": { "origins": ["https://app.example.com"] },
+  "session": { "mint": { "auth": "oidc", "audience": "apm", "keyId": "k1", "kms": { "keyId": "alias/session" } },
+               "accept": { "audience": "apm", "keys": ["<spki base64>"] } },
+  "routes": [
+    { "name": "apm", "host": "apm.example.com", "backend": "apm", "browser": true, "mount": "/_/apm" },
+    { "name": "mint", "sessionMint": true }
+  ]
+}
+```
+
+**`site: { origins }`.** The `https://` origins the deployment's pages load
+from, exactly as a browser sends `Origin`: a lowercase DNS name or IPv4
+address, and a port only when it is not 443. There may be no path, no
+trailing `/` and no user. Anything else refuses start-up. It is the default of
+`session.accept.origins`. TypeScript exports `siteOrigins(origins)` (the check
+and the hostnames) and `hostPattern(hostnames)` (an anchored, case-insensitive
+RegExp for exactly those hosts, a port allowed) for hand-written routes.
+
+**The shared session.**
+- **Sides without `hosts`:** a `session.mint` or `session.accept` without
+  `hosts` serves no host by itself. Routes name it instead.
+- **`session` as a word:** on a route, `session: 'accept' | 'mint' | 'both'`
+  is the shared side or sides. Naming a side that is not configured refuses
+  start-up.
+- **`signed` derived from `session.accept`:** when `authConfig.signed` is not
+  given, it is built from `session.accept`. It takes the accept side's keys,
+  audience, cookie name and lifetime, with `userClaim: 'uid'`. One session is
+  then minted once and accepted everywhere it is named.
+
+**`browser: true | { origins?, fallbackAuth? }`** is for a route that browsers
+on the site call with the session. It sets:
+- **`auth`:** `{ methods, required: true }` over the methods configured,
+  `signed` and/or `oidc`. With neither, `fallbackAuth` is used, and without
+  that start-up is refused.
+- **`cors`:** the site's hostnames plus `origins`, with `credentials: true`
+  and `maxAge: 600`.
+- **`session`:** the shared `accept`, when there is one.
+
+Setting `auth`, `cors` or `session` beside it is refused.
+
+**`sessionMint: true | { rate?, burst? }`** is the route that mints sessions
+on the site's own hosts. It sets:
+- **`host`:** the site's hostnames, unless the route matches on something
+  else.
+- **`auth: false`, `messaging: false`, `session`:** the shared `mint`. The
+  mint authenticates with its own `auth`.
+- **`allowPaths: []`:** every path but `<prefix>/session` is 404 and never
+  forwarded.
+- **A per-IP rate limit** named `mint`: `30/min`, burst 10.
+
+Setting `auth`, `session`, `allowPaths` or `backend` beside it is refused.
+Because it claims all of the site's paths and routes match in order, it must
+come after any route mounted on the site's hosts: last in the JSON `routes`,
+or a handler file whose name sorts last (or with a `priority` after theirs).
+
+**`mount: '/_/name'`.** The route is also reachable on the site's hosts under
+that path, with the path stripped. A page can then call it on its own origin
+and needs no CORS. The route's own matching still applies. The path needs one
+or more segments, no trailing `/` and no glob. In JSON, the route gains a
+`match` list: `[{ host, path, stripPrefix }, …]`, one entry per alternative.
+That form can also be written by hand, in place of `host`/`path`.
+
+The expansion is one function in each runtime, held to
+`packages/gatecast/test/fixtures/site.json`: TypeScript `expandRoutePresets`
+and Rust `gatecast_core::site::expand_route_presets`. The building blocks are
+`browserAuth`, `browserCorsOrigins`, `checkMount`, `MINT_RATE` and
+`MINT_BURST`. `test/cross-runtime/site.parity.test.ts` runs the example above
+on both runtimes. Presets apply to routes from handler files and JSON, not to
+the programmatic `hooks` option.
 
 ## In the browser
 

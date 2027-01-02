@@ -248,6 +248,10 @@ export {
 export type { PathFilter, PathFilterOptions, PathRule } from './paths.js';
 export { createAuthPathPolicy } from './paths.js';
 export type { AuthPathPolicy, AuthPathOptions, AuthPathVerdict } from './paths.js';
+export { routeAllow, routeAllowRefusal } from './paths.js';
+export type { RouteAllow, RouteRefusal } from './paths.js';
+export { signAwsRule } from './route-options.js';
+export type { SignAwsRule } from './route-options.js';
 
 // Origin validation
 export {
@@ -355,6 +359,10 @@ export type { SignedConfig } from './auth/plugins/signed.js';
 // Session handoff (docs/SESSION.md)
 export { localEd25519Signer, sessionPublicKey } from './session.js';
 export type { SessionOptions, SessionMintOptions, SessionAcceptOptions, SessionSigner } from './session.js';
+export { siteOrigins, hostPattern, browserAuth, browserCorsOrigins, checkMount, expandRoutePresets, MINT_RATE, MINT_BURST } from './site.js';
+export type { Site, SiteOptions, BrowserOption, SessionMintPreset, PresetContext } from './site.js';
+export { ConnectionRegistry, registryRule, registryKey, withRegistry, REGISTRY_DEFAULT_TTL_SECONDS } from './registry.js';
+export type { ConnectionRegistryOption, RegistryRule, RegistryRedis } from './registry.js';
 
 // Authentication plugins
 export { createAuthRuntime } from './auth/registry.js';

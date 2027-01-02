@@ -1,0 +1,69 @@
+{
+  "about": "OTLP settings from the standard OpenTelemetry variables: TypeScript otlpSettings (gatecast/otel) and Rust gatecast_proxy::otel::otlp_settings (feature otel). An empty or blank variable is unset.",
+  "cases": [
+    {
+      "name": "nothing set: no export, the default name and interval",
+      "defaultServiceName": "gatecast-server",
+      "env": {},
+      "settings": { "serviceName": "gatecast-server", "metrics": null, "traces": null, "metricExportIntervalMs": 60000 }
+    },
+    {
+      "name": "a base endpoint gets each signal's path",
+      "defaultServiceName": "svc",
+      "env": { "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318/" },
+      "settings": {
+        "serviceName": "svc",
+        "metrics": { "url": "http://collector:4318/v1/metrics", "headers": {} },
+        "traces": { "url": "http://collector:4318/v1/traces", "headers": {} },
+        "metricExportIntervalMs": 60000
+      }
+    },
+    {
+      "name": "a signal's own endpoint wins, used as given; per-signal headers win per key",
+      "defaultServiceName": "svc",
+      "env": {
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://a:4318",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://b/m",
+        "OTEL_EXPORTER_OTLP_HEADERS": "authorization=Bearer x==, x-k = v ,=bad,novalue",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-k=traces",
+        "OTEL_SERVICE_NAME": "named",
+        "OTEL_METRIC_EXPORT_INTERVAL": "15000"
+      },
+      "settings": {
+        "serviceName": "named",
+        "metrics": { "url": "http://b/m", "headers": { "authorization": "Bearer x==", "x-k": "v" } },
+        "traces": { "url": "http://a:4318/v1/traces", "headers": { "authorization": "Bearer x==", "x-k": "traces" } },
+        "metricExportIntervalMs": 15000
+      }
+    },
+    {
+      "name": "blank is unset; a bad or zero interval is the default",
+      "defaultServiceName": "svc",
+      "env": { "OTEL_EXPORTER_OTLP_ENDPOINT": "  ", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://t/v1/traces", "OTEL_SERVICE_NAME": "", "OTEL_METRIC_EXPORT_INTERVAL": "0" },
+      "settings": {
+        "serviceName": "svc",
+        "metrics": null,
+        "traces": { "url": "https://t/v1/traces", "headers": {} },
+        "metricExportIntervalMs": 60000
+      }
+    },
+    {
+      "name": "an interval that is not a number is the default",
+      "defaultServiceName": "svc",
+      "env": { "OTEL_METRIC_EXPORT_INTERVAL": "soon" },
+      "settings": { "serviceName": "svc", "metrics": null, "traces": null, "metricExportIntervalMs": 60000 }
+    },
+    {
+      "name": "an interval with a sign is the default; surrounding blanks are trimmed",
+      "defaultServiceName": "svc",
+      "env": { "OTEL_METRIC_EXPORT_INTERVAL": "+15000", "OTEL_SERVICE_NAME": " spaced " },
+      "settings": { "serviceName": " spaced ", "metrics": null, "traces": null, "metricExportIntervalMs": 60000 }
+    },
+    {
+      "name": "a padded interval counts",
+      "defaultServiceName": "svc",
+      "env": { "OTEL_METRIC_EXPORT_INTERVAL": " 5000 " },
+      "settings": { "serviceName": "svc", "metrics": null, "traces": null, "metricExportIntervalMs": 5000 }
+    }
+  ]
+}

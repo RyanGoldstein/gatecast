@@ -984,6 +984,10 @@ A function receives the raw `IncomingMessage` and returns a boolean (sync or asy
 | `onConnected` | No | Fire-and-forget after a persistent connection (SSE/WebSocket) is established. |
 | `onDisconnected` | No | Fire-and-forget after a persistent connection is closed (optionally delayed). |
 | `onTopicAuth` | No | Authorize client-initiated pub-sub actions. Return `true` to allow, `false` to reject. Default: all actions allowed. |
+| `allowPaths`, `allowMethods` | No | The route's whole inventory: anything not listed is 404 and never forwarded ([docs/MODULES.md](../../docs/MODULES.md)). |
+| `signAws` | No | `{ service, region? }`: sign forwarded requests with AWS SigV4 ([docs/AWS.md](../../docs/AWS.md)). |
+| `connectionRegistry` | No | `true` or `{ keyPrefix?, ttlSeconds?, url? }`: keep each principal's callback URLs in Redis ([docs/REGISTRY.md](../../docs/REGISTRY.md)). |
+| `browser`, `sessionMint`, `mount` | No | Presets for one session across the server's `site` ([docs/SESSION.md](../../docs/SESSION.md)). |
 
 ## Lifecycle Hooks
 

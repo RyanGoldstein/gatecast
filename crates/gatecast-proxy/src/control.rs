@@ -99,6 +99,8 @@ pub struct ControlPlane {
     next_handler_id: std::sync::atomic::AtomicU64,
     /// Server-wide pub-sub hooks, when the host set them.
     server_hooks: std::sync::OnceLock<Arc<dyn crate::handler::ServerHooks>>,
+    /// Connection registries by route (`connectionRegistry`, docs/REGISTRY.md).
+    registries: std::sync::OnceLock<std::collections::HashMap<String, Arc<crate::registry::ConnectionRegistry>>>,
     /// Forwards client messages to backends; set by `HttpServer::bind`.
     forwarder: std::sync::OnceLock<Arc<crate::client_message::MessageForwarder>>,
     /// Unique to this process — a transport's echo filter and ownership tag.
@@ -273,6 +275,8 @@ pub enum SignalOutcome {
 type Recipient = (String, Option<Arc<dyn RouteHandler>>, Option<String>);
 
 struct Meta {
+    /// The route that admitted it (`Admission::route`).
+    route: String,
     handler: Option<Arc<dyn RouteHandler>>,
     principal: Option<Principal>,
     selector: Option<AuthSelector>,
@@ -437,6 +441,7 @@ impl ControlPlane {
             next_handler_id: std::sync::atomic::AtomicU64::new(1),
             forwarder: std::sync::OnceLock::new(),
             server_hooks: std::sync::OnceLock::new(),
+            registries: std::sync::OnceLock::new(),
             instance_id: gatecast_core::messaging::random_connection_id(),
             pubsub: std::sync::OnceLock::new(),
             cluster: std::sync::OnceLock::new(),
@@ -628,6 +633,42 @@ impl ControlPlane {
                 let _ = tx.send(Bytes::from(frame(&id)));
             }
         }
+    }
+
+    /// The routes' connection registries, by route name. The first setting wins.
+    pub fn set_registries(&self, registries: std::collections::HashMap<String, Arc<crate::registry::ConnectionRegistry>>) {
+        let _ = self.registries.set(registries);
+    }
+
+    /// The callback URLs of a principal's live connections, from `route`'s
+    /// registry — or the first route keeping one. Empty when none does.
+    /// ⇄ TypeScript `connectionsOf`.
+    pub async fn connections_of(&self, principal_id: &str, route: Option<&str>) -> Result<Vec<String>, String> {
+        let Some(registries) = self.registries.get() else {
+            return match route {
+                Some(route) => Err(format!("connectionsOf: route {route:?} keeps no connection registry")),
+                None => Ok(Vec::new()),
+            };
+        };
+        let registry = match route {
+            Some(route) => registries.get(route).ok_or_else(|| format!("connectionsOf: route {route:?} keeps no connection registry"))?,
+            None => match registries.iter().min_by(|a, b| a.0.cmp(b.0)) {
+                Some((_, r)) => r,
+                None => return Ok(Vec::new()),
+            },
+        };
+        registry.lookup(principal_id).await
+    }
+
+    /// The registry and the registry's view of a connection: its principal id
+    /// and callback URL. `None` when its route keeps none, or it has no principal.
+    fn registry_entry(&self, id: &str) -> Option<(Arc<crate::registry::ConnectionRegistry>, String, String, String)> {
+        let registries = self.registries.get()?;
+        let inner = self.inner.lock().expect("control plane lock");
+        let meta = inner.meta.get(id)?;
+        let registry = registries.get(&meta.route)?.clone();
+        let principal = meta.principal.as_ref()?.id.clone();
+        Some((registry, principal, self.callback_url(&meta.callback_base, id), meta.route.clone()))
     }
 
     /// Server-wide pub-sub hooks — TypeScript's `onClient*` / `onPublish`.
@@ -1056,11 +1097,12 @@ impl ControlPlane {
             id: id.clone(),
             transport,
             principal: admission.principal.as_ref().map(|p| p.id.clone()),
-            route: admission.route,
+            route: admission.route.clone(),
         });
         inner.meta.insert(
             id.clone(),
             Meta {
+                route: admission.route.clone(),
                 handler: admission.handler,
                 principal: admission.principal,
                 selector: admission.selector,
@@ -1106,10 +1148,16 @@ impl ControlPlane {
         let _ = self.me.set(Arc::downgrade(self));
         let route = self.hook_info(id);
         let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
-        if route.is_none() && server.is_none() {
+        let registry = self.registry_entry(id);
+        if route.is_none() && server.is_none() && registry.is_none() {
             return;
         }
         tokio::spawn(async move {
+            if let Some((registry, principal, url, name)) = registry {
+                if let Err(why) = registry.connected(&principal, &url).await {
+                    gatecast_core::dp_error!("gatecast-proxy: connection registry ({name}) connect failed: {why}");
+                }
+            }
             if let Some((handler, info)) = route {
                 handler.on_connected(&info).await;
             }
@@ -1141,6 +1189,7 @@ impl ControlPlane {
         }
         let hook = self.hook_info(id);
         let server = self.server_hooks.get().cloned().zip(self.connection_info(id));
+        let registry = self.registry_entry(id);
         let (byes, subscriber) = {
             let mut inner = self.inner.lock().expect("control plane lock");
             let subscriber = self.subscriber_ref(&inner, id);
@@ -1172,7 +1221,7 @@ impl ControlPlane {
         if let Some(subscriber) = subscriber {
             self.spawn_transport(move |a| async move { a.transport.on_connection_closed(&subscriber, &a.ctx).await });
         }
-        if hook.is_some() || server.is_some() {
+        if hook.is_some() || server.is_some() || registry.is_some() {
             // Not every caller is inside a runtime (a guard dropped at shutdown).
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move {
@@ -1182,6 +1231,12 @@ impl ControlPlane {
                             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                         }
                         handler.on_disconnected(&info).await;
+                    }
+                    // After the route's own hook, as TypeScript.
+                    if let Some((registry, principal, url, name)) = registry {
+                        if let Err(why) = registry.disconnected(&principal, &url).await {
+                            gatecast_core::dp_error!("gatecast-proxy: connection registry ({name}) disconnect failed: {why}");
+                        }
                     }
                     // After the route's own, as TypeScript.
                     if let Some((hooks, info)) = server {

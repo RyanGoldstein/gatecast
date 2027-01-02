@@ -211,6 +211,29 @@ describe('anonymous tokens (mint auth optional or false)', () => {
     }
   });
 
+  it('⚠ a signer that fails (a KMS call, say) answers 503 and logs why, never a token (⇄ Rust)', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await startServer({
+      port: 0, logPrefix: 'session-signfail', handlersDir: false, hooks: { name: 'x', auth: false, backend: 'web' },
+      backends: { web: `http://127.0.0.1:${(backend.address() as AddressInfo).port}` },
+      session: { mint: { hosts: ['site.test'], auth: false, audience: 'apm', sign: async () => { throw new Error('KMS Sign: HTTP 400 AccessDeniedException'); } } },
+    });
+    try {
+      const reply = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        httpRequest({ host: '127.0.0.1', port: (s.server.address() as AddressInfo).port, method: 'POST', path: '/_/session', headers: { host: 'site.test' } }, (res) => {
+          let body = '';
+          res.on('data', (c: Buffer) => { body += c.toString(); });
+          res.on('end', () => resolve({ status: res.statusCode!, body }));
+        }).on('error', reject).end();
+      });
+      expect(reply).toEqual({ status: 503, body: JSON.stringify({ error: 'Service unavailable' }) });
+      expect(errors.mock.calls.map((c) => String(c[0])).join('\n')).toContain('session: signing failed: KMS Sign: HTTP 400 AccessDeniedException');
+    } finally {
+      errors.mockRestore();
+      await s.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+    }
+  });
+
   it('⚠ a missing mint auth still refuses to start', async () => {
     await expect(startServer({
       port: 0, logPrefix: 'session-noauth', handlersDir: false, hooks: { name: 'x', auth: false }, backends: { default: 'http://127.0.0.1:9' },

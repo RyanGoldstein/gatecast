@@ -136,6 +136,21 @@ pub struct ServerConfig {
     /// The session handoff endpoint (`docs/SESSION.md`) — TypeScript's `session`.
     #[serde(default)]
     pub session: Option<serde_json::Value>,
+    /// The web origins the deployment's browsers load from —
+    /// TypeScript's `site` (`docs/SESSION.md`, "Presets"): what a route's
+    /// `browser`, `sessionMint` and `mount` build on.
+    #[serde(default)]
+    pub site: Option<SiteFileConfig>,
+    /// This deployment's version: the OpenTelemetry `service.version` and,
+    /// with `versionHeader`, a header on every response. TypeScript's `version`.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// The response header carrying `version`. Default: none.
+    #[serde(default, rename = "versionHeader")]
+    pub version_header: Option<String>,
+    /// Headers set on every response — TypeScript's `responseHeaders`.
+    #[serde(default, rename = "responseHeaders")]
+    pub response_headers: std::collections::BTreeMap<String, String>,
     /// Who the client is behind trusted proxies (`docs/LIMITS.md` §1) —
     /// TypeScript's `clientAddress`.
     #[serde(default, rename = "clientAddress")]
@@ -181,6 +196,13 @@ impl PluginLimitsConfig {
             allow_http: self.allow_http.clone().unwrap_or(defaults.allow_http),
         }
     }
+}
+
+/// `site`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteFileConfig {
+    pub origins: Vec<String>,
 }
 
 /// `clusterTiming`.
@@ -470,6 +492,13 @@ pub struct ControlConfig {
     /// adapter. Absent: that path 404s.
     #[serde(default, rename = "yjsBundle")]
     pub yjs_bundle: Option<String>,
+    /// A directory holding gatecast's prebuilt `dist/served` files
+    /// (`client.js`, `worker.js`, `client.d.ts`, `yjs.js`), or `"auto"`:
+    /// `./served`, else `node_modules/gatecast/dist/served` here or in the
+    /// nearest parent (`gatecast_proxy::served::find`). The explicit
+    /// `clientBundle`/`workerBundle`/`clientTypes`/`yjsBundle` win over it.
+    #[serde(default)]
+    pub served: Option<String>,
     /// The default connection path the served client opens — TypeScript's
     /// `connectionPath`. Default `/`.
     #[serde(default = "default_connection_path", rename = "connectionPath")]
@@ -495,6 +524,7 @@ impl Default for ControlConfig {
             worker_bundle: None,
             client_types: None,
             yjs_bundle: None,
+            served: None,
             connection_path: default_connection_path(),
             auth: Vec::new(),
         }

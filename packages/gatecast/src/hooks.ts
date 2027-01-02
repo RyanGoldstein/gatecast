@@ -497,7 +497,59 @@ export interface RouteHandler {
    * `<prefix>/session` request is routed like any other, so the route's own
    * matching (by host, typically) decides where it applies.
    */
-  session?: import('./route-options.js').RouteSessionOption;
+  session?: import('./route-options.js').RouteSessionOption | 'accept' | 'mint' | 'both';
+
+  /**
+   * Serve only these paths on this route (`docs/MODULES.md`, "allow"): the
+   * path rules of `allowPaths` (globs, `=/exact` for one exact path). Any
+   * other path is refused 404, after authentication, and never forwarded.
+   * An empty list allows nothing. Checked against the path the backend
+   * would see (after `stripPrefix`).
+   */
+  allowPaths?: readonly string[];
+
+  /**
+   * Serve only these methods on this route (`['POST', 'OPTIONS']`); any
+   * other is refused 404 and never forwarded. With `cors`, a preflight is
+   * answered before this check.
+   */
+  allowMethods?: readonly string[];
+
+  /**
+   * Sign what is forwarded with AWS SigV4 (`docs/AWS.md`): `{ service:
+   * 'execute-api' }` for API Gateway, `'lambda'` for a function URL. The
+   * region defaults from the backend's host name. The credentials are the
+   * server's `awsCredentials`. The caller's `Authorization` is replaced.
+   */
+  signAws?: { service: string; region?: string };
+
+  /**
+   * Keep each principal's live connections in Redis (`docs/REGISTRY.md`): a
+   * set of callback URLs per principal id with a TTL, looked up with
+   * `connectionsOf`. `true`, or `{ keyPrefix?, ttlSeconds?, url? }`.
+   */
+  connectionRegistry?: boolean | import('./registry.js').ConnectionRegistryOption;
+
+  /**
+   * A browser-facing route (`docs/SESSION.md`, "Presets"): a credential
+   * required by every method configured (the session cookie, OIDC), CORS for
+   * the server's `site` origins with credentials, and the server's session
+   * accepted. Set no `auth`, `cors` or `session` beside it.
+   */
+  browser?: import('./site.js').BrowserOption;
+
+  /**
+   * The route that mints sessions on the `site`'s hosts: only
+   * `<prefix>/session` is served, everything else 404 and never forwarded;
+   * a per-IP rate limit (30/min, burst 10) unless given.
+   */
+  sessionMint?: import('./site.js').SessionMintPreset;
+
+  /**
+   * Also reach this route under this path on the `site`'s hosts (`/_/apm`),
+   * the path stripped before forwarding.
+   */
+  mount?: string;
 
   /**
    * Cross-origin browser calls (`docs/CORS.md`): who may call, and how.

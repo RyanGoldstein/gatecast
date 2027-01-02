@@ -3,12 +3,48 @@
 Every proxied request runs a **pipeline**: the shared prefix (listener, router) chooses a route, and the route's **array of modules** does the rest. Both runtimes build the same array in the same order (`packages/gatecast/src/stages.ts` and `proxy.ts`; `crates/gatecast-proxy/src/stages.rs` and `compiled.rs`):
 
 ```text
-respond · ipList · cors · authorize · auth:<plugin>… · pathFilter · rateLimit · graphql · plugin:<plugin>… · hooks · transcode · forward
+respond · ipList · cors · authorize · auth:<plugin>… · allow · pathFilter · rateLimit · graphql · plugin:<plugin>… · hooks · transcode · signAws · forward
 ```
 
 `auth:<plugin>` and `plugin:<plugin>` are the route's plugins, from the plugins folder ([`PLUGINS.md`](PLUGINS.md)): WebAssembly components (`engine: wasm`, portable, in both runtimes) and, under Node, JavaScript plugins.
 
 A module is there only when the route needs it. `respond` is first so that its response phase runs last: the response phase runs in reverse over the modules the request reached, so every exit (a refusal, a hook's own answer, the backend's response) leaves through `respond`. In Rust the IP lists and the path filter run in the shared prefix before the array (`PARITY.md`).
+
+## A route's own inventory: `allow`
+
+`allowPaths` and `allowMethods` on a route list everything the route serves.
+Anything else is answered **404** `{"error":"Not found"}` and never
+forwarded.
+
+```ts
+export default { name: 'intake', shouldHandle: { host: 'apm.example.com' }, backend: 'apm', auth: 'signed',
+  allowPaths: ['=/intake/v2/events', '/config/v1'], allowMethods: ['POST'] };
+```
+
+- **Paths:** the server-wide `allowPaths` rule language, matched against the
+  path the route sees (after its `stripPrefix`, without the query):
+  - a boundary-aware prefix (`/config/v1` also matches `/config/v1/x`, not
+    `/config/v1x`);
+  - a `*`/`**` glob;
+  - new: `=/path`, for exactly that path.
+
+  A rule scoped to a route (`apm:/x`) is refused here.
+- **Methods:** a list of methods, case-insensitive.
+- **Empty lists:** an empty list allows nothing.
+- **Both:** a request must pass both lists.
+- **Position:** the module runs after `authorize`. An unauthenticated caller
+  still gets 401 and learns nothing about the inventory. It runs after `cors`,
+  so an allowed origin's preflight is answered (`docs/CORS.md`).
+- **Refusals:** each one is counted as a path refusal
+  (`proxy.refusals{reason="path_filtered"}`). It is logged as a rejection
+  with reason `path_denied` or `method_denied` (`docs/REJECTIONS.md`).
+
+TypeScript `routeAllow` / `routeAllowRefusal`; Rust
+`gatecast_core::paths::RouteAllow` and `gatecast_proxy::stages::AllowModule`.
+`gatecast-server` reads both lists from a route's JSON.
+
+`signAws` (`docs/AWS.md`) is the last module before `forward`. It signs the
+request the backend will receive.
 
 ## Compiled once, run per request
 

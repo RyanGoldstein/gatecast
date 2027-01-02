@@ -16,7 +16,7 @@ import { defaultAuthorizer, type RequestAuthorizer } from './auth/gate.js';
 import { stripPathPrefix, type PathFilter } from './paths.js';
 import { stripCookie } from './session-core.js';
 import { collectBody, failureResponse, parseBackendUrls, resolveBackend, verifiedClientCert } from './upstream.js';
-import { authorizeStage, corsStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage, type ResolvedBackend } from './stages.js';
+import { allowStage, authorizeStage, corsStage, forwardStage, hookStage, ipListStage, pathFilterStage, rateLimitStage, respondStage, type ResolvedBackend } from './stages.js';
 import type { NativeForwarder } from './native.js';
 import { transcodeStage } from './route-transcode.js';
 import { graphqlStage } from './graphql/stage.js';
@@ -67,6 +67,12 @@ export interface ResolvedRoute extends ProxyHooks {
   cors?: import('./cors-core.js').CorsPolicy;
   /** `logUpstream`, checked (`RouteHandler.logUpstream`). */
   upstreamLog?: import('./upstream-log.js').UpstreamLog;
+  /** `allowPaths` / `allowMethods`, checked (`RouteHandler.allowPaths`). */
+  allow?: import('./paths.js').RouteAllow;
+  /** `signAws`, checked (`RouteHandler.signAws`). */
+  signAws?: import('./route-options.js').SignAwsRule;
+  /** `connectionRegistry`, checked (`RouteHandler.connectionRegistry`). */
+  registry?: import('./registry.js').RegistryRule;
   /** The route's `session` option, checked (a different shape, so a different name). */
   handoff?: import('./session.js').ResolvedSession;
   /** `replay` as configured: its connections may resume (see replay.ts). */
@@ -286,6 +292,9 @@ export function compileRoutePipeline(route: ResolvedRoute, deps: PipelineDeps): 
     authorizeStage(route, deps.authorize, host('authorize')),
     // A plugin's `authenticate`, after the route's own authentication.
     ...pluginAuth,
+    // The route's own allow lists: after authentication, so an unauthenticated
+    // caller learns nothing about which paths exist.
+    ...(route.allow ? [allowStage(route, route.allow)] : []),
     // Scoped path rules only exist on some deployments; the stage is absent,
     // not a no-op, when there are none.
     ...(pathFilter?.hasScopedRules ? [pathFilterStage(route, pathFilter)] : []),

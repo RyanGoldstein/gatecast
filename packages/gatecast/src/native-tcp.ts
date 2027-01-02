@@ -139,6 +139,10 @@ function handOverReason(handler: Partial<RouteHandler>, backends: Readonly<Recor
   if (handler.transcode) return 'transcoding';
   // The addon carries no WebAssembly host (gatecast-server does).
   if (handler.plugins !== undefined && handler.plugins.length > 0) return 'plugins';
+  // The credentials are this process's (`awsCredentials`), and the registry's
+  // Redis calls ride the JavaScript connection hooks.
+  if (handler.signAws) return 'signAws';
+  if (handler.connectionRegistry) return 'connectionRegistry';
   if (handler.matchPrincipal || handler.authConfig) return 'per-route auth settings';
   // Hostname lists are Rust's too; a RegExp or a custom check is not.
   if (handler.cors && (typeof handler.cors.origins === 'function' || handler.cors.origins.some((o) => typeof o !== 'string'))) return 'cors origins Rust does not read';
@@ -193,6 +197,9 @@ export function planNativeRoutes(
         ...(entry.handler.denyCidrs !== undefined ? { denyCidrs: [...entry.handler.denyCidrs] } : {}),
         // ⚠ Served in Rust only WITH its CORS policy: Rust answers its preflights.
         ...(entry.handler.cors !== undefined ? { cors: { ...entry.handler.cors, origins: [...(entry.handler.cors.origins as readonly string[])] } } : {}),
+        // ⚠ Served in Rust only WITH its allow lists: Rust checks the same ones.
+        ...(entry.handler.allowPaths !== undefined ? { allowPaths: [...entry.handler.allowPaths] } : {}),
+        ...(entry.handler.allowMethods !== undefined ? { allowMethods: [...entry.handler.allowMethods] } : {}),
         // Logged in Rust too: it reads the same option (gatecast_core::upstream_log).
         ...(entry.handler.logUpstream !== undefined ? { logUpstream: entry.handler.logUpstream } : {}),
       }),

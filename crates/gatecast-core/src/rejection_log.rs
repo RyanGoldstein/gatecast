@@ -57,6 +57,8 @@ pub enum Reason {
     OriginDenied,
     /// `ALLOW_PATHS` / `DENY_PATHS` (server-wide or route-scoped).
     PathDenied,
+    /// A route's `allowMethods` does not list the request's method.
+    MethodDenied,
     /// An IP list refused the client's address.
     IpDenied,
     /// A request or connection rate limit.
@@ -67,7 +69,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every code, in the order `docs/REJECTIONS.md` lists them.
-    pub const ALL: [Reason; 24] = [
+    pub const ALL: [Reason; 25] = [
         Reason::TokenMissing,
         Reason::TokenExpired,
         Reason::TokenNotYetValid,
@@ -89,6 +91,7 @@ impl Reason {
         Reason::AuthUnavailable,
         Reason::OriginDenied,
         Reason::PathDenied,
+        Reason::MethodDenied,
         Reason::IpDenied,
         Reason::RateLimited,
         Reason::ConnectionCap,
@@ -117,6 +120,7 @@ impl Reason {
             Reason::AuthUnavailable => "auth_unavailable",
             Reason::OriginDenied => "origin_denied",
             Reason::PathDenied => "path_denied",
+            Reason::MethodDenied => "method_denied",
             Reason::IpDenied => "ip_denied",
             Reason::RateLimited => "rate_limited",
             Reason::ConnectionCap => "connection_cap",

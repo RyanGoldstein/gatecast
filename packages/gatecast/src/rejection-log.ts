@@ -36,6 +36,7 @@ export const REJECTION_REASONS = [
   'auth_unavailable',
   'origin_denied',
   'path_denied',
+  'method_denied',
   'ip_denied',
   'rate_limited',
   'connection_cap',

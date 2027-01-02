@@ -393,6 +393,30 @@ impl RedisLists {
         self.call(&[b"DEL", key.as_bytes()]).await.map(|_| ())
     }
 
+    /// `SADD key member`, then `EXPIRE key ttl` (the connection registry).
+    pub(crate) async fn sadd_expire(&self, key: &str, member: &str, ttl_secs: u64) -> Result<(), String> {
+        self.call(&[b"SADD", key.as_bytes(), member.as_bytes()]).await?;
+        self.call(&[b"EXPIRE", key.as_bytes(), ttl_secs.to_string().as_bytes()]).await.map(|_| ())
+    }
+
+    /// `SREM key member`, `SCARD key`, and `DEL key` when it is empty.
+    pub(crate) async fn srem_or_del(&self, key: &str, member: &str) -> Result<(), String> {
+        self.call(&[b"SREM", key.as_bytes(), member.as_bytes()]).await?;
+        if let Reply::Integer(0) = self.call(&[b"SCARD", key.as_bytes()]).await? {
+            self.call(&[b"DEL", key.as_bytes()]).await?;
+        }
+        Ok(())
+    }
+
+    /// `SMEMBERS key`.
+    pub(crate) async fn smembers(&self, key: &str) -> Result<Vec<String>, String> {
+        match self.call(&[b"SMEMBERS", key.as_bytes()]).await? {
+            Reply::Array(Some(items)) => Ok(items.iter().filter_map(text).collect()),
+            Reply::Array(None) => Ok(Vec::new()),
+            _ => Err("redis: SMEMBERS answered something else".to_string()),
+        }
+    }
+
     /// Open the connection now, so the first write does not wait for it.
     pub(crate) async fn ping(&self) -> Result<(), String> {
         self.call(&[b"PING"]).await.map(|_| ())
