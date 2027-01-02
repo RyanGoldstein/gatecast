@@ -74,7 +74,12 @@ async fn a_fleet_joins_from_one_seed_finds_a_crash_dead_and_hears_a_stop_as_leav
     crashed.gossip.stop(false).await;
     until("the crash found dead by all", 15_000, || fleet.iter().all(|m| state_of(m, &crashed.tag) == Some(MemberState::Dead))).await;
     assert!(fleet.iter().map(|m| m.gossip.stats().suspicions).sum::<u64>() > 0);
-    assert!(fleet.iter().all(|m| !m.registry.lock().unwrap().others(now_ms()).contains(&crashed.tag)));
+    // The registry follows the state change just after it (outside the state
+    // machine's lock), so it is waited for too, not read the same instant.
+    until("the crash out of every registry", 3_000, || {
+        fleet.iter().all(|m| !m.registry.lock().unwrap().others(now_ms()).contains(&crashed.tag))
+    })
+    .await;
 
     // A stop in order: told directly — it left.
     let leaving = fleet.remove(5);
