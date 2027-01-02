@@ -4,6 +4,8 @@ Interface changes per release, for both runtimes. "Interface" means anything a h
 
 ## Unreleased
 
+## 0.6.0 (2027-01-01; native addons 0.2.5)
+
 ### Module pipelines: compiled once, the engine rule, pipeline metrics
 
 - **Each route's module array is compiled once, not built per request (both runtimes, `docs/MODULES.md`).** The array is compiled at startup (Rust: when the listener binds, or on the first request) and again after a successful reconfigure, which swaps the whole table in one assignment. A request in flight keeps the table it started with. Modules are now request-independent values. A request reaches them through the context: its data, new `locals` (per-request module state as strings, in a slot each module is given when the route compiles), and a new engine-local **request handle** that is never marshalled. With no meter, a routed request costs 22–28% less in TypeScript and 12–17% less in Rust (`docs/PERFORMANCE.md`).

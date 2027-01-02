@@ -2,11 +2,12 @@
 
 Where gatecast stands and what is open. Grouped by area; **the order within and between areas is not set yet.** Every behaviour item lands in both the TypeScript and the Rust implementation (see `CLAUDE.md`, parity rule).
 
-## Where it stands (0.5.0, 2026-12-22)
+## Where it stands (0.6.0, 2027-01-01)
 
-- **Published on npm:** `gatecast` 0.5.0 and the native addon families 0.2.4 (`@gatecast/native` with Linux and macOS packages, and the nine transport addons). Release notes: `CHANGELOG.md`.
-- **Both runtimes are at parity** for the whole gateway: routing, auth (oidc / mtls / internal, optional or required), path policy and kill switches, origin checks, pub-sub messaging over SSE and WebSocket with topic authorization and revocation, RPC over WebSocket, peer mesh signalling and STUN, gRPC/REST transcoding, HTTP/3 (streamed bodies, RFC 9220 WebSockets), runtime reconfiguration, TLS reload, any number of surfaces, telemetry (37 instruments + spans), console → OpenTelemetry logs, and eleven pub-sub transports. Each is pinned by a conformance or cross-runtime suite.
+- **Published on npm:** `gatecast` 0.6.0 and the native addon families 0.2.5 (`@gatecast/native` with Linux and macOS packages, and the nine transport addons). Release notes: `CHANGELOG.md`.
+- **Both runtimes are at parity** for the whole gateway: routing, auth (oidc / mtls / internal, optional or required), path policy and kill switches, origin checks, pub-sub messaging over SSE and WebSocket with topic authorization and revocation, RPC over WebSocket, peer mesh signalling and STUN, gRPC/REST transcoding, HTTP/3 (streamed bodies, RFC 9220 WebSockets), runtime reconfiguration, TLS reload, any number of surfaces, telemetry (64 instruments + spans), console → OpenTelemetry logs, and eleven pub-sub transports. Each is pinned by a conformance or cross-runtime suite.
 - **Since 0.1.0, also in both runtimes:** function backends, typed streams (`gatecast.binary.v1`), GraphQL over the socket, replay with pattern resumes, QUIC-LB connection IDs, route lists, `logUpstream`, log timestamps, rejection logging, the gateway's own origin as same-origin, `caller()` in function backends, the `NODE_DEBUG=gatecast` debug lines, and the startup policy summary. Nothing is one runtime only; deliberate differences are in `PARITY.md`.
+- **New in 0.6.0, in both runtimes:** route pipelines compiled once, for HTTP and for messaging (`docs/MODULES.md`); a plugins folder of WebAssembly components against the `gatecast:module` WIT contract (`docs/PLUGINS.md`); topic leadership, topic state, presence and large frames by reference; the browser client's `collab`, fastest-route publishes and tab channel; messaging without a broker (the `peer` transport, replay across instances, UDP gossip for membership); AWS request signing and a KMS session signer; OpenTelemetry setup; the connection registry; route allow lists; site and session presets.
 - **Not on crates.io yet.**
 
 ## Open
@@ -51,7 +52,7 @@ Kafka, AMQP and Postgres now run against real brokers in both runtimes and as a 
 
 ## Decisions
 
-- **Runtime plugins are WebAssembly components (0.6.0, `docs/PLUGINS.md`).** A plugins folder both runtimes load (`pluginsDir`): components built against `gatecast:module@0.6.0` run in `gatecast-server` (wasmtime) and under Node (jco), sandboxed, with the same results; under Node a folder may also hold JavaScript plugins. HTTP phases (authenticate, on-request, on-response) now; the messaging phases join the WIT when messaging becomes modules. Transports stay cargo features. Native dynamic libraries stay out (`docs/dynamic-plugins.md`).
+- **Runtime plugins are WebAssembly components (0.6.0, `docs/PLUGINS.md`).** A plugins folder both runtimes load (`pluginsDir`): components built against `gatecast:module@0.6.0` run in `gatecast-server` (wasmtime) and under Node (jco), sandboxed, with the same results; under Node a folder may also hold JavaScript plugins. HTTP phases (authenticate, on-request, on-response) now; messaging runs as modules since 0.6.0, and its WIT interface comes later (`docs/MODULES.md`). Transports stay cargo features. Native dynamic libraries stay out (`docs/dynamic-plugins.md`).
 - **Parity:** one design, two implementations; a deliberate divergence is recorded in `PARITY.md`, an unrecorded one is a bug.
 - **No environment reads in the libraries.** Both take typed config; mapping environment to config is the host application's job (`gatecast-server` has its own mapping).
 - **HTTP/3 is optional** in the Rust crates (`http3` feature), so users who do not need QUIC do not link it.
