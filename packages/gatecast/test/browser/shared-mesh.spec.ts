@@ -138,12 +138,14 @@ for (const [mode, query] of [['worker', ''], ['leader', '?shared=leader']] as co
       // In the leader mode, the first tab also holds the socket: the connection moves with it.
       await b[0].close();
       await expect.poll(async () => (await mesh(b[1])).runsMesh, { timeout: 15_000 }).toBe(true);
-      // ⚠ The tab can run the member before its new socket is up (a slow
-      // machine): its id is read once it is connected again, not before.
-      await expect.poll(() => b[1].evaluate(() => window.demo.client.isConnected && window.demo.client.connectionId), { timeout: 15_000 }).toBeTruthy();
+      // ⚠ In the leader mode the closing tab's bye reaches its own hub first:
+      // the next tab runs the member there, on the OLD connection, until that
+      // hub closes and the new leader connects (a slow machine sees it). So
+      // the test waits for the new connection itself: connected, another id.
+      const connectedId = () => b[1].evaluate(() => (window.demo.client.isConnected ? window.demo.client.connectionId : null));
+      if (mode === 'worker') await expect.poll(connectedId, { timeout: 15_000 }).toBe(idB);
+      else await expect.poll(async () => { const now = await connectedId(); return now !== null && now !== idB; }, { timeout: 15_000 }).toBe(true);
       const idB2 = await id(b[1]);
-      if (mode === 'worker') expect(idB2).toBe(idB);
-      else expect(idB2).not.toBe(idB);
       for (const p of a) {
         await expect.poll(async () => (await mesh(p)).peers.map((x) => `${x.connectionId}:${x.route}`), { timeout: 15_000 }).toEqual([`${idB2}:direct`]);
       }
