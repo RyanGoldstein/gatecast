@@ -88,8 +88,21 @@ describe.runIf(withAddon)('a renewed certificate on the QUIC listener', () => {
     const [a, b] = [selfSigned('a'), selfSigned('b')];
     const port = await freeUdpPort();
     const Listener = nativeBindings()!.Http3Listener!;
+    // ⚠ The handler answers once it has READ the request, as an HTTP server
+    // does: an answer written before the bridge sent its request (the pipe is
+    // opened first) is a response to nothing, and the bridge's client drops
+    // the connection and answers 502 (about 9 runs in 10 on a fast machine).
     const listener = Listener.start({ port, cert: a.certPem, key: a.keyPem, preStopMs: 0, drainTimeoutMs: 100 }, (pipe) => {
-      void pipe.write(Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')).then(() => pipe.end());
+      void (async () => {
+        let seen = '';
+        while (!seen.includes('\r\n\r\n')) {
+          const chunk = await pipe.read();
+          if (!chunk) return;
+          seen += Buffer.from(chunk).toString('latin1');
+        }
+        await pipe.write(Buffer.from('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'));
+        await pipe.end();
+      })();
     });
     try {
       const get = (ca: string) => h3Client(ca).request(`127.0.0.1:${port}`, 'GET', 'https://localhost/', {}, Buffer.alloc(0)).then((r) => r.status, () => 'refused');
