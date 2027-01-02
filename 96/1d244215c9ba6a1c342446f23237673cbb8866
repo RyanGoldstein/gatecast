@@ -1,0 +1,74 @@
+packages/gatecast/test/support/gatecast-server.ts
+  s_c839e404d51af9::t_fff694c11dcba1 1-103
+packages/gatecast/test/gatecast-server-start.test.ts
+  s_c839e404d51af9::t_75b0d4087bd508 1-39,41-64
+  s_c839e404d51af9::t_50d30cd385b313 40
+packages/gatecast/test/binary-protocol.test.ts
+  s_c839e404d51af9::t_98f3c6b95b5473 12-14,20,165-171,173-174
+packages/gatecast/test/client-leadership-live.test.ts
+  s_c839e404d51af9::t_a0ab2d6320e01e 121
+packages/gatecast/test/cross-runtime/alt-svc.parity.test.ts
+  s_c839e404d51af9::t_fa17c43d51586f 18,22,28,115-129,131,133-134
+packages/gatecast/test/cross-runtime/cluster.parity.test.ts
+  s_c839e404d51af9::t_f07c827bfc9be1 11-12,20,161-171,173-174
+packages/gatecast/test/cross-runtime/debug-lines.parity.test.ts
+  s_c839e404d51af9::t_1fa3d3f22bf6c1 13,18,92-108
+packages/gatecast/test/cross-runtime/frame-forgery.parity.test.ts
+  s_c839e404d51af9::t_3af055bd9f2c84 20,30,310-319,321
+packages/gatecast/test/cross-runtime/gossip.parity.test.ts
+  s_c839e404d51af9::t_e602263281d381 12-13,19,42-43,45-58,60-61
+packages/gatecast/test/cross-runtime/graphql-ws.parity.test.ts
+  s_c839e404d51af9::t_a9f0351baa0f83 12,14,20,99-105,107-108,160-166,168-169,222-228,230-231
+packages/gatecast/test/cross-runtime/graphql.parity.test.ts
+  s_c839e404d51af9::t_8ee49b683e9a0c 13,18,73-81,83
+packages/gatecast/test/cross-runtime/http2.parity.test.ts
+  s_c839e404d51af9::t_b8d7fd7ef6045a 10-11,17,82-84,86-87
+packages/gatecast/test/cross-runtime/leadership.parity.test.ts
+  s_c839e404d51af9::t_39b3cae9e4fa76 25,38,146,168-178,180-182,192,264-274,276-277,390,409-419,421-423,431,634-644,646-647,713-720,722-723
+packages/gatecast/test/cross-runtime/messaging.parity.test.ts
+  s_c839e404d51af9::t_3b322961e44ab0 16-17,23,221-232,234-235
+packages/gatecast/test/cross-runtime/mid.parity.test.ts
+  s_c839e404d51af9::t_6f325c8d6c937a 15,24,170-178,180
+packages/gatecast/test/cross-runtime/peer.parity.test.ts
+  s_c839e404d51af9::t_061a43f7bf3fc4 12-13,22,39-40,42-54,56-57
+packages/gatecast/test/cross-runtime/plugins.parity.test.ts
+  s_c839e404d51af9::t_fff664c7d296be 18,25,93-102,104,106
+packages/gatecast/test/cross-runtime/presence.parity.test.ts
+  s_c839e404d51af9::t_1f3eb4a1a6d1fd 15,22,157-168,170
+packages/gatecast/test/cross-runtime/pubsub-native.parity.test.ts
+  s_c839e404d51af9::t_3044eb55d3ce83 16-17,24,228-236,238-239
+packages/gatecast/test/cross-runtime/pubsub.parity.test.ts
+  s_c839e404d51af9::t_7d055fa2f3ddd0 17-18,25,195-203,205
+packages/gatecast/test/cross-runtime/replay.parity.test.ts
+  s_c839e404d51af9::t_c0a2d605e8487a 14,20,197-208,210
+packages/gatecast/test/cross-runtime/site.parity.test.ts
+  s_c839e404d51af9::t_65a86a8a9e6508 12,16,68-82,84
+packages/gatecast/test/cross-runtime/transcode.parity.test.ts
+  s_c839e404d51af9::t_9a35a499e0625a 10,21,90-98,100-101,173-178,180-181
+packages/gatecast/test/cross-runtime/upstream-tls.parity.test.ts
+  s_c839e404d51af9::t_f798049e8d17cb 20,22,27,113-123,125
+packages/gatecast/test/cross-runtime/webhooks.parity.test.ts
+  s_c839e404d51af9::t_a3b0be284b00a0 12-13,19,107-115,117-118
+packages/gatecast/test/http2-websocket.test.ts
+  s_c839e404d51af9::t_9f69670954d164 9-10,15,134-141,143-144
+packages/gatecast/test/sse-keepalive.test.ts
+  s_c839e404d51af9::t_3749e09f5f7e41 9-11,15,46-54,56-57
+packages/gatecast/test/transcode-expose-rest.test.ts
+  s_c839e404d51af9::t_05d172af844b26 14-15,21,123-129,131-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "961d244215c9ba6a1c342446f23237673cbb8866",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
