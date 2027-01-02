@@ -1,0 +1,25 @@
+crates/gatecast-proxy/src/handler.rs
+  s_c839e404d51af9::t_7776941da45666 740-742
+.github/workflows/ci.yml
+  s_c839e404d51af9::t_ca80cbe08cad3f 25
+.github/workflows/release.yml
+  s_c839e404d51af9::t_8f9dd0853e12f6 65-66
+crates/gatecast-proxy/src/telemetry.rs
+  s_c839e404d51af9::t_b54d75e3a7f164 693-719
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e44d4dcc0539bdbc5bd04d59b865cddb1e068def",
+  "prompts": {},
+  "sessions": {
+    "s_c839e404d51af9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7cf62339-6f40-4763-bb2d-05725d817713",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Ryan Goldstein <ryan.goldstein@finaldraft.com>"
+    }
+  }
+}
