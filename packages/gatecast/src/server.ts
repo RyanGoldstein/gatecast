@@ -111,6 +111,7 @@ import { presenceRules, type PresenceMember, type PresenceRule } from './presenc
 import { leadershipRules, TRANSFER_REQUEST_HEADER, type LeadershipRule } from './leadership-rules.js';
 import { PEER_PATH, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, decodeReplayAnswer, type PeerConfig } from './peer-rules.js';
 import { PeerTransport } from './peer.js';
+import { resolveGossip, type GossipConfig } from './gossip-rules.js';
 import { ReplayRemote, getReplayRemote, setReplayRemoteInstance } from './replay-remote.js';
 import { serveWebhook, webhookIntake, webhookPath, type Webhook, type WebhookOptions } from './webhooks.js';
 import { redisKeyBase } from './pubsub/plugins/redis.js';
@@ -840,6 +841,16 @@ export interface ServerOptions {
    * unheard. Defaults 5000 and 15000 ms; shorter in tests.
    */
   clusterTiming?: { intervalMs?: number; leaseMs?: number };
+
+  /**
+   * Gossip (docs/GOSSIP.md): the cluster's membership and failure detection
+   * by SWIM over unicast UDP — instead of the transport's `hello`, so
+   * traffic grows with the fleet, not its square, and one seed is enough to
+   * join. Off unless set. It needs the cluster: under `'auto'` setting it
+   * turns the cluster on; with `cluster: false` startServer throws. Open the
+   * UDP `port` between instances (multicast is not needed).
+   */
+  gossip?: GossipConfig;
 }
 
 // ── Result ───────────────────────────────────────────────────────────
@@ -1531,8 +1542,20 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const pubsubSelect = routePubSub.length > 0
     ? [...new Set([...routePubSub, ...(typeof options.pubsub === 'string' && options.pubsub ? [options.pubsub] : [])])]
     : options.pubsub;
+  // Gossip (docs/GOSSIP.md): checked now, with the peer transport's secret and
+  // the internal networks as its defaults. It needs the cluster.
+  if (options.gossip !== undefined && options.cluster === false) {
+    throw new Error('gossip needs the cluster (docs/GOSSIP.md): remove `cluster: false`');
+  }
+  const peerConfig = (options.pubsubConfig?.peer ?? {}) as PeerConfig;
+  const gossipSettings = options.gossip !== undefined
+    ? resolveGossip(options.gossip, {
+        secret: peerConfig.secret,
+        cidrs: expandRules(parseRules((options.authConfig?.internal as { cidrs?: string } | undefined)?.cidrs)),
+      })
+    : undefined;
   const peer = (Array.isArray(pubsubSelect) ? pubsubSelect : typeof pubsubSelect === 'string' ? [pubsubSelect] : []).includes('peer')
-    ? new PeerTransport((options.pubsubConfig?.peer ?? {}) as PeerConfig)
+    ? new PeerTransport(peerConfig, { gossip: gossipSettings !== undefined })
     : undefined;
   if (peer) {
     const callbackSurface = surfaces.find((surface) => surface.endpoints.has('callback'));
@@ -1615,7 +1638,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
   const clusterRedis = options.pubsubConfig?.redis as { url?: string; keyPrefix?: string } | undefined;
   const sharedRedis = clusterRedis?.url ? { url: clusterRedis.url, keyBase: redisKeyBase(clusterRedis.keyPrefix) } : undefined;
   // ⚠ The peer transport turns the cluster on under 'auto' (docs/CLUSTER.md); `cluster: false` still wins.
-  const clusterOn = clusterEnabled(options.cluster, clusterRoutes, peer ? ['peer'] : []);
+  // Gossip turns it on under 'auto' too (and refused `cluster: false` above).
+  const clusterOn = clusterEnabled(options.cluster, clusterRoutes, peer ? ['peer'] : []) || gossipSettings !== undefined;
   if (leadRules.length > 0 && !clusterOn) {
     throw new Error('leadership needs the cluster (docs/LEADERSHIP.md): remove `cluster: false`');
   }
@@ -1631,15 +1655,20 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
         redis: sharedRedis,
         intervalMs: options.clusterTiming?.intervalMs,
         leaseMs: options.clusterTiming?.leaseMs,
+        gossip: gossipSettings,
+        peer,
       })
     : undefined;
+  // A port in use fails startServer, never the first datagram.
+  await cluster?.bindGossip();
   if (cluster) {
     setCluster(cluster);
     peer?.setTiming(cluster.intervalMs, cluster.leaseMs);
     logInfo(`${logPrefix()}: cluster: on (instance ${cluster.tag}, ${cluster.base ? `reached at ${cluster.base}` : 'no callbackBaseUrl: known, not routable'})`);
   }
   // Callback URLs name their instance once another can forward to it.
-  const routedTag = cluster?.active && cluster.base ? cluster.tag : undefined;
+  // With gossip, others know it even with no transport.
+  const routedTag = cluster?.announced && cluster.base ? cluster.tag : undefined;
 
   // Replay across instances without Redis (docs/REPLAY.md): a resume this
   // instance cannot answer asks the others.
@@ -2697,6 +2726,9 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
           ...stopOptions,
         });
         await nativeStopped;
+        // Drained: leave gossip (docs/GOSSIP.md) before this resolves, so a
+        // process exiting right after is heard as leaving, not suspected.
+        await cluster?.gossip?.stop().catch(() => {});
         await readyCheck.close();
         // Last, deliberately: the drain is the part worth having spans for, and
         // flushing first would lose exactly the window that explains a bad

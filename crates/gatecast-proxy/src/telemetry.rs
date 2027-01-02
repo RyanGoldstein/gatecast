@@ -192,6 +192,13 @@ instruments! {
     replay_remote_requests: counter = "replayRemoteRequests",
     replay_remote_answers: counter = "replayRemoteAnswers",
     replay_remote_gaps: counter = "replayRemoteGaps",
+    gossip_datagrams: counter = "gossipDatagrams",
+    gossip_dropped: counter = "gossipDropped",
+    gossip_members: updown = "gossipMembers",
+    gossip_suspicions: counter = "gossipSuspicions",
+    gossip_deaths: counter = "gossipDeaths",
+    gossip_refutations: counter = "gossipRefutations",
+    gossip_interest: counter = "gossipInterest",
 }
 
 static INSTRUMENTS: OnceLock<Instruments> = OnceLock::new();
@@ -664,4 +671,45 @@ pub fn record_replay_remote_answer(direction: &'static str) {
 /// A resume no instance could answer.
 pub fn record_replay_remote_gap() {
     instruments().replay_remote_gaps.add(1, &[]);
+}
+
+// ── gossip (docs/GOSSIP.md) ────────────────────────────────────────────
+
+/// One gossip datagram: `direction` `sent` or `received`, `kind` its kind.
+pub fn record_gossip_datagram(direction: &'static str, kind: &'static str) {
+    instruments().gossip_datagrams.add(1, &[KeyValue::new("direction", direction), KeyValue::new("kind", kind)]);
+}
+
+/// A gossip datagram dropped unread, and why.
+pub fn record_gossip_dropped(reason: &'static str) {
+    instruments().gossip_dropped.add(1, &[KeyValue::new("reason", reason)]);
+}
+
+/// Members in `state` grew or shrank by `delta`.
+pub fn record_gossip_members(state: &'static str, delta: i64) {
+    if delta != 0 {
+        instruments().gossip_members.add(delta, &[KeyValue::new("state", state)]);
+    }
+}
+
+/// A member became suspect.
+pub fn record_gossip_suspicion() {
+    instruments().gossip_suspicions.add(1, &[]);
+}
+
+/// A member was declared dead.
+pub fn record_gossip_death() {
+    instruments().gossip_deaths.add(1, &[]);
+}
+
+/// This instance refuted a suspicion of itself.
+pub fn record_gossip_refutation() {
+    instruments().gossip_refutations.add(1, &[]);
+}
+
+/// A full interest list due to a peer: `sent`, or `skipped` (its view matched).
+pub fn record_gossip_interest(outcome: &'static str, count: u64) {
+    if count > 0 {
+        instruments().gossip_interest.add(count, &[KeyValue::new("outcome", outcome)]);
+    }
 }

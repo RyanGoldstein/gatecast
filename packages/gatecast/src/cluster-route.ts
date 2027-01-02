@@ -221,6 +221,11 @@ export class ClusterRegistry {
     this.heardAt.set(tag, { base, at: now });
   }
 
+  /** Drop `tag` at once: gossip found it dead, or it left (docs/GOSSIP.md). ⇄ Rust `ClusterRegistry::forget`. */
+  forget(tag: string): void {
+    this.heardAt.delete(tag);
+  }
+
   /** Drop instances not heard from within the lease of `now`. */
   expire(now: number): void {
     for (const [tag, seen] of this.heardAt) if (now - seen.at >= this.leaseMs) this.heardAt.delete(tag);

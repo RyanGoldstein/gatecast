@@ -70,6 +70,8 @@ struct Opts {
     replay: Option<&'static str>,
     replay_redis: Option<String>,
     leadership: Option<&'static str>,
+    /// Gossip finds the others: `dns` and `urls` optional.
+    gossip: bool,
 }
 
 impl Default for Opts {
@@ -88,6 +90,7 @@ impl Default for Opts {
             replay: None,
             replay_redis: None,
             leadership: None,
+            gossip: false,
         }
     }
 }
@@ -164,6 +167,7 @@ async fn start(opts: Opts) -> Result<Node, String> {
         cidrs: opts.cidrs.clone(),
         queue_messages: opts.queue_messages,
         queue_bytes: None,
+        gossip: opts.gossip,
     })?;
     if let Some(lookup) = opts.lookup.clone() {
         peer = peer.with_lookup(lookup);
@@ -327,6 +331,38 @@ async fn hellos_flow_over_the_peers_and_name_more_of_them_to_dial() {
     assert_eq!(b_cluster.base_known(&c.tag()), Some(url(pc)));
     assert_eq!(b.cluster.as_ref().unwrap().base_known(&a.tag()), Some(url(pa)));
     for n in [a, b, c] {
+        n.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn with_gossip_a_view_not_matching_the_digest_asks_for_the_full_list_once() {
+    // Gossip carries the digests (docs/GOSSIP.md): no full list every interval,
+    // and a `sync` only for a view that does not match.
+    let (pa, pb) = (free_port(), free_port());
+    let url = |p: u16| format!("http://127.0.0.1:{p}");
+    let a = start(Opts { port: Some(pa), urls: vec![url(pb)], cluster: true, ..Opts::default() }).await.unwrap();
+    let b = start(Opts { port: Some(pb), cluster: true, gossip: true, ..Opts::default() }).await.unwrap();
+    a.peer.handle().use_gossip();
+    b.peer.handle().use_gossip();
+    until("connected", || async { stats_of(&a).connected.len() == 1 }).await;
+    let _s = b.connect("s");
+    b.plane.subscribe_action("s", "room.*", None).await;
+    within("A knows B's interest (a delta)", 2_000, || async { stats_of(&a).interest == 1 }).await;
+    // B's digest as gossip would carry it: A's view matches, nothing is asked.
+    let (version, hash) = b.peer.handle().interest_digest();
+    assert_eq!(hash, gatecast_core::gossip::interest_hash(&["room.*"]));
+    a.peer.handle().peer_digest(&b.tag(), version, Some(&hash));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stats_of(&a).syncs, 0, "a matching view asks for nothing");
+    // A digest A's view does not match (a delta lost, say): after two intervals, one `sync`.
+    a.peer.handle().peer_digest(&b.tag(), version + 1, Some(&gatecast_core::gossip::interest_hash(&["room.*", "other"])));
+    until("A asked B for its full list", || async { stats_of(&a).syncs >= 1 }).await;
+    // The connection stays up on pings alone.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(stats_of(&a).connected.len(), 1);
+    assert_eq!(stats_of(&a).reconnects, 0);
+    for n in [a, b] {
         n.stop().await;
     }
 }

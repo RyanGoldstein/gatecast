@@ -38,6 +38,7 @@ pub mod control;
 pub mod h3_bridge;
 pub mod exchange;
 pub mod functions;
+pub mod gossip;
 pub mod graphql;
 pub(crate) mod grpc_upstream;
 pub mod replay;

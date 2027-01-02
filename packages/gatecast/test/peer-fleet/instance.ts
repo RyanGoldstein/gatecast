@@ -15,6 +15,8 @@ interface Settings {
   replay?: object;
   leadership?: object;
   redis?: string;
+  /** Gossip (docs/GOSSIP.md): `{ port, seeds }`; the peer transport then needs no `urls`. */
+  gossip?: object;
 }
 
 const settings = JSON.parse(process.argv[2]) as Settings;
@@ -43,6 +45,7 @@ const server = await startServer({
   callbackBaseUrl: `http://127.0.0.1:${settings.port}`,
   // No `cluster`: the peer transport turns it on under the default 'auto' (docs/CLUSTER.md).
   clusterTiming: { intervalMs: 100, leaseMs: 1000 },
+  ...(settings.gossip ? { gossip: { intervalMs: 100, ...settings.gossip } } : {}),
 });
 console.log('listening');
 process.on('SIGTERM', () => {

@@ -296,6 +296,7 @@ impl PubSubFileConfig {
                 cidrs: c.cidrs,
                 queue_messages: c.queue_messages,
                 queue_bytes: c.queue_bytes,
+                gossip: false,
             }).unwrap_or_default(),
         }
     }

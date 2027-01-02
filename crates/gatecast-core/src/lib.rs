@@ -26,6 +26,7 @@ pub mod cors;
 pub mod fanout;
 pub mod frames;
 pub mod glob;
+pub mod gossip;
 pub mod graphql;
 pub mod graphql_ws;
 pub mod session;

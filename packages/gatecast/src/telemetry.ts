@@ -152,6 +152,21 @@ export interface Instruments {
   replayRemoteAnswers: Counter;
   /** Resumes no instance could answer. */
   replayRemoteGaps: Counter;
+  // ── Gossip (docs/GOSSIP.md) ─────────────────────────────
+  /** Gossip datagrams. Attributes: direction (sent|received), kind (ping|ack|ping-req|sync|members|leave). */
+  gossipDatagrams: Counter;
+  /** Gossip datagrams dropped unread. Attributes: reason (network|oversize|malformed|signature|stale|replay). */
+  gossipDropped: Counter;
+  /** Members known, this instance included. Attributes: state (alive|suspect|dead|left). */
+  gossipMembers: UpDownCounter;
+  /** Members that became suspect. */
+  gossipSuspicions: Counter;
+  /** Members declared dead. */
+  gossipDeaths: Counter;
+  /** Suspicions of this instance it refuted. */
+  gossipRefutations: Counter;
+  /** Full interest lists due to a peer, with gossip on. Attributes: outcome (sent|skipped — the peer's view matched). */
+  gossipInterest: Counter;
 
   // ── Request/response over a connection ──────────────────
   rpcRequests: Counter;
@@ -465,6 +480,28 @@ function createInstruments(meter: Meter): Instruments {
     }),
     replayRemoteGaps: meter.createCounter('proxy.replay.remote.gaps', {
       description: 'Resumes no instance could answer',
+    }),
+    // Gossip (docs/GOSSIP.md).
+    gossipDatagrams: meter.createCounter('proxy.cluster.gossip.datagrams', {
+      description: 'Gossip datagrams (direction: sent, received; kind: ping, ack, ping-req, sync, members, leave)',
+    }),
+    gossipDropped: meter.createCounter('proxy.cluster.gossip.dropped', {
+      description: 'Gossip datagrams dropped unread (reason: network, oversize, malformed, signature, stale, replay)',
+    }),
+    gossipMembers: meter.createUpDownCounter('proxy.cluster.gossip.members', {
+      description: 'Gossip members known, this instance included (state: alive, suspect, dead, left)',
+    }),
+    gossipSuspicions: meter.createCounter('proxy.cluster.gossip.suspicions', {
+      description: 'Gossip members that became suspect',
+    }),
+    gossipDeaths: meter.createCounter('proxy.cluster.gossip.deaths', {
+      description: 'Gossip members declared dead',
+    }),
+    gossipRefutations: meter.createCounter('proxy.cluster.gossip.refutations', {
+      description: 'Suspicions of this instance it refuted',
+    }),
+    gossipInterest: meter.createCounter('proxy.cluster.gossip.interest', {
+      description: 'Full interest lists due to a peer with gossip on (outcome: sent, skipped when its view matched)',
     }),
   };
 }

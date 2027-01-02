@@ -282,6 +282,12 @@ impl ClusterRegistry {
         self.heard.insert(tag.to_string(), (base.map(str::to_string), now));
     }
 
+    /// Drop `tag` at once: gossip found it dead, or it left (docs/GOSSIP.md).
+    /// ⇄ TypeScript `ClusterRegistry.forget`.
+    pub fn forget(&mut self, tag: &str) {
+        self.heard.remove(tag);
+    }
+
     /// Drop instances not heard from within the lease of `now`.
     pub fn expire(&mut self, now: u64) {
         self.heard.retain(|_, (_, at)| now.saturating_sub(*at) < self.lease_ms);

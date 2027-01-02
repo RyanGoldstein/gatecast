@@ -61,6 +61,7 @@ fn config_of(v: &Value) -> PeerConfig {
         cidrs: v.get("cidrs").and_then(opt),
         queue_messages: number("queueMessages"),
         queue_bytes: number("queueBytes"),
+        gossip: false,
     }
 }
 
@@ -169,6 +170,7 @@ fn frame_json(frame: &PeerFrame) -> Value {
         PeerFrame::InterestDelta { add, remove } => json!({ "op": "interest", "full": false, "add": add, "remove": remove }),
         PeerFrame::Lost => json!({ "op": "lost" }),
         PeerFrame::Bye => json!({ "op": "bye" }),
+        PeerFrame::Sync => json!({ "op": "sync" }),
         PeerFrame::Unknown => json!({ "op": "unknown" }),
     }
 }
@@ -310,6 +312,7 @@ fn every_constant_agrees_with_typescript_and_none_is_missing() {
         ("REPLAY_ANSWER_TYPE", json!(REPLAY_ANSWER_TYPE)),
         ("REPLAY_REQUEST_HEADER", json!(REPLAY_REQUEST_HEADER)),
         ("REPLAY_REQUEST_WAIT_MS", json!(REPLAY_REQUEST_WAIT_MS)),
+        ("SYNC_FRAME", json!(SYNC_FRAME)),
     ];
     // Compared whole, both ways: a constant added in TypeScript without one here fails as missing.
     assert_eq!(ours.len(), expected.len(), "TypeScript has {:?}", expected.keys().collect::<Vec<_>>());

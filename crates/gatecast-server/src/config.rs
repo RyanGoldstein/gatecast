@@ -119,6 +119,12 @@ pub struct ServerConfig {
     /// `{ intervalMs?, leaseMs? }` (defaults 5000 and 15000; shorter in tests).
     #[serde(default, rename = "clusterTiming")]
     pub cluster_timing: Option<ClusterTimingConfig>,
+    /// Gossip (docs/GOSSIP.md) — gatecast's `gossip`: the cluster's membership
+    /// and failure detection by SWIM over unicast UDP,
+    /// `{ port?, seeds, secret?, cidrs?, intervalMs? }`. Off unless set; it
+    /// needs the cluster (`"cluster": false` with it is refused).
+    #[serde(default)]
+    pub gossip: Option<GossipFileConfig>,
     /// What a connection keeps from its handshake — `connectionMetadata`.
     #[serde(default, rename = "connectionMetadata")]
     pub connection_metadata: ConnectionMetadataConfig,
@@ -149,6 +155,42 @@ pub struct ServerConfig {
 pub struct ClusterTimingConfig {
     pub interval_ms: Option<u64>,
     pub lease_ms: Option<u64>,
+}
+
+/// `gossip` — TypeScript's `GossipConfig`: `seeds` a list or one
+/// comma-separated string.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GossipFileConfig {
+    pub port: Option<u64>,
+    pub seeds: Option<SeedsConfig>,
+    pub secret: Option<String>,
+    pub cidrs: Option<String>,
+    pub interval_ms: Option<u64>,
+}
+
+/// One string (comma-separated) or a list of them.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum SeedsConfig {
+    One(String),
+    List(Vec<String>),
+}
+
+impl GossipFileConfig {
+    pub fn to_config(&self) -> gatecast_core::gossip::GossipConfig {
+        gatecast_core::gossip::GossipConfig {
+            port: self.port,
+            seeds: match &self.seeds {
+                None => Vec::new(),
+                Some(SeedsConfig::One(raw)) => raw.split(',').map(str::to_string).collect(),
+                Some(SeedsConfig::List(list)) => list.clone(),
+            },
+            secret: self.secret.clone(),
+            cidrs: self.cidrs.clone(),
+            interval_ms: self.interval_ms,
+        }
+    }
 }
 
 /// `cluster`: `true`, `false` or `"auto"`, as TypeScript's `boolean | 'auto'`.
@@ -691,6 +733,19 @@ mod tests {
         assert_eq!((timing.interval_ms, timing.lease_ms), (Some(100), Some(300)));
         let err = parse(r#"{"backend":"x","clusterTiming":{"lease":300}}"#).unwrap_err();
         assert!(err.to_string().contains("lease"), "{err}");
+    }
+
+    #[test]
+    fn gossip_takes_seeds_as_a_string_or_a_list_and_nothing_unknown() {
+        let parse = |json: &str| serde_json::from_str::<ServerConfig>(json).map(|c| c.gossip.map(|g| g.to_config()));
+        assert!(parse(r#"{"backend":"x"}"#).unwrap().is_none());
+        let one = parse(r#"{"backend":"x","gossip":{"seeds":"a:1,b","port":7000,"intervalMs":250,"cidrs":"private"}}"#).unwrap().unwrap();
+        assert_eq!(one.seeds, vec!["a:1".to_string(), "b".into()]);
+        assert_eq!((one.port, one.interval_ms, one.cidrs.as_deref()), (Some(7000), Some(250), Some("private")));
+        let list = parse(r#"{"backend":"x","gossip":{"seeds":["a:1","b"]}}"#).unwrap().unwrap();
+        assert_eq!(list.seeds, vec!["a:1".to_string(), "b".into()]);
+        let err = parse(r#"{"backend":"x","gossip":{"seed":"a"}}"#).unwrap_err();
+        assert!(err.to_string().contains("seed"), "{err}");
     }
 
     #[test]

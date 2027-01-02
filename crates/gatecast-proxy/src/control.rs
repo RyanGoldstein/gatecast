@@ -801,7 +801,8 @@ impl ControlPlane {
     /// can reach this one (a transport and a base).
     fn routed_tag(&self) -> Option<&str> {
         let cluster = self.cluster.get()?;
-        (self.pubsub.get().is_some() && cluster.base().is_some()).then(|| cluster.tag())
+        // Reached through the transport or known by gossip (TypeScript `cluster.announced`).
+        ((self.pubsub.get().is_some() || cluster.gossip().is_some()) && cluster.base().is_some()).then(|| cluster.tag())
     }
 
     /// Publish straight to the transport — cluster messages, which never fan out here.

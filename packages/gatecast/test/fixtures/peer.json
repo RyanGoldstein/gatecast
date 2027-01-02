@@ -1535,6 +1535,7 @@
     "REPLAY_ANSWER_MAX_BYTES": 4194304,
     "REPLAY_ANSWER_TYPE": "application/json",
     "REPLAY_REQUEST_HEADER": "gatecast-replay",
-    "REPLAY_REQUEST_WAIT_MS": 1000
+    "REPLAY_REQUEST_WAIT_MS": 1000,
+    "SYNC_FRAME": "{\"op\":\"sync\"}"
   }
 }

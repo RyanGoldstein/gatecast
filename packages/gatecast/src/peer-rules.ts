@@ -57,8 +57,9 @@ export const PEER_CLOSE_DUPLICATE = 4009;
 
 /**
  * How long a peer stays connected without sending anything: each side sends
- * its full interest list every interval, so three missed ones. ⇄ Rust
- * `peer_idle_ms`.
+ * its full interest list every interval (with gossip on, a WebSocket ping
+ * when the peer's view already matches: docs/GOSSIP.md), so three missed
+ * ones. ⇄ Rust `peer_idle_ms`.
  */
 export function peerIdleMs(intervalMs: number): number {
   return intervalMs * 3 + 1_000;
@@ -115,16 +116,17 @@ function isBase(url: string): boolean {
 
 /**
  * Why `config` cannot run, or undefined when it can: a secret of at least 16
- * characters, and a discovery setting (`dns` and/or `urls`), each a plain
- * `http(s)://host[:port]`. ⇄ Rust `peer_config_error`.
+ * characters, and a discovery setting (`dns` and/or `urls`, not needed when
+ * `gossip` finds the others: docs/GOSSIP.md), each a plain
+ * `http(s)://host[:port]`. ⇄ Rust `peer_config_error` (`PeerConfig.gossip`).
  */
-export function peerConfigError(config: PeerConfig | undefined): string | undefined {
+export function peerConfigError(config: PeerConfig | undefined, gossip = false): string | undefined {
   const secret = config?.secret ?? '';
   if (secret.length === 0) return 'pubsub "peer" needs a shared secret (pubsubConfig.peer.secret, PEER_SECRET)';
   if (secret.length < PEER_SECRET_MIN_LENGTH) return `pubsub "peer": the secret must be at least ${PEER_SECRET_MIN_LENGTH} characters`;
   const dns = config?.dns?.trim().replace(/\/+$/, '') ?? '';
   const urls = peerUrls(config?.urls);
-  if (dns.length === 0 && urls.length === 0) {
+  if (dns.length === 0 && urls.length === 0 && !gossip) {
     return 'pubsub "peer" needs a discovery setting: dns (PEER_DNS) and/or urls (PEER_URLS)';
   }
   if (dns.length > 0 && !isBase(dns)) return `pubsub "peer": dns must be http(s)://host[:port], not ${JSON.stringify(dns)}`;
@@ -259,6 +261,8 @@ export type PeerFrame =
   | { op: 'lost' }
   /** The sender is stopping: nothing follows, and nothing it sent was lost. */
   | { op: 'bye' }
+  /** Send me your full interest list: my view of it does not match your gossiped digest (docs/GOSSIP.md). */
+  | { op: 'sync' }
   /** An op this version does not know: ignored, so later versions can add ones. */
   | { op: 'unknown' };
 
@@ -312,6 +316,8 @@ export function decodePeerFrame(text: string): PeerFrame | null {
       return { op: 'lost' };
     case 'bye':
       return { op: 'bye' };
+    case 'sync':
+      return { op: 'sync' };
     default:
       return typeof frame.op === 'string' && frame.op.length > 0 ? { op: 'unknown' } : null;
   }
@@ -346,6 +352,18 @@ export function interestDeltaFrame(add: readonly string[], remove: readonly stri
 export const LOST_FRAME = '{"op":"lost"}';
 /** `{"op":"bye"}`. ⇄ Rust `BYE_FRAME`. */
 export const BYE_FRAME = '{"op":"bye"}';
+/** `{"op":"sync"}`: send me your full interest list (docs/GOSSIP.md). ⇄ Rust `SYNC_FRAME`. */
+export const SYNC_FRAME = '{"op":"sync"}';
+
+/**
+ * Whether to ask a peer for its full interest list, with gossip on: the
+ * digest it gossips has not matched this instance's view of its list for
+ * `mismatches` intervals in a row — two, so a delta still crossing does not
+ * trigger one. ⇄ Rust `peer_wants_sync`.
+ */
+export function peerWantsSync(mismatches: number): boolean {
+  return mismatches >= 2;
+}
 
 /**
  * A full interest list as frames of at most `maxBytes` each (one round,

@@ -205,7 +205,7 @@ export {
   PEER_PATH, PEER_SUBPROTOCOL, PEER_HANDSHAKE_MS, PEER_RESOLVE_INTERVAL_MS, PEER_BACKOFF_MIN_MS, PEER_BACKOFF_MAX_MS,
   PEER_QUEUE_MESSAGES, PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_HIGH_WATER_BYTES, PEER_MAX_FRAME_BYTES,
   INTEREST_PART_MAX_BYTES, PEER_SECRET_MIN_LENGTH, PEER_CLOSE_UNAUTHORIZED, PEER_CLOSE_SELF, PEER_CLOSE_DUPLICATE,
-  LOST_FRAME, BYE_FRAME, REPLAY_REQUEST_WAIT_MS, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, REPLAY_ANSWER_TYPE,
+  LOST_FRAME, BYE_FRAME, SYNC_FRAME, peerWantsSync, REPLAY_REQUEST_WAIT_MS, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, REPLAY_ANSWER_TYPE,
   peerIdleMs, peerUrls, peerConfigError, dnsTargets, dnsHost, peerEndpoint, peerBackoffMs, peerNetworkAllowed, peerListenError,
   isPeerTag, peerProof, verifyPeerProof, decodePeerFrame, challengeFrame, authFrame, acceptFrame, msgFrame, interestDeltaFrame,
   interestFrames, interestKey, peerRecorded, InterestTable, peerRecipients, keepConnection,
@@ -215,6 +215,21 @@ export type { PeerConfig, PeerFrame } from './peer-rules.js';
 export { PeerTransport } from './peer.js';
 export type { PeerStats, PeerListen, PeerHost, PeerLookup } from './peer.js';
 export { interestPatterns, onInterestChange } from './interest.js';
+// Gossip: the cluster's membership by SWIM over UDP (docs/GOSSIP.md)
+export {
+  GOSSIP_MAGIC, GOSSIP_HEADER_BYTES, GOSSIP_MAX_BYTES, GOSSIP_DEFAULT_PORT, GOSSIP_INTERVAL_MS, GOSSIP_INDIRECT_PROBES,
+  GOSSIP_SUSPICION_MULT, GOSSIP_RETRANSMIT_MULT, GOSSIP_WINDOW_MS, GOSSIP_REPLAY_WINDOW, GOSSIP_SENDERS_MAX, GOSSIP_SYNC_EVERY,
+  GOSSIP_DEAD_KEEP_PERIODS, GOSSIP_RESOLVE_PERIODS, GOSSIP_SECRET_MIN_LENGTH, GOSSIP_RECORDS_MAX,
+  gossipSeeds, gossipConfigError, resolveGossip, gossipScale, gossipSuspicionMs, gossipRetransmits, interestHash,
+  encodeGossipBody, decodeGossipBody, encodeGossip, decodeGossip, gossipSize, gossipOverrides, isIpv4, isGossipAddr,
+  GossipReplayGuard, GossipInbox, GossipRandom, GossipMachine,
+} from './gossip-rules.js';
+export type {
+  GossipConfig, GossipSettings, GossipDefaults, MemberState, MemberRecord, GossipKind, GossipBody, GossipReject, GossipOut,
+  GossipEvent, GossipMachineOptions,
+} from './gossip-rules.js';
+export { Gossip } from './gossip.js';
+export type { GossipPeer, GossipLookup, GossipOptions, GossipStats } from './gossip.js';
 export type { Leadership, LeaderChange, TopicLeader, LeadershipMode, TopicStateValue, SetStateResult } from './leadership.js';
 export type { Cluster } from './cluster.js';
 export {

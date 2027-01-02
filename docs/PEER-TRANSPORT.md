@@ -2,7 +2,7 @@
 
 Instances of one gateway connect to each other directly and carry pub-sub messages between themselves, with no broker: no Redis, NATS or Kafka to run. With the cluster on (docs/CLUSTER.md), topic leadership, the topic state (docs/LEADERSHIP.md) and replay across instances (docs/REPLAY.md) work over it too. Both runtimes implement this page; `test/fixtures/peer.json` holds their rules to each other and `test/cross-runtime/peer.parity.test.ts` runs a mixed TypeScript and Rust fleet on it.
 
-It is meant for **tens of instances**: every instance keeps one connection to every other (a full mesh, n × (n − 1) / 2 connections), and a message a subscriber elsewhere wants crosses the network once per instance that wants it. For hundreds of instances, use a broker.
+It is meant for **tens of instances, up to about a hundred with gossip**: every instance keeps one connection to every other (a full mesh, n × (n − 1) / 2 connections), and a message a subscriber elsewhere wants crosses the network once per instance that wants it. With gossip (docs/GOSSIP.md) finding the instances and carrying interest digests, the per-interval traffic no longer grows with the square of the fleet, but the connections stay a full mesh (see Limits). For more, use a broker.
 
 ## Turning it on
 
@@ -25,7 +25,7 @@ Only by name — it is never picked automatically, whatever is configured:
 | `queueMessages` | `PEER_QUEUE_MESSAGES` | `10000` | One peer's outbound queue, in messages. |
 | `queueBytes` | `PEER_QUEUE_BYTES` | 16 MiB | One peer's outbound queue, in bytes. |
 
-At least one of `dns` and `urls` is required; each must be a plain `http(s)://host[:port]`. A configuration that cannot run fails startup (`startServer` throws; `gatecast-server` exits 2), never the first message.
+At least one of `dns` and `urls` is required — unless gossip is on (docs/GOSSIP.md), which finds the others; each must be a plain `http(s)://host[:port]`. A configuration that cannot run fails startup (`startServer` throws; `gatecast-server` exits 2), never the first message.
 
 ```ts
 await startServer({
@@ -45,6 +45,7 @@ The peer transport may be named beside others (a route's `pubsub`), like any tra
 - **`urls`**: dialed as given.
 - **`dns`**: resolved at start and every `resolveIntervalMs`; a new address is dialed, and an address gone from the answer is no longer dialed (its connection, if any, stays until it closes). Addresses are sorted and unique (IPv6 bracketed).
 - **The cluster's `hello`** (docs/CLUSTER.md): an instance that receives a `hello` over a peer connection also dials the `base` it names, and keeps doing so while the `hello`s keep coming (the cluster lease, 15 seconds). So when only one of two instances names the other, both ends can restore the connection after it drops. `hello`s are not forwarded: discovery is not transitive, and every pair must be named by at least one of its two ends (a `dns` name covering every instance does that).
+- **Gossip** (docs/GOSSIP.md), when configured: every live member's `callbackBaseUrl` is dialed, for as long as gossip keeps naming it (the same lease as a `hello`). Gossip spreads membership, so one seed is enough and every pair is found; with gossip on the cluster sends no `hello`s.
 
 An instance that finds itself (by its tag, at the handshake) closes the connection (`4000`) and never dials that address again.
 
@@ -54,7 +55,7 @@ A peer connects with a WebSocket upgrade, subprotocol `gatecast.peer.v1`, to `{p
 
 - **Both ends may dial.** When two authenticated connections to one peer exist, the one dialed by the instance with the smaller tag is kept and the other closed (`4009`); both ends choose the same (`keepConnection` / `keep_connection`). Two dialed by the same end (it reached the peer under two addresses) keep the older.
 - **Reconnects** back off from 100 ms, doubling to 5 seconds, with jitter (between half and all of the wait); a connection that worked resets it.
-- **Idle:** each end sends its full interest list every cluster interval (5 seconds, or `clusterTiming.intervalMs`); a connection that hears nothing for three intervals plus a second is closed and dialed again.
+- **Idle:** each end sends its full interest list every cluster interval (5 seconds, or `clusterTiming.intervalMs`) — with gossip on, a WebSocket ping instead — and a connection that hears nothing (a ping included) for three intervals plus a second is closed and dialed again.
 - **A peer not connected for 30 seconds** is forgotten: its queue and interest go.
 - **TLS:** an `https` base is dialed as `wss`. TypeScript checks the certificate against Node's CAs; Rust against the webpki roots.
 
@@ -70,7 +71,7 @@ Nobody outside the fleet can join it, inject messages, or send `$gatecast.cluste
   3. the listener checks it and answers `{ "op": "accept", "from": <tag>, "sig": <proof> }`, which the dialer checks in turn.
 
   A proof is HMAC-SHA256 with the secret over `gatecast-peer/1\n<kind>\n<from>\n<to>\n<nonceA>\n<nonceB>` (kind `auth` or `accept`), base64url without padding. Each side's proof covers both nonces, so a recorded handshake cannot be replayed. A wrong proof closes the connection with `4401` and counts a refusal; nothing else is read before the handshake completes (frames that arrive early are buffered, then dropped if it fails).
-- **After the handshake** only `msg`, `interest`, `lost` and `bye` frames are read. A `msg` on a topic under `$gatecast.` other than `$gatecast.cluster` is dropped.
+- **After the handshake** only `msg`, `interest`, `sync`, `lost` and `bye` frames are read. A `msg` on a topic under `$gatecast.` other than `$gatecast.cluster` is dropped.
 - The secret never crosses the wire; the nonces are random (at least 16 characters).
 
 ## What crosses a connection
@@ -83,6 +84,7 @@ Every frame is one JSON object in a text WebSocket message, at most 16 MiB.
 | `{ "op": "msg", "topic", "message" }` | a published message, exactly as published: its `id` (docs/REPLAY.md) and every other field intact | `frames`, `built` |
 | `{ "op": "interest", "full": true, "round", "part", "parts", "patterns": [...] }` | the sender's full interest list, in parts of at most 60,000 bytes | `interestFrames`, `interestTable` |
 | `{ "op": "interest", "add": [...], "remove": [...] }` | a change to it | `frames`, `interestTable` |
+| `{ "op": "sync" }` | send me your full interest list now (with gossip on: this end's view of the receiver's list has not matched its gossiped digest for two intervals; docs/GOSSIP.md) | `test/fixtures/gossip.json` `peer` |
 | `{ "op": "lost" }` | the sender dropped messages meant for this peer (below) | `frames` |
 | `{ "op": "bye" }` | an orderly stop: nothing was lost | `frames` |
 
@@ -91,6 +93,8 @@ An unknown `op` is ignored (later versions may add frames); a frame that is not 
 ## Interest: who gets what
 
 Each instance tells every peer the topics and patterns its subscribers hold (a client's subscription, a topic handler's pattern): at once when one is added or removed (a delta), and in full every interval (which repairs anything missed). A full list arriving in parts applies only once every part of its round has arrived; a newer round replaces an incomplete one.
+
+**With gossip on** (docs/GOSSIP.md), the full list is not sent every interval. Each instance's gossip record carries its list's version and digest; a peer whose view of that list does not match the digest for two intervals in a row sends `sync`, and the full list comes back at once. A new connection still starts with the full list. So a mismatch always converges, and a quiet fleet sends no lists at all.
 
 A publish goes:
 
@@ -126,11 +130,13 @@ OpenTelemetry instruments, the same name, unit and attributes in both runtimes (
 | `proxy.replay.remote.answers` | Counter | `direction`: `sent`, `received` | answers |
 | `proxy.replay.remote.gaps` | Counter | — | resumes no instance could answer |
 
+With gossip on, `proxy.cluster.gossip.interest` (`outcome`: `sent`, `skipped`) counts the full lists sent and those spared (docs/GOSSIP.md).
+
 ## Limits
 
-- **Tens of instances.** A full mesh: each instance holds a connection, a queue and an interest table per other instance, and sends its full interest list to each every interval.
+- **Tens of instances; about a hundred with gossip.** A full mesh: each instance holds a connection, a queue and an interest table per other instance. Without gossip it also sends its full interest list to each every interval, and the cluster's `hello`s cross every connection every interval: the per-interval traffic grows with the square of the fleet. Gossip (docs/GOSSIP.md) removes both — membership costs a few datagrams per instance per period, and a full list goes only to a peer whose view does not match — so the ceiling becomes the mesh itself: n − 1 connections, queues and tables per instance, and (below) every recorded message crossing every connection. The connections stay a full mesh on purpose: recorded messages go everywhere so that any instance can answer a resume.
 - **Recorded messages go everywhere.** On a topic replay records, every message reaches every instance whether it has subscribers or not (that is what keeps replay whole). Use `ephemeral` for high-rate traffic nobody resumes (docs/REPLAY.md).
 - **At-most-once.** A message dropped from a queue, or in flight on a lost connection, is not sent again; subscribers resuming with replay get it from another instance, or a gap.
-- **Discovery is what you give it:** `dns` and `urls`, plus the `hello`s from connected peers, never forwarded. Two instances neither of which names the other stay apart (with `urls`, list every instance on each; with `dns`, one name covers all).
+- **Discovery is what you give it:** `dns` and `urls`, plus the `hello`s from connected peers, never forwarded. Two instances neither of which names the other stay apart (with `urls`, list every instance on each; with `dns`, one name covers all). With gossip, one seed is enough: membership spreads.
 - **One secret per fleet.** Rotating it means a restart of every instance; instances with different secrets refuse each other.
 - **Not in the native transport engine.** TypeScript always runs the peer transport itself, whatever `engine.pubsub` says.

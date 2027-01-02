@@ -1,6 +1,6 @@
 # The cluster
 
-Instances of one gateway know each other: each announces itself over the pub-sub transport, keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Topic leadership and the topic state (docs/LEADERSHIP.md) and large frames fetched by GET (docs/BY-REFERENCE.md) build on it. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
+Instances of one gateway know each other: each announces itself over the pub-sub transport (or, with gossip, finds the others over UDP — docs/GOSSIP.md), keeps a registry of where the others are reached, and forwards a **pod-addressed** control URL to the instance it names. So a URL handed out by one pod can be posted to any pod — through a load balancer, say — and still reach the connection it is for. Topic leadership and the topic state (docs/LEADERSHIP.md) and large frames fetched by GET (docs/BY-REFERENCE.md) build on it. Both runtimes implement this page; `test/fixtures/cluster.json` holds their rules to each other and `test/cross-runtime/cluster.parity.test.ts` holds a mixed fleet to it.
 
 ## When it runs
 
@@ -8,9 +8,9 @@ Only when something needs it: a deployment that uses none of its features sends 
 
 | `cluster` | The cluster |
 |---|---|
-| `'auto'` (default) | on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md), presence and frames fetched by reference (`messaging.byReference`, docs/BY-REFERENCE.md); and when the **peer transport** is selected (`transportNeedsCluster` / `transport_needs_cluster`, docs/PEER-TRANSPORT.md): its instances are already connected, so the cluster costs no broker traffic, and it gives the peers discovery by `hello` and replay across instances. `cluster: false` still turns it off. |
+| `'auto'` (default) | on when gossip is configured (docs/GOSSIP.md); on when a route uses a feature that needs it (`clusterNeeded` / `cluster_needed`): topic leadership (`leadership`, docs/LEADERSHIP.md), presence and frames fetched by reference (`messaging.byReference`, docs/BY-REFERENCE.md); and when the **peer transport** is selected (`transportNeedsCluster` / `transport_needs_cluster`, docs/PEER-TRANSPORT.md): its instances are already connected, so the cluster costs no broker traffic, and it gives the peers discovery by `hello` and replay across instances. `cluster: false` still turns it off. |
 | `true` | on |
-| `false` | off; a route with `leadership` then refuses to start; one with `messaging.byReference` runs, with plain message URLs (a ref is then fetched only from the pod that keeps it) |
+| `false` | off; gossip then refuses to start (docs/GOSSIP.md); a route with `leadership` then refuses to start; one with `messaging.byReference` runs, with plain message URLs (a ref is then fetched only from the pod that keeps it) |
 
 **Off:** no `hello`, no Redis lease, no `$gatecast.cluster` subscription on a directed transport, and callback URLs keep their plain form. A pod-addressed URL naming this instance is still served here; one naming any other instance answers 404. Topics under `$gatecast.` are reserved either way. `gatecast-server` run from the deprecated environment has no setting: `'auto'`.
 
@@ -21,8 +21,11 @@ Only when something needs it: a deployment that uses none of its features sends 
 | a transport and `callbackBaseUrl` | yes | yes | pod-addressed |
 | a transport, no `callbackBaseUrl` | yes, without an address | no | as before |
 | no transport | no | only through a Redis lease (below) | as before |
+| gossip and `callbackBaseUrl`, with or without a transport | by gossip, not `hello` | yes | pod-addressed |
 
 ## Announcing: `hello` on `$gatecast.cluster`
+
+*With gossip on (docs/GOSSIP.md) there are no `hello`s: gossip feeds the registry instead — every live member, every period; a dead or departed one is removed at once — and the Redis lease below stays. Membership then costs a few datagrams per instance per period, whatever the fleet's size, rather than a `hello` from every instance to every other.*
 
 Every 5 seconds (and once at start) an instance publishes `{ "op": "hello", "from": "<tag>", "base": "<callbackBaseUrl>" }` on the transport, on the reserved topic `$gatecast.cluster`. The others record it; one not heard from for **15 seconds** is dropped.
 
@@ -76,5 +79,6 @@ The instance named by the tag serves it as `{prefix}/callback/{connectionId}/{si
 | Whether it runs | `cluster-route.ts`: `ClusterSetting`, `clusterNeeded`, `clusterEnabled` | `gatecast_core::cluster`: `ClusterSetting`, `cluster_needed`, `cluster_enabled` |
 | Rules (pure, held to the fixture) | `cluster-route.ts`: `instanceTag`, `isReservedTopic`, `parseRoutedPath`, `routeDecision`, `decodeCluster`, `helloMessage`, `ClusterRegistry` | `gatecast_core::cluster`: `instance_tag`, `is_reserved_topic`, `parse_routed_path`, `route_decision`, `decode_cluster`, `hello_message`, `ClusterRegistry` |
 | Runtime | `cluster.ts`: `Cluster` (`getCluster()`) | `gatecast_proxy::cluster::Cluster`; `ControlPlane::enable_cluster`, `ControlPlane::cluster`; `gatecast_proxy::cluster_base` |
+| Gossip (docs/GOSSIP.md) | `gossip-rules.ts`, `gossip.ts`: `Gossip`; `Cluster.gossip`, `bindGossip()`, `announced` | `gatecast_core::gossip`, `gatecast_proxy::gossip::Gossip`; `Cluster::{enable_gossip, gossip, announced}` |
 
-A Rust embedder that attaches a transport itself (rather than running `gatecast-server`) decides with `cluster_enabled(setting, routes)`, and when it is on calls `ControlPlane::enable_cluster(base, redis)` and `Cluster::start()` once the transport has started; `gatecast-server` does all three. Without `enable_cluster` the cluster is off.
+A Rust embedder that attaches a transport itself (rather than running `gatecast-server`) decides with `cluster_enabled(setting, routes)`, and when it is on calls `ControlPlane::enable_cluster(base, redis)` and `Cluster::start()` once the transport has started; `gatecast-server` does all three. Without `enable_cluster` the cluster is off. For gossip, it calls `Cluster::enable_gossip(settings)` (which binds the socket) between the two.

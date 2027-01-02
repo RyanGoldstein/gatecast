@@ -15,6 +15,8 @@ import {
 } from './cluster-route.js';
 import { buildCallbackUrl } from './connections.js';
 import { debug } from './debug.js';
+import { Gossip, type GossipPeer } from './gossip.js';
+import type { GossipSettings } from './gossip-rules.js';
 import { logError, logPrefix, logWarn } from './log.js';
 import type { PubSubRuntime } from './pubsub/registry.js';
 import type { SubscriberRef } from './pubsub/types.js';
@@ -64,6 +66,13 @@ export interface ClusterOptions {
   intervalMs?: number;
   /** How long an instance lasts unheard, and its lease (default `LEASE_MS`). */
   leaseMs?: number;
+  /**
+   * Gossip (docs/GOSSIP.md), checked: membership by SWIM over UDP instead of
+   * the transport's `hello`. The Redis lease stays.
+   */
+  gossip?: GossipSettings;
+  /** The peer transport, when it runs: gossip tells it members and interest digests. */
+  peer?: GossipPeer;
 }
 
 /** Handlers for cluster messages other than `hello` (later steps add them). */
@@ -79,11 +88,16 @@ export class Cluster {
   private connecting: Promise<RedisLike | undefined> | undefined;
   private redisDownUntil = 0;
   private readonly listeners: ClusterListener[] = [];
+  /** Gossip (docs/GOSSIP.md), when configured. */
+  readonly gossip: Gossip | undefined;
 
   constructor(private readonly options: ClusterOptions) {
     this.tag = instanceTag(options.instanceId);
     this.connectionId = `cluster:${options.instanceId}`;
     this.registry = new ClusterRegistry(this.tag, options.base, this.leaseMs);
+    this.gossip = options.gossip
+      ? new Gossip({ tag: this.tag, base: options.base, settings: options.gossip, registry: this.registry, peer: options.peer })
+      : undefined;
   }
 
   /** How often this instance announces itself. */
@@ -147,6 +161,19 @@ export class Cluster {
     };
   }
 
+  /** Bind gossip's socket, before `start` (so a port in use fails startup). */
+  async bindGossip(): Promise<void> {
+    await this.gossip?.bind();
+  }
+
+  /**
+   * Other instances hear of this one: over the transport (`hello`), or by
+   * gossip — then with no transport at all.
+   */
+  get announced(): boolean {
+    return this.gossip !== undefined || this.active;
+  }
+
   /** Called once the transport has started. */
   async start(): Promise<void> {
     const pubsub = this.options.pubsub;
@@ -155,6 +182,7 @@ export class Cluster {
       if (ref) await pubsub.subscribed(CLUSTER_TOPIC, ref);
       else logWarn(`${logPrefix()}: cluster: a directed transport needs callbackBaseUrl to reach this instance; other instances will not hear from it`);
     }
+    await this.gossip?.start();
     await this.announce();
     this.timer = setInterval(() => { void this.announce(); }, this.intervalMs);
     this.timer.unref?.();
@@ -163,6 +191,7 @@ export class Cluster {
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+    await this.gossip?.stop();
     const ref = this.subscriberRef();
     if (this.active && this.options.pubsub?.directed && ref) await this.options.pubsub.unsubscribed(CLUSTER_TOPIC, ref).catch(() => {});
     const client = this.redis;
@@ -227,10 +256,10 @@ export class Cluster {
     }
   }
 
-  /** `hello`, the lease, and forgetting the silent. */
+  /** `hello` (not with gossip, which announces instead), the lease, and forgetting the silent. */
   private async announce(): Promise<void> {
     this.registry.expire(Date.now());
-    await this.send(helloMessage(this.tag, this.options.base));
+    if (!this.gossip) await this.send(helloMessage(this.tag, this.options.base));
     // Every instance keeps a lease, with its address or none: leadership
     // reaps the members of an instance whose lease is gone.
     if (this.options.redis) {

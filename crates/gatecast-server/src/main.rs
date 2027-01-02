@@ -99,6 +99,17 @@
 //!   PEER_QUEUE_BYTES     per-peer queue bound in bytes (16 MiB)
 //!
 //! Peers connect to `{CONTROL_PREFIX}/peer` on the listener hosting `callback`.
+//!
+//! Gossip (docs/GOSSIP.md) — the cluster's membership and failure detection by
+//! SWIM over unicast UDP. Off unless one of these is set; it turns the cluster
+//! on. Open the UDP port between instances (multicast is not needed):
+//!
+//!   GOSSIP_SEEDS         required — comma-separated host[:port]: a DNS name
+//!                        resolving to every instance, or a few instances
+//!   GOSSIP_PORT          the UDP port (7946; 0 picks a free one)
+//!   GOSSIP_SECRET        the fleet secret, at least 16 characters (default PEER_SECRET)
+//!   GOSSIP_CIDRS         networks datagrams are accepted from (default INTERNAL_CIDRS)
+//!   GOSSIP_INTERVAL_MS   the protocol period (1000)
 
 mod config;
 mod telemetry;
@@ -835,10 +846,21 @@ async fn run() {
     if let Ok(pubsub) = &pubsub {
         attach_replay(config.control.as_ref(), policy_routes(&config), &pubsub.redis);
     }
+    let gossip = resolve_gossip(
+        env_gossip_config(),
+        gatecast_core::cluster::ClusterSetting::Auto,
+        pubsub.as_ref().ok().and_then(|c| c.peer.secret.clone()),
+        &config.internal_cidrs,
+    );
+    let pubsub = pubsub.map(|mut c| {
+        c.peer.gossip = gossip.is_some();
+        c
+    });
     let cluster_redis = pubsub.as_ref().ok().map(|c| c.redis.clone());
     let transport = attach_transport(config.control.as_ref(), pubsub.and_then(|c| gatecast_proxy::pubsub::build(&c)));
-    // The deprecated environment has no setting: the cluster runs only when a route needs it.
-    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, transport.as_ref().map(|(t, _)| t.name()), None, cluster_redis.as_ref());
+    // The deprecated environment has no setting: the cluster runs only when a route (or gossip) needs it.
+    let cluster = enable_cluster(&config, gatecast_core::cluster::ClusterSetting::Auto, transport.as_ref().map(|(t, _)| t.name()), None, cluster_redis.as_ref(), gossip.is_some());
+    enable_gossip(cluster.as_ref(), gossip).await;
     let leadership = enable_leadership(&config, cluster.as_ref(), cluster_redis.as_ref());
     let presence = enable_presence(&config, cluster.as_ref());
     log_policy_summary(&config, port, transport.is_some());
@@ -1390,7 +1412,14 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
 
     proxy.callback_base_url = config.callback_base_url.clone();
     proxy.connection_headers = config.connection_metadata.headers.iter().map(|h| h.to_ascii_lowercase()).collect();
-    let pubsub = config.pubsub.unwrap_or_default().into_config();
+    let mut pubsub = config.pubsub.unwrap_or_default().into_config();
+    let gossip = resolve_gossip(
+        Ok(config.gossip.as_ref().map(config::GossipFileConfig::to_config)),
+        config.cluster,
+        pubsub.peer.secret.clone(),
+        &proxy.internal_cidrs,
+    );
+    pubsub.peer.gossip = gossip.is_some();
     if rate_limits.is_some() || !route_rate.is_empty() {
         let (limiter, store) = rate_limits.unwrap_or((None, gatecast_core::rate_limit::Store::Local));
         let merged = match limiter {
@@ -1415,7 +1444,8 @@ async fn serve_from_config(config: config::ServerConfig) -> () {
     }
     attach_replay(proxy.control.as_ref(), policy_routes(&proxy), &pubsub.redis);
     let transport = attach_transport(proxy.control.as_ref(), gatecast_proxy::pubsub::build(&pubsub));
-    let cluster = enable_cluster(&proxy, config.cluster, transport.as_ref().map(|(t, _)| t.name()), config.cluster_timing.as_ref(), Some(&pubsub.redis));
+    let cluster = enable_cluster(&proxy, config.cluster, transport.as_ref().map(|(t, _)| t.name()), config.cluster_timing.as_ref(), Some(&pubsub.redis), gossip.is_some());
+    enable_gossip(cluster.as_ref(), gossip).await;
     let leadership = enable_leadership(&proxy, cluster.as_ref(), Some(&pubsub.redis));
     let presence = enable_presence(&proxy, cluster.as_ref());
     log_policy_summary(&proxy, config.port, transport.is_some());
@@ -1604,19 +1634,88 @@ fn attach_transport(
     Some((transport, ctx))
 }
 
-/// Join the cluster (docs/CLUSTER.md): announce over the transport, forward
-/// pod-addressed URLs — only when the setting, or a route, needs it.
-/// Routable only with `callback_base_url`.
+/// Gossip (docs/GOSSIP.md), checked — with the peer transport's secret and
+/// the internal networks as its defaults. It needs the cluster: with it off,
+/// or anything wrong, this refuses to start (exit 2).
+fn resolve_gossip(
+    config: Result<Option<gatecast_core::gossip::GossipConfig>, String>,
+    cluster: gatecast_core::cluster::ClusterSetting,
+    peer_secret: Option<String>,
+    internal_cidrs: &[String],
+) -> Option<gatecast_core::gossip::GossipSettings> {
+    let config = match config {
+        Ok(config) => config?,
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    };
+    if cluster == gatecast_core::cluster::ClusterSetting::Off {
+        gatecast_core::dp_error!("gatecast-server: invalid configuration — gossip needs the cluster (docs/GOSSIP.md): remove \"cluster\": false");
+        std::process::exit(2);
+    }
+    let defaults = gatecast_core::gossip::GossipDefaults { secret: peer_secret, cidrs: internal_cidrs.to_vec() };
+    match gatecast_core::gossip::resolve_gossip(&config, &defaults) {
+        Ok(settings) => Some(settings),
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: invalid configuration — {why}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Bind gossip's socket now, so a port in use fails startup (exit 2); it
+/// joins when the cluster starts.
+async fn enable_gossip(
+    cluster: Option<&std::sync::Arc<gatecast_proxy::cluster::Cluster>>,
+    settings: Option<gatecast_core::gossip::GossipSettings>,
+) {
+    let Some(settings) = settings else { return };
+    let Some(cluster) = cluster else {
+        gatecast_core::dp_info!("gatecast-server:   gossip ignored — no control endpoints, so no cluster");
+        return;
+    };
+    let seeds = settings.seeds.join(", ");
+    match cluster.enable_gossip(settings).await {
+        Ok(port) => gatecast_core::dp_info!("gatecast-server:   gossip: udp/{port}, seeds {seeds}"),
+        Err(why) => {
+            gatecast_core::dp_error!("gatecast-server: {why}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// `GOSSIP_*`: `None` when none is set.
+fn env_gossip_config() -> Result<Option<gatecast_core::gossip::GossipConfig>, String> {
+    const NAMES: [&str; 5] = ["GOSSIP_PORT", "GOSSIP_SEEDS", "GOSSIP_SECRET", "GOSSIP_CIDRS", "GOSSIP_INTERVAL_MS"];
+    if NAMES.iter().all(|name| env(name).is_none()) {
+        return Ok(None);
+    }
+    let number = |name: &str| env(name).map(|v| v.trim().parse::<u64>().map_err(|_| format!("{name} must be a whole number"))).transpose();
+    Ok(Some(gatecast_core::gossip::GossipConfig {
+        port: number("GOSSIP_PORT")?,
+        seeds: env("GOSSIP_SEEDS").map(|raw| raw.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        secret: env("GOSSIP_SECRET"),
+        cidrs: env("GOSSIP_CIDRS"),
+        interval_ms: number("GOSSIP_INTERVAL_MS")?,
+    }))
+}
+
+/// Join the cluster (docs/CLUSTER.md): announce over the transport (or by
+/// gossip), forward pod-addressed URLs — only when the setting, a route, or
+/// gossip needs it. Routable only with `callback_base_url`.
 fn enable_cluster(
     config: &gatecast_proxy::ProxyConfig,
     setting: gatecast_core::cluster::ClusterSetting,
     transport: Option<&str>,
     timing: Option<&config::ClusterTimingConfig>,
     redis: Option<&gatecast_proxy::pubsub::RedisConfig>,
+    gossip: bool,
 ) -> Option<std::sync::Arc<gatecast_proxy::cluster::Cluster>> {
     let control = config.control.as_ref()?;
-    // ⚠ The peer transport turns the cluster on under Auto (docs/CLUSTER.md); Off still wins.
-    if !gatecast_core::cluster::cluster_enabled_with(setting, policy_routes(config), transport) {
+    // ⚠ The peer transport turns the cluster on under Auto (docs/CLUSTER.md), and
+    // so does gossip (docs/GOSSIP.md); Off still wins (gossip with Off is refused).
+    if !(gatecast_core::cluster::cluster_enabled_with(setting, policy_routes(config), transport) || gossip) {
         return None;
     }
     let base = gatecast_proxy::cluster_base(config);
@@ -1841,6 +1940,7 @@ fn env_pubsub_config() -> Result<gatecast_proxy::pubsub::PubSubConfig, String> {
             cidrs: env("PEER_CIDRS"),
             queue_messages: number("PEER_QUEUE_MESSAGES")?,
             queue_bytes: number("PEER_QUEUE_BYTES")?,
+            gossip: false,
         },
     })
 }

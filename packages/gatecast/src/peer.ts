@@ -5,8 +5,8 @@
  * Every instance listens at `{callbackPrefix}/peer` on the surface hosting
  * `callback` (a WebSocket, subprotocol `gatecast.peer.v1`) and dials the
  * others, found from `urls`, a DNS name re-resolved every
- * `resolveIntervalMs`, and the cluster's `hello`s. One connection per pair
- * carries messages.
+ * `resolveIntervalMs`, the cluster's `hello`s, and gossip's members
+ * (docs/GOSSIP.md). One connection per pair carries messages.
  *
  * ⚠ The secret proves both ends: the listener challenges, the dialer answers
  * with an HMAC over both nonces and both tags, and the listener answers back.
@@ -30,15 +30,17 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { expandRules, parseRules } from './auth/net.js';
 import { CLUSTER_TOPIC, HELLO_INTERVAL_MS, LEASE_MS, decodeCluster, instanceTag, isReservedTopic } from './cluster-route.js';
 import { debug } from './debug.js';
+import type { GossipPeer } from './gossip.js';
+import { interestHash } from './gossip-rules.js';
 import { interestPatterns, onInterestChange } from './interest.js';
 import { logInfo, logPrefix } from './log.js';
 import {
   BYE_FRAME, INTEREST_PART_MAX_BYTES, InterestTable, LOST_FRAME, PEER_CLOSE_DUPLICATE, PEER_CLOSE_SELF,
   PEER_CLOSE_UNAUTHORIZED, PEER_HANDSHAKE_MS, PEER_HIGH_WATER_BYTES, PEER_MAX_FRAME_BYTES, PEER_PATH,
-  PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_QUEUE_MESSAGES, PEER_RESOLVE_INTERVAL_MS, PEER_SUBPROTOCOL,
+  PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_QUEUE_MESSAGES, PEER_RESOLVE_INTERVAL_MS, PEER_SUBPROTOCOL, SYNC_FRAME,
   acceptFrame, authFrame, challengeFrame, decodePeerFrame, dnsHost, dnsTargets, interestDeltaFrame, interestFrames,
   keepConnection, msgFrame, peerBackoffMs, peerConfigError, peerEndpoint, peerIdleMs, peerListenError,
-  peerNetworkAllowed, peerRecipients, peerUrls, verifyPeerProof, type PeerConfig,
+  peerNetworkAllowed, peerRecipients, peerUrls, peerWantsSync, verifyPeerProof, type PeerConfig,
 } from './peer-rules.js';
 import type { PubSubPlugin, PubSubPluginContext } from './pubsub/types.js';
 import { noteReplayHole } from './replay.js';
@@ -78,6 +80,8 @@ export interface PeerStats {
   refusedNetwork: number;
   refusedUnauthorized: number;
   reconnects: number;
+  /** `sync` frames sent: full lists asked for, a view not matching a gossiped digest (docs/GOSSIP.md). */
+  syncs: number;
   /** Entries in the table of peers' interest. */
   interest: number;
   /** This instance's own interest, sorted. */
@@ -92,12 +96,14 @@ export interface PeerHost {
   interest?: { patterns(): string[]; onChange(listener: (pattern: string, wanted: boolean) => void): () => void };
   /** Replay memory may have missed messages (default: `noteReplayHole`). */
   noteHole?: () => void;
+  /** Gossip finds the others (docs/GOSSIP.md): `dns` and `urls` become optional. */
+  gossip?: boolean;
 }
 
 interface Target {
   fromUrls: boolean;
   fromDns: boolean;
-  /** When a `hello` last named it. */
+  /** When a `hello` (or gossip) last named it. */
   helloAt?: number;
   /** The tag found there. */
   tag?: string;
@@ -255,7 +261,7 @@ class Inbox {
 type Dialed = 'self' | 'ran' | 'failed';
 
 /** The `peer` transport. ⇄ Rust `PeerTransport`. */
-export class PeerTransport {
+export class PeerTransport implements GossipPeer {
   private readonly secret: string;
   private readonly urls: string[];
   private readonly dns: string | undefined;
@@ -278,6 +284,14 @@ export class PeerTransport {
   private readonly table = new InterestTable();
   private readonly local = new Set<string>();
   private round = 0;
+  /** One more for every change to `local`: the version gossip carries (docs/GOSSIP.md). */
+  private localVersion = 0;
+  /** Gossip carries interest digests: a full list only goes to a peer whose view does not match. */
+  private gossip = false;
+  /** What each peer gossips of its interest list. */
+  private readonly digests = new Map<string, { version: number; hash: string | undefined }>();
+  /** Intervals in a row a peer's digest has not matched this instance's view of it. */
+  private readonly mismatches = new Map<string, number>();
   /** Bases that turned out to be this instance: never dialed again. */
   private readonly selfBases = new Set<string>();
   private readonly wss: WebSocketServer;
@@ -289,12 +303,12 @@ export class PeerTransport {
   private nextConn = 1;
   private readonly counters = {
     sent: 0, received: 0, droppedQueueFull: 0, droppedExpired: 0,
-    refusedNetwork: 0, refusedUnauthorized: 0, reconnects: 0,
+    refusedNetwork: 0, refusedUnauthorized: 0, reconnects: 0, syncs: 0,
   };
 
   /** Validate `config` (`peerConfigError`) and build: throws when it cannot run. */
   constructor(config: PeerConfig, host: PeerHost = {}) {
-    const why = peerConfigError(config);
+    const why = peerConfigError(config, host.gossip === true);
     if (why) throw new Error(why);
     this.secret = config.secret!;
     this.urls = peerUrls(config.urls);
@@ -328,6 +342,29 @@ export class PeerTransport {
   setTiming(intervalMs: number, leaseMs: number): void {
     this.intervalMs = intervalMs;
     this.leaseMs = leaseMs;
+  }
+
+  // ── Gossip (docs/GOSSIP.md) ────────────────────────────────────────────
+
+  /** A member gossip knows, at `base`: dialed while gossip keeps naming it (a `hello`'s lease). */
+  discovered(base: string): void {
+    if (!this.running || !/^https?:\/\//.test(base)) return;
+    this.addTarget(base, (t) => { t.helloAt = Date.now(); });
+  }
+
+  /** This instance's interest list: its version and digest. */
+  interestDigest(): { version: number; hash: string } {
+    return { version: this.localVersion, hash: interestHash(this.local) };
+  }
+
+  /** What a member gossips of its interest list. */
+  peerDigest(tag: string, version: number, hash: string | undefined): void {
+    this.digests.set(tag, { version, hash });
+  }
+
+  /** Gossip carries the digests: from now on a full list goes to a peer only when it asks (`sync`). */
+  useGossip(): void {
+    this.gossip = true;
   }
 
   /** Who may connect: the transport's `cidrs`, else the server's internal networks. */
@@ -474,6 +511,7 @@ export class PeerTransport {
     if (!changed) return;
     if (wanted) this.local.add(pattern);
     else this.local.delete(pattern);
+    this.localVersion += 1;
     const frame = wanted ? interestDeltaFrame([pattern], []) : interestDeltaFrame([], [pattern]);
     for (const peer of this.peers.values()) if (peer.active && !peer.active.closing) this.sendControl(peer.active, frame);
   }
@@ -485,18 +523,22 @@ export class PeerTransport {
   }
 
   /**
-   * Every interval: the full interest to every peer, queues aged, peers gone
-   * long enough forgotten, `hello` targets expired.
+   * Every interval: the full interest to every peer (with gossip on, a ping
+   * instead, and a `sync` to a peer whose digest has not matched this
+   * instance's view of it for two intervals), queues aged, peers gone long
+   * enough forgotten, `hello` targets expired.
    */
   private tick(): void {
     if (!this.running) return;
     const now = Date.now();
-    const frames = this.fullInterest();
+    const frames = this.gossip ? [] : this.fullInterest();
     let expired = 0;
     for (const peer of this.peers.values()) expired += expire(peer);
     for (const [tag, peer] of [...this.peers]) {
       if (peer.active || now - peer.seenAt < PEER_QUEUE_MAX_AGE_MS) continue;
       this.peers.delete(tag);
+      this.digests.delete(tag);
+      this.mismatches.delete(tag);
       expired += peer.queue.length;
       const before = this.table.size;
       this.table.forget(tag);
@@ -504,12 +546,45 @@ export class PeerTransport {
     }
     this.retainTargets();
     this.dropped('expired', expired);
-    for (const peer of this.peers.values()) {
+    let skipped = 0;
+    for (const [tag, peer] of this.peers) {
       const conn = peer.active;
       if (!conn || conn.closing) continue;
+      if (this.gossip) {
+        // Its list is sent when it asks; a ping keeps the connection from idling out.
+        skipped += 1;
+        if (conn.ws.readyState === WebSocket.OPEN) conn.ws.ping();
+        this.checkDigest(tag, conn);
+      }
       for (const frame of frames) this.sendControl(conn, frame);
       this.flush(peer);
     }
+    if (skipped > 0) getInstruments().gossipInterest.add(skipped, { outcome: 'skipped' });
+  }
+
+  /** Gossip says what `tag`'s list is: ask for the full list when this instance's view has not matched for two intervals. */
+  private checkDigest(tag: string, conn: Conn): void {
+    const digest = this.digests.get(tag);
+    if (!digest || digest.hash === undefined) return;
+    if (interestHash(this.table.patterns(tag)) === digest.hash) {
+      this.mismatches.delete(tag);
+      return;
+    }
+    const mismatches = (this.mismatches.get(tag) ?? 0) + 1;
+    if (peerWantsSync(mismatches)) {
+      debug('[peer] %s: interest does not match its digest, asking for the full list', tag);
+      this.mismatches.delete(tag);
+      this.counters.syncs += 1;
+      this.sendControl(conn, SYNC_FRAME);
+    } else {
+      this.mismatches.set(tag, mismatches);
+    }
+  }
+
+  /** The full list, to one peer (it asked, or it just connected). */
+  private sendFull(conn: Conn): void {
+    for (const frame of this.fullInterest()) this.sendControl(conn, frame);
+    if (this.gossip) getInstruments().gossipInterest.add(1, { outcome: 'sent' });
   }
 
   // ── Receiving ──────────────────────────────────────────────────────────
@@ -549,6 +624,9 @@ export class PeerTransport {
         return;
       case 'bye':
         conn.bye = true;
+        return;
+      case 'sync':
+        this.sendFull(conn);
         return;
       default:
         return;
@@ -800,7 +878,6 @@ export class PeerTransport {
       return;
     }
     const conn: Conn = { id: this.nextConn++, dialer, ws, inFlight: 0, closing: false, bye: false, replaced: false, closed };
-    const firstInterest = this.fullInterest();
     let peer = this.peers.get(tag);
     if (!peer) {
       peer = newPeer();
@@ -829,7 +906,7 @@ export class PeerTransport {
       peer.ever = true;
     }
     debug('[peer] connected to %s (%s)', tag, dialer === run.tag ? base ?? 'dialed' : 'accepted');
-    for (const frame of firstInterest) this.sendControl(conn, frame);
+    this.sendFull(conn);
 
     // Idle: nothing heard for three intervals (each side sends its interest every one).
     const idleMs = peerIdleMs(this.intervalMs);

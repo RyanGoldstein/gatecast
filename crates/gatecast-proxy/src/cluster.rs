@@ -1,6 +1,7 @@
 //! The cluster (docs/CLUSTER.md): instances announcing themselves over the
-//! pub-sub transport, a registry of where each is reached, and forwarding a
-//! pod-addressed control URL to the instance it names.
+//! pub-sub transport (or finding each other by gossip, docs/GOSSIP.md), a
+//! registry of where each is reached, and forwarding a pod-addressed control
+//! URL to the instance it names.
 //!
 //! The rules are `gatecast_core::cluster`'s; this runs them. ⇄ TypeScript
 //! `cluster.ts`.
@@ -58,8 +59,10 @@ pub struct Cluster {
     instance_id: String,
     connection_id: String,
     base: Option<String>,
-    registry: Mutex<ClusterRegistry>,
+    registry: Arc<Mutex<ClusterRegistry>>,
     lease: Option<Lease>,
+    /// Gossip (docs/GOSSIP.md), when configured.
+    gossip: std::sync::OnceLock<Arc<crate::gossip::Gossip>>,
     plane: Weak<ControlPlane>,
     listeners: Mutex<Vec<ClusterListener>>,
     client: std::sync::OnceLock<crate::HttpClient>,
@@ -95,7 +98,8 @@ impl Cluster {
             }
         });
         Cluster {
-            registry: Mutex::new(ClusterRegistry::new(&tag, base.as_deref())),
+            registry: Arc::new(Mutex::new(ClusterRegistry::new(&tag, base.as_deref()))),
+            gossip: std::sync::OnceLock::new(),
             connection_id: format!("cluster:{instance_id}"),
             instance_id: instance_id.to_string(),
             tag,
@@ -129,6 +133,27 @@ impl Cluster {
     /// The transport is attached: messages cross instances.
     pub fn active(&self) -> bool {
         self.plane.upgrade().is_some_and(|plane| plane.transport_name().is_some())
+    }
+
+    /// Turn gossip on (docs/GOSSIP.md) and bind its socket, before `start`
+    /// (so a port in use fails startup): membership by SWIM over UDP instead
+    /// of the transport's `hello`. The Redis lease stays. The port bound.
+    pub async fn enable_gossip(&self, settings: gatecast_core::gossip::GossipSettings) -> Result<u16, String> {
+        let gossip = self.gossip.get_or_init(|| {
+            Arc::new(crate::gossip::Gossip::new(&self.tag, self.base.as_deref(), settings, Arc::clone(&self.registry)))
+        });
+        gossip.bind().await
+    }
+
+    /// Gossip, when enabled.
+    pub fn gossip(&self) -> Option<&Arc<crate::gossip::Gossip>> {
+        self.gossip.get()
+    }
+
+    /// Other instances hear of this one: over the transport (`hello`), or by
+    /// gossip — then with no transport at all. ⇄ TypeScript `Cluster.announced`.
+    pub fn announced(&self) -> bool {
+        self.gossip.get().is_some() || self.active()
     }
 
     /// Of `tags`, the instances whose Redis lease is gone; `None` when that
@@ -223,9 +248,12 @@ impl Cluster {
         }
     }
 
+    /// `hello` (not with gossip, which announces instead), the lease, and forgetting the silent.
     async fn announce(&self) {
         self.registry.lock().unwrap_or_else(|e| e.into_inner()).expire(now_ms());
-        self.send(hello_message(&self.tag, self.base.as_deref())).await;
+        if self.gossip.get().is_none() {
+            self.send(hello_message(&self.tag, self.base.as_deref())).await;
+        }
         // Every instance keeps a lease, with its address or none: leadership
         // reaps the members of an instance whose lease is gone.
         if let Some(lease) = self.lease.as_ref().filter(|l| l.up()) {
@@ -236,9 +264,15 @@ impl Cluster {
         }
     }
 
-    /// Called once the transport has started: subscribe (directed), announce
-    /// now and every `HELLO_INTERVAL_MS`.
+    /// Called once the transport has started: subscribe (directed), join by
+    /// gossip when enabled, announce now and every `HELLO_INTERVAL_MS`.
     pub async fn start(self: &Arc<Self>) {
+        if let Some(gossip) = self.gossip.get() {
+            let peer = self.plane.upgrade().and_then(|plane| plane.peer());
+            if let Err(why) = gossip.start(peer).await {
+                gatecast_core::dp_error!("gatecast: {why}");
+            }
+        }
         if let Some(plane) = self.plane.upgrade() {
             if plane.transport_directed() {
                 match self.subscriber_ref(&plane) {
@@ -264,10 +298,13 @@ impl Cluster {
         *self.timer.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
-    /// Stop announcing, and give the lease up.
+    /// Stop announcing, leave gossip, and give the lease up.
     pub async fn stop(&self) {
         if let Some(handle) = self.timer.lock().unwrap_or_else(|e| e.into_inner()).take() {
             handle.abort();
+        }
+        if let Some(gossip) = self.gossip.get() {
+            gossip.stop(true).await;
         }
         if let Some(lease) = self.lease.as_ref().filter(|l| l.up()) {
             let _ = lease.lists.del(&lease_key(&lease.key_base, &self.tag)).await;

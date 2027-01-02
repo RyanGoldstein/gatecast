@@ -1680,6 +1680,9 @@ the instances to each other over authenticated WebSockets and carries messages
 by interest — every recorded message and cluster message to every instance, so
 replay, topic leadership and the topic state work without Redis. It is meant for
 tens of instances; see [docs/PEER-TRANSPORT.md](../../docs/PEER-TRANSPORT.md).
+With **gossip** (`gossip: { seeds }`, [docs/GOSSIP.md](../../docs/GOSSIP.md)) the
+instances find each other over unicast UDP from one seed, and the cluster's
+membership and failure detection stop growing with the square of the fleet.
 
 Three of these need the same non-obvious thing: **a consumer identity per
 instance**. Kafka delivers a partition to one consumer per group, GCP delivers a

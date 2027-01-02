@@ -421,6 +421,54 @@ pub const INSTRUMENTS: &[InstrumentSpec] = &[
         kind: Kind::Counter,
         description: "Resumes no instance could answer",
         unit: None,
+    },    InstrumentSpec {
+        key: "gossipDatagrams",
+        name: "proxy.cluster.gossip.datagrams",
+        kind: Kind::Counter,
+        description: "Gossip datagrams (direction: sent, received; kind: ping, ack, ping-req, sync, members, leave)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipDropped",
+        name: "proxy.cluster.gossip.dropped",
+        kind: Kind::Counter,
+        description: "Gossip datagrams dropped unread (reason: network, oversize, malformed, signature, stale, replay)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipMembers",
+        name: "proxy.cluster.gossip.members",
+        kind: Kind::UpDownCounter,
+        description: "Gossip members known, this instance included (state: alive, suspect, dead, left)",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipSuspicions",
+        name: "proxy.cluster.gossip.suspicions",
+        kind: Kind::Counter,
+        description: "Gossip members that became suspect",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipDeaths",
+        name: "proxy.cluster.gossip.deaths",
+        kind: Kind::Counter,
+        description: "Gossip members declared dead",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipRefutations",
+        name: "proxy.cluster.gossip.refutations",
+        kind: Kind::Counter,
+        description: "Suspicions of this instance it refuted",
+        unit: None,
+    },
+    InstrumentSpec {
+        key: "gossipInterest",
+        name: "proxy.cluster.gossip.interest",
+        kind: Kind::Counter,
+        description: "Full interest lists due to a peer with gossip on (outcome: sent, skipped when its view matched)",
+        unit: None,
     },
 ];
 
@@ -488,7 +536,7 @@ mod tests {
                 assert_ne!(a.name, b.name);
             }
         }
-        assert_eq!(INSTRUMENTS.len(), 54);
+        assert_eq!(INSTRUMENTS.len(), 61);
     }
 
     #[test]

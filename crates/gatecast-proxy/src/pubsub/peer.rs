@@ -4,8 +4,8 @@
 //! Every instance listens at `{callbackPrefix}/peer` on the surface hosting
 //! `callback` (a WebSocket, subprotocol `gatecast.peer.v1`) and dials the
 //! others, found from `urls`, a DNS name re-resolved every
-//! `resolveIntervalMs`, and the cluster's `hello`s. One connection per pair
-//! carries messages.
+//! `resolveIntervalMs`, the cluster's `hello`s, and gossip's members
+//! (docs/GOSSIP.md). One connection per pair carries messages.
 //!
 //! ⚠ The secret proves both ends: the listener challenges, the dialer answers
 //! with an HMAC over both nonces and both tags, and the listener answers back.
@@ -30,12 +30,13 @@ use bytes::Bytes;
 use gatecast_core::cluster::{decode_cluster, instance_tag, is_reserved_topic, CLUSTER_TOPIC, HELLO_INTERVAL_MS, LEASE_MS};
 use gatecast_core::json::{Map, Value};
 use gatecast_core::peer::{
-    accept_frame, auth_frame, challenge_frame, decode_peer_frame, dns_host, dns_port, dns_targets, interest_delta_frame, interest_frames,
+    peer_wants_sync, accept_frame, auth_frame, challenge_frame, decode_peer_frame, dns_host, dns_port, dns_targets, interest_delta_frame, interest_frames,
     keep_connection, msg_frame, peer_backoff_ms, peer_config_error, peer_endpoint, peer_idle_ms, peer_listen_error, peer_network_allowed,
     peer_recipients, verify_peer_proof, InterestTable, Keep, PeerConfig, PeerFrame, ProofKind, BYE_FRAME, INTEREST_PART_MAX_BYTES, LOST_FRAME,
     PEER_CLOSE_DUPLICATE, PEER_CLOSE_SELF, PEER_CLOSE_UNAUTHORIZED, PEER_HANDSHAKE_MS, PEER_HIGH_WATER_BYTES, PEER_MAX_FRAME_BYTES,
-    PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_QUEUE_MESSAGES, PEER_RESOLVE_INTERVAL_MS, PEER_SUBPROTOCOL,
+    PEER_QUEUE_BYTES, PEER_QUEUE_MAX_AGE_MS, PEER_QUEUE_MESSAGES, PEER_RESOLVE_INTERVAL_MS, PEER_SUBPROTOCOL, SYNC_FRAME,
 };
+use gatecast_core::gossip::interest_hash;
 use gatecast_core::ws::{self, Decoded, Message, OpCode, WsLimits};
 use http::{Response, StatusCode};
 use http_body_util::{BodyExt, Full};
@@ -81,6 +82,8 @@ pub struct PeerStats {
     pub refused_network: u64,
     pub refused_unauthorized: u64,
     pub reconnects: u64,
+    /// `sync` frames sent: full lists asked for, a view not matching a gossiped digest (docs/GOSSIP.md).
+    pub syncs: u64,
     /// Entries in the table of peers' interest.
     pub interest: usize,
     /// This instance's own interest, sorted.
@@ -107,6 +110,7 @@ struct Counters {
     refused_network: AtomicU64,
     refused_unauthorized: AtomicU64,
     reconnects: AtomicU64,
+    syncs: AtomicU64,
 }
 
 struct Shared {
@@ -129,6 +133,9 @@ struct Shared {
     /// Connections running, and a signal when one ends (for `stop`).
     live: AtomicU64,
     ended: Notify,
+    /// Gossip carries interest digests: a full list only goes to a peer
+    /// whose view does not match (docs/GOSSIP.md).
+    gossip: AtomicBool,
 }
 
 /// Fixed once started.
@@ -151,13 +158,19 @@ struct State {
     round: u64,
     /// Bases that turned out to be this instance: never dialed again.
     self_bases: HashSet<String>,
+    /// One more for every change to `local`: the version gossip carries.
+    local_version: u64,
+    /// What each peer gossips of its interest list: version and digest.
+    digests: HashMap<String, (u64, Option<String>)>,
+    /// Intervals in a row a peer's digest has not matched this instance's view of it.
+    mismatches: HashMap<String, u32>,
 }
 
 #[derive(Default)]
 struct Target {
     from_urls: bool,
     from_dns: bool,
-    /// When a `hello` last named it.
+    /// When a `hello` (or gossip) last named it.
     hello_at: Option<Instant>,
     /// The tag found there.
     tag: Option<String>,
@@ -198,6 +211,8 @@ impl Peer {
 enum Out {
     Text(String),
     Pong(Vec<u8>),
+    /// Keeps a connection from idling out when no full list is sent.
+    Ping,
 }
 
 /// One established connection.
@@ -286,6 +301,8 @@ impl PeerTransport {
             counters: Counters::default(),
             live: AtomicU64::new(0),
             ended: Notify::new(),
+            // Set by gossip once it starts (`use_gossip`); `config.gossip` only relaxes discovery.
+            gossip: AtomicBool::new(false),
         };
         Ok(PeerTransport { shared: Arc::new(shared) })
     }
@@ -322,6 +339,34 @@ impl PeerHandle {
             return;
         }
         *current = Some(listen);
+    }
+
+    // ── Gossip (docs/GOSSIP.md) ───────────────────────────────────────────
+
+    /// A member gossip knows, at `base`: dialed while gossip keeps naming it
+    /// (a `hello`'s lease). ⇄ TypeScript `PeerTransport.discovered`.
+    pub fn discovered(&self, base: &str) {
+        if !self.running() || !(base.starts_with("http://") || base.starts_with("https://")) {
+            return;
+        }
+        self.shared.add_target(base, |t| t.hello_at = Some(Instant::now()));
+    }
+
+    /// This instance's interest list: its version and digest.
+    pub fn interest_digest(&self) -> (u64, String) {
+        let state = self.shared.lock();
+        let local: Vec<&String> = state.local.iter().collect();
+        (state.local_version, interest_hash(&local))
+    }
+
+    /// What a member gossips of its interest list.
+    pub fn peer_digest(&self, tag: &str, version: u64, hash: Option<&str>) {
+        self.shared.lock().digests.insert(tag.to_string(), (version, hash.map(str::to_string)));
+    }
+
+    /// Gossip carries the digests: from now on a full list goes to a peer only when it asks (`sync`).
+    pub fn use_gossip(&self) {
+        self.shared.gossip.store(true, Ordering::Relaxed);
     }
 
     /// Started and not stopped: connections are accepted.
@@ -567,6 +612,7 @@ impl Shared {
             refused_network: c.refused_network.load(Ordering::Relaxed),
             refused_unauthorized: c.refused_unauthorized.load(Ordering::Relaxed),
             reconnects: c.reconnects.load(Ordering::Relaxed),
+            syncs: c.syncs.load(Ordering::Relaxed),
             interest: state.table.size(),
             local_interest: state.local.iter().cloned().collect(),
         }
@@ -609,19 +655,20 @@ impl Shared {
         }
     }
 
-    /// Every interval: the full interest to every peer, queues aged, peers
-    /// gone long enough forgotten, `hello` targets expired.
+    /// Every interval: the full interest to every peer (with gossip on, a
+    /// ping instead, and a `sync` to a peer whose digest has not matched this
+    /// instance's view of it for two intervals), queues aged, peers gone long
+    /// enough forgotten, `hello` targets expired.
     fn tick(self: &Arc<Self>) {
         let lease = self.lease();
+        let gossip = self.gossip.load(Ordering::Relaxed);
         let mut expired = 0;
-        let conns: Vec<Arc<Conn>>;
+        let conns: Vec<(Arc<Conn>, bool)>;
         let frames: Vec<String>;
         {
             let mut state = self.lock();
             let state = &mut *state;
-            state.round += 1;
-            let local: Vec<&String> = state.local.iter().collect();
-            frames = interest_frames(&local, state.round, INTEREST_PART_MAX_BYTES);
+            frames = if gossip { Vec::new() } else { full_interest(state) };
             for peer in state.peers.values_mut() {
                 expired += expire(peer);
             }
@@ -635,19 +682,47 @@ impl Shared {
                 if let Some(peer) = state.peers.remove(&tag) {
                     expired += peer.queue.len() as u64;
                 }
+                state.digests.remove(&tag);
+                state.mismatches.remove(&tag);
                 let before = state.table.size();
                 state.table.forget(&tag);
                 crate::telemetry::record_peer_interest(state.table.size() as i64 - before as i64);
             }
             state.targets.retain(|_, t| t.wanted(lease) || t.dialing);
-            conns = state.peers.values().filter_map(|p| p.active.clone()).collect();
+            let active: Vec<(String, Arc<Conn>)> =
+                state.peers.iter().filter_map(|(tag, p)| p.active.clone().map(|c| (tag.clone(), c))).collect();
+            conns = active.into_iter().map(|(tag, conn)| (conn, gossip && check_digest(state, &tag))).collect();
         }
         self.dropped("expired", expired);
-        for conn in conns {
+        let mut skipped = 0;
+        for (conn, sync) in conns {
+            if gossip {
+                // Its list is sent when it asks; a ping keeps the connection from idling out.
+                skipped += 1;
+                conn.push(Out::Ping);
+                if sync {
+                    self.counters.syncs.fetch_add(1, Ordering::Relaxed);
+                    conn.push(Out::Text(SYNC_FRAME.to_string()));
+                }
+            }
             for frame in &frames {
                 conn.push(Out::Text(frame.clone()));
             }
             conn.wake.notify_one();
+        }
+        if skipped > 0 {
+            crate::telemetry::record_gossip_interest("skipped", skipped);
+        }
+    }
+
+    /// The full list, to one peer (it asked, or it just connected).
+    fn send_full(&self, conn: &Conn) {
+        let frames = full_interest(&mut self.lock());
+        for frame in frames {
+            conn.push(Out::Text(frame));
+        }
+        if self.gossip.load(Ordering::Relaxed) {
+            crate::telemetry::record_gossip_interest("sent", 1);
         }
     }
 
@@ -659,6 +734,7 @@ impl Shared {
             if !changed {
                 return;
             }
+            state.local_version += 1;
             state.peers.values().filter_map(|p| p.active.clone()).collect()
         };
         let one = [pattern.to_string()];
@@ -709,7 +785,7 @@ impl Shared {
     }
 
     /// A frame from peer `tag`, after the handshake.
-    fn receive(self: &Arc<Self>, tag: &str, raw: &str, bye: &mut bool) {
+    fn receive(self: &Arc<Self>, tag: &str, conn: &Conn, raw: &str, bye: &mut bool) {
         let Some(frame) = decode_peer_frame(raw) else { return };
         match frame {
             PeerFrame::Msg { topic, message } => {
@@ -741,6 +817,8 @@ impl Shared {
                 self.note_hole();
             }
             PeerFrame::Bye => *bye = true,
+            // Its view of this instance's list does not match the digest gossip carries.
+            PeerFrame::Sync => self.send_full(conn),
             _ => {}
         }
     }
@@ -749,6 +827,32 @@ impl Shared {
         if let Some(plane) = self.run.get().and_then(|r| r.ctx.plane()) {
             plane.note_replay_hole();
         }
+    }
+}
+
+/// The full interest, in a new round.
+fn full_interest(state: &mut State) -> Vec<String> {
+    state.round += 1;
+    let local: Vec<&String> = state.local.iter().collect();
+    interest_frames(&local, state.round, INTEREST_PART_MAX_BYTES)
+}
+
+/// Gossip says what `tag`'s list is: whether to ask for the full list (this
+/// instance's view has not matched it for two intervals). ⇄ TypeScript `checkDigest`.
+fn check_digest(state: &mut State, tag: &str) -> bool {
+    let Some((_, Some(hash))) = state.digests.get(tag) else { return false };
+    if interest_hash(&state.table.patterns(tag)) == *hash {
+        state.mismatches.remove(tag);
+        return false;
+    }
+    let mismatches = state.mismatches.get(tag).copied().unwrap_or(0) + 1;
+    if peer_wants_sync(mismatches) {
+        gatecast_core::dp_debug!("[peer] {tag}: interest does not match its digest, asking for the full list");
+        state.mismatches.remove(tag);
+        true
+    } else {
+        state.mismatches.insert(tag.to_string(), mismatches);
+        false
     }
 }
 
@@ -1036,13 +1140,8 @@ impl Shared {
             close: Mutex::new(None),
             replaced: AtomicBool::new(false),
         });
-        let first_interest: Vec<String>;
         let duplicate = {
             let mut state = self.lock();
-            state.round += 1;
-            let round = state.round;
-            let local: Vec<&String> = state.local.iter().collect();
-            first_interest = interest_frames(&local, round, INTEREST_PART_MAX_BYTES);
             let peer = state.peers.entry(tag.clone()).or_insert_with(Peer::new);
             match peer.active.clone() {
                 Some(existing) => match keep_connection(&run.tag, &tag, &existing.dialer, &dialer) {
@@ -1073,9 +1172,7 @@ impl Shared {
             return;
         }
         gatecast_core::dp_debug!("[peer] connected to {tag} ({})", if dialer == run.tag { base.as_deref().unwrap_or("dialed") } else { "accepted" });
-        for frame in first_interest {
-            conn.push(Out::Text(frame));
-        }
+        self.send_full(&conn);
         self.live.fetch_add(1, Ordering::Relaxed);
         let bye = self.run_conn(&tag, &conn, reader, writer).await;
         self.live.fetch_sub(1, Ordering::Relaxed);
@@ -1119,7 +1216,7 @@ impl Shared {
                         return;
                     }
                     Ok(Ok(None)) | Ok(Ok(Some(Message::Close { .. }))) => return,
-                    Ok(Ok(Some(Message::Text(text)))) => self.receive(tag, &text, bye),
+                    Ok(Ok(Some(Message::Text(text)))) => self.receive(tag, conn, &text, bye),
                     Ok(Ok(Some(Message::Ping(payload)))) => conn.push(Out::Pong(payload)),
                     Ok(Ok(Some(_))) => {}
                 }
@@ -1209,6 +1306,7 @@ impl Shared {
             match item {
                 Pending::Out(Out::Text(text)) => bytes.extend(writer.encode(OpCode::Text, text.as_bytes())),
                 Pending::Out(Out::Pong(payload)) => bytes.extend(writer.encode(OpCode::Pong, &payload)),
+                Pending::Out(Out::Ping) => bytes.extend(writer.encode(OpCode::Ping, &[])),
                 Pending::Msg(frame) => {
                     bytes.extend(writer.encode(OpCode::Text, frame.as_bytes()));
                     crate::telemetry::record_peer_message("sent", frame.len());
@@ -1413,6 +1511,7 @@ mod tests {
                 Pending::Out(Out::Text(t)) => t,
                 Pending::Msg(m) => m.to_string(),
                 Pending::Out(Out::Pong(_)) => "pong".into(),
+                Pending::Out(Out::Ping) => "ping".into(),
             })
             .collect();
         assert_eq!(texts.len(), 2);

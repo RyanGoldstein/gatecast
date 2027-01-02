@@ -46,9 +46,19 @@ pub const PEER_CLOSE_DUPLICATE: u16 = 4009;
 pub const LOST_FRAME: &str = r#"{"op":"lost"}"#;
 /// `{"op":"bye"}`: the sender is stopping, nothing it sent was lost.
 pub const BYE_FRAME: &str = r#"{"op":"bye"}"#;
+/// `{"op":"sync"}`: send me your full interest list (docs/GOSSIP.md).
+pub const SYNC_FRAME: &str = r#"{"op":"sync"}"#;
+
+/// Whether to ask a peer for its full interest list, with gossip on: its
+/// gossiped digest has not matched this instance's view for `mismatches`
+/// intervals in a row. ⇄ TypeScript `peerWantsSync`.
+pub fn peer_wants_sync(mismatches: u32) -> bool {
+    mismatches >= 2
+}
 
 /// How long a peer stays connected without sending anything: three missed
-/// full interest lists. ⇄ TypeScript `peerIdleMs`.
+/// full interest lists (with gossip on, pings when the peer's view already
+/// matches: docs/GOSSIP.md). ⇄ TypeScript `peerIdleMs`.
 pub fn peer_idle_ms(interval_ms: u64) -> u64 {
     interval_ms * 3 + 1_000
 }
@@ -73,6 +83,10 @@ pub struct PeerConfig {
     pub queue_messages: Option<u64>,
     /// A peer's outbound queue, in bytes (default 16 MiB).
     pub queue_bytes: Option<u64>,
+    /// Gossip finds the others (docs/GOSSIP.md): `dns` and `urls` become
+    /// optional. Set by the server, not configured. ⇄ TypeScript
+    /// `peerConfigError`'s `gossip` and `PeerHost.gossip`.
+    pub gossip: bool,
 }
 
 /// JavaScript's `.length` of a string: UTF-16 code units.
@@ -128,7 +142,7 @@ pub fn peer_config_error(config: &PeerConfig) -> Option<String> {
     }
     let dns = config.dns.as_deref().map(|d| strip_trailing_slashes(d.trim()).to_string()).unwrap_or_default();
     let urls = peer_urls(&config.urls);
-    if dns.is_empty() && urls.is_empty() {
+    if dns.is_empty() && urls.is_empty() && !config.gossip {
         return Some("pubsub \"peer\" needs a discovery setting: dns (PEER_DNS) and/or urls (PEER_URLS)".into());
     }
     if !dns.is_empty() && !is_base(&dns) {
@@ -329,6 +343,8 @@ pub enum PeerFrame {
     InterestDelta { add: Vec<String>, remove: Vec<String> },
     Lost,
     Bye,
+    /// Send me your full interest list (docs/GOSSIP.md).
+    Sync,
     Unknown,
 }
 
@@ -404,6 +420,7 @@ pub fn decode_peer_frame(raw: &str) -> Option<PeerFrame> {
         },
         "lost" => Some(PeerFrame::Lost),
         "bye" => Some(PeerFrame::Bye),
+        "sync" => Some(PeerFrame::Sync),
         "" => None,
         _ => Some(PeerFrame::Unknown),
     }

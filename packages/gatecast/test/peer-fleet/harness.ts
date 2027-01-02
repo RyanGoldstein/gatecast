@@ -49,7 +49,7 @@ export async function cleanup(): Promise<void> {
 }
 
 /** A TypeScript gateway in its own process. */
-export async function instance(settings: { name: string; port: number; urls: string[]; secret?: string; replay?: object; leadership?: object; redis?: string }): Promise<Instance> {
+export async function instance(settings: { name: string; port: number; urls: string[]; secret?: string; replay?: object; leadership?: object; redis?: string; gossip?: object }): Promise<Instance> {
   const child = spawn(VITE_NODE, [INSTANCE, JSON.stringify({ secret: SECRET, ...settings })], { cwd: CWD, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   child.stderr!.on('data', (c: Buffer) => { log += c.toString(); });
