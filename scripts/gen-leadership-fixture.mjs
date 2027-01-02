@@ -15,6 +15,7 @@ import {
   leadershipRules, membersMessages, pickLeader, ruleFor, stateWantedFrame, heldToRelease, wireLeader,
   TransferBook, transferWanted, replyUrlAllowed, TRANSFER_WAIT_MS,
 } from '../packages/gatecast/dist/leadership-rules.js';
+import { replayAfterCovers } from '../packages/gatecast/dist/replay.js';
 
 const OUT = new URL('../packages/gatecast/test/fixtures/leadership.json', import.meta.url);
 
@@ -179,8 +180,29 @@ const joinCases = [
   { topic: 'doc.1', state: null, resumeGiven: false },
   { topic: 'doc.1', state: null, resumeGiven: true },
   { topic: 'doc."q"', state: { data: '', covers: '', term: 7 }, resumeGiven: false, afterCovers: { gap: true } },
+  // An empty `covers`: everything replay still held (afterCovers, below).
+  { topic: 'doc.1', state: { data: 'AQID', covers: '', term: 1 }, resumeGiven: false, afterCovers: { frames: ['{"topic":"doc.1","n":1,"id":"lfx2a-1-ab12"}', '{"topic":"doc.1","n":2,"id":"lfx2a-2-ab12"}'] } },
 ];
 const joins = joinCases.map((c) => ({ ...c, ...joinWithState(c.topic, c.state, c.resumeGiven, c.afterCovers) }));
+
+// ── what replay sends after a state's covers (an empty covers: everything held) ──
+const ent = (n, at) => ({ id: `lfx2a-${n}-ab12`, at, frame: `{"topic":"doc.1","n":${n},"id":"lfx2a-${n}-ab12"}` });
+const held3 = [ent(1, 1000), ent(2, 2000), ent(3, 3000)];
+const afterCoversCases = [
+  { name: 'an empty covers: every frame still held', entries: held3, covers: '', trimmed: false, now: 4000, maxAgeMs: 300000 },
+  { name: 'an empty covers, nothing held yet: no frames, no gap', entries: [], covers: '', trimmed: false, now: 4000, maxAgeMs: 300000 },
+  { name: 'an empty covers, an older message already trimmed: a gap', entries: held3, covers: '', trimmed: true, now: 4000, maxAgeMs: 300000 },
+  { name: 'an empty covers, nothing held but something trimmed: a gap', entries: [], covers: '', trimmed: true, now: 4000, maxAgeMs: 300000 },
+  { name: 'an empty covers, a held message past maxAgeMs (trimmed by age): a gap', entries: held3, covers: '', trimmed: false, now: 302500, maxAgeMs: 300000 },
+  { name: 'a covers replay holds: the frames after it', entries: held3, covers: 'lfx2a-1-ab12', trimmed: true, now: 4000, maxAgeMs: 300000 },
+  { name: 'a covers replay holds, the last: no frames', entries: held3, covers: 'lfx2a-3-ab12', trimmed: false, now: 4000, maxAgeMs: 300000 },
+  { name: 'a covers replay no longer holds: a gap', entries: held3, covers: 'lfx2a-0-ab12', trimmed: false, now: 4000, maxAgeMs: 300000 },
+  { name: 'a covers replay holds: frames past maxAgeMs are not sent', entries: held3, covers: 'lfx2a-1-ab12', trimmed: false, now: 302500, maxAgeMs: 300000 },
+];
+const afterCovers = afterCoversCases.map((c) => {
+  const frames = replayAfterCovers(c.entries, c.covers, c.trimmed, c.now, c.maxAgeMs);
+  return { ...c, result: frames === undefined ? { gap: true } : { frames } };
+});
 
 // ── which subscribers wait for the next state ──
 // `state` absent: no state frame was sent (an exact resume).
@@ -278,7 +300,7 @@ const replyUrlCases = [
 
 writeFileSync(OUT, JSON.stringify({
   rules, ruleFor: { option: JSON.stringify(someOption), rules: someRules, cases: ruleForCases }, pick, grace, keys, boards, wire,
-  stateBoards, joins, joinWaits: joinWaitsCases, wanted: { topic: 'doc.1', frame: stateWantedFrame('doc.1') }, members, held,
+  stateBoards, joins, afterCovers, joinWaits: joinWaitsCases, wanted: { topic: 'doc.1', frame: stateWantedFrame('doc.1') }, members, held,
   transfer: { waitMs: TRANSFER_WAIT_MS, books: transferBooks, wanted: transferWantedCases, replyUrls: replyUrlCases },
 }, null, 2) + '\n');
 console.log('wrote', OUT.pathname);

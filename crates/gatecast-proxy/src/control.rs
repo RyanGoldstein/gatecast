@@ -45,6 +45,8 @@ use tokio::sync::{mpsc, OnceCell};
 use crate::handler::{ConnectionInfo, RouteHandler, TopicAuthContext, TopicAuthDecision};
 use crate::module::Principal;
 
+pub mod messaging;
+
 /// What a live connection is reachable through.
 ///
 /// ⚠ Carries the **message**, not a framed one. Framing is the transport's
@@ -122,6 +124,9 @@ pub struct ControlPlane {
     /// The patterns this instance wants from others — subscriptions and
     /// topic handlers — for the peer transport ([`ControlPlane::watch_interest`]).
     interest: Arc<Mutex<InterestWatch>>,
+    /// Every messaging route's compiled messaging modules (docs/MODULES.md
+    /// "Messaging modules").
+    messaging: messaging::MessagingTable,
 }
 
 /// What this instance wants delivered from elsewhere: per pattern, how many
@@ -294,10 +299,13 @@ struct Meta {
     /// sleeping expiry task can tell it has been superseded.
     expiry_generation: u64,
     expires_at_ms: Option<u64>,
-    /// `messaging.byReference`, and the message URL kept frames are fetched
-    /// at (set with the connection details).
+    /// What the connection's egress keeps by reference — set by the
+    /// `byReference` messaging module as it connects — and the message URL
+    /// kept frames are fetched at (set with the connection details).
     by_reference: Option<gatecast_core::by_reference::ByReferenceRule>,
     message_url: Option<String>,
+    /// The route's `messaging.byReference`, which its messaging array is compiled with.
+    route_by_reference: Option<gatecast_core::by_reference::ByReferenceRule>,
 }
 
 struct Inner {
@@ -450,6 +458,7 @@ impl ControlPlane {
             presence: std::sync::OnceLock::new(),
             me: std::sync::OnceLock::new(),
             interest: Arc::new(Mutex::new(InterestWatch::default())),
+            messaging: messaging::MessagingTable::default(),
         }
     }
 
@@ -1092,6 +1101,8 @@ impl ControlPlane {
 
     fn open_with(&self, id: String, transport: Transport, admission: Admission) -> mpsc::UnboundedReceiver<Bytes> {
         let (tx, rx) = mpsc::unbounded_channel();
+        // The `connect` phase of the route's messaging modules (`byReference`).
+        let by_reference = self.messaging_pipeline(&admission.route, admission.by_reference).connect(&id);
         let mut inner = self.inner.lock().expect("control plane lock");
         inner.registry.insert(Connection {
             id: id.clone(),
@@ -1117,8 +1128,9 @@ impl ControlPlane {
                 client_address: admission.client_address,
                 expiry_generation: 0,
                 expires_at_ms: None,
-                by_reference: admission.by_reference,
+                by_reference,
                 message_url: None,
+                route_by_reference: admission.by_reference,
             },
         );
         crate::telemetry::instruments().connections_active.add(1, &[opentelemetry::KeyValue::new("transport", transport.as_str())]);
@@ -1505,16 +1517,16 @@ impl ControlPlane {
         // topic's resume, or its state and the replay after it): queued from
         // the moment of subscribing, sent after it, without what it already
         // carries.
-        let state_rule = self.leadership.get().and_then(|l| l.rule_for(topic)).is_some_and(|r| r.state.is_some());
+        let pipeline = self.messaging_of(id);
         let held = !pattern
-            && (since.is_some() || state_rule)
+            && (since.is_some() || pipeline.holds(topic))
             && self.hold_live(
                 id,
                 topic,
                 self.replay.get().and_then(|r| r.max_messages(topic)).unwrap_or(gatecast_core::leadership::DEFAULT_HOLD_MAX),
             );
         let mut guard = HoldGuard { plane: self, id, topic, armed: held };
-        let mut covered: Vec<String> = match since {
+        let covered: Vec<String> = match since {
             Some(Value::String(s)) => vec![s.clone()],
             _ => Vec::new(),
         };
@@ -1529,8 +1541,7 @@ impl ControlPlane {
         self.spawn_server_hook(id, move |hooks, info| async move { hooks.on_client_subscribe(&t, &info).await });
         let directed = self.pubsub.get().is_some_and(|a| a.transport.directed());
         let mut frames: Vec<String> = Vec::new();
-        let mut resume_gap = false;
-        let mut resumed = match since {
+        let resumed = match since {
             None => None,
             Some(since) => {
                 let answer = match (replay.as_ref(), since) {
@@ -1551,75 +1562,33 @@ impl ControlPlane {
                     None => {
                         data.insert("replayed".into(), Value::Number("0".into()));
                         data.insert("gap".into(), Value::Bool(true));
-                        resume_gap = true;
                     }
                 }
                 Some(data)
             }
         };
-        // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
-        // Eligibility is the publish decision now; revocation ends it.
-        // `state_sent`: the state this joiner was sent (`Some(None)`: `null`).
-        let mut state_sent: Option<Option<gatecast_core::leadership::TopicState>> = None;
-        let mut state_configured = false;
-        let leader = match self.leadership.get().cloned() {
-            Some(leadership) => match leadership.rule_for(topic).cloned() {
-                Some(rule) => {
-                    let eligible = crate::leadership::eligible_without_decision(&rule) || self.decide(id, "publish", topic, None).await.allowed();
-                    let leader = leadership.join(id, self.principal_of(id), topic, eligible).await;
-                    // The topic's state, for a joiner with no resume or one
-                    // that was a gap: the state, then the replay after what it
-                    // covers — or `null`, and the subscriber waits for the
-                    // next state the leader sets.
-                    state_configured = rule.state.is_some();
-                    if rule.state.is_some() && (since.is_none() || resume_gap) {
-                        let state = leadership.state_for(topic, Some(id)).await;
-                        let after_covers = match (&state, replay.as_ref()) {
-                            (Some(state), Some(replay)) => replay.since(topic, &state.covers, directed).await,
-                            _ => None,
-                        };
-                        let joined = gatecast_core::leadership::join_with_state(topic, state.as_ref(), since.is_some(), after_covers);
-                        frames = joined.frames;
-                        resumed = joined.resumed;
-                        if let Some(state) = &state {
-                            covered.push(state.covers.clone());
-                        }
-                        state_sent = Some(state);
-                    }
-                    Some(leader)
-                }
-                None => None,
-            },
-            None => None,
-        };
+        // The messaging modules' part of the join, before anything is sent:
+        // `leadership` (a candidate, and who leads, for the reply) and `state`
+        // (the state and the replay after what it covers, in place of the
+        // resume's frames) — docs/LEADERSHIP.md.
+        let mut ctx = messaging::MessagingContext::new(self, topic, id, reference);
+        ctx.join = messaging::MessagingJoin { since_given: since.is_some(), frames, resumed, covered, replay, directed, ..Default::default() };
+        pipeline.subscribe(&mut ctx).await;
         // Sent before the reply, as TypeScript does; then the live messages
         // that waited, without what was just sent. Too many to keep, and the
         // joiner is told of a gap.
         guard.armed = false;
-        if self.send_and_release(id, topic, frames, covered, held) {
-            let replayed = resumed.as_ref().and_then(|r| r.get("replayed").cloned()).unwrap_or(Value::Number("0".into()));
+        if self.send_and_release(id, topic, std::mem::take(&mut ctx.join.frames), std::mem::take(&mut ctx.join.covered), held) {
+            let replayed = ctx.join.resumed.as_ref().and_then(|r| r.get("replayed").cloned()).unwrap_or(Value::Number("0".into()));
             let mut data = gatecast_core::json::Map::new();
             data.insert("replayed".into(), replayed);
             data.insert("gap".into(), Value::Bool(true));
-            resumed = Some(data);
+            ctx.join.resumed = Some(data);
         }
-        // On a topic with state: sent `state: null`, or any reply that says
-        // `gap: true` (`covers` trimmed from replay, the hold overflowed, an
-        // exact resume's hold among them): what it has is incomplete, so it
-        // waits for the next state the leader sets, and the leader is asked.
-        let reply_gap = matches!(resumed.as_ref().and_then(|r| r.get("gap")), Some(Value::Bool(true)));
-        if gatecast_core::leadership::join_waits(state_configured, state_sent.as_ref().map(Option::as_ref), reply_gap) {
-            if let Some(leadership) = self.leadership.get().cloned() {
-                leadership.await_state(id, topic);
-            }
-        }
-        // Presence (docs/PRESENCE.md): an exact subscriber of a topic with
-        // presence is a member, sent the list now and the changes after it.
-        if let Some(presence) = self.presence.get().cloned() {
-            if presence.rule_for(topic).is_some() {
-                presence.join(id, self.principal_of(id), topic);
-            }
-        }
+        // After what was sent, before the reply: `state` (a joiner whose state
+        // is incomplete waits for the next), `presence` (a member, sent the list).
+        pipeline.subscribed(&mut ctx).await;
+        let (mut resumed, leader) = (ctx.join.resumed.take(), ctx.join.leader.take());
         if let Some(at) = at {
             resumed.get_or_insert_with(gatecast_core::json::Map::new).insert("at".into(), Value::Number(at.to_string()));
         }
@@ -1683,13 +1652,10 @@ impl ControlPlane {
         }
         self.unsubscribe(id, topic);
         self.notify_subscription(id, topic, false);
-        // …and gives up its place in the topic's leadership, and its presence.
-        if let Some(leadership) = self.leadership.get().cloned() {
-            leadership.leave(id, topic, false).await;
-        }
-        if let Some(presence) = self.presence.get() {
-            presence.leave(id, topic);
-        }
+        // …and, through the route's messaging modules, gives up its place in
+        // the topic's leadership, and its presence.
+        let pipeline = self.messaging_of(id);
+        pipeline.unsubscribe(&mut messaging::MessagingContext::new(self, topic, id, reference)).await;
         let i = crate::telemetry::instruments();
         i.pubsub_actions.add(1, &[opentelemetry::KeyValue::new("action", "unsubscribe")]);
         i.subscriptions_active.add(-1, &[]);

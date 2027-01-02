@@ -297,6 +297,12 @@ impl Leadership {
         self.rules.rule_for(topic)
     }
 
+    /// Whether any rule keeps a topic state (the `state` messaging module is
+    /// compiled in only then). ⇄ TypeScript `Leadership.hasState`.
+    pub fn has_state(&self) -> bool {
+        self.rules.rules.iter().any(|rule| rule.state.is_some())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }

@@ -16,7 +16,7 @@ import {
 import { tryHandlePubSub } from './pubsub-handler.js';
 import type { PubSubServerHooks, PubSubCaller } from './pubsub-handler.js';
 import { connectionMetadata } from './auth/connection.js';
-import { byReferencePush } from './by-reference.js';
+import { messagingPipelines } from './messaging-pipeline.js';
 import { GATECAST_BINARY, GATECAST_JSON, binaryToMessage, decodeBinaryFrame, messageToBinary, offeredProtocols } from './browser/protocols.js';
 import { GRAPHQL_WS_SUBPROTOCOL, GraphqlWsSession, type GraphqlWsAction } from './graphql/ws-session.js';
 import type { GraphqlGuardPolicy } from './graphql/guard.js';
@@ -166,7 +166,9 @@ export function handleUpgrade(
     entry.callbackUrl = callbackUrl;
     // Large frames by reference (docs/BY-REFERENCE.md): every frame after the
     // greeting, the replies to this socket's own frames too.
-    if (route.byReference) entry.push = byReferencePush(entry, push, route.byReference, messageUrl);
+    // The `connect` phase of the route's messaging modules (`byReference`).
+    const egress = messagingPipelines.for(route).connect(entry, push, messageUrl);
+    if (egress !== push) entry.push = egress;
     const send = (data: string): void => entry.push(data);
 
     // Start a long-lived span for the WS connection

@@ -22,6 +22,59 @@ export async function until(check: () => boolean, what: string, ms = 15_000): Pr
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** {@link until}, for a check that has to ask over the network. */
+export async function untilAsync(check: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await check().catch(() => false))) {
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/**
+ * A gateway's cluster tag (docs/CLUSTER.md), read from a greeting's
+ * pod-addressed `messageUrl` (`{base}/_/i/{tag}/message/{id}`).
+ */
+export async function tagOf(base: string): Promise<string> {
+  const ws = new WebSocket(base.replace(/^http/, 'ws') + '/', 'gatecast.json.v1');
+  try {
+    const greeting = await new Promise<Frame>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`no greeting from ${base}`)), 15_000);
+      ws.onmessage = (e) => { clearTimeout(t); resolve(JSON.parse(String(e.data)) as Frame); };
+      ws.onerror = () => { clearTimeout(t); reject(new Error(`ws ${base}`)); };
+    });
+    const tag = /\/i\/([^/]+)\/message\//.exec(String(greeting.messageUrl))?.[1];
+    if (tag === undefined) throw new Error(`no pod-addressed messageUrl from ${base}: ${JSON.stringify(greeting)}`);
+    return tag;
+  } finally {
+    ws.close();
+  }
+}
+
+/**
+ * Whether the gateway at `base` knows the instance tagged `tag`: its cluster
+ * registry has that instance's address (its `hello` arrived over a peer
+ * connection), which is what a `replay.request` or `state.request` answer
+ * is checked against. Observed through the pod-addressed route: a known tag
+ * is forwarded, an unknown one is 404 `Unknown instance`.
+ */
+export async function knows(base: string, tag: string): Promise<boolean> {
+  const res = await fetch(`${base}/_/i/${tag}/message/probe`, { signal: AbortSignal.timeout(5_000) });
+  const body = await res.text();
+  return !(res.status === 404 && body.includes('Unknown instance'));
+}
+
+/** Until every gateway in `bases` knows every other (see {@link knows}). */
+export async function acquainted(bases: string[], ms = 30_000): Promise<void> {
+  const tags = await Promise.all(bases.map(tagOf));
+  await untilAsync(async () => {
+    for (const [i, base] of bases.entries()) {
+      for (const [j, tag] of tags.entries()) if (i !== j && !(await knows(base, tag))) return false;
+    }
+    return true;
+  }, `${bases.join(', ')} know each other`, ms);
+}
+
 export async function freePort(): Promise<number> {
   const s = createNetServer();
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', () => r()));

@@ -41,7 +41,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::control::{Admission, ControlPlane, SignalOutcome};
+use crate::control::{Admission, ControlPlane};
 use crate::ProxyBody;
 
 
@@ -789,86 +789,24 @@ pub(crate) async fn try_pubsub(control: &Arc<ControlPlane>, id: &str, raw: &[u8]
             control.subscribe_action_resume(id, topic, reference, object.get("since")).await
         }
         Some("unsubscribe") => control.unsubscribe_action(id, topic, reference).await,
-        // ⚠ Before the publish fallback: a signal treated as a publish would
-        // fan its SDP — IP addresses — out to every subscriber of the topic.
-        Some("signal") => signal_reply(control, id, topic, reference, object.get("to"), object.get("data")).await,
-        // The leader-held topic state, only on a topic with one: elsewhere
-        // `action: "state"` stays an ordinary publish, as before.
-        Some("state") => match control.state_action(id, topic, reference, object).await {
-            Some(reply) => reply,
-            None => control.publish_action(id, topic, reference, object).await,
-        },
-        // A member's presence data, only on a topic with presence: elsewhere
-        // `action: "presence"` stays an ordinary publish.
-        Some("presence") => match control.presence_action(id, topic, reference, object).await {
-            Some(reply) => reply,
-            None => control.publish_action(id, topic, reference, object).await,
-        },
-        // Anything else is a publish, matching `tryHandlePubSub`.
-        _ => control.publish_action(id, topic, reference, object).await,
+        // The connection's messaging modules (docs/MODULES.md "Messaging
+        // modules"): a `signal` (the mesh, or `frames`' refusal without one —
+        // ⚠ never a publish, which would fan its SDP, IP addresses, out to
+        // every subscriber), a topic state's set, a member's presence data. A
+        // module that passes (the topic has no state, no presence) leaves the
+        // frame an ordinary publish, as before.
+        Some(action) => {
+            let answer = control.messaging_action(id, topic, action, reference, object).await;
+            match answer {
+                Some(reply) => reply,
+                // Anything else is a publish, matching `tryHandlePubSub`.
+                None => control.publish_action(id, topic, reference, object).await,
+            }
+        }
+        None => control.publish_action(id, topic, reference, object).await,
     })
 }
 
-
-async fn signal_reply(
-    control: &ControlPlane,
-    id: &str,
-    topic: &str,
-    reference: Option<&str>,
-    to: Option<&Value>,
-    data: Option<&Value>,
-) -> String {
-    let number = |n: usize| Value::Number(n.to_string());
-    match control.signal(id, topic, to, data).await {
-        SignalOutcome::Joined { connection_id, writer, recipients } => {
-            let mesh = control.peer_mesh().expect("joined implies a mesh");
-            let mut fields = gatecast_core::json::Map::new();
-            fields.insert("connectionId".to_string(), Value::String(connection_id));
-            fields.insert("writer".to_string(), Value::Bool(writer));
-            fields.insert("iceServers".to_string(), mesh.ice_servers.clone());
-            fields.insert("candidates".to_string(), Value::String(mesh.candidates.clone()));
-            fields.insert("recipients".to_string(), number(recipients));
-            envelope(topic, "signaled", reference, Some(Value::Object(fields)))
-        }
-        SignalOutcome::Sent { recipients } => {
-            let mut fields = gatecast_core::json::Map::new();
-            fields.insert("recipients".to_string(), number(recipients));
-            envelope(topic, "signaled", reference, Some(Value::Object(fields)))
-        }
-        SignalOutcome::Left => envelope(topic, "signaled", reference, None),
-        SignalOutcome::Refused(reason, retry_after_ms) => {
-            let mut fields = gatecast_core::json::Map::new();
-            fields.insert("topic".to_string(), Value::String(topic.to_string()));
-            fields.insert("action".to_string(), Value::String("error".into()));
-            if let Some(reference) = reference {
-                fields.insert("_ref".to_string(), Value::String(reference.to_string()));
-            }
-            fields.insert("data".to_string(), Value::String(reason.into()));
-            if let Some(retry) = retry_after_ms {
-                fields.insert("retryAfterMs".to_string(), number(retry as usize));
-            }
-            Value::Object(fields).to_string()
-        }
-    }
-}
-
-
-/// Build a reply envelope through the JSON writer rather than `format!`.
-///
-/// The topic is whatever the client sent, so interpolating it into a string
-/// would let a quote in a topic name forge the rest of the frame.
-fn envelope(topic: &str, action: &str, reference: Option<&str>, data: Option<Value>) -> String {
-    let mut fields = gatecast_core::json::Map::new();
-    fields.insert("topic".to_string(), Value::String(topic.to_string()));
-    fields.insert("action".to_string(), Value::String(action.to_string()));
-    if let Some(reference) = reference {
-        fields.insert("_ref".to_string(), Value::String(reference.to_string()));
-    }
-    if let Some(data) = data {
-        fields.insert("data".to_string(), data);
-    }
-    Value::Object(fields).to_string()
-}
 
 #[cfg(test)]
 #[allow(non_snake_case)] // test names use caps for emphasis

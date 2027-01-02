@@ -707,3 +707,88 @@ describe.runIf(rustBuilt)('a joiner whose state is followed by a gap waits for t
     }
   }, 20_000);
 });
+
+describe.runIf(rustBuilt)('a state whose covers is empty (one instance of each runtime, replay in memory)', () => {
+  // `covers: ""` — the state was set before any message: it holds nothing
+  // yet. A joiner is sent the state, then EVERYTHING replay still holds for
+  // the topic; a gap only once an older message was trimmed (docs/LEADERSHIP.md,
+  // docs/REPLAY.md; the rule is `replayAfterCovers`, held to fixtures/leadership.json).
+  const STATE = { topics: { 'doc.*': { state: {} } } };
+  const REPLAY = { maxMessages: 3 };
+  let ts: StartServerResult;
+  let rust: ChildProcess;
+  let rustLog = '';
+  let tsPort: number;
+  let rustPort: number;
+
+  beforeAll(async () => {
+    tsPort = await freePort();
+    ts = await startServer({
+      port: tsPort,
+      logPrefix: 'empty-covers-parity',
+      handlersDir: false,
+      hooks: { messaging: true, replay: REPLAY, leadership: STATE },
+      backends: { default: 'http://127.0.0.1:9' },
+    });
+    rustPort = await freePort();
+    const dir = mkdtempSync(join(tmpdir(), 'gc-empty-covers-'));
+    const config = join(dir, 'proxy.json');
+    writeFileSync(config, JSON.stringify({
+      port: rustPort,
+      backend: '127.0.0.1:9',
+      routes: [{ name: 'all', path: '/', messaging: true, replay: REPLAY, leadership: STATE }],
+      control: { prefix: '/_', endpoints: ['callback', 'message'] },
+    }));
+    rust = spawn(RUST_BIN, ['--config', config], { stdio: ['ignore', 'pipe', 'pipe'] });
+    rust.stderr!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    rust.stdout!.on('data', (c: Buffer) => { rustLog += c.toString(); });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`gatecast-server did not start: ${rustLog}`)), 10_000);
+      rust.stdout!.on('data', () => { if (rustLog.includes('listening on tcp')) { clearTimeout(t); resolve(); } });
+      rust.on('exit', (code) => reject(new Error(`gatecast-server exited ${code}: ${rustLog}`)));
+    });
+  }, 20_000);
+
+  afterAll(async () => {
+    rust?.kill('SIGKILL');
+    await ts?.stop({ preStopDelayMs: 0, drainTimeoutMs: 100 });
+  });
+
+  /** The session, as what each joiner saw: `state`, `n<k>`, then the reply's data. */
+  async function session(port: number): Promise<unknown> {
+    const topic = 'doc.e';
+    const a = await socket(`ws://127.0.0.1:${port}/`);
+    const term = ((await subscribe(a, topic)).leader as { term: number }).term;
+    expect(await reply(a, { topic, action: 'state', dataBase64: 'AQ==', covers: '', term, _ref: 'st' })).toMatchObject({ ok: true });
+    const publish = async (n: number) => { await reply(a, { topic, n, _ref: `p${n}` }); };
+    const joiner = async () => {
+      const c = await socket(`ws://127.0.0.1:${port}/`);
+      const joined = await subscribe(c, topic);
+      const seen = c.frames.filter((f) => f.topic === topic).map((f) => (f.action === 'state' ? `state:${JSON.stringify((f.state as Frame | null)?.covers)}` : f.action === 'subscribed' ? 'reply' : `n${String(f.n)}`));
+      c.close();
+      return { seen, data: joined.data };
+    };
+    const beforeAny = await joiner();
+    await publish(1);
+    await publish(2);
+    const afterTwo = await joiner();
+    // maxMessages 3: the fourth trims the first.
+    await publish(3);
+    await publish(4);
+    const afterTrim = await joiner();
+    // That joiner waits for the next state: the leader is asked.
+    await until(() => a.frames.some((f) => f.action === 'stateWanted' && f.topic === topic), 'the leader asked for a state');
+    a.close();
+    return { beforeAny, afterTwo, afterTrim };
+  }
+
+  it('⚠ a joiner is sent the state, then everything still held; a gap only once an older message was trimmed — the same in both', async () => {
+    const want = {
+      beforeAny: { seen: ['state:""', 'reply'], data: { replayed: 0 } },
+      afterTwo: { seen: ['state:""', 'n1', 'n2', 'reply'], data: { replayed: 2 } },
+      afterTrim: { seen: ['state:""', 'reply'], data: { replayed: 0, gap: true } },
+    };
+    expect(await session(tsPort), 'TypeScript').toEqual(want);
+    expect(await session(rustPort), 'Rust').toEqual(want);
+  }, 20_000);
+});

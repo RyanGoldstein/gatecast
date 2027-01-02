@@ -18,6 +18,22 @@ So `http3Port` alone is bound **and** advertised: the port clients are told is t
 
 **Rust, embedded.** `gatecast_proxy::handler::start_server` serves HTTP/3 when `ServerOptions.http3` is set (the `http3` feature; TLS material is required, else it refuses to start). `Http3Settings { port, bind_port, alt_svc_max_age, quic_server_id, quic_config_rotation }` take the TypeScript meanings above and below; the QUIC listener follows certificate renewals as TCP does and drains with the rest of the server. Pinned by `crates/gatecast-proxy/tests/start_server_listeners.rs`, `crates/gatecast-server/tests/config_tls.rs` and `packages/gatecast/test/alt-svc.test.ts` ("the bound port").
 
+## Which responses carry `Alt-Svc`
+
+With HTTP/3 on, both runtimes add `Alt-Svc: h3=":<advertised>"; ma=<altSvcMaxAge>` to **every answer of a route's module array**, whoever produced it:
+
+- a forwarded response;
+- a module's own answer: a hook's `respond(…)`, a plugin's reply, a CORS preflight (so a `/_/health` a hook answers carries it);
+- a module's refusal: authentication (401/403), the route's IP lists and allow lists, a route-scoped path rule, rate limits (429), GraphQL;
+- the forwarder's classified failure (502, 503, 504);
+- the router's no-route 404.
+
+A response that already names `alt-svc` keeps its own, once: a backend's own `Alt-Svc`, or one a hook sets. (TypeScript sets the header in `createProxyHandler` before any module runs, and Node's `writeHead` gives the response's own headers precedence; Rust adds it where the array delivers, `with_alt_svc`, only when the response has none.)
+
+What is answered **before** any route carries none: the control endpoints (`/_/ready`, `/_/publish`, …), the session endpoint, webhooks, a realtime connection's admission (SSE, WebSocket) and the server-wide path filter and IP lists. `createServer({ ports })` is the exception: its TLS ports add it to every response they carry, gatecast's own included.
+
+⚠ Until this release Rust added it to forwarded responses only (overwriting a backend's own), so a hook's answer, a refusal or a 502/503 carried none. Pinned by `test/cross-runtime/alt-svc.parity.test.ts`, `test/alt-svc.test.ts` and `crates/gatecast-proxy/tests/forwarding.rs`.
+
 ## Behind an AWS NLB
 
 An AWS Network Load Balancer's `QUIC` or `TCP_QUIC` listener passes QUIC through to its targets without decrypting it. `TCP_QUIC` carries HTTPS on TCP 443 and QUIC on UDP 443 with one listener. So the gateway terminates TLS itself for both, on one port (`tls`, plus `listener.http3`, with UDP on the TCP port's number). It routes each QUIC packet by the **server ID** inside its destination connection ID. With `listener.quicServerId`, every connection ID the gateway issues carries that ID in the layout the NLB reads:

@@ -113,6 +113,7 @@ import { CLUSTER_TOPIC, HOP_HEADER, clusterEnabled, instanceTag, isReservedTopic
 import { Cluster, forwardRouted, getCluster, receiveClusterMessage, setCluster } from './cluster.js';
 import { Leadership, setLeadership, getLeadership, type LeaderChange, type TopicLeader, type TopicStateValue } from './leadership.js';
 import { Presence, setPresence, getPresence } from './presence.js';
+import { messagingPipelines } from './messaging-pipeline.js';
 import { presenceRules, type PresenceMember, type PresenceRule } from './presence-rules.js';
 import { leadershipRules, TRANSFER_REQUEST_HEADER, type LeadershipRule } from './leadership-rules.js';
 import { PEER_PATH, REPLAY_ANSWER_MAX_BYTES, REPLAY_REQUEST_HEADER, decodeReplayAnswer, type PeerConfig } from './peer-rules.js';
@@ -2707,6 +2708,8 @@ export async function startServer(options: ServerOptions = {}): Promise<StartSer
       // No debug line: the debug lines are pinned across runtimes, and the
       // compile is measured (`proxy.pipeline.compile.duration`) instead.
       proxyHandler.pipelines.compile(compileTargets.map((target) => target.route), reason);
+      // …and each messaging route's messaging modules (docs/MODULES.md "Messaging modules").
+      messagingPipelines.compile(compileTargets.map((target) => target.route));
       for (const target of compileTargets) warnNodeModules(target.name, nodeModulesByRoute.get(target.name) ?? []);
     };
     compilePipelines('startup');

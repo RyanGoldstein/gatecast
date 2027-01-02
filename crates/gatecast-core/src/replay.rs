@@ -109,6 +109,36 @@ pub fn is_ephemeral(message: &crate::json::Map) -> bool {
     matches!(message.get("ephemeral"), Some(Value::Bool(true)))
 }
 
+/// One recorded message as a store holds it: its replay id, when it was
+/// recorded (ms), the frame. TypeScript's `HeldEntry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldEntry<'a> {
+    pub id: &'a str,
+    pub at: u64,
+    pub frame: &'a str,
+}
+
+/// What a joiner of a topic with state is sent after the state
+/// (docs/LEADERSHIP.md, docs/REPLAY.md), from what a store holds for the
+/// topic (oldest first): the frames after `covers`; or, when `covers` is
+/// empty (the state was set before any message: it holds nothing yet), every
+/// frame still held. `None` — a gap — when `covers` is not held, or, when it
+/// is empty, when an older message was already trimmed (`trimmed`, or a held
+/// entry past `max_age_ms`). Entries past `max_age_ms` are never sent.
+/// TypeScript's `replayAfterCovers`; held to
+/// `packages/gatecast/test/fixtures/leadership.json` (`afterCovers`).
+pub fn replay_after_covers(entries: &[HeldEntry<'_>], covers: &str, trimmed: bool, now: u64, max_age_ms: u64) -> Option<Vec<String>> {
+    let live = |entry: &HeldEntry<'_>| now.saturating_sub(entry.at) <= max_age_ms;
+    if covers.is_empty() {
+        if trimmed || !entries.iter().all(live) {
+            return None;
+        }
+        return Some(entries.iter().map(|entry| entry.frame.to_string()).collect());
+    }
+    let at = entries.iter().position(|entry| entry.id == covers)?;
+    Some(entries[at + 1..].iter().filter(|entry| live(entry)).map(|entry| entry.frame.to_string()).collect())
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {

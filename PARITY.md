@@ -204,8 +204,6 @@ worth knowing:
 | Subscribing from a connection hook | TypeScript `info.subscribe(pattern)`; Rust had none | `ConnectionInfo::{subscribe, unsubscribe}` |
 | Metrics from the standalone Rust server | none exported (no MeterProvider) | `gatecast-server` exports OTLP/HTTP when `OTEL_EXPORTER_OTLP_*ENDPOINT` is set |
 
-**Still different:** a Rust upstream-error answer (502/503 for a dead backend) carries no `Alt-Svc`; TypeScript adds it to refused answers too. Not yet checked which is intended.
-
 **Exercised against real services (2026-11-24):** Kafka 3.9, RabbitMQ 3.13 and
 Postgres 16 — each runtime on its own (`tests/transports.rs` `*_LIVE_*`) and as a
 MIXED fleet, a TypeScript pod and a Rust pod on one broker
@@ -220,3 +218,10 @@ cases are accepted (the first transcoding run had both engines refusing
 everything); any build linking the AWS SDK carries two rustls providers, so
 `gatecast_proxy::ensure_crypto_provider()` runs before TLS.
 
+## Unreleased
+
+| Behaviour | TS | Rust |
+|---|---|---|
+| The messaging control plane as modules, in the order `frames · mesh · leadership · state · presence · byReference`, compiled per route (at startup and on reconfigure), each present only when the route uses its feature; phases `action`, `subscribe`, `subscribed`, `unsubscribe`, `connect`, timed on `proxy.pipeline.module.duration` (`docs/MODULES.md` "Messaging modules") | `messaging-pipeline.ts`, `messaging-modules.ts` | ✅ `gatecast_proxy::control::messaging`; both held to `test/fixtures/messaging-modules.json` (`test/messaging-pipeline.test.ts` ⇄ `crates/gatecast-proxy/tests/messaging_modules.rs`, which also pin the recorded points) |
+| A topic state with an empty `covers` (it holds nothing yet): the joiner is sent everything replay still holds, a gap only once older messages were trimmed (`docs/LEADERSHIP.md` "Joining", `docs/REPLAY.md`) | `replayAfterCovers`, `ReplayStore.held` | ✅ `gatecast_core::replay::replay_after_covers`, `Replay::{held, after_covers}`; both held to `test/fixtures/leadership.json` `afterCovers`; `test/cross-runtime/leadership.parity.test.ts` ("a state whose covers is empty") |
+| `Alt-Svc` with HTTP/3 on: every answer of a route's module array carries it (forwarded, a hook's or plugin's answer, a refusal, a 502/503/504, the no-route 404), and a response that names its own keeps it. Before, Rust added it to forwarded responses only, overwriting a backend's own (`docs/HTTP3.md`) | `createProxyHandler` | ✅ `with_alt_svc` in `gatecast-proxy/src/lib.rs`; `test/cross-runtime/alt-svc.parity.test.ts`, `tests/forwarding.rs` |

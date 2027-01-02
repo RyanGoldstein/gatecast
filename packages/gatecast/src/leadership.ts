@@ -280,6 +280,11 @@ export class Leadership {
     return ruleFor(this.options.rules, topic);
   }
 
+  /** Whether any rule keeps a topic state (the `state` messaging module is compiled in only then). ⇄ Rust `Leadership::has_state`. */
+  hasState(): boolean {
+    return this.options.rules.some((rule) => rule.state !== undefined);
+  }
+
   start(): void {
     this.stopListening = this.options.cluster?.onMessage((message) => this.receive(message));
     if (this.mode !== 'memory') {

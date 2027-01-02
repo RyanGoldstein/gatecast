@@ -51,7 +51,7 @@ Without Redis, a resume this instance's memory cannot answer — it started afte
 3. The asker takes the first answer for a request it still waits on (`200`; a later or unknown one `404`; a bad signature `403`; over 4 MiB `413`; malformed `400`) and replays it (fixture `replay.book`).
 4. No answer within **1 second** is a gap, as before.
 
-Only a resume of one topic by its id is asked for; a pattern resume's new topics (below) and leadership's covers are answered from memory and Redis only. Metrics: `proxy.replay.remote.requests`, `proxy.replay.remote.answers` (`direction`: `sent`, `received`), `proxy.replay.remote.gaps` (docs/PEER-TRANSPORT.md).
+Only a resume of one topic by its id is asked for; a pattern resume's new topics (below) and leadership's covers are answered from memory and Redis only. A leadership state with an empty `covers` (it holds nothing yet) is followed by everything held for the topic: from Redis when its list is not full, otherwise from memory when it is whole since the instance started and never trimmed the topic; anything else is a gap (docs/LEADERSHIP.md, "Joining"). Metrics: `proxy.replay.remote.requests`, `proxy.replay.remote.answers` (`direction`: `sent`, `received`), `proxy.replay.remote.gaps` (docs/PEER-TRANSPORT.md).
 
 ## Resuming
 

@@ -71,6 +71,31 @@ export const MAX_PATTERN_TOPICS = 256;
 
 interface Entry { id: string; at: number; frame: string }
 
+/** One recorded message as a store holds it: its replay id, when it was recorded, the frame. */
+export type HeldEntry = Entry;
+
+/**
+ * What a joiner of a topic with state is sent after the state
+ * (docs/LEADERSHIP.md, docs/REPLAY.md), from what a store holds for the
+ * topic (oldest first): the frames after `covers`; or, when `covers` is empty
+ * (the state was set before any message: it holds nothing yet), every frame
+ * still held. Undefined — a gap — when `covers` is not held, or, when it is
+ * empty, when an older message was already trimmed (`trimmed`, or a held
+ * entry past `maxAgeMs`). Entries past `maxAgeMs` are never sent. ⇄ Rust
+ * `gatecast_core::replay::replay_after_covers`; held to
+ * `fixtures/leadership.json` (`afterCovers`).
+ */
+export function replayAfterCovers(entries: readonly HeldEntry[], covers: string, trimmed: boolean, now: number, maxAgeMs: number): string[] | undefined {
+  const live = (entry: HeldEntry) => now - entry.at <= maxAgeMs;
+  if (covers === '') {
+    if (trimmed || !entries.every(live)) return undefined;
+    return entries.map((entry) => entry.frame);
+  }
+  const at = entries.findIndex((entry) => entry.id === covers);
+  if (at < 0) return undefined;
+  return entries.slice(at + 1).filter(live).map((entry) => entry.frame);
+}
+
 interface RedisLike {
   connect(): Promise<unknown>;
   rPush(key: string, value: string): Promise<unknown>;
@@ -110,6 +135,13 @@ class ReplayStore {
    * missed (`noteHole`). ⇄ Rust `whole_from`.
    */
   wholeFrom = Date.now();
+  /** When this store started: `wholeFrom` later than it means a hole was noted. ⇄ Rust `started_at`. */
+  private readonly startedAt = this.wholeFrom;
+  /**
+   * Topics memory has trimmed a message of (by count or by age): a joiner of a
+   * state with an empty `covers` is then a gap (`replayAfterCovers`). ⇄ Rust `trimmed`.
+   */
+  private readonly trimmedTopics = new Set<string>();
   /** Per topic, the time of the newest message trimmed by count — a resume from before it is a gap. */
   private readonly droppedAt = new Map<string, number>();
   /**
@@ -197,6 +229,7 @@ class ReplayStore {
     if (byCount > 0) this.droppedAt.set(topic, list[byCount - 1].at);
     let drop = byCount;
     while (drop < list.length && now - list[drop].at > limits.maxAgeMs) drop += 1;
+    if (drop > 0) this.trimmedTopics.add(topic);
     for (const gone of list.splice(0, drop)) seen?.delete(gone.id);
   }
 
@@ -216,6 +249,28 @@ class ReplayStore {
     // after. Only Redis — written by whichever instance gave the id — is whole.
     if (this.directed) return undefined;
     return this.memorySince(topic, since, limits);
+  }
+
+  /**
+   * Every frame still held for `topic`, oldest first — for a joiner of a
+   * state whose `covers` is empty (`replayAfterCovers`); undefined (a gap)
+   * when an older message was trimmed. Redis first: there, a list at
+   * `maxMessages` may have been trimmed, and so may one this instance's
+   * memory trimmed. Memory answers only when it can vouch for the whole
+   * topic: not through a directed transport, and not after a hole was noted.
+   * ⇄ Rust `Replay::held`.
+   */
+  async held(topic: string, limits: Required<ReplayLimits>): Promise<string[] | undefined> {
+    const now = Date.now();
+    const fromRedis = await this.redisRead(topic);
+    if (fromRedis) {
+      const trimmed = fromRedis.length >= limits.maxMessages || this.trimmedTopics.has(topic);
+      return replayAfterCovers(fromRedis, '', trimmed, now, limits.maxAgeMs);
+    }
+    if (this.directed) return undefined;
+    const list = this.memory.get(topic) ?? [];
+    this.trim(topic, list, limits, now);
+    return replayAfterCovers(list, '', this.trimmedTopics.has(topic) || this.wholeFrom > this.startedAt, now, limits.maxAgeMs);
   }
 
   /**
@@ -377,6 +432,21 @@ export async function replaySince(topic: string, since: string): Promise<ReplayA
   const limits = store?.limitsFor(topic);
   if (!store || !limits) return { gap: true };
   const frames = await store.since(topic, since, limits);
+  return frames ? { frames } : { gap: true };
+}
+
+/**
+ * The recorded frames after a topic state's `covers`, or a gap: as
+ * `replaySince`, except that an empty `covers` (the state was set before any
+ * message) is answered with everything still held for the topic, a gap only
+ * when an older message was already trimmed (docs/LEADERSHIP.md). ⇄ Rust
+ * `Replay::after_covers`.
+ */
+export async function replayAfterCoversOf(topic: string, covers: string): Promise<ReplayAnswer> {
+  if (covers !== '') return replaySince(topic, covers);
+  const limits = store?.limitsFor(topic);
+  if (!store || !limits) return { gap: true };
+  const frames = await store.held(topic, limits);
   return frames ? { frames } : { gap: true };
 }
 

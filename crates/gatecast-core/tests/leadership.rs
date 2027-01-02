@@ -173,6 +173,34 @@ fn a_joiner_is_sent_the_state_then_the_replay_after_it_or_a_gap_or_state_null() 
 }
 
 #[test]
+fn after_the_state_the_replay_after_its_covers_an_EMPTY_covers_replays_everything_still_held_a_gap_only_once_trimmed() {
+    use gatecast_core::replay::{replay_after_covers, HeldEntry};
+    let f = fixture();
+    let cases = f["afterCovers"].as_array().unwrap();
+    assert!(cases.len() >= 9);
+    for case in cases {
+        let entries: Vec<HeldEntry<'_>> = case["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| HeldEntry { id: e["id"].as_str().unwrap(), at: e["at"].as_u64().unwrap(), frame: e["frame"].as_str().unwrap() })
+            .collect();
+        let got = replay_after_covers(
+            &entries,
+            case["covers"].as_str().unwrap(),
+            case["trimmed"].as_bool().unwrap(),
+            case["now"].as_u64().unwrap(),
+            case["maxAgeMs"].as_u64().unwrap(),
+        );
+        let got = match got {
+            Some(frames) => serde_json::json!({ "frames": frames }),
+            None => serde_json::json!({ "gap": true }),
+        };
+        assert_eq!(got, case["result"], "{}", case["name"]);
+    }
+}
+
+#[test]
 fn on_a_topic_with_state_a_subscriber_sent_state_null_or_whose_reply_says_gap_waits_for_the_next_state() {
     let f = fixture();
     let cases = f["joinWaits"].as_array().unwrap();

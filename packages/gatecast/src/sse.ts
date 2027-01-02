@@ -2,7 +2,7 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Context, ConnectionInfo } from './hooks.js';
 import { ResolvedRoute } from './proxy.js';
 import { createConnection, removeConnection, buildCallbackUrl, buildMessageUrl, scheduleDisconnect } from './connections.js';
-import { byReferencePush } from './by-reference.js';
+import { messagingPipelines } from './messaging-pipeline.js';
 import type { ControlUrlOptions } from './connections.js';
 import { addSubscription, removeSubscription } from './topics.js';
 import { logPrefix, logError } from './log.js';
@@ -51,7 +51,9 @@ export function establishSSE(
   const messageUrl = buildMessageUrl(req.headers, entry.connectionId, controlUrls?.message);
   entry.callbackUrl = callbackUrl;
   // Large frames by reference (docs/BY-REFERENCE.md): every frame after the greeting.
-  if (route.byReference) entry.push = byReferencePush(entry, push, route.byReference, messageUrl);
+  // The `connect` phase of the route's messaging modules (`byReference`).
+  const egress = messagingPipelines.for(route).connect(entry, push, messageUrl);
+  if (egress !== push) entry.push = egress;
 
   // Start a long-lived span for the SSE connection
   const sseSpan = getTracer().startSpan('proxy.sse.connection');

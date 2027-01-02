@@ -16,6 +16,7 @@ import {
   type Board, type Member, type Outcome, type ReplayRead, type StateAnswer, type TopicState, type WireMember,
 } from '../src/leadership-rules.js';
 import { Leadership, getLeadership, leadershipScript, type LeaderChange } from '../src/leadership.js';
+import { replayAfterCovers, type HeldEntry } from '../src/replay.js';
 import { clusterNeeded, type ClusterMessage } from '../src/cluster-route.js';
 import type { Cluster } from '../src/cluster.js';
 import { createConnection, removeConnection, type ConnectionEntry } from '../src/connections.js';
@@ -41,6 +42,7 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/leadership.json', im
   wire: { leader: { connectionId: string; principal?: string } | null; term: number; recipient: string; wire: unknown }[];
   stateBoards: { name: string; steps: StateStep[] }[];
   joins: { topic: string; state: TopicState | null; resumeGiven: boolean; afterCovers?: ReplayRead; frames: string[]; resumed?: unknown }[];
+  afterCovers: { name: string; entries: HeldEntry[]; covers: string; trimmed: boolean; now: number; maxAgeMs: number; result: ReplayRead }[];
   joinWaits: { name: string; stateConfigured: boolean; state?: TopicState | null; replyGap: boolean; waits: boolean }[];
   wanted: { topic: string; frame: string };
   members: { from: string; full: boolean; topics: [string, { members: WireMember[]; term: number }][]; round: number; maxBytes?: number; messages: string[] }[];
@@ -121,6 +123,14 @@ describe('the leadership rules (fixtures/leadership.json)', () => {
       expect(joinWithState(c.topic, c.state, c.resumeGiven, c.afterCovers), JSON.stringify(c)).toEqual({ frames: c.frames, ...(c.resumed ? { resumed: c.resumed } : {}) });
     }
     expect(stateWantedFrame(fixture.wanted.topic)).toBe(fixture.wanted.frame);
+  });
+
+  it('⚠ after the state, the replay after its covers — an EMPTY covers replays everything still held, a gap only once something was trimmed', () => {
+    expect(fixture.afterCovers.length).toBeGreaterThanOrEqual(9);
+    for (const c of fixture.afterCovers) {
+      const frames = replayAfterCovers(c.entries, c.covers, c.trimmed, c.now, c.maxAgeMs);
+      expect(frames === undefined ? { gap: true } : { frames }, c.name).toEqual(c.result);
+    }
   });
 
   it('⚠ on a topic with state, a subscriber sent state: null, or whose reply says gap: true, waits for the next state', () => {

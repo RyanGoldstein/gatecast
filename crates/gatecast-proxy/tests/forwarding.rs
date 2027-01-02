@@ -44,6 +44,12 @@ async fn echo(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallibl
         .to_string();
     let body = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
 
+    if path == "/own-alt-svc" {
+        return Ok(Response::builder()
+            .header("alt-svc", "h3=\":8443\"; ma=5")
+            .body(Full::new(Bytes::new()))
+            .unwrap());
+    }
     if path == "/teapot" {
         return Ok(Response::builder()
             .status(StatusCode::IM_A_TEAPOT)
@@ -194,6 +200,25 @@ async fn advertises_http3_via_alt_svc_only_when_configured() {
     let plain = start_proxy(ProxyConfig::new(Backend::http(backend.to_string()))).await;
     let (_, headers, _) = request(plain, "GET", "/", "", None).await;
     assert!(headers.get("alt-svc").is_none(), "must not advertise what is not listening");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alt_svc_is_on_every_answer_of_the_route_array_and_a_response_keeps_its_own() {
+    // ⇄ TypeScript `createProxyHandler`: the header is set before any module
+    // runs, so the forwarder's own failure carries it too, and a header the
+    // response itself names wins (Node's `writeHead` over `setHeader`).
+    let mut dead = ProxyConfig::new(Backend::http("127.0.0.1:1"));
+    dead.advertise_h3_port = Some(4433);
+    let (status, headers, _) = request(start_proxy(dead).await, "GET", "/", "", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(headers.get("alt-svc").map(|v| v.to_str().unwrap()), Some("h3=\":4433\"; ma=86400"), "a 503 the forwarder classified");
+
+    let backend = start_backend().await;
+    let mut own = ProxyConfig::new(Backend::http(backend.to_string()));
+    own.advertise_h3_port = Some(4433);
+    let (_, headers, _) = request(start_proxy(own).await, "GET", "/own-alt-svc", "", None).await;
+    let values: Vec<_> = headers.get_all("alt-svc").iter().map(|v| v.to_str().unwrap().to_string()).collect();
+    assert_eq!(values, vec!["h3=\":8443\"; ma=5".to_string()], "the response's own, once");
 }
 
 #[tokio::test(flavor = "multi_thread")]

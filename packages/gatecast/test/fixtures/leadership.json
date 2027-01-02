@@ -2244,6 +2244,251 @@
         "replayed": 0,
         "gap": true
       }
+    },
+    {
+      "topic": "doc.1",
+      "state": {
+        "data": "AQID",
+        "covers": "",
+        "term": 1
+      },
+      "resumeGiven": false,
+      "afterCovers": {
+        "frames": [
+          "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}",
+          "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        ]
+      },
+      "frames": [
+        "{\"topic\":\"doc.1\",\"action\":\"state\",\"state\":{\"dataBase64\":\"AQID\",\"covers\":\"\",\"term\":1},\"$gatecast\":true}",
+        "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}",
+        "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+      ],
+      "resumed": {
+        "replayed": 2
+      }
+    }
+  ],
+  "afterCovers": [
+    {
+      "name": "an empty covers: every frame still held",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "",
+      "trimmed": false,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "frames": [
+          "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}",
+          "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}",
+          "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        ]
+      }
+    },
+    {
+      "name": "an empty covers, nothing held yet: no frames, no gap",
+      "entries": [],
+      "covers": "",
+      "trimmed": false,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "frames": []
+      }
+    },
+    {
+      "name": "an empty covers, an older message already trimmed: a gap",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "",
+      "trimmed": true,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "gap": true
+      }
+    },
+    {
+      "name": "an empty covers, nothing held but something trimmed: a gap",
+      "entries": [],
+      "covers": "",
+      "trimmed": true,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "gap": true
+      }
+    },
+    {
+      "name": "an empty covers, a held message past maxAgeMs (trimmed by age): a gap",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "",
+      "trimmed": false,
+      "now": 302500,
+      "maxAgeMs": 300000,
+      "result": {
+        "gap": true
+      }
+    },
+    {
+      "name": "a covers replay holds: the frames after it",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "lfx2a-1-ab12",
+      "trimmed": true,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "frames": [
+          "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}",
+          "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        ]
+      }
+    },
+    {
+      "name": "a covers replay holds, the last: no frames",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "lfx2a-3-ab12",
+      "trimmed": false,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "frames": []
+      }
+    },
+    {
+      "name": "a covers replay no longer holds: a gap",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "lfx2a-0-ab12",
+      "trimmed": false,
+      "now": 4000,
+      "maxAgeMs": 300000,
+      "result": {
+        "gap": true
+      }
+    },
+    {
+      "name": "a covers replay holds: frames past maxAgeMs are not sent",
+      "entries": [
+        {
+          "id": "lfx2a-1-ab12",
+          "at": 1000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":1,\"id\":\"lfx2a-1-ab12\"}"
+        },
+        {
+          "id": "lfx2a-2-ab12",
+          "at": 2000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":2,\"id\":\"lfx2a-2-ab12\"}"
+        },
+        {
+          "id": "lfx2a-3-ab12",
+          "at": 3000,
+          "frame": "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        }
+      ],
+      "covers": "lfx2a-1-ab12",
+      "trimmed": false,
+      "now": 302500,
+      "maxAgeMs": 300000,
+      "result": {
+        "frames": [
+          "{\"topic\":\"doc.1\",\"n\":3,\"id\":\"lfx2a-3-ab12\"}"
+        ]
+      }
     }
   ],
   "joinWaits": [

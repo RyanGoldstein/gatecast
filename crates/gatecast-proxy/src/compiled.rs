@@ -199,6 +199,17 @@ pub fn compile(config: &ProxyConfig, reason: &'static str) -> PipelineTable {
             counted[slot].1 += 1;
         }
     }
+    // Each messaging route's messaging modules (docs/MODULES.md "Messaging
+    // modules"), compiled with the arrays. Not counted in
+    // `proxy.pipeline.modules`, which counts the HTTP arrays.
+    if let Some(control) = config.control.as_ref() {
+        let messaging: Vec<(String, Option<gatecast_core::by_reference::ByReferenceRule>)> = config
+            .policy
+            .as_ref()
+            .map(|policy| policy.router.routes().iter().filter(|route| route.messaging).map(|route| (route.name.clone(), route.by_reference)).collect())
+            .unwrap_or_default();
+        control.compile_messaging(&messaging, timed);
+    }
     let instruments = crate::telemetry::instruments_for(config.telemetry.as_ref());
     for (host, count) in counted {
         if count != 0 {

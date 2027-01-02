@@ -542,6 +542,24 @@ impl ProxyConfig {
     }
 }
 
+/// `Alt-Svc` on a response the route's module array answered — forwarded, a
+/// module's own answer, a refusal, the forwarder's failure — and on the
+/// router's no-route 404, when HTTP/3 is advertised. A response that already
+/// names `alt-svc` keeps its own (a backend's, a hook's), as TypeScript's
+/// `writeHead` does over the header `createProxyHandler` set. Control
+/// endpoints, the session endpoint, webhooks, a realtime connection's
+/// admission and the server-wide path filter and IP lists are answered before
+/// any route and carry none, as in TypeScript (docs/HTTP3.md). ⇄ TypeScript
+/// `createProxyHandler`.
+pub(crate) fn with_alt_svc<B>(config: &ProxyConfig, mut response: Response<B>) -> Response<B> {
+    if !response.headers().contains_key("alt-svc") {
+        if let Some(alt_svc) = config.alt_svc() {
+            response.headers_mut().insert("alt-svc", alt_svc);
+        }
+    }
+    response
+}
+
 /// ⚠ `HttpsConnector`, not `HttpConnector`. The plain one refuses an https URI,
 /// so a TLS backend was unreachable from the native forwarder while the
 /// TypeScript one served it — a parity gap that only appeared once somebody
@@ -1405,7 +1423,10 @@ async fn forward(
                 crate::telemetry::record_refusal(crate::telemetry::Refusal::PathFiltered);
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
                 log_rejection(&parts, status, gatecast_core::rejection_log::Reason::PathDenied, None);
-                return Ok(error_response(status, "not found"));
+                let refused = error_response(status, "not found");
+                // A route's own (scoped) rule is TypeScript's `pathFilter`
+                // module, in the route's array: its refusal advertises HTTP/3.
+                return Ok(if stage == gatecast_core::pipeline::Stage::PathFilterScoped { with_alt_svc(&config, refused) } else { refused });
             }
             // A control endpoint this listener has no control plane for: the
             // receiving pipeline owns the connections (native listener).
@@ -1432,7 +1453,7 @@ async fn forward(
                 // TypeScript's `notFoundRoute`: 404 `{"error":"Not found"}`,
                 // before any credential check. Not a gateway error — a request
                 // with no route has nothing to blame an upstream for.
-                None => return Ok(error_response(StatusCode::NOT_FOUND, "Not found")),
+                None => return Ok(with_alt_svc(&config, error_response(StatusCode::NOT_FOUND, "Not found"))),
             },
             // ⚠ REFUSED, not served, when there is no control plane: authorising
             // something and dropping it is worse than saying so.
@@ -1574,10 +1595,10 @@ async fn forward(
                 // Nowhere to delegate to: refusing is the only honest answer,
                 // since the route's hooks are the reason it exists.
                 None => {
-                    return Ok(error_response(
+                    return Ok(with_alt_svc(&config, error_response(
                         StatusCode::NOT_IMPLEMENTED,
                         "route needs the JavaScript pipeline",
-                    ))
+                    )))
                 }
             },
             gatecast_core::pipeline::Decision::Proceed {
@@ -1589,7 +1610,7 @@ async fn forward(
                 if let Some(found) = policy.route(route).filter(|r| r.ip.is_some()) {
                     let list = found.ip.as_ref().expect("filtered");
                     if let Some(refused) = ip_refusal(list, &config, peer, &parts, Some(&found.name)) {
-                        return Ok(refused);
+                        return Ok(with_alt_svc(&config, refused));
                     }
                 }
                 // ── A realtime connection on this route? ───────────────
@@ -1674,6 +1695,7 @@ async fn forward(
         None => table.unrouted(),
     };
     let client_path = parts.uri.path().to_string();
+    let advertised = config.alt_svc().is_some().then(|| Arc::clone(&config));
     let mut handle = crate::stages::RequestHandle::new(config, client, crate::stages::SharedBody::new(body), client_path, backend);
     handle.selector = selector;
     handle.backend_name = chosen_name;
@@ -1684,7 +1706,10 @@ async fn forward(
     let Some(mut handle) = ctx.request.take() else {
         return Ok(error_response(StatusCode::INTERNAL_SERVER_ERROR, "pipeline finished without a response"));
     };
-    let mut response = handle.take_reply();
+    let mut response = match advertised {
+        Some(config) => with_alt_svc(&config, handle.take_reply()),
+        None => handle.take_reply(),
+    };
     // The backend that answered, for the `completed` line (`serve_request`).
     if let Some(upstream) = answered.and_then(|a| a.lock().ok().and_then(|mut slot| slot.take())) {
         response.extensions_mut().insert(crate::stages::AnsweredBy(upstream));
@@ -2414,14 +2439,9 @@ async fn forward_upstream_inner(
                 };
                 return match answer {
                     Ok(response) => {
-                        let (mut rparts, rbody) = response.into_parts();
-                        // The same advertisement the main path adds. Duplicated
-                        // rather than shared because the fallback returns early
-                        // — and a response that silently lost `Alt-Svc` would
-                        // stop clients discovering HTTP/3 at all.
-                        if let Some(alt_svc) = config.alt_svc() {
-                            rparts.headers.insert("alt-svc", alt_svc);
-                        }
+                        // `Alt-Svc` is added where the route's array delivers
+                        // (`with_alt_svc`), as for every other answer.
+                        let (rparts, rbody) = response.into_parts();
                         Response::from_parts(rparts, rbody.boxed())
                     }
                     Err(err) => failure_response(&err),
@@ -2488,7 +2508,7 @@ async fn forward_upstream_inner(
         }
     };
 
-    let (mut parts, body) = response.into_parts();
+    let (parts, body) = response.into_parts();
 
     // ⚠ Learn whether this BACKEND speaks HTTP/3, BEFORE we overwrite the
     // header with our own advertisement below. Reading it afterwards would
@@ -2514,9 +2534,8 @@ async fn forward_upstream_inner(
         }
     }
 
-    if let Some(alt_svc) = config.alt_svc() {
-        parts.headers.insert("alt-svc", alt_svc);
-    }
+    // `Alt-Svc` is added where the route's array delivers (`with_alt_svc`):
+    // this backend's own `Alt-Svc` stays, as TypeScript's `writeHead` keeps it.
 
     // STREAMED, not collected. Awaiting the whole body here would hold every
     // frame until the upstream finished — which for an SSE stream is never, so

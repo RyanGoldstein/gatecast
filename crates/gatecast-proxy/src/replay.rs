@@ -22,6 +22,7 @@ use crate::pubsub::redis::RedisLists;
 /// How long Redis is left alone after a failure before it is tried again.
 const REDIS_RETRY: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 struct Entry {
     id: String,
     at: u64,
@@ -113,6 +114,12 @@ pub struct Replay {
     /// Per topic, the time of the newest message trimmed by count — a pattern
     /// resume of a new topic from before it is a gap.
     dropped_at: Mutex<HashMap<String, u64>>,
+    /// When this store started: `whole_from` later than it means a hole was
+    /// noted. TypeScript's `startedAt`.
+    started_at: u64,
+    /// Topics memory has trimmed a message of (by count or by age): a joiner
+    /// of a state with an empty `covers` is then a gap. TypeScript's `trimmedTopics`.
+    trimmed: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for Replay {
@@ -138,6 +145,7 @@ impl Replay {
         if rules.is_empty() {
             return None;
         }
+        let started_at = now_ms();
         let tag: String = instance_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(6).collect::<String>().to_ascii_lowercase();
         let redis = redis.and_then(|(url, prefix)| {
             RedisLists::new(url).ok().map(|lists| {
@@ -156,9 +164,11 @@ impl Replay {
             seq: AtomicU32::new(0),
             memory: Mutex::new(HashMap::new()),
             redis,
-            whole_from: AtomicU64::new(now_ms()),
+            whole_from: AtomicU64::new(started_at),
             asks: Mutex::new((gatecast_core::peer::ReplayAskBook::default(), HashMap::new())),
             dropped_at: Mutex::new(HashMap::new()),
+            started_at,
+            trimmed: Mutex::new(HashSet::new()),
         }))
     }
 
@@ -234,9 +244,7 @@ impl Replay {
                 return message;
             }
             list.push_back(Entry { id: id.clone(), at, frame: frame.clone() });
-            if let Some(dropped) = trim(list, seen, limits, at) {
-                self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
-            }
+            self.noting(topic, trim(list, seen, limits, at), None);
         }
         if let Some(redis) = self.redis.as_ref().filter(|_| fresh) {
             if redis.up() {
@@ -286,9 +294,7 @@ impl Replay {
         let whole_from = self.whole_from();
         let mut memory = self.memory.lock().expect("replay lock");
         let (list, seen) = memory.get_mut(topic)?;
-        if let Some(dropped) = trim(list, seen, limits, now) {
-            self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
-        }
+        self.noting(topic, trim(list, seen, limits, now), None);
         let at = list.iter().position(|entry| entry.id == since)?;
         if list[at].at < whole_from {
             return None;
@@ -378,6 +384,73 @@ impl Replay {
         Some(frames)
     }
 
+    /// Note what a trim of `topic` dropped: the count-trim time (in
+    /// `dropped_at`, or the map given when the caller holds its lock) and that
+    /// the topic was trimmed at all.
+    fn noting(&self, topic: &str, trimmed: Trimmed, dropped_at: Option<&mut HashMap<String, u64>>) {
+        if let Some(dropped) = trimmed.by_count {
+            match dropped_at {
+                Some(map) => {
+                    map.insert(topic.to_string(), dropped);
+                }
+                None => {
+                    self.dropped_at.lock().expect("replay lock").insert(topic.to_string(), dropped);
+                }
+            }
+        }
+        if trimmed.any {
+            self.trimmed.lock().expect("replay lock").insert(topic.to_string());
+        }
+    }
+
+    /// Every frame still held for `topic`, oldest first — for a joiner of a
+    /// state whose `covers` is empty; `None` (a gap) when an older message was
+    /// trimmed. Redis first: there, a list at `max_messages` may have been
+    /// trimmed, and so may one this instance's memory trimmed. Memory answers
+    /// only when it can vouch for the whole topic: not through a directed
+    /// transport, and not after a hole was noted. ⇄ TypeScript `ReplayStore.held`.
+    pub async fn held(&self, topic: &str, directed: bool) -> Option<Vec<String>> {
+        use gatecast_core::replay::replay_after_covers;
+        let limits = limits_for(&self.rules, topic)?;
+        let now = now_ms();
+        if let Some(redis) = self.redis.as_ref().filter(|r| r.up()) {
+            match redis.lists.range(&redis.key(topic)).await {
+                Ok(raw) => {
+                    let entries: Vec<Entry> = raw.iter().filter_map(|r| entry_from(r)).collect();
+                    let trimmed = entries.len() >= limits.max_messages || self.trimmed.lock().expect("replay lock").contains(topic);
+                    return replay_after_covers(&held_entries(&entries), "", trimmed, now, limits.max_age_ms);
+                }
+                Err(_) => redis.down(),
+            }
+        }
+        if directed {
+            return None;
+        }
+        let hole = self.whole_from() > self.started_at;
+        let mut memory = self.memory.lock().expect("replay lock");
+        let entries: Vec<Entry> = match memory.get_mut(topic) {
+            Some((list, seen)) => {
+                self.noting(topic, trim(list, seen, limits, now), None);
+                list.iter().cloned().collect()
+            }
+            None => Vec::new(),
+        };
+        drop(memory);
+        let trimmed = hole || self.trimmed.lock().expect("replay lock").contains(topic);
+        replay_after_covers(&held_entries(&entries), "", trimmed, now, limits.max_age_ms)
+    }
+
+    /// The recorded frames after a topic state's `covers`: as
+    /// [`since`](Self::since), except that an empty `covers` (the state was
+    /// set before any message) is answered with everything still held
+    /// ([`held`](Self::held)). ⇄ TypeScript `replayAfterCoversOf`.
+    pub async fn after_covers(&self, topic: &str, covers: &str, directed: bool) -> Option<Vec<String>> {
+        if covers.is_empty() {
+            return self.held(topic, directed).await;
+        }
+        self.since(topic, covers, directed).await
+    }
+
     /// The frames of topics matching `pattern` and not in `known`, recorded at
     /// or after `cutoff`, oldest first per topic; `None` when memory cannot
     /// vouch for that. ⇄ TypeScript `newTopicsSince`.
@@ -399,9 +472,7 @@ impl Replay {
                 continue;
             }
             let Some(limits) = limits_for(&self.rules, topic) else { continue };
-            if let Some(dropped) = trim(list, seen, limits, now) {
-                dropped_at.insert(topic.clone(), dropped);
-            }
+            self.noting(topic, trim(list, seen, limits, now), Some(&mut *dropped_at));
             if dropped_at.get(topic).is_some_and(|dropped| *dropped >= cutoff) {
                 return None;
             }
@@ -411,22 +482,36 @@ impl Replay {
     }
 }
 
-/// Trim by count, then by age. Returns the time of the newest entry trimmed
-/// by count, if any (TypeScript's `droppedAt`).
-fn trim(list: &mut VecDeque<Entry>, seen: &mut HashSet<String>, limits: ReplayLimits, now: u64) -> Option<u64> {
-    let mut dropped = None;
+/// `entries` as the rules read them.
+fn held_entries(entries: &[Entry]) -> Vec<gatecast_core::replay::HeldEntry<'_>> {
+    entries.iter().map(|e| gatecast_core::replay::HeldEntry { id: &e.id, at: e.at, frame: &e.frame }).collect()
+}
+
+/// What [`trim`] dropped.
+struct Trimmed {
+    /// The time of the newest entry trimmed by count, if any (TypeScript's `droppedAt`).
+    by_count: Option<u64>,
+    /// Whether any entry was trimmed, by count or by age.
+    any: bool,
+}
+
+/// Trim by count, then by age.
+fn trim(list: &mut VecDeque<Entry>, seen: &mut HashSet<String>, limits: ReplayLimits, now: u64) -> Trimmed {
+    let mut trimmed = Trimmed { by_count: None, any: false };
     while list.len() > limits.max_messages {
         if let Some(gone) = list.pop_front() {
-            dropped = Some(gone.at);
+            trimmed.by_count = Some(gone.at);
+            trimmed.any = true;
             seen.remove(&gone.id);
         }
     }
     while list.front().is_some_and(|e| now.saturating_sub(e.at) > limits.max_age_ms) {
         if let Some(gone) = list.pop_front() {
+            trimmed.any = true;
             seen.remove(&gone.id);
         }
     }
-    dropped
+    trimmed
 }
 
 /// One writer per store, so Redis holds the messages in the order they were published.

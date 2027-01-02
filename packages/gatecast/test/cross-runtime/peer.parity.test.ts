@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { PeerTransport } from '../../src/peer.js';
 import type { PubSubPluginContext } from '../../src/pubsub/types.js';
-import { SECRET, cleanup, client, freePort, instance, sleep, until, type Client, type Frame } from '../peer-fleet/harness.js';
+import { SECRET, acquainted, cleanup, client, freePort, instance, sleep, until, type Client, type Frame } from '../peer-fleet/harness.js';
 
 const RUST_BIN = new URL('../../../../target/debug/gatecast-server', import.meta.url).pathname;
 const rustBuilt = existsSync(RUST_BIN);
@@ -139,7 +139,10 @@ describe.runIf(rustBuilt)('the peer transport across runtimes', () => {
     const [rp, tp, lateTs, lateRust] = [await freePort(), await freePort(), await freePort(), await freePort()];
     const r = await rust(rp, [url(tp)], { replay });
     const ts = await instance({ name: 'replay-ts', port: tp, urls: [url(rp)], replay });
-    await sleep(1_000);
+    // Connected, and each has the other's address (its `hello`): what a
+    // `replay.request` and its answer need. ⚠ Not a fixed sleep: under load
+    // the peer connection takes longer, and a resume before it is a gap.
+    await acquainted([r.base, ts.base]);
 
     // Published on Rust: a late TypeScript instance resumes from Rust's memory.
     const onRust = await client(r.base);
@@ -154,7 +157,10 @@ describe.runIf(rustBuilt)('the peer transport across runtimes', () => {
     // Each late one knows only the OTHER runtime's instance: only it can answer.
     const t2 = await instance({ name: 'replay-late-ts', port: lateTs, urls: [url(rp)], replay });
     const r2 = await rust(lateRust, [url(tp)], { replay });
-    await sleep(1_500);
+    // Each late one asks the instance it knows, which answers only to an
+    // address it has heard announced: both must know each other first.
+    await acquainted([t2.base, r.base]);
+    await acquainted([r2.base, ts.base]);
     const s1 = await client(t2.base);
     expect((await s1.ask({ action: 'subscribe', topic: 'room.r', since: rustIds[0] })).data).toEqual({ replayed: 2 });
     expect(s1.frames.filter((f) => f.topic === 'room.r' && f.action !== 'subscribed').map((f) => (f.data as Frame).n)).toEqual([2, 3]);
@@ -175,7 +181,7 @@ describe.runIf(rustBuilt)('the peer transport across runtimes', () => {
     const a = await client(ts.base);
     const b = await client(r1.base);
     const c = await client(r2.base);
-    await sleep(1_500);
+    await acquainted([ts.base, r1.base, r2.base]);
     await a.ask({ action: 'subscribe', topic: 'doc.1' });
     await sleep(300);
     await b.ask({ action: 'subscribe', topic: 'doc.1' });

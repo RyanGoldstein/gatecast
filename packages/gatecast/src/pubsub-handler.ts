@@ -1,20 +1,7 @@
-import { isTopicPattern, patternSince, recordForReplay, replayMaxMessages, replayPatternSince, replayResume, replaySince } from './replay.js';
+import { isTopicPattern, patternSince, recordForReplay, replayMaxMessages, replayPatternSince, replayResume } from './replay.js';
 import type { ConnectionInfo, TopicAuthContext, TopicAuthDecision } from './hooks.js';
 import { TopicDecisionCache, decisionKey, refusalData, stampPublish, reauthAllowed } from './messaging-rules.js';
-import {
-  emitSignal,
-  joinMesh,
-  joinOutcome,
-  leaveMesh,
-  maySend,
-  signalWithinCandidates,
-  meshWriter,
-  validateSignal,
-  peerMeshConfig,
-  pruneMeshes,
-  subscribedTo,
-  type SignalMessage,
-} from './peer-mesh.js';
+import { pruneMeshes } from './peer-mesh.js';
 import type { HttpHeaders } from './http.js';
 import { armPrincipalExpiry } from './connections.js';
 import type { ConnectionMetadata, Principal } from './auth/types.js';
@@ -29,11 +16,13 @@ import { debug } from './debug.js';
 import { getInstruments, getTracer, recordRefusal, SpanStatusCode } from './telemetry.js';
 import { limitedAction } from './limits.js';
 import { isReservedTopic } from './cluster-route.js';
-import { getLeadership } from './leadership.js';
-import { getPresence } from './presence.js';
 import { echoCopy, stampMid } from './frames.js';
-import { DEFAULT_HOLD_MAX, frameIds, joinWaits, joinWithState, wireLeader, type ReplayRead, type TopicState, type WireLeader } from './leadership-rules.js';
+import { DEFAULT_HOLD_MAX, frameIds, type WireLeader } from './leadership-rules.js';
 import { dropHold, holdLive, pushLive, releaseLive } from './join-hold.js';
+import { messagingPipelines, type MessagingContext, type MessagingHandle, type MessagingJoin } from './messaging-pipeline.js';
+
+// The topic state's set, shared with the binary upload (server.ts).
+export { setStateReply } from './messaging-modules.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -222,20 +211,18 @@ export async function tryHandlePubSub(
     return handleUnsubscribe(route, id, topic, _ref, serverHooks, caller);
   }
 
-  if (action === 'signal') {
-    return handleSignal(route, id, parsed, topic, _ref, caller);
-  }
-
-  // The leader-held topic state (docs/LEADERSHIP.md), only on a topic with
-  // one: elsewhere `action: 'state'` stays an ordinary publish, as before.
-  if (action === 'state' && getLeadership()?.ruleFor(topic)?.state) {
-    return handleSetState(id, parsed, topic, _ref);
-  }
-
-  // A member's presence data (docs/PRESENCE.md), only on a topic with
-  // presence: elsewhere `action: 'presence'` stays an ordinary publish.
-  if (action === 'presence' && getPresence()?.ruleFor(topic)) {
-    return handlePresenceSet(route, id, parsed, topic, _ref, caller);
+  // The route's messaging modules (docs/MODULES.md "Messaging modules"): a
+  // `signal` (the mesh, or `frames`' refusal without one — never a publish,
+  // which would fan its SDP out to every subscriber), a topic state's set, a
+  // member's presence data. A module that passes (the topic has no state, no
+  // presence) leaves the frame an ordinary publish, as before.
+  const pipeline = messagingPipelines.for(route);
+  if (action !== undefined && pipeline.claimed(action)) {
+    const answer = await pipeline.action({
+      topic, connectionId: id, action, ref: _ref, frame: parsed,
+      handle: messagingHandle(route, id, topic, caller),
+    });
+    if (answer !== undefined) return answer;
   }
 
   // Any other action or no action → publish
@@ -291,12 +278,11 @@ async function handleSubscribe(
       // A resume: an id (one topic), or `{ topics, at }` (a pattern). One that
       // cannot be read — or a shape for the other kind of topic — is a gap.
       const resumeGiven = (typeof since === 'string' && since !== '') || (since !== null && typeof since === 'object');
-      const leadership = getLeadership();
-      const leadRule = leadership?.ruleFor(topic);
+      const pipeline = messagingPipelines.for(route);
       // Live messages wait while what goes before them is prepared (an exact
       // topic's resume, or its state and the replay after it): queued from the
       // moment of subscribing, sent after it, without what it already carries.
-      const held = !isTopicPattern(topic) && (resumeGiven || leadRule?.state !== undefined)
+      const held = !isTopicPattern(topic) && (resumeGiven || pipeline.holds(topic))
         && holdLive(entry.connectionId, topic, replayMaxMessages(topic) ?? DEFAULT_HOLD_MAX);
       let released = false;
       try {
@@ -305,10 +291,8 @@ async function handleSubscribe(
 
         // Resuming: what was published since the client's last message, sent
         // before the reply — or a gap (see replay.ts, docs/REPLAY.md).
-        let resumed: { replayed?: number; gap?: true; at?: number } | undefined;
-        let frames: string[] = [];
         // What the joiner has, by replay id: what it resumes after, what the state covers, what is replayed.
-        const covered: string[] = typeof since === 'string' && since !== '' ? [since] : [];
+        const join: MessagingJoin = { resumeGiven, frames: [], covered: typeof since === 'string' && since !== '' ? [since] : [] };
         if (resumeGiven) {
           const pattern = isTopicPattern(topic) ? patternSince(since) : undefined;
           const answer = !route.replay ? { gap: true as const }
@@ -316,52 +300,31 @@ async function handleSubscribe(
             : typeof since === 'string' ? await replayResume(topic, since)
             : { gap: true as const };
           if ('frames' in answer) {
-            frames = answer.frames;
-            resumed = { replayed: answer.frames.length };
+            join.frames = answer.frames;
+            join.resumed = { replayed: answer.frames.length };
           } else {
-            resumed = { replayed: 0, gap: true };
+            join.resumed = { replayed: 0, gap: true };
           }
         }
 
-        // Topic leadership (docs/LEADERSHIP.md): an exact topic a rule leads.
-        // Eligibility is the publish decision now; revocation ends it.
-        let leader: WireLeader | null | undefined;
-        // The state this joiner was sent (`null`: none yet); undefined when it was sent none.
-        let stateSent: TopicState | null | undefined;
-        if (leadership && leadRule) {
-          const eligible = leadRule.eligible === 'all'
-            || (await decide(route, { ...topicAuthContext('subscribe', topic, entry, info, caller), action: 'publish' })).decision.allowed;
-          leader = await leadership.join(entry, topic, eligible);
-          // The topic's state, for a joiner with no resume or one that was a
-          // gap: the state, then the replay after what it covers — or `null`,
-          // and the subscriber waits for the next state the leader sets.
-          if (leadRule.state && (!resumeGiven || resumed?.gap)) {
-            const state = await leadership.stateFor(topic, entry.connectionId);
-            const afterCovers: ReplayRead | undefined = !state ? undefined
-              : route.replay ? await replaySince(topic, state.covers) : { gap: true };
-            const joined = joinWithState(topic, state, resumeGiven, afterCovers);
-            frames = joined.frames;
-            resumed = joined.resumed;
-            if (state) covered.push(state.covers);
-            stateSent = state;
-          }
-        }
-        for (const frame of frames) entry.push(frame);
+        // The messaging modules' part of the join, before anything is sent:
+        // `leadership` (a candidate, and who leads, for the reply) and `state`
+        // (the state and the replay after what it covers, in place of the
+        // resume's frames) — docs/LEADERSHIP.md.
+        const ctx: MessagingContext = { topic, connectionId: entry.connectionId, ref: _ref, join, handle: messagingHandle(route, id, topic, caller, entry) };
+        await pipeline.subscribe(ctx);
+        for (const frame of join.frames) entry.push(frame);
         if (held) {
           // Then the live messages that waited, without what was just sent; too
           // many to keep, and the joiner is told of a gap.
           released = true;
-          if (releaseLive(entry, topic, [...covered, ...frameIds(frames)]).overflowed) resumed = { replayed: resumed?.replayed ?? 0, gap: true };
+          if (releaseLive(entry, topic, [...join.covered, ...frameIds(join.frames)]).overflowed) join.resumed = { replayed: join.resumed?.replayed ?? 0, gap: true };
         }
-        // On a topic with state: sent `state: null`, or any reply that says
-        // `gap: true` (`covers` trimmed from replay, the hold overflowed, an
-        // exact resume's hold among them): what it has is incomplete, so it
-        // waits for the next state the leader sets, and the leader is asked.
-        if (leadership && joinWaits(leadRule?.state !== undefined, stateSent, resumed?.gap === true)) leadership.awaitState(entry.connectionId, topic);
-        // Presence (docs/PRESENCE.md): an exact subscriber of a topic with
-        // presence is a member, sent the list now and the changes after it.
-        const presence = getPresence();
-        if (presence?.ruleFor(topic)) presence.join(entry, topic);
+        // After what was sent, before the reply: `state` (a joiner whose state
+        // is incomplete waits for the next), `presence` (a member, sent the list).
+        await pipeline.subscribed(ctx);
+        let resumed = join.resumed;
+        const leader: WireLeader | null | undefined = join.leader;
         if (at !== undefined) resumed = { ...resumed, at };
         getInstruments().subscriptionsActive.add(1);
         debug('[pubsub] subscribe connectionId=%s topic=%s', entry.connectionId, topic);
@@ -425,9 +388,9 @@ async function handleUnsubscribe(
       dropHold(entry.connectionId, topic);
       // A member that stops reading a topic leaves its mesh, and its peers are told.
       pruneMeshes(entry, 'unsubscribed');
-      // …and gives up its place in the topic's leadership, and its presence.
-      await getLeadership()?.leave(entry.connectionId, topic, false);
-      getPresence()?.leave(entry.connectionId, topic);
+      // …and, through the route's modules, gives up its place in the topic's
+      // leadership, and its presence.
+      await messagingPipelines.for(route).unsubscribe({ topic, connectionId: entry.connectionId, ref: _ref, handle: messagingHandle(route, id, topic, caller, entry) });
       getInstruments().pubsubActions.add(1, { action: 'unsubscribe' });
       getInstruments().subscriptionsActive.add(-1);
       debug('[pubsub] unsubscribe connectionId=%s topic=%s', entry.connectionId, topic);
@@ -583,168 +546,6 @@ async function handlePublish(
   });
 }
 
-// ── Topic state ──────────────────────────────────────────────────────
-
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-/**
- * `{ action: 'state', topic, dataBase64, covers, term }` — the leader sets
- * its topic's state (docs/LEADERSHIP.md). Only the current leader, naming its
- * current term; no larger than the topic's `maxBytes`. Answers
- * `{ topic, action: 'state', _ref, ok: true }` or `{ topic, action: 'error',
- * _ref, error: 'not_leader' (with `leader`) | 'too_large' | 'invalid' }`.
- * ⇄ Rust `ControlPlane::state_action`.
- */
-async function handleSetState(id: string, parsed: Record<string, unknown>, topic: string, _ref: string | undefined): Promise<PubSubResponse> {
-  const entry = getConnection(id);
-  if (!entry) return { topic, action: 'error', _ref, data: 'Connection not found' };
-  const { dataBase64, covers, term } = parsed;
-  if (typeof dataBase64 !== 'string' || !BASE64.test(dataBase64) || typeof covers !== 'string'
-    || typeof term !== 'number' || !Number.isSafeInteger(term) || term < 0) {
-    return { topic, action: 'error', _ref, error: 'invalid' };
-  }
-  const bytes = (dataBase64.length / 4) * 3 - (dataBase64.endsWith('==') ? 2 : dataBase64.endsWith('=') ? 1 : 0);
-  return setStateReply(id, topic, _ref, term, covers, dataBase64, bytes);
-}
-
-/** Set the state and answer as the socket action does (the binary upload answers the same). */
-export async function setStateReply(
-  id: string, topic: string, _ref: string | undefined, term: number, covers: string, data: string, bytes: number,
-): Promise<PubSubResponse> {
-  const leadership = getLeadership();
-  if (!leadership) return { topic, action: 'error', _ref, error: 'invalid' };
-  const answer = await leadership.setState(id, topic, term, covers, data, bytes);
-  if (answer.ok) return { topic, action: 'state', _ref, ok: true };
-  if ('error' in answer) return { topic, action: 'error', _ref, error: answer.error };
-  return { topic, action: 'error', _ref, error: 'not_leader', leader: wireLeader(answer.leader, answer.term, id) };
-}
-
-// ── Presence ─────────────────────────────────────────────────────────
-
-/**
- * `{ action: 'presence', topic, data }` — a member sets its data (`null`
- * clears it; docs/PRESENCE.md). Members of the topic only; under the rule's
- * `data: 'writers'` (the default), only those whose publish is allowed now.
- * Answers `{ topic, action: 'presence', _ref, ok: true }`, or an error:
- * `not_member`, `too_large`, `invalid`, or the publish refusal. ⇄ Rust
- * `ControlPlane::presence_action`.
- */
-async function handlePresenceSet(
-  route: ResolvedRoute,
-  id: string,
-  parsed: Record<string, unknown>,
-  topic: string,
-  _ref: string | undefined,
-  caller: PubSubCaller,
-): Promise<PubSubResponse> {
-  const presence = getPresence()!;
-  const rule = presence.ruleFor(topic)!;
-  const entry = getConnection(id);
-  if (!entry) return { topic, action: 'error', _ref, data: 'Connection not found' };
-  if (!entry.subscriptions.some((s) => s.pattern === topic)) return { topic, action: 'error', _ref, error: 'not_member' };
-  if (rule.data === 'writers') {
-    const { decision } = await decide(route, {
-      action: 'publish',
-      topic,
-      connection: buildConnectionInfo(entry),
-      principal: entry.principal,
-      transport: entry.type,
-      origin: caller.origin,
-      message: parsed,
-    });
-    if (!decision.allowed) return refusal(topic, _ref, decision);
-  }
-  const result = presence.set(id, topic, parsed.data);
-  return 'ok' in result ? { topic, action: 'presence', _ref, ok: true } : { topic, action: 'error', _ref, error: result.error };
-}
-
-// ── Peer-mesh signal ─────────────────────────────────────────────────
-
-/**
- * `{ action: 'signal', topic, to?, data: { type, ... } }` — see peer-mesh.ts.
- *
- * Gates, in order: the mesh is enabled; the caller holds a live connection
- * (internal publishers have nobody to connect to); the topic is concrete; the
- * connection is SUBSCRIBED to it; the signal is well-formed and within size.
- * A `hello` joins the mesh: its publish decision makes the member a writer
- * (allowed) or a reader (denied); only `unavailable` refuses the join, so the
- * client retries rather than settling for read-only. Every other signal needs
- * membership, and `relay` needs a writer. The proxy stamps `from`, `sender` and
- * `writer` — whatever the client wrote there is discarded.
- */
-async function handleSignal(
-  route: ResolvedRoute,
-  id: string,
-  parsed: Record<string, unknown>,
-  topic: string,
-  _ref: string | undefined,
-  caller: PubSubCaller,
-): Promise<PubSubResponse> {
-  const config = peerMeshConfig();
-  if (!config) return { topic, action: 'error', _ref, data: 'Unsupported' };
-  const entry = getConnection(id);
-  if (!entry) return { topic, action: 'error', _ref, data: 'Connection not found' };
-
-  const data = parsed.data;
-  const to = parsed.to;
-  const type = data && typeof data === 'object' ? (data as Record<string, unknown>).type : undefined;
-  const dataBytes = data === undefined ? 0 : Buffer.byteLength(JSON.stringify(data));
-  if (data === undefined || !validateSignal(topic, type, to === undefined || typeof to === 'string', dataBytes, config.maxSignalBytes)) {
-    return { topic, action: 'error', _ref, data: 'Invalid signal' };
-  }
-  if (!subscribedTo(entry, topic)) return { topic, action: 'error', _ref, data: 'Forbidden' };
-
-  if (type === 'bye') {
-    leaveMesh(entry, topic, 'left');
-    return { topic, action: 'signaled', _ref };
-  }
-
-  if (type === 'hello') {
-    const info = buildConnectionInfo(entry);
-    const { decision } = await decide(route, {
-      action: 'publish',
-      topic,
-      connection: info,
-      principal: entry.principal,
-      transport: entry.type,
-      origin: caller.origin,
-      message: parsed,
-    });
-    const outcome = joinOutcome(decision.allowed, decision.reason === 'unavailable');
-    if (outcome === 'refused') return refusal(topic, _ref, decision);
-    debug('[peer] join as %s connectionId=%s topic=%s', outcome, entry.connectionId, topic);
-    joinMesh(entry, topic, outcome === 'writer');
-  } else {
-    const writer = meshWriter(entry, topic);
-    if (writer === undefined) return { topic, action: 'error', _ref, data: 'Forbidden' };
-    // A reader may set up channels (to receive) but not send through the proxy.
-    if (!maySend(type as string, writer)) return { topic, action: 'error', _ref, data: 'Forbidden' };
-    // The candidate policy, enforced here too: a client that ignores it
-    // cannot hand its peers an address the policy keeps back.
-    if (!signalWithinCandidates(config.candidates, type, data)) return { topic, action: 'error', _ref, data: 'Forbidden' };
-  }
-  const writer = meshWriter(entry, topic) === true;
-
-  const recipients = emitSignal({
-    topic,
-    action: 'signal',
-    from: entry.connectionId,
-    ...(entry.principal ? { sender: entry.principal.id } : {}),
-    writer,
-    ...(typeof to === 'string' ? { to } : {}),
-    data: data as SignalMessage['data'],
-  });
-
-  // The join answer carries what the client needs to dial: its own address in
-  // the mesh, the ICE servers and the candidate policy.
-  return type === 'hello'
-    ? {
-        topic, action: 'signaled', _ref,
-        data: { connectionId: entry.connectionId, writer, iceServers: config.iceServers, candidates: config.candidates, recipients },
-      }
-    : { topic, action: 'signaled', _ref, data: { recipients } };
-}
-
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /**
@@ -767,6 +568,33 @@ function topicAuthContext(
     principal: entry.principal,
     transport: entry.type,
     origin: caller.origin,
+  };
+}
+
+/**
+ * The host, as a messaging module reaches it for a frame or join of `topic` on
+ * connection `id`: the connection (looked up when asked for), the route, and
+ * the route's publish decision for the connection.
+ */
+function messagingHandle(route: ResolvedRoute, id: string, topic: string, caller: PubSubCaller, known?: ConnectionEntry): MessagingHandle {
+  return {
+    route,
+    get entry(): ConnectionEntry {
+      return known ?? getConnection(id)!;
+    },
+    decidePublish: async (message) => {
+      const entry = known ?? getConnection(id)!;
+      const { decision } = await decide(route, {
+        action: 'publish',
+        topic,
+        connection: buildConnectionInfo(entry),
+        principal: entry.principal,
+        transport: entry.type,
+        origin: caller.origin,
+        ...(message !== undefined ? { message } : {}),
+      });
+      return decision;
+    },
   };
 }
 

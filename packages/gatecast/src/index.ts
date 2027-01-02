@@ -308,6 +308,19 @@ export { PubSubMessage, isPubSubMessage } from './pubsub-message.js';
 export { tryHandlePubSub } from './pubsub-handler.js';
 export type { PubSubServerHooks, PubSubResponse, PubSubCaller } from './pubsub-handler.js';
 
+// The messaging control plane as modules (docs/MODULES.md "Messaging modules")
+export {
+  MESSAGING_MODULE_ORDER, MESSAGING_PHASES, MessagingPipeline, MessagingPipelineTable, compileMessagingPipeline, messagingFeatures,
+  messagingModulePlan, messagingPipelines,
+} from './messaging-pipeline.js';
+export type {
+  ConnectContext, MessagingContext, MessagingFeatures, MessagingHandle, MessagingJoin, MessagingModule, MessagingModuleName, MessagingPhase,
+  MessagingPlanInput,
+} from './messaging-pipeline.js';
+export {
+  byReferenceModule, framesModule, leadershipModule, meshModule, presenceModule, stateModule,
+} from './messaging-modules.js';
+
 // External pub-sub publishing
 export { publishToSubscribers } from './publish.js';
 
